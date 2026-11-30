@@ -32,8 +32,8 @@
 - Не машина состояний исполнения — это `nebula-execution` (`ExecutionStatus`, CAS-переходы).
 - Не единственная retry-поверхность — engine-level retry живёт в `NodeDefinition.retry_policy` (ADR-0042,
   срабатывает ПОСЛЕ финального исхода), in-call retry — в `nebula-resilience`. Два слоя компонуются на разных границах.
-- Не схемная система — `parameters` держит `ValidSchema` из `nebula-schema`; схема `Input`/`Output`
-  читается через `nebula_schema::schema_of::<A::Input>()` (нет метода `schema()` на трейте, ADR-0052 P3).
+- Не схемная система — `parameters` держит `ValidSchema` из `nebula-schema`; схема `Config`/`Output`
+  читается через `nebula_schema::schema_of::<A::Config>()` (нет метода `schema()` на трейте, ADR-0052 P3).
 - Не WASM / не process-изоляция — non-goal (ADR-0091, canon §12.6); единственный драйвер = `InProcessRunner`.
 
 ## 2. Публичная поверхность

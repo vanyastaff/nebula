@@ -94,7 +94,7 @@ fn invalid_metadata_never_reaches_instantiation() {
 // ── ValidMetadataAction ──────────────────────────────────────────────────
 //
 // A production-shaped stateless action with a non-empty name, description,
-// and the default input+output ports from `crate::Metadata::new`. Proves
+// and the default input+output ports of `Action::inputs` / `Action::outputs`. Proves
 // that `check_metadata_or_fatal` does NOT reject valid metadata — the
 // positive counterpart to the two fatal-path tests above.
 

@@ -5,6 +5,9 @@ nebula_action::stateless_entry!(
     /// The echo action without a declared effect contract.
     UndeclaredEffectEcho(EchoHandler) = "echo",
     Metadata::new(nebula_action::metadata_name!("Echo"), "echoes input"),
+    // An entry inherits its inner action's interface; `EchoHandler` is
+    // read-only, so keep the default journaled contract explicitly.
+    effect_contract: nebula_action::ActionEffectContract::Journaled(nebula_action::JournalProtocol::V1),
 );
 
 #[derive(serde::Serialize, serde::Deserialize, nebula_schema::Schema)]

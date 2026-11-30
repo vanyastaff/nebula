@@ -89,7 +89,9 @@ where
     Arc::new(InstanceFactory::new(action).expect("static diagnostic action contract must admit"))
 }
 
-fn read_only(name: nebula_action::MetadataName, description: &str) -> Metadata {
+/// Catalog metadata of a diagnostic fixture; `diagnostic_stateless!` makes
+/// every fixture read-only.
+fn fixture_metadata(name: nebula_action::MetadataName, description: &str) -> Metadata {
     Metadata::new(name, description)
 }
 
@@ -122,14 +124,14 @@ diagnostic_stateless!(
     Value,
     empty_dependencies(),
     "core.echo",
-    read_only(nebula_action::metadata_name!("echo"), "Admission fixture"),
+    fixture_metadata(nebula_action::metadata_name!("echo"), "Admission fixture"),
 );
 diagnostic_stateless!(
     StringInputFixture,
     StringInput,
     empty_dependencies(),
     "core.string_input",
-    read_only(
+    fixture_metadata(
         nebula_action::metadata_name!("string_input"),
         "Schema admission fixture"
     ),
@@ -139,7 +141,7 @@ diagnostic_stateless!(
     Value,
     resource_slot_dependencies(),
     "core.resource_slot",
-    read_only(
+    fixture_metadata(
         nebula_action::metadata_name!("resource_slot"),
         "Unresolved resource slot fixture"
     ),
@@ -149,7 +151,7 @@ diagnostic_stateless!(
     Value,
     credential_slot_dependencies(),
     "core.credential_slot",
-    read_only(
+    fixture_metadata(
         nebula_action::metadata_name!("credential_slot"),
         "Unresolved credential slot fixture"
     ),
@@ -159,7 +161,7 @@ diagnostic_stateless!(
     Value,
     empty_dependencies(),
     "core.tag_filter",
-    read_only(nebula_action::metadata_name!("tag_filter"), "Port fixture"),
+    fixture_metadata(nebula_action::metadata_name!("tag_filter"), "Port fixture"),
     port_fixture("tag_filter"),
 );
 diagnostic_stateless!(
@@ -167,7 +169,7 @@ diagnostic_stateless!(
     Value,
     empty_dependencies(),
     "core.node_filter",
-    read_only(nebula_action::metadata_name!("node_filter"), "Port fixture"),
+    fixture_metadata(nebula_action::metadata_name!("node_filter"), "Port fixture"),
     port_fixture("node_filter"),
 );
 diagnostic_stateless!(
@@ -175,7 +177,7 @@ diagnostic_stateless!(
     Value,
     empty_dependencies(),
     "core.support_required",
-    read_only(
+    fixture_metadata(
         nebula_action::metadata_name!("support_required"),
         "Port fixture"
     ),
@@ -186,7 +188,7 @@ diagnostic_stateless!(
     Value,
     empty_dependencies(),
     "core.invalid_projection",
-    read_only(
+    fixture_metadata(
         nebula_action::metadata_name!("invalid_projection"),
         "Port fixture"
     ),
@@ -197,7 +199,7 @@ diagnostic_stateless!(
     Value,
     wrong_resource_type_dependencies(),
     "core.wrong_dependency_type",
-    read_only(
+    fixture_metadata(
         nebula_action::metadata_name!("wrong_dependency_type"),
         "Wrong dependency type fixture"
     ),
@@ -207,7 +209,7 @@ diagnostic_stateless!(
     Value,
     undeclared_resource_dependencies(),
     "core.undeclared_dependency",
-    read_only(
+    fixture_metadata(
         nebula_action::metadata_name!("undeclared_dependency"),
         "Undeclared dependency fixture"
     ),

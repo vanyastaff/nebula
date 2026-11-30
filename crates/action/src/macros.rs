@@ -211,6 +211,11 @@ macro_rules! assert_cancelled {
 /// functions, so they cannot refer to local variables. The `isolation_level`,
 /// `effect_contract` and `max_concurrent` values must be constant expressions.
 ///
+/// Do not wrap a [`RemoteEffectAction`](crate::RemoteEffectAction): its remote
+/// contract is its `descriptor()`, which the entry does not carry, so the
+/// entry would be admitted as a plain stateless action and run outside the
+/// remote-effect protocol. Declare a second remote action type instead.
+///
 /// # Examples
 ///
 /// ```rust

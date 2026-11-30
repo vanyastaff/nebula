@@ -67,14 +67,17 @@ changes are expected between minor releases — call them out here.
   | `.with_max_concurrent(n)` | `const MAX_CONCURRENT: Option<NonZeroU32> = Some(n);` |
   | `#[derive(Action)] #[action(input = I, ..)]` | `#[action(config = I, ..)]` (the old name is refused with a hint) |
   | `simple_action! { input: I, .. }` | `simple_action! { config: I, .. }` |
-  | `ActionAdmissionError::RemoteEffectContractInMetadata` | removed: a const cannot build a `Remote` contract; a remote action that overrides `EFFECT_CONTRACT` fails with `EffectContractOnRemoteAction` |
+  | `ActionAdmissionError::RemoteEffectContractInMetadata` | removed: a const cannot build a `Remote` contract; a remote action whose `EFFECT_CONTRACT` is not the default `Journaled(V1)` fails with `EffectContractOnRemoteAction`; the default is replaced by its descriptor |
   | `nebula_action::key_of` (action-only) | `nebula_component::key_of`, re-exported as `nebula_action::key_of` |
+  | `EventSource::action_metadata() -> ActionMetadata` with ports or an effect contract | `-> Metadata` plus `const ACTION_ISOLATION_LEVEL` / `ACTION_EFFECT_CONTRACT` / `ACTION_MAX_CONCURRENT` and `fn action_inputs()` / `action_outputs()` on `EventSource`, forwarded by `EventSourceAdapter` |
 
   `A::KEY` and `A::metadata()` need `Component` in scope
   (`nebula_action::{Component, kind}`, also in the action and SDK preludes).
   `stateless_entry!` inherits the inner action's interface and may declare its
   own with optional trailing `inputs:`, `outputs:`, `isolation_level:`,
-  `effect_contract:` and `max_concurrent:` arguments.
+  `effect_contract:` and `max_concurrent:` arguments. An entry over a
+  read-only action is therefore read-only unless it declares
+  `effect_contract:`, where it used to default to `Journaled(V1)`.
 
 - **A resource provider is a `Component`.** `Provider` now has
   `Component<Kind = kind::Resource, Config: ResourceConfig>` as its supertrait

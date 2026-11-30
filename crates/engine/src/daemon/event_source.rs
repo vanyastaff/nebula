@@ -14,10 +14,11 @@
 //! This mirrors `crates/action/src/poll.rs::PollTriggerAdapter` (which runs
 //! `poll()` in an inline loop driven by `ctx.cancellation()` + `ctx.emitter()`).
 
-use std::{future::Future, sync::Arc};
+use std::{future::Future, num::NonZeroU32, sync::Arc};
 
 use nebula_action::{
-    Action, ActionAdmissionError, ActionError, Component, Dependencies, Metadata, TriggerAction,
+    Action, ActionAdmissionError, ActionEffectContract, ActionError, Component, Dependencies,
+    InputPort, IsolationLevel, JournalProtocol, Metadata, OutputPort, TriggerAction,
     TriggerActionAdapter, TriggerContext, TriggerEventOutcome, TriggerSource, kind,
 };
 use nebula_resource::{ResourceContext, error::ErrorKind as ResourceErrorKind, resource::Provider};
@@ -41,6 +42,28 @@ pub trait EventSource: Provider {
 
     /// Author-owned action catalog metadata for this event source, without a key.
     fn action_metadata() -> Metadata;
+
+    /// Isolation level of the trigger action; the [`Action`] default unless
+    /// overridden.
+    const ACTION_ISOLATION_LEVEL: IsolationLevel = IsolationLevel::None;
+
+    /// External-effect authority of the trigger action; the [`Action`]
+    /// default (`Journaled(V1)`) unless overridden.
+    const ACTION_EFFECT_CONTRACT: ActionEffectContract =
+        ActionEffectContract::Journaled(JournalProtocol::V1);
+
+    /// Concurrency hint of the trigger action; no limit unless overridden.
+    const ACTION_MAX_CONCURRENT: Option<NonZeroU32> = None;
+
+    /// Input ports of the trigger action; one main input unless overridden.
+    fn action_inputs() -> Vec<InputPort> {
+        nebula_action::port::default_input_ports()
+    }
+
+    /// Output ports of the trigger action; one main output unless overridden.
+    fn action_outputs() -> Vec<OutputPort> {
+        nebula_action::port::default_output_ports()
+    }
 
     /// The slots of the trigger action that drives this event source. None
     /// by default.
@@ -217,6 +240,18 @@ where
     E::Instance: Send + Sync + 'static,
 {
     type Output = serde_json::Value;
+
+    const ISOLATION_LEVEL: IsolationLevel = E::ACTION_ISOLATION_LEVEL;
+    const EFFECT_CONTRACT: ActionEffectContract = E::ACTION_EFFECT_CONTRACT;
+    const MAX_CONCURRENT: Option<NonZeroU32> = E::ACTION_MAX_CONCURRENT;
+
+    fn inputs() -> Vec<InputPort> {
+        E::action_inputs()
+    }
+
+    fn outputs() -> Vec<OutputPort> {
+        E::action_outputs()
+    }
 }
 
 /// Event family marker for self-driven [`EventSourceAdapter`] triggers.
@@ -668,6 +703,7 @@ mod tests {
 
     impl EventSource for PermanentlyBrokenSource {
         const ACTION_KEY: &'static str = "test.event_source_adapter";
+        const ACTION_EFFECT_CONTRACT: ActionEffectContract = ActionEffectContract::ReadOnly;
         type Event = u32;
         type Subscription = ();
 
@@ -689,6 +725,18 @@ mod tests {
         ) -> Result<Self::Event, ResourceError> {
             Err(PermanentError("source torn down").into())
         }
+    }
+
+    #[test]
+    fn the_adapter_declares_the_source_action_interface() {
+        assert_eq!(
+            <EventSourceAdapter<ThreeEventSource> as Action>::EFFECT_CONTRACT,
+            ActionEffectContract::Journaled(JournalProtocol::V1),
+        );
+        assert_eq!(
+            <EventSourceAdapter<PermanentlyBrokenSource> as Action>::EFFECT_CONTRACT,
+            ActionEffectContract::ReadOnly,
+        );
     }
 
     #[tokio::test]
