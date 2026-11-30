@@ -334,10 +334,10 @@ impl Drop for ScopedSchemaHandle {
 /// slots at dispatch. Here we wire the slots by hand so the example focuses
 /// on the lifecycle.
 struct QueryUsers {
-    /// Resource slot — declared `#[resource(key = "db")]` in ADR-0043 form.
+    /// Resource slot — declared `#[slot(key = "db")]` on a derived action.
     db: Arc<MockPgConnection>,
-    /// Credential slot — declared `#[credential(key = "auth")]` in ADR-0043
-    /// form. Production code never logs the field; here it is held only for
+    /// Credential slot — declared `#[slot(key = "auth")]` on a derived
+    /// action. Production code never logs the field; here it is held only for
     /// demonstration shape.
     auth: DatabaseCredential,
 }

@@ -56,27 +56,16 @@ impl BearerMaterial for OAuth2Token {}
 /// ```
 /// use nebula_sdk::integration::credential::BearerTokenCredential;
 /// use nebula_sdk::integration::resource::{
-///     Component, CredentialSlot, Error, Metadata, OperationError, Provider, Resident,
-///     ResidentProvider, Resource, ResourceContext,
+///     CredentialSlot, Error, OperationError, Provider, Resident, ResidentProvider, Resource,
+///     ResourceContext,
 ///     http::{Authorize, HttpApi, HttpConfig, HttpTransport},
-///     kind,
 /// };
 ///
 /// #[derive(Resource)]
+/// #[resource(key = "example.github", config = HttpConfig)]
 /// struct GitHub {
-///     #[credential(key = "token")]
+///     #[slot]
 ///     token: CredentialSlot<BearerTokenCredential>,
-/// }
-///
-/// impl Component for GitHub {
-///     type Kind = kind::Resource;
-///     type Config = HttpConfig;
-///
-///     const KEY: &'static str = "example.github";
-///
-///     fn metadata() -> Metadata {
-///         Metadata::new(nebula_sdk::prelude::metadata_name!("GitHub"), "")
-///     }
 /// }
 ///
 /// #[async_trait::async_trait]

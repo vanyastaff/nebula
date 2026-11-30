@@ -14,6 +14,10 @@ pub enum CredentialAdmissionError {
     /// `C::Config` did not produce a valid canonical schema.
     #[error("credential config schema admission failed")]
     ConfigSchema,
+    /// The credential declares slots. A credential cannot depend on other
+    /// components yet; nothing would bind or resolve its slots.
+    #[error("a credential cannot declare slots yet")]
+    Slots,
 }
 
 /// Admitted credential definition bound to the canonical `C::Config` schema.
@@ -69,6 +73,7 @@ impl CredentialDefinition {
                 CredentialAdmissionError::CatalogMetadata
             }
         })?;
+        refuse_slots::<C>()?;
         let definition = Self {
             base,
             pattern: <C::Scheme as nebula_core::AuthScheme>::pattern(),
@@ -240,6 +245,21 @@ pub enum CredentialCompatibilityError {
     /// Auth pattern changed without a major version bump.
     #[error("credential auth pattern changed without a major version bump")]
     PatternChangeWithoutMajorBump,
+}
+
+/// Refuses a credential that declares slots in
+/// [`Component::dependencies`](nebula_component::Component::dependencies):
+/// nothing binds or resolves a credential's slots until credentials can
+/// depend on other components, so they would be silently ignored.
+fn refuse_slots<C: nebula_component::Component>() -> Result<(), CredentialAdmissionError> {
+    if C::dependencies().slots().is_empty() {
+        return Ok(());
+    }
+    tracing::error!(
+        error_code = "CREDENTIAL:SLOTS_UNSUPPORTED",
+        "credential declares slots, which credential admission does not support yet"
+    );
+    Err(CredentialAdmissionError::Slots)
 }
 
 #[cfg(test)]

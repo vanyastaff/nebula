@@ -14,18 +14,13 @@
 //! This mirrors `crates/action/src/poll.rs::PollTriggerAdapter` (which runs
 //! `poll()` in an inline loop driven by `ctx.cancellation()` + `ctx.emitter()`).
 
-use std::{
-    future::Future,
-    num::NonZeroU32,
-    sync::{Arc, OnceLock},
-};
+use std::{future::Future, num::NonZeroU32, sync::Arc};
 
 use nebula_action::{
-    Action, ActionAdmissionError, ActionEffectContract, ActionError, Component, InputPort,
-    IsolationLevel, JournalProtocol, Metadata, OutputPort, TriggerAction, TriggerActionAdapter,
-    TriggerContext, TriggerEventOutcome, TriggerSource, kind,
+    Action, ActionAdmissionError, ActionEffectContract, ActionError, Component, Dependencies,
+    InputPort, IsolationLevel, JournalProtocol, Metadata, OutputPort, TriggerAction,
+    TriggerActionAdapter, TriggerContext, TriggerEventOutcome, TriggerSource, kind,
 };
-use nebula_core::Dependencies;
 use nebula_resource::{ResourceContext, error::ErrorKind as ResourceErrorKind, resource::Provider};
 
 /// EventSource — pull-based event subscription.
@@ -70,10 +65,10 @@ pub trait EventSource: Provider {
         nebula_action::port::default_output_ports()
     }
 
-    /// Action dependencies required while driving this event source.
-    fn action_dependencies() -> &'static Dependencies {
-        static DEPENDENCIES: OnceLock<Dependencies> = OnceLock::new();
-        DEPENDENCIES.get_or_init(Dependencies::new)
+    /// The slots of the trigger action that drives this event source. None
+    /// by default.
+    fn action_dependencies() -> Dependencies {
+        Dependencies::none()
     }
 
     /// Creates a new subscription to this event source.
@@ -233,6 +228,10 @@ where
     fn metadata() -> Metadata {
         E::action_metadata()
     }
+
+    fn dependencies() -> Dependencies {
+        E::action_dependencies()
+    }
 }
 
 impl<E> Action for EventSourceAdapter<E>
@@ -252,10 +251,6 @@ where
 
     fn outputs() -> Vec<OutputPort> {
         E::action_outputs()
-    }
-
-    fn dependencies() -> &'static Dependencies {
-        E::action_dependencies()
     }
 }
 

@@ -395,13 +395,13 @@ impl Error {
     /// Per slot model invariant: the engine emits a slot-name to
     /// `Resource::on_credential_refresh`; the implementer must handle
     /// every declared slot. If rotation arrives for a slot that was
-    /// not declared via `#[credential]`, the engine surfaces this
+    /// not declared (a `#[slot]` field), the engine surfaces this
     /// error so the operator can correlate it with a misconfigured
     /// dependency.
     pub fn unknown_credential_slot(key: ResourceKey, slot_name: &str) -> Self {
         Self::permanent(format!(
             "{key}: rotation for unknown credential slot `{slot_name}` — \
-             slot was not declared via `#[credential(key = ...)]` on the resource struct"
+             the resource declares no slot with that key (a `#[slot]` field)"
         ))
         .with_resource_key(key)
     }
