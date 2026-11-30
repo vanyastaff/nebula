@@ -344,7 +344,8 @@ The examples deliberately wire slot resolution manually (no `#[derive(Action)]`)
 
 ### Checkpoint and retry migration
 
-`CheckpointPolicy`, `ActionMetadata::with_checkpoint_policy` (now `Metadata`), and
+`CheckpointPolicy`, `ActionMetadata::with_checkpoint_policy` (`ActionMetadata` is
+since replaced by `Metadata`, which has no such setter), and
 `ActionDefinition::checkpoint_policy` are removed, including SDK re-exports.
 Remove these imports and setter calls. The former `OnePass`, `Stepwise`, and
 `ForcedHandoff` choices had no runtime enforcement; there is no replacement
