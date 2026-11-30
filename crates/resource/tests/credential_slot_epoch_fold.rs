@@ -320,8 +320,8 @@ impl HasCredentialSlots for TwoSlotResident {
 
     // Declares its two real credential slots (unknown-slot validation +
     // the declares-vs-names registration consistency check) — mirroring
-    // what `#[derive(Resource)]` would emit for `#[credential(key =
-    // "slot_a")]` / `#[credential(key = "slot_b")]` fields. Without this
+    // what `#[derive(Resource)]` would emit for `#[slot(key =
+    // "slot_a")]` / `#[slot(key = "slot_b")]` fields. Without this
     // pair `refresh_slot` would reject every name against this fixture
     // (fail-closed for a misrepresented slot-less resource), including the
     // real slot names the tests below exercise.
@@ -521,7 +521,7 @@ fn declares_credential_slots_reflects_credential_fields() {
     // Derived WITH `#[slot]` fields → true.
     assert!(
         TwoSlotDerived::declares_credential_slots(),
-        "a derived resource with #[credential] fields must declare credential slots"
+        "a derived resource with #[slot] fields must declare credential slots"
     );
     // Derived WITHOUT any `#[slot]` field → false (slot-less case).
     assert!(

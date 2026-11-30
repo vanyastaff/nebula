@@ -600,7 +600,7 @@ pub trait Provider:
 
     /// Creates a new instance from config.
     ///
-    /// Credential slot cells declared via `#[credential(key = "...")]`
+    /// Credential slot cells declared as `#[slot]` fields
     /// are already populated on `&self` by the framework before this
     /// call (per slot model). Implementations read each resolved guard
     /// through the derive-emitted `self.<field>_slot()` accessor
@@ -637,7 +637,7 @@ pub trait Provider:
     /// rotated credential into this resource's slot. `&self`: the resource
     /// impl is an immutable descriptor; blue-green / re-auth acts on
     /// `instance`'s own interior mutability. `slot_name` identifies which
-    /// `#[credential]` slot rotated.
+    /// credential slot rotated.
     ///
     /// Multi-credential resources can choose to refresh only the affected
     /// sub-system (e.g. swap a single pool, refresh a single header) rather
@@ -841,7 +841,7 @@ pub trait Provider:
 /// `#[derive(Resource)]` emits the real implementation: an
 /// order-sensitive positional fold
 /// (`acc = acc * K + slot.generation()`, fixed odd `K`) over every
-/// declared `#[credential]` field's
+/// declared credential slot field's
 /// [`SlotCell::generation`](crate::SlotCell::generation). A plain
 /// `max` would be wrong here — an instance built at
 /// `(slot_a=5, slot_b=10)` then rotated `slot_a→6` still maxes to
@@ -853,12 +853,12 @@ pub trait HasCredentialSlots {
     /// `0` = no slot ever bound (also the only value for slot-less resources).
     fn credential_slot_epoch(&self) -> u64;
 
-    /// Whether this resource TYPE declares any `#[credential]` slot field.
+    /// Whether this resource TYPE declares any credential slot field.
     ///
     /// Distinct from [`credential_slot_epoch`](Self::credential_slot_epoch),
     /// which is `0` both for a slot-less resource and for a declared-but-unbound
     /// slot and so cannot answer this at the type level. The derive emits `true`
-    /// when the struct has at least one `#[credential]` field. **Required, no
+    /// when the struct has at least one `#[slot]` field. **Required, no
     /// default:** a slot-less hand-written impl must say `false`
     /// explicitly — use [`no_credential_slots!`](crate::no_credential_slots) for
     /// the honest one-line zero impl rather than silently inheriting a default,
@@ -868,11 +868,11 @@ pub trait HasCredentialSlots {
     /// foolproofing Tier-3).
     fn declares_credential_slots() -> bool;
 
-    /// Names of every declared `#[credential]` slot field, for unknown-slot
+    /// Keys of every declared credential slot field, for unknown-slot
     /// validation.
     ///
     /// `#[derive(Resource)]` emits the real list — the `key = "..."` (or
-    /// field name) of every `#[credential]` field, in declaration order.
+    /// field name) of every `#[slot]` field, in declaration order.
     /// Hand-written impls default to empty.
     ///
     /// [`Manager::refresh_slot`](crate::Manager::refresh_slot) /
@@ -983,13 +983,13 @@ pub trait HasCredentialSlots {
 
 /// Emits the honest zero [`HasCredentialSlots`] impl — and the matching empty
 /// [`PinSlots`](crate::PinSlots) impl the managed call facade needs — for a
-/// resource with no `#[credential]` slot fields.
+/// resource with no credential slot fields.
 ///
 /// `Provider` requires `HasCredentialSlots`, and
 /// [`declares_credential_slots`](HasCredentialSlots::declares_credential_slots)
 /// has no default — every hand-written `impl Provider` must state its
 /// credential-slot posture. `#[derive(Resource)]` does this for you when the
-/// struct has `#[credential]` fields; for a resource with none, call this
+/// struct has `#[slot]` fields; for a resource with none, call this
 /// macro once instead of hand-rolling the same three-line impl. Because
 /// [`credential_slot_names`](HasCredentialSlots::credential_slot_names) also
 /// defaults to empty, every rotation/revoke entry point on the resulting

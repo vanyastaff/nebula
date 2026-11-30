@@ -5,16 +5,15 @@
 //! - `impl Component for Foo` with the key, `Config` and static `metadata`, and `impl Action
 //!   for Foo` with `Output`, `dependencies` and, for `read_only`, `EFFECT_CONTRACT` (no schema
 //!   methods — the `Config`/`Output: HasSchema` bound is the single source of truth).
-//! - `impl FromWorkflowNode for Foo` when the struct has at least one `#[resource]` /
-//!   `#[credential]` field, or when the struct is a unit struct (no-op factory).
+//! - `impl FromWorkflowNode for Foo` when the struct has at least one `#[slot]` field, or when
+//!   the struct is a unit struct (no-op factory).
 //!
-//! Field-level attributes recognised:
+//! Field-level attribute recognised:
 //!
-//! - `#[resource]` / `#[resource(key = "...")]` — declares a resource slot. Field type must be
-//!   `ResourceHandle<R>` (optionally wrapped in `Option<...>`); a `ResourceGuard<R>` lease is
-//!   refused since 0.27.0.
-//! - `#[credential]` / `#[credential(key = "...")]` — declares a credential slot. Field type must
-//!   be `CredentialGuard<C>` (optionally wrapped in `Option<...>`); `Lazy` wrappers are refused.
+//! - `#[slot]` / `#[slot(key = "...", purpose = "...")]` — declares a slot. The field type says
+//!   what it points at and must implement `FromSlot`: `ResourceHandle<R>` or `CredentialSlot<C>`,
+//!   optionally wrapped in `Option<...>`. The old `#[resource]` / `#[credential]` field
+//!   attributes are refused with a hint.
 
 use nebula_macro_support::{attrs, diag};
 use proc_macro::TokenStream;

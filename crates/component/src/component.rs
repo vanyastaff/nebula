@@ -106,8 +106,9 @@ pub fn key_of<C: Component>() -> KeyOf<C> {
 
 /// The [slots](crate::Slot) `C` declares, checked.
 ///
-/// Every kind's admission calls this once; a kind may reject targets it does
-/// not support yet.
+/// Action and resource admission call this once, and may reject targets they
+/// do not support yet. Credential admission refuses any slot until a
+/// credential can depend on other components.
 ///
 /// # Errors
 ///

@@ -240,3 +240,55 @@ fn key_change_is_rejected() {
         ))
     );
 }
+
+mod slots {
+    use nebula_component::{Component, Dependencies, Slot, SlotValue, kind};
+    use nebula_metadata::Metadata;
+
+    use super::super::{CredentialAdmissionError, refuse_slots};
+
+    struct Vault;
+
+    impl Component for Vault {
+        type Kind = kind::Credential;
+        type Config = ();
+
+        const KEY: &'static str = "test.vault";
+
+        fn metadata() -> Metadata {
+            Metadata::new(nebula_metadata::metadata_name!("Vault"), "")
+        }
+    }
+
+    struct VaultRef;
+
+    impl SlotValue for VaultRef {
+        type Target = Vault;
+    }
+
+    struct Slotted;
+
+    impl Component for Slotted {
+        type Kind = kind::Credential;
+        type Config = ();
+
+        const KEY: &'static str = "test.slotted";
+
+        fn metadata() -> Metadata {
+            Metadata::new(nebula_metadata::metadata_name!("Slotted"), "")
+        }
+
+        fn dependencies() -> Dependencies {
+            Dependencies::none().slot(Slot::of::<VaultRef>("vault"))
+        }
+    }
+
+    #[test]
+    fn a_credential_that_declares_slots_is_refused() {
+        assert_eq!(refuse_slots::<Vault>(), Ok(()));
+        assert_eq!(
+            refuse_slots::<Slotted>(),
+            Err(CredentialAdmissionError::Slots)
+        );
+    }
+}

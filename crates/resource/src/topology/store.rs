@@ -12,7 +12,7 @@
 //! Three words that sound interchangeable name three distinct things in this
 //! crate — keeping them apart matters for reading the acquire pipeline:
 //!
-//! - **slot** — the **credential axis**. A `#[credential(key = "...")]` field
+//! - **slot** — the **credential axis**. A `#[slot]` `CredentialSlot<C>` field
 //!   on a resource struct, resolved into a [`SlotCell`](crate::SlotCell) and
 //!   addressed by name (`refresh_slot`, `taint_slot`, `revoke_slot`,
 //!   `dispatch_slot_hook`, the `SLOT_*` derive constants). Orthogonal to

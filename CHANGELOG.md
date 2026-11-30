@@ -29,17 +29,24 @@ changes are expected between minor releases — call them out here.
   | `#[derive(Resource)]` plus a hand-written `impl Component` | `#[derive(Resource)] #[resource(key = "..", config = C)]`, which writes the `Component` impl (`name`, `description` and `version` are optional, as on `#[action(..)]`) |
   | `#[credential(key = "auth")] auth: SlotCell<CredentialGuard<S>>` on a `#[derive(Resource)]` field | `#[slot(key = "auth")] auth: CredentialSlot<C>` |
   | `dependencies.slot_fields()`, `slot.slot_key`, `slot.required` | `dependencies.slots()`, `slot.key()`, `slot.is_required()`; `slot.target()` is a `SlotTarget::{Resource, Credential}` |
+  | `EventSource::action_dependencies() -> &'static nebula_core::Dependencies` | `-> nebula_component::Dependencies` (by value, no `OnceLock`) |
 
   The derives never parse a slot field's type: they write
   `Slot::of::<FieldType>(key)`, and the `SlotValue` trait (implemented for
   `ResourceHandle<R>`, `CredentialSlot<C>` and `Option` of either) refuses
   anything else at the field. The slot key defaults to the field name and must
-  be 1 to 64 of `[a-z0-9_]`, starting with a letter. An action's credential
+  be 1 to 64 of `[a-z0-9_]`, starting with a letter and not ending with `_`.
+  Resource credential slots used to accept credential-key syntax (`.`, `-`,
+  uppercase): a renamed slot key must also be renamed in stored resource rows
+  (`credential_bindings`) and workflow nodes (`slot_bindings`). An action's
+  credential slot resolves by its slot key: start admission folds the node's
+  binding into the run's binding manifest under that key. An action's credential
   slot is now a `CredentialSlot<C>`, the same type a resource holds: the old
   `CredentialGuard<C>` field could not compile against a resolver returning
   `CredentialGuard<C::Scheme>`. A resource refuses resource slots at admission
-  until resource-to-resource dependencies land. The recorded plan format is
-  unchanged.
+  until resource-to-resource dependencies land, and a credential refuses any
+  slot (`CredentialAdmissionError::Slots`) until credentials can depend on
+  other components. The recorded plan format is unchanged.
 
 - **An action is a `Component`.** `Action` now has
   `Component<Kind = kind::Action>` as its supertrait, like `Credential` and the

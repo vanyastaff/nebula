@@ -97,7 +97,7 @@ pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// other map.
 #[derive(Debug, Clone)]
 pub struct SlotBinding {
-    /// The declared `#[credential(key = ...)]` slot name on the resource.
+    /// The key of a credential slot the resource declares (a `#[slot]` field).
     pub slot_name: String,
     /// The resolved credential key bound to this slot — contributes to the
     /// structural [`SlotIdentity`].

@@ -297,7 +297,7 @@ pub use nebula_metadata::{
 //
 // Per slot model the singular `Resource::Credential` associated type and
 // its `NoCredential` opt-out type are gone — credentials are declared
-// via `#[credential(key = ...)]` slot fields on the resource struct.
+// as `#[slot]` fields of type `CredentialSlot<C>` on the resource struct.
 // `NoCredential`/`NoCredentialState` are no longer re-exported.
 pub use nebula_credential::{Credential, CredentialContext, CredentialId};
 /// Derive macro that generates `From<T> for nebula_resource::Error`.

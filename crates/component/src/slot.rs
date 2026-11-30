@@ -402,7 +402,7 @@ pub const fn is_valid_slot_key(key: &str) -> bool {
 pub enum SlotError {
     /// The key is not a valid slot key.
     #[error(
-        "slot key `{key}` is invalid: use 1 to 64 lowercase ASCII letters, digits and `_`, starting with a letter"
+        "slot key `{key}` is invalid: use 1 to 64 lowercase ASCII letters, digits and `_`, starting with a letter and not ending with `_`"
     )]
     InvalidKey {
         /// The rejected key.
