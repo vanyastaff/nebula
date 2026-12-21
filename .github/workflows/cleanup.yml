@@ -56,7 +56,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Delete runs older than ${{ inputs.retain_days || 14 }} days
-        uses: Mattraks/delete-workflow-runs@b3018382ca039b53d238908238bd35d1fb14f8ee # v2
+        uses: Mattraks/delete-workflow-runs@93cc6b310f2e1f16ade2cf51be59f08a95475721 # v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
