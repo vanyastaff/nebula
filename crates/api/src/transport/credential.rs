@@ -890,6 +890,7 @@ fn credential_type_info_from_descriptor(
             revocable: d.capabilities.revocable,
         },
         schema: crate::domain::credential::schema_projection::project_public_schema(d.schema_json),
+        form: d.form_json,
         icon: d.icon,
         documentation_url: d.documentation_url,
     }

@@ -1124,6 +1124,8 @@ async fn drift_smoke_known_paths_are_present() {
         // Catalog
         "/api/v1/actions",
         "/api/v1/plugins",
+        "/api/v1/resource-types",
+        "/api/v1/resource-types/{key}",
         // Tenant
         "/api/v1/orgs/{org}/workspaces/{ws}/workflows",
         "/api/v1/orgs/{org}/workspaces/{ws}/executions",

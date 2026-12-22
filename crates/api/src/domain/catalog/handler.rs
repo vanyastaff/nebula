@@ -1,4 +1,4 @@
-//! Action and plugin catalog handlers
+//! Action, plugin and resource type catalog handlers
 
 use axum::{
     Json,
@@ -8,7 +8,8 @@ use axum::{
 use crate::{
     domain::catalog::dto::{
         ActionDetailResponse, ActionSummary, ListActionsResponse, ListPluginsResponse,
-        PluginDetailResponse, PluginSummary,
+        ListResourceTypesResponse, PluginDetailResponse, PluginSummary, ResourceTypeDetailResponse,
+        ResourceTypeSummary,
     },
     error::{ApiError, ApiResult, ProblemDetails},
     state::AppState,
@@ -67,8 +68,8 @@ pub async fn list_actions(State(state): State<AppState>) -> ApiResult<Json<ListA
 
 /// Get detail for a specific action by key.
 ///
-/// Returns the action's metadata including description, version, and
-/// isolation level.
+/// Returns the action's metadata including description, version, isolation
+/// level, and the form that edits its input.
 ///
 /// # Errors
 ///
@@ -114,7 +115,137 @@ pub async fn get_action(
         version: meta.base().version().to_string(),
         // IsolationLevel does not implement Display; {:?} produces the variant name.
         isolation_level: format!("{:?}", meta.isolation_level()),
+        form: form_document(&key, meta.base().schema().form()),
     }))
+}
+
+/// The form document of a catalog entry.
+///
+/// An entry stays usable without one, so a failure is reported to operators and
+/// published as an absent form instead of hiding the entry.
+fn form_document<E: std::error::Error>(
+    key: &str,
+    form: Result<impl serde::Serialize, E>,
+) -> Option<serde_json::Value> {
+    let form = form
+        .inspect_err(|error| tracing::warn!(%key, %error, "catalog entry has no form description"))
+        .ok()?;
+    serde_json::to_value(form)
+        .inspect_err(|error| tracing::warn!(%key, %error, "form description failed to encode"))
+        .ok()
+}
+
+const NO_RESOURCE_TYPES: &str = "Resource type registry not configured";
+
+/// List the resource types this instance can create.
+///
+/// The list is the same allowlist that admits a resource's `kind` on create,
+/// so every returned key is accepted there.
+///
+/// # Errors
+///
+/// - [`ApiError::ServiceUnavailable`] if no resource registry is configured.
+/// - [`ApiError::Internal`] if an admitted definition is no longer available.
+#[utoipa::path(
+    get,
+    path = "/resource-types",
+    tag = "catalog",
+    security(("bearer" = []), ("api_key" = [])),
+    responses(
+        (status = 200, description = "Resource types that can be created.", body = ListResourceTypesResponse),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to the catalog.", body = ProblemDetails),
+        (status = 503, description = "Resource registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+pub async fn list_resource_types(
+    State(state): State<AppState>,
+) -> ApiResult<Json<ListResourceTypesResponse>> {
+    let registry = state
+        .resource_registrars
+        .as_ref()
+        .ok_or_else(|| ApiError::ServiceUnavailable(NO_RESOURCE_TYPES.into()))?;
+    let types = registry
+        .kinds()
+        .into_iter()
+        .filter_map(|kind| Some((kind, registry.factory(kind)?)))
+        .map(|(kind, factory)| {
+            let definition = factory
+                .definition()
+                .map_err(|error| undefined_resource_type(kind, &error))?;
+            Ok(ResourceTypeSummary {
+                key: kind.to_owned(),
+                name: definition.base().name().to_owned(),
+                version: definition.base().version().to_string(),
+            })
+        })
+        .collect::<ApiResult<_>>()?;
+    Ok(Json(ListResourceTypesResponse { types }))
+}
+
+/// Get detail for a specific resource type by key.
+///
+/// Returns the type's metadata and the forms that edit a resource's `config`
+/// and `topology`.
+///
+/// # Errors
+///
+/// - [`ApiError::ServiceUnavailable`] if no resource registry is configured.
+/// - [`ApiError::NotFound`] if the type is not registered.
+/// - [`ApiError::Internal`] if an admitted definition is no longer available.
+#[utoipa::path(
+    get,
+    path = "/resource-types/{key}",
+    tag = "catalog",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("key" = String, Path, description = "Resource type key (e.g. `postgres.pool`)."),
+    ),
+    responses(
+        (status = 200, description = "Resource type detail.", body = ResourceTypeDetailResponse),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to the catalog.", body = ProblemDetails),
+        (status = 404, description = "Resource type is not registered.", body = ProblemDetails),
+        (status = 503, description = "Resource registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+#[expect(
+    clippy::redundant_closure_for_method_calls,
+    reason = "the method's type is not nameable here: nebula-schema is only a test-util dependency"
+)]
+pub async fn get_resource_type(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> ApiResult<Json<ResourceTypeDetailResponse>> {
+    let factory = state
+        .resource_registrars
+        .as_ref()
+        .ok_or_else(|| ApiError::ServiceUnavailable(NO_RESOURCE_TYPES.into()))?
+        .factory(&key)
+        .ok_or_else(|| ApiError::NotFound(format!("Resource type '{key}' not found")))?;
+    let base = factory
+        .definition()
+        .map_err(|error| undefined_resource_type(&key, &error))?
+        .base();
+    let topology = factory
+        .topology_schema()
+        .map_err(|error| undefined_resource_type(&key, &error))?;
+    Ok(Json(ResourceTypeDetailResponse {
+        name: base.name().to_owned(),
+        description: base.description().to_owned(),
+        version: base.version().to_string(),
+        // Stored configurations are activated as literal data.
+        form: form_document(&key, base.schema().form().map(|form| form.literal_only())),
+        topology_form: topology
+            .and_then(|schema| form_document(&key, schema.form().map(|form| form.literal_only()))),
+        key,
+    }))
+}
+
+/// Registration already admitted the definition, so this is a server fault.
+fn undefined_resource_type(kind: &str, error: &impl std::error::Error) -> ApiError {
+    tracing::error!(%kind, %error, "registered resource type has no definition");
+    ApiError::Internal(format!("resource type '{kind}' has no definition"))
 }
 
 /// List all registered plugins.

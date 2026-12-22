@@ -843,6 +843,12 @@ pub(crate) fn default_state(
         registry.all_resources().map(|(_plugin, factory)| factory),
     )?);
 
+    // The catalog describes the same frozen release the workers execute.
+    let action_catalog = nebula_engine::ActionRegistry::new();
+    for (_plugin, factory) in registry.all_actions() {
+        action_catalog.register_factory(Arc::clone(factory));
+    }
+
     // Identity is assembled by `build_auth_backend` on the admitted deployment
     // database before serving; secret admission failure aborts startup.
 
@@ -943,6 +949,7 @@ pub(crate) fn default_state(
         resource_status_store,
     )))
     .with_resource_registrars(resource_registrars)
+    .with_action_registry(Arc::new(action_catalog))
     .with_api_keys(api_config.api_keys.clone())
     .with_jwt_claims(
         api_config.jwt_issuer.clone(),
@@ -1496,6 +1503,47 @@ mod tests {
         }
     }
 
+    /// `/actions` answered 503 on every deployment because nothing filled the
+    /// catalog, and an editor cannot draw a node without its input form.
+    #[tokio::test]
+    async fn default_state_publishes_every_linked_action_with_a_form() {
+        let mut api_config = nebula_api::ApiConfig::for_test();
+        api_config.execution = nebula_api::config::ExecutionStoreConfig {
+            backend: nebula_api::config::ExecutionBackendKind::Memory,
+            ..nebula_api::config::ExecutionStoreConfig::default()
+        };
+        let metrics = std::sync::Arc::new(nebula_metrics::MetricsRegistry::new());
+        let stores = super::build_execution_stores(&api_config, None, &metrics)
+            .await
+            .expect("in-memory execution stores");
+        let registry =
+            crate::transport::worker_registry(Ok("71".repeat(32))).expect("linked plugin registry");
+        let state = super::default_state(
+            &api_config,
+            metrics,
+            stores,
+            std::sync::Arc::clone(&registry),
+            None,
+        )
+        .expect("default state composes");
+
+        let catalog = state.action_registry.as_ref().expect("action catalog");
+        let mut linked = 0;
+        for (_plugin, factory) in registry.all_actions() {
+            linked += 1;
+            let key = factory.definition().base().key();
+            let (definition, _) = catalog
+                .get_factory(key)
+                .unwrap_or_else(|| panic!("`{key}` is missing from the catalog"));
+            definition
+                .base()
+                .schema()
+                .form()
+                .unwrap_or_else(|error| panic!("`{key}` has no form: {error}"));
+        }
+        assert!(linked > 0, "the linked release has actions");
+    }
+
     /// Webhook triggers and their capability tokens must live on the selected
     /// deployment database, and the default `all` transport must mount webhook
     /// ingress with what registration needs. Previously triggers sat in an
@@ -1559,8 +1607,10 @@ mod tests {
             "`all` builds trigger contexts from activation rows"
         );
         assert!(
-            all.action_registry.is_none(),
-            "webhook providers do not stand in for the action catalog"
+            all.action_registry
+                .as_ref()
+                .is_some_and(|catalog| catalog.lookup_webhook_factory("generic").is_none()),
+            "webhook providers stay out of the action catalog"
         );
         // Merging the webhook router next to the REST routes must not collide.
         let _router = AllTransport

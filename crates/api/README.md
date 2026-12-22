@@ -1061,7 +1061,10 @@ above for the enforcement guarantee.
 | `POST`   | `/api/v1/me/tokens`                                                       | Create personal access token                                               |
 | `DELETE` | `/api/v1/me/tokens/{token_id}`                                            | Revoke a personal access token                                             |
 | `GET`    | `/api/v1/actions`                                                         | List action catalog                                                        |
+| `GET`    | `/api/v1/actions/{key}`                                                   | Action detail with the form that edits its input                           |
 | `GET`    | `/api/v1/plugins`                                                         | List plugin catalog                                                        |
+| `GET`    | `/api/v1/resource-types`                                                  | List resource types that can be created                                    |
+| `GET`    | `/api/v1/resource-types/{key}`                                            | Resource type detail with its `config` and `topology` forms                |
 | `GET`    | `/api/v1/orgs/{org}`                                                      | Get org by slug or ID `(honest 501)`                                       |
 | `PATCH`  | `/api/v1/orgs/{org}`                                                      | Update org settings `(honest 501)`                                         |
 | `DELETE` | `/api/v1/orgs/{org}`                                                      | Delete org `(honest 501)`                                                  |
@@ -1184,6 +1187,7 @@ fail the aggregation.
 | `GET /api/v1/auth/oauth/{provider}/callback` (`oauth_callback`) | whole operation | Success needs a provider-issued one-time code, the original browser transaction state and provider egress; faking it would bypass the production identity policy. Authorization-URL initiation (`oauth_start`) is covered offline. |
 | `POST /api/v1/orgs/{org}/workspaces/{ws}/resources` (`create_resource`) | `201` | Success needs a resource-kind registrar built from a `nebula-resource` factory, and `deny.toml` forbids `nebula-api` from depending on `nebula-resource`. The fail-closed branches are covered. |
 | `PUT /api/v1/orgs/{org}/workspaces/{ws}/resources/{res}` (`update_resource`) | `200` | Same registrar constraint as `create_resource`. |
+| `GET /api/v1/resource-types/{key}` (`get_resource_type`) | `200` | Same registrar constraint as `create_resource`. `examples/tests/sdk_component_forms.rs` covers the success response through the same router. |
 | `GET /api/v1/openapi.json` | undocumented route | The document itself. |
 | `GET /api/v1/docs/` | undocumented route | Swagger UI static assets. |
 | `POST /resume` | undocumented route | Token-authorized wait-state transport outside the versioned REST contract. |

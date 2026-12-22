@@ -71,6 +71,16 @@ fn catalog_snapshot_preserves_every_registered_definition() {
                 .expect("admitted schema exports")
                 .to_value()
         );
+        let form = metadata
+            .base()
+            .schema()
+            .form()
+            .expect("form exports")
+            .literal_only();
+        assert_eq!(
+            descriptor.form_json,
+            serde_json::to_value(form).expect("form encodes")
+        );
         assert!(listed.iter().any(|listed| listed.key == descriptor.key));
     }
     assert!(port.get_type("unknown").is_none());

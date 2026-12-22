@@ -168,6 +168,53 @@ pub struct CredentialTypeDescriptor {
     /// from `ValidSchema::json_schema()`; the api projects it before the
     /// wire (strips `x-nebula-root-rules` + predicate operands).
     pub schema_json: serde_json::Value,
+    /// `ValidSchema::form()` of the credential's input. It carries the field
+    /// conditions a form needs; whole-value rules appear only as a flag. It is
+    /// `literal_only()`, because credentials never evaluate expressions.
+    pub form_json: serde_json::Value,
+}
+
+/// An admitted credential definition that cannot be published in the catalog.
+#[derive(Debug, thiserror::Error)]
+#[error("credential type `{credential_key}` has no publishable input {document}")]
+pub struct CredentialCatalogExportError {
+    /// The credential type key.
+    pub credential_key: String,
+    /// The document that could not be produced: `schema` or `form`.
+    pub document: &'static str,
+    /// The export failure.
+    #[source]
+    pub source: Box<dyn std::error::Error + Send + Sync>,
+}
+
+impl CredentialCatalogExportError {
+    /// The input JSON Schema of `credential_key` cannot be exported.
+    pub fn schema(
+        credential_key: &str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(credential_key, "schema", source)
+    }
+
+    /// The input form of `credential_key` cannot be exported.
+    pub fn form(
+        credential_key: &str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(credential_key, "form", source)
+    }
+
+    fn new(
+        credential_key: &str,
+        document: &'static str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            credential_key: credential_key.to_owned(),
+            document,
+            source: Box::new(source),
+        }
+    }
 }
 
 /// Read a complete credential catalog admitted by the composition root.

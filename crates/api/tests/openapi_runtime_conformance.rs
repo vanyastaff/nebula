@@ -764,7 +764,8 @@ async fn catalog_read_models_return_their_contract_types() {
     let (actions, plugins) = common::catalog_registries();
     let state = common::build_me_state()
         .with_action_registry(actions)
-        .with_plugin_registry(plugins);
+        .with_plugin_registry(plugins)
+        .with_resource_registrars(Arc::new(nebula_engine::ResourceActivatorRegistry::new()));
     let app = build_app(state, &config());
     let spec = fetch_spec(&app).await;
     let jwt = create_test_jwt();
@@ -783,12 +784,32 @@ async fn catalog_read_models_return_their_contract_types() {
             .iter()
             .any(|action| action.key == "core.echo")
     );
-    exchange(
+    let (_, action) = exchange(
         &app,
         &spec,
         "get_action",
         request("GET", "/api/v1/actions/core.echo", Some(&jwt), None),
         200,
+    )
+    .await;
+    let action: v1::catalog::ActionDetailResponse = serde_json::from_value(action).unwrap();
+    assert!(action.form.is_some(), "an action describes its input form");
+    let (_, listed) = exchange(
+        &app,
+        &spec,
+        "list_resource_types",
+        request("GET", "/api/v1/resource-types", Some(&jwt), None),
+        200,
+    )
+    .await;
+    let listed: v1::catalog::ListResourceTypesResponse = serde_json::from_value(listed).unwrap();
+    assert!(listed.types.is_empty());
+    exchange(
+        &app,
+        &spec,
+        "get_resource_type",
+        request("GET", "/api/v1/resource-types/unknown", Some(&jwt), None),
+        404,
     )
     .await;
     let (_, listed) = exchange(

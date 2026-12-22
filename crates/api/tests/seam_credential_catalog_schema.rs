@@ -61,6 +61,7 @@ impl OneTypePort {
                 "x-nebula-root-rules": [ { "predicate": "leaked-cross-field-logic" } ],
                 "additionalProperties": false
             }),
+            form_json: serde_json::json!({"version": 1, "root": {"kind": "fields", "fields": []}}),
         }
     }
 }
@@ -87,6 +88,7 @@ async fn catalog_lists_types_with_projected_schema() {
         t0["schema"]["properties"]["api_key"]["minLength"], 2,
         "standard JSON-Schema keywords are kept (public contract)"
     );
+    assert_eq!(t0["form"]["version"], 1, "the form travels with the schema");
     // #6: cross-field predicate logic MUST NOT leak.
     assert!(
         !text.contains("x-nebula-root-rules"),
