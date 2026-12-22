@@ -631,6 +631,25 @@ impl SelectField {
         self
     }
 
+    /// Resolve options from `S`, and offer a search box when it filters.
+    ///
+    /// The type that declares the field registers `S` in
+    /// [`HasSchema::register_loaders`](crate::HasSchema::register_loaders).
+    #[must_use]
+    pub fn source<S: crate::OptionSource>(mut self) -> Self {
+        self.searchable |= S::SEARCHABLE;
+        self.loader(S::KEY)
+    }
+
+    /// Whether the declared options are the only accepted values.
+    ///
+    /// Options that come from a loader are suggestions: the list belongs to a
+    /// remote system, may span pages and may change after the choice was made,
+    /// so it never decides whether a submitted value is valid.
+    pub(crate) const fn is_closed(&self) -> bool {
+        !self.allow_custom && !self.dynamic && self.loader.is_none()
+    }
+
     /// Mark this field as dynamic without selecting a loader yet.
     #[must_use]
     pub const fn dynamic(mut self) -> Self {
@@ -638,7 +657,9 @@ impl SelectField {
         self
     }
 
-    /// Add a dependency path used as loader context.
+    /// Declare a value the options depend on.
+    ///
+    /// A loader receives only the values declared here.
     #[must_use]
     pub fn depends_on(mut self, path: impl Into<FieldPath>) -> Self {
         self.depends_on.push(path.into());
@@ -1574,6 +1595,28 @@ impl Property {
             },
             Ok(())
         )
+    }
+
+    /// Values the property's loader depends on.
+    pub(crate) fn loader_dependencies(&self) -> &[FieldPath] {
+        match self {
+            Self::Select(field) => &field.depends_on,
+            Self::Dynamic(field) => &field.depends_on,
+            _ => &[],
+        }
+    }
+
+    /// Move the loader dependencies of this property from `from` to `to`;
+    /// children are the caller's walk.
+    pub(crate) fn move_loader_dependencies(&mut self, from: &FieldPath, to: &FieldPath) {
+        let dependencies = match self {
+            Self::Select(field) => &mut field.depends_on,
+            Self::Dynamic(field) => &mut field.depends_on,
+            _ => return,
+        };
+        for dependency in dependencies {
+            *dependency = dependency.moved(from, to);
+        }
     }
 
     /// Shared transformer accessor.

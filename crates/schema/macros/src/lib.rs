@@ -89,7 +89,9 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 ///
 /// Supported attributes:
 /// - `#[property(...)]` — structured Phase-5 property sections:
-///   `display(...)`, `input(...)`, and `validate(...)`. `display(visible_when(C))`
+///   `display(...)`, `input(...)`, `validate(...)` and
+///   `options(source = Type, depends_on(field, ..))`, where `Type` implements
+///   `OptionSource`. `display(visible_when(C))`
 ///   and `input(required_when(C))` take a condition over the record's own
 ///   fields, for example `eq(field(mode), "custom")` or `condition(name)`.
 /// - `#[field(...)]` — label/description/placeholder/default/hint/secret/

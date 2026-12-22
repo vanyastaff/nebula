@@ -248,7 +248,7 @@ impl Checks {
                     );
                     return;
                 }
-                if !select.allow_custom {
+                if select.is_closed() {
                     match RuleInput::new(value) {
                         Ok(input) => check_select_options(
                             &select.options,

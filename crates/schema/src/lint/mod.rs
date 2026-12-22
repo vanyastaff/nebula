@@ -8,6 +8,7 @@ use nebula_validator::{
 
 use crate::{
     FieldPath, ListField, ModeField, Property, RequiredMode, VisibilityMode,
+    context::field_subtree_has_secret,
     error::{ValidationError, ValidationReport},
     field_tree::{defined_field_paths, walk_schema_fields},
     path::PathSegment,
@@ -464,12 +465,12 @@ fn default_contains_secret(field: &Property, default: &serde_json::Value) -> boo
                     .find(|variant| Some(variant.key.as_str()) == selected)
                 {
                     pending.push((&variant.field, value));
-                } else if crate::context::field_subtree_has_secret(field) {
+                } else if field_subtree_has_secret(field) {
                     return true;
                 }
             },
             (Property::Object(_) | Property::List(_) | Property::Mode(_), _) => {
-                if crate::context::field_subtree_has_secret(field) {
+                if field_subtree_has_secret(field) {
                     return true;
                 }
             },
@@ -1013,7 +1014,10 @@ fn lint_depends_on_new(
             }
         });
 
-        if first_key == Some(field_key) {
+        // A record named like one of its fields is not that field.
+        let names_itself = dependency.starts_with(path)
+            || (dependency.segments().len() == 1 && first_key == Some(field_key));
+        if names_itself {
             report.push(
                 ValidationError::builder("self_dependency")
                     .at(path.clone())
@@ -1476,6 +1480,34 @@ fn collect_loader_dependency_edges(fields: &[Property], edges: &mut Vec<(FieldPa
     });
 }
 
+/// A loader never receives a secret, so depending on one asks for a value that
+/// cannot arrive.
+fn lint_secret_dependencies(
+    fields: &[Property],
+    edges: &[(FieldPath, FieldPath)],
+    report: &mut ValidationReport,
+) {
+    if edges.is_empty() {
+        return;
+    }
+    walk_schema_fields(fields, |node| {
+        if !field_subtree_has_secret(node.property) {
+            return;
+        }
+        for (from, _) in edges.iter().filter(|(_, to)| *to == node.path) {
+            report.push(
+                ValidationError::builder("secret.loader_dependency")
+                    .at(from.clone())
+                    .message(format!(
+                        "depends_on names `{}`, which contains a secret that a loader never receives",
+                        node.path
+                    ))
+                    .build(),
+            );
+        }
+    });
+}
+
 fn lint_loader_dependency_cycles(
     fields: &[Property],
     _prefix: &FieldPath,
@@ -1485,6 +1517,7 @@ fn lint_loader_dependency_cycles(
 
     let mut edges: Vec<(FieldPath, FieldPath)> = Vec::new();
     collect_loader_dependency_edges(fields, &mut edges);
+    lint_secret_dependencies(fields, &edges, report);
 
     // Filter out edges whose target does not correspond to a defined field.
     // A dependency on a nonexistent path is already reported as a

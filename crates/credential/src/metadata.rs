@@ -11,7 +11,9 @@ pub enum CredentialAdmissionError {
     /// Shared catalog metadata failed its construction contract.
     #[error("credential catalog metadata admission failed")]
     CatalogMetadata,
-    /// `C::Config` did not produce a valid canonical schema.
+    /// `C::Config` did not produce a valid canonical schema, or takes options
+    /// from a source: a setup form is filled in before there is a credential to
+    /// load them with.
     #[error("credential config schema admission failed")]
     ConfigSchema,
 }
@@ -52,7 +54,12 @@ impl CredentialDefinition {
     where
         C: crate::Credential,
     {
-        let base = nebula_component::admit::<C>().map_err(|error| {
+        let admitted = nebula_component::admit::<C>().and_then(|base| {
+            base.schema()
+                .check_loaders(&nebula_schema::LoaderRegistry::new())?;
+            Ok(base)
+        });
+        let base = admitted.map_err(|error| {
             if let nebula_metadata::MetadataBuildError::Schema(report) = error {
                 tracing::error!(
                     credential.key = C::KEY,

@@ -487,6 +487,11 @@ pub trait ResourceFactory: private::Sealed + Send + Sync + 'static {
     /// Returns a typed catalog error if the definition or configuration schema is invalid.
     fn definition(&self) -> Result<&ResourceDefinition, crate::ResourceAdmissionError>;
 
+    /// Loaders of the options that the form of `R::Config` offers.
+    ///
+    /// Admission checked that they cover every source the schema names.
+    fn loaders(&self) -> nebula_schema::LoaderRegistry;
+
     /// Validate `config_json` against this resource's `R::Config` schema
     /// **without registering anything**.
     ///
@@ -727,6 +732,15 @@ where
 /// publish the schema of the settings type it was built with.
 type TopologySchemaFn = fn() -> Result<nebula_schema::ValidSchema, nebula_schema::ValidationReport>;
 
+/// Options are loaded only for `R::Config`, so settings that name a source are
+/// refused instead of publishing a field nobody can fill.
+fn settings_schema<S: nebula_schema::HasSchema>()
+-> Result<nebula_schema::ValidSchema, nebula_schema::ValidationReport> {
+    let schema = nebula_schema::schema_of::<S>()?;
+    schema.check_loaders(&nebula_schema::LoaderRegistry::new())?;
+    Ok(schema)
+}
+
 /// Topology factory type of a [`KindActivator::configurable`] activator.
 pub type SettingsTopologyFactory<T> =
     for<'a> fn(Option<&'a serde_json::Value>) -> Result<T, crate::Error>;
@@ -754,7 +768,7 @@ where
 
     fn with_settings_schema(mut self) -> Self {
         self.topology_schema =
-            Some(nebula_schema::schema_of::<<R::Topology as ConfigurableTopology<R>>::Settings>);
+            Some(settings_schema::<<R::Topology as ConfigurableTopology<R>>::Settings>);
         self
     }
 }
@@ -803,6 +817,10 @@ where
             .get_or_init(|| self.admit_definition())
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    fn loaders(&self) -> nebula_schema::LoaderRegistry {
+        nebula_schema::loaders_of::<R::Config>()
     }
 
     fn validate(&self, config_json: serde_json::Value) -> Result<(), crate::Error> {
@@ -1012,14 +1030,16 @@ impl ResourceActivatorRegistry {
     ///
     /// # Errors
     ///
-    /// Returns [`crate::ResourceAdmissionError`] when the resource's canonical
-    /// configuration schema cannot be derived.
+    /// Returns [`crate::ResourceAdmissionError`] when the schema of the
+    /// resource's configuration or topology settings cannot be derived, or names
+    /// an option source that is not available there.
     pub fn insert(
         &mut self,
         kind: impl Into<String>,
         factory: Arc<dyn ResourceFactory>,
     ) -> Result<Option<Arc<dyn ResourceFactory>>, crate::ResourceAdmissionError> {
         factory.definition()?;
+        factory.topology_schema()?;
         Ok(self.factories.insert(kind.into(), factory))
     }
 

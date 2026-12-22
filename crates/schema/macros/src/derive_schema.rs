@@ -103,6 +103,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     declare_condition_fields(&mut condition_scope, fields, container_serde.rename_all)?;
 
     let mut field_exprs = Vec::with_capacity(fields.len());
+    let mut loaders = Vec::new();
     let mut field_keys: Vec<(String, Span)> = Vec::with_capacity(fields.len());
     // Read-aliases (from `#[serde(alias)]`) and emit-as output keys (from
     // `#[field(emit_as)]`), each tagged with the owning field's canonical key
@@ -178,6 +179,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             &crate_path,
         )?;
         field_exprs.push(expr);
+        loaders.extend(loader_registration(&kind, &field_attr, &crate_path));
     }
 
     enforce_reserved_keys(
@@ -195,6 +197,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 #( .property(#field_exprs) )*
                 .build()
         },
+        &loaders,
     ))
 }
 
@@ -216,15 +219,52 @@ pub(crate) fn declare_condition_fields(
     Ok(())
 }
 
+/// Register what a field needs at run time: its own option source, or the
+/// sources of the type it embeds.
+pub(crate) fn loader_registration(
+    kind: &FieldKind,
+    field_attr: &FieldAttrs,
+    crate_path: &TokenStream2,
+) -> Option<TokenStream2> {
+    if let Some(options) = &field_attr.options {
+        let source = &options.source;
+        return Some(quote! { __registry.add_option_source::<#source>(); });
+    }
+    if field_attr.secret || field_attr.enum_select {
+        return None;
+    }
+    let embedded = match kind.inner() {
+        FieldKind::List(item) => item,
+        other => other,
+    };
+    let FieldKind::UserDefined(ty) = embedded else {
+        return None;
+    };
+    Some(quote! { <#ty as #crate_path::HasSchema>::register_loaders(__registry); })
+}
+
 /// Cache the complete checked construction result for either derive shape.
-pub(crate) fn cached_schema_impl(input: &DeriveInput, build: TokenStream2) -> TokenStream2 {
+pub(crate) fn cached_schema_impl(
+    input: &DeriveInput,
+    build: TokenStream2,
+    loaders: &[TokenStream2],
+) -> TokenStream2 {
     let crate_path = crate::crate_path();
     let ty_name = &input.ident;
     let ty_name_str = ty_name.to_string();
     let (impl_g, ty_g, where_g) = input.generics.split_for_impl();
+    let register_loaders = (!loaders.is_empty()).then(|| {
+        quote! {
+            fn register_loaders(__registry: &mut #crate_path::LoaderRegistry) {
+                #(#loaders)*
+            }
+        }
+    });
     quote! {
         #[automatically_derived]
         impl #impl_g #crate_path::HasSchema for #ty_name #ty_g #where_g {
+            #register_loaders
+
             fn schema() -> ::core::result::Result<
                 #crate_path::ValidSchema,
                 #crate_path::ValidationReport,
@@ -294,6 +334,7 @@ fn expand_unit(input: &DeriveInput) -> syn::Result<TokenStream2> {
         quote! {
             #crate_path::ValidSchema::scalar(#crate_path::ScalarSchema::null())
         },
+        &[],
     ))
 }
 
@@ -711,6 +752,13 @@ fn build_field_expr_at(
 
     if let Some(conditions) = conditions {
         property_builder = apply_conditions(property_builder, field_attr, conditions)?;
+        property_builder = apply_dependencies(
+            property_builder,
+            field_name,
+            field_attr,
+            conditions,
+            crate_path,
+        )?;
     }
 
     property_builder = apply_alias_decorators(property_builder, field_attr, read_aliases);
@@ -871,6 +919,36 @@ fn apply_conditions(
     Ok(property_builder)
 }
 
+/// Dependency stage: name the fields of the same record an option source reads.
+fn apply_dependencies(
+    property_builder: TokenStream2,
+    field_name: &Ident,
+    field_attr: &FieldAttrs,
+    scope: &FieldConditionScope<'_>,
+    crate_path: &TokenStream2,
+) -> syn::Result<TokenStream2> {
+    let mut property_builder = property_builder;
+    for dependency in field_attr
+        .options
+        .iter()
+        .flat_map(|options| &options.depends_on)
+    {
+        if dependency == field_name {
+            return Err(syn::Error::new_spanned(
+                dependency,
+                "the options of a field cannot depend on the field itself",
+            ));
+        }
+        let key = scope.key(dependency)?;
+        property_builder = quote! {
+            #property_builder.depends_on(
+                #crate_path::FieldPath::root().join(#crate_path::FieldKey::new(#key)?)
+            )
+        };
+    }
+    Ok(property_builder)
+}
+
 /// Alias stage: chain the field's read-aliases and its `emit_as` output key.
 /// The trailing `?` in the quoted tokens is generated-code fallibility inside
 /// the emitted property constructor, not macro control flow. Infallible.
@@ -907,6 +985,18 @@ fn base_property_expr(
     // A secret property's Rust leaf type is checked below against the explicit
     // `SecretInput` contract. Both String and user-defined wrappers map to the
     // schema's string-shaped Secret field.
+    if let Some(options) = &field_attr.options {
+        let source = &options.source;
+        let multiple = matches!(inner, FieldKind::List(_)).then(|| quote! { .multiple() });
+        // The options are suggestions for a plain value, so the field keeps
+        // that value's expression policy, not the one of a closed select.
+        return Ok(quote! {
+            #crate_path::Property::select(#key)
+                .source::<#source>()
+                #multiple
+                .expression_mode(#crate_path::ExpressionMode::Allowed)
+        });
+    }
     Ok(match inner {
         FieldKind::String | FieldKind::UserDefined(_) if field_attr.secret => quote! {
             #crate_path::Property::secret(#key)
@@ -971,7 +1061,7 @@ fn apply_property_widget(
     property_builder: TokenStream2,
     widget: PropertyWidget,
     inner: &FieldKind,
-    enum_select: bool,
+    select: bool,
     secret: bool,
     field_name: &Ident,
     crate_path: &TokenStream2,
@@ -979,6 +1069,15 @@ fn apply_property_widget(
     let unsupported = |message: &str| syn::Error::new_spanned(field_name, message);
     match widget {
         PropertyWidget::Auto => Ok(property_builder),
+        PropertyWidget::Select if select => {
+            Ok(quote! { #property_builder.widget(#crate_path::SelectWidget::Dropdown) })
+        },
+        PropertyWidget::Radio if select => {
+            Ok(quote! { #property_builder.widget(#crate_path::SelectWidget::Radio) })
+        },
+        _ if select => Err(unsupported(
+            "a field with options takes only `display(widget = select|radio)`",
+        )),
         PropertyWidget::Text if matches!(inner, FieldKind::String) && !secret => {
             Ok(quote! { #property_builder.widget(#crate_path::StringWidget::Plain) })
         },
@@ -1001,12 +1100,6 @@ fn apply_property_widget(
         },
         PropertyWidget::Radio if matches!(inner, FieldKind::Boolean) => {
             Ok(quote! { #property_builder.widget(#crate_path::BooleanWidget::Radio) })
-        },
-        PropertyWidget::Select if enum_select && matches!(inner, FieldKind::UserDefined(_)) => {
-            Ok(quote! { #property_builder.widget(#crate_path::SelectWidget::Dropdown) })
-        },
-        PropertyWidget::Radio if enum_select && matches!(inner, FieldKind::UserDefined(_)) => {
-            Ok(quote! { #property_builder.widget(#crate_path::SelectWidget::Radio) })
         },
         PropertyWidget::List if matches!(inner, FieldKind::List(_)) => {
             Ok(quote! { #property_builder.widget(#crate_path::ListWidget::Plain) })
@@ -1112,7 +1205,7 @@ fn apply_display_decorators(
             property_builder,
             widget,
             inner,
-            field_attr.enum_select,
+            field_attr.enum_select || field_attr.options.is_some(),
             field_attr.secret,
             field_name,
             crate_path,
@@ -1189,6 +1282,65 @@ fn ensure_enum_select_validate_attrs(
     Ok(())
 }
 
+/// `options(source = ..)` turns a plain value into a select, so only what a
+/// select understands may accompany it.
+fn ensure_options_applicability(
+    field_name: &Ident,
+    inner: &FieldKind,
+    field_attr: &FieldAttrs,
+    validate: &ValidateAttrs,
+) -> syn::Result<()> {
+    let value = match inner {
+        FieldKind::List(item) => item,
+        other => other,
+    };
+    if field_attr.secret {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`options(..)` cannot be combined with `input(secret)`: an option list is public",
+        ));
+    }
+    if field_attr.enum_select {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`options(..)` cannot be combined with `enum_select`, which already lists the options",
+        ));
+    }
+    if !matches!(value, FieldKind::String | FieldKind::IntegerNumber(_)) {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`options(..)` applies to string and integer fields, and to `Option` or `Vec` of one",
+        ));
+    }
+    if field_attr.hint.is_some() || field_attr.multiline {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`hint` and `multiline` describe a text input, not a field with `options(..)`",
+        ));
+    }
+    let ValidateAttrs {
+        required: _,
+        min_length: None,
+        max_length: None,
+        min_items: None,
+        max_items: None,
+        unique: false,
+        min: None,
+        max: None,
+        pattern: None,
+        url: false,
+        email: false,
+    } = validate
+    else {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "a field with `options(..)` supports only `input(required)`; other rules describe a \
+             value the user types",
+        ));
+    };
+    Ok(())
+}
+
 /// The attribute-compatibility gauntlet: every early-return pairing/exclusivity check
 /// on `#[field]`/`#[validate]` combinations, run before any field expression is built.
 fn ensure_field_attr_combinations(
@@ -1243,6 +1395,9 @@ fn ensure_field_attr_combinations(
         ));
     }
 
+    if field_attr.options.is_some() {
+        ensure_options_applicability(field_name, inner, field_attr, validate)?;
+    }
     if field_attr.enum_select && field_attr.secret {
         return Err(syn::Error::new_spanned(
             field_name,

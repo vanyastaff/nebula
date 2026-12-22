@@ -2,7 +2,7 @@
 
 use domain_key::Key;
 use nebula_metadata::{BaseDefinition, Metadata, MetadataBuildError};
-use nebula_schema::{HasSchema, schema_of};
+use nebula_schema::{HasSchema, loaders_of, schema_of};
 use serde::de::DeserializeOwned;
 
 use crate::kind::ComponentKind;
@@ -99,8 +99,9 @@ pub fn key_of<C: Component>() -> KeyOf<C> {
 ///
 /// # Errors
 ///
-/// Returns [`MetadataBuildError`] when `C::Config` has no valid schema or the
-/// authored metadata breaks a catalog rule.
+/// Returns [`MetadataBuildError`] when `C::Config` has no valid schema or names
+/// an option source it does not register, or when the authored metadata breaks a
+/// catalog rule.
 #[tracing::instrument(
     name = "component.admit",
     skip_all,
@@ -109,5 +110,6 @@ pub fn key_of<C: Component>() -> KeyOf<C> {
 )]
 pub fn admit<C: Component>() -> Result<BaseDefinition<KeyOf<C>>, MetadataBuildError> {
     let schema = schema_of::<C::Config>()?;
+    schema.check_loaders(&loaders_of::<C::Config>())?;
     C::metadata().bind(key_of::<C>(), schema)
 }

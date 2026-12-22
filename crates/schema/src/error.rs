@@ -555,6 +555,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "value.limit_exceeded",
     // loader
     "loader.not_registered",
+    "loader.duplicate_key",
     "loader.missing_config",
     "loader.failed",
     "loader.result_too_large",
@@ -579,6 +580,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "schema.depth_limit",
     "recursion_limit",
     "secret.default_forbidden",
+    "secret.loader_dependency",
     // option lint
     "option.type_inconsistent",
     // warnings

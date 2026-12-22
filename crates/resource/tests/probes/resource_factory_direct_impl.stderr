@@ -1,3 +1,11 @@
+error[E0046]: not all trait items implemented, missing: `loaders`
+  --> tests/probes/resource_factory_direct_impl.rs:11:1
+   |
+11 | impl ResourceFactory for ForgedFactory {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `loaders` in implementation
+   |
+   = help: implement the missing item: `fn loaders(&self) -> LoaderRegistry { todo!() }`
+
 error[E0277]: the trait bound `ForgedFactory: factory::private::Sealed` is not satisfied
   --> tests/probes/resource_factory_direct_impl.rs:11:26
    |

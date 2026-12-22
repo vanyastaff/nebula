@@ -91,6 +91,8 @@ carries neither a key nor a schema: the factory stamps `Component::KEY` and deri
 `Config`, so an admitted definition cannot name another resource. Schema and
 catalog failures propagate as `ResourceAdmissionError`; registry insertion fails
 before mutation. Catalog enumeration must not drop a failing entry.
+`ResourceFactory::loaders()` returns the loaders of the options that the `Config`
+form offers; topology settings cannot name an option source.
 `ResourceFactory` is sealed: plugins can store and invoke the erased contract but
 cannot implement it. They must use a typed `KindActivator`; derive-emitted
 `<Name>Factory` wrappers yield that crate-issued capability through

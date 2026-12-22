@@ -550,7 +550,7 @@ fn select_item_schema(field: &SelectField) -> Value {
 
 fn select_item_schema_map(field: &SelectField) -> Map<String, Value> {
     let mut item = Map::new();
-    if field.allow_custom || (field.dynamic && field.options.is_empty()) {
+    if !field.is_closed() {
         return item;
     }
     if field.options.is_empty() {

@@ -3,6 +3,7 @@
 use nebula_component::{Component, ComponentKind, admit, key_of, kind};
 use nebula_core::{ActionKey, CredentialKey, ResourceKey};
 use nebula_metadata::{Metadata, MetadataBuildError, MetadataError, metadata_name};
+use nebula_schema::{HasSchema, Schema, SelectBuilder, ValidSchema, ValidationReport, field_key};
 
 struct Echo;
 struct Pool;
@@ -91,4 +92,44 @@ fn admission_rejects_metadata_that_breaks_a_catalog_rule() {
         error,
         MetadataBuildError::Metadata(MetadataError::BlankTag)
     ));
+}
+
+/// Built by hand, so nothing registers the source that the schema names.
+#[derive(serde::Deserialize)]
+struct Orphan;
+
+impl HasSchema for Orphan {
+    fn schema() -> Result<ValidSchema, ValidationReport> {
+        use nebula_schema::PropertyCollector;
+        Schema::builder()
+            .select(field_key!("channel"), |field: SelectBuilder| {
+                field.dynamic().loader("chat.channels")
+            })
+            .build()
+    }
+}
+
+impl Component for Orphan {
+    type Kind = kind::Action;
+    type Config = Self;
+
+    const KEY: &'static str = "orphan";
+
+    fn metadata() -> Metadata {
+        Metadata::new(metadata_name!("Orphan"), "Names a source nobody provides")
+    }
+}
+
+#[test]
+fn admission_rejects_a_form_whose_option_source_nobody_registers() {
+    let error = admit::<Orphan>().expect_err("the form could never offer its options");
+
+    let MetadataBuildError::Schema(report) = error else {
+        panic!("the schema is at fault: {error:?}");
+    };
+    let codes: Vec<_> = report
+        .errors()
+        .map(nebula_schema::ValidationError::code)
+        .collect();
+    assert_eq!(codes, ["loader.not_registered"]);
 }

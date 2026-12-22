@@ -376,6 +376,9 @@ impl ActionMetadata {
         let key = crate::key_of::<A>();
         let input_schema =
             nebula_schema::schema_of::<A::Input>().map_err(MetadataBuildError::from)?;
+        input_schema
+            .check_loaders(&nebula_schema::loaders_of::<A::Input>())
+            .map_err(MetadataBuildError::from)?;
         let output_schema =
             nebula_schema::schema_of::<A::Output>().map_err(MetadataBuildError::from)?;
         output_schema

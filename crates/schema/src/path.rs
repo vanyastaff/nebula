@@ -147,6 +147,18 @@ impl FieldPath {
         self.0.len() >= prefix.0.len() && self.0[..prefix.0.len()] == prefix.0[..]
     }
 
+    /// This path with the leading `from` replaced by `to`; a path outside
+    /// `from` is unchanged.
+    #[must_use]
+    pub(crate) fn moved(&self, from: &Self, to: &Self) -> Self {
+        if !self.starts_with(from) {
+            return self.clone();
+        }
+        let mut segments = to.0.clone();
+        segments.extend(self.0[from.0.len()..].iter().cloned());
+        Self(segments)
+    }
+
     /// Render this structural path as an RFC 6901 JSON Pointer.
     ///
     /// The root is the empty pointer, object keys are escaped per RFC 6901,

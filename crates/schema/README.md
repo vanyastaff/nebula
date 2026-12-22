@@ -140,8 +140,12 @@ when the current node is a list.
   capability checks remain outside `ValidSchema`.
 - Legacy `#[field(...)]` and `#[validate(...)]` remain accepted for current
   in-workspace declarations, but new authoring should prefer structured
-  `#[property]`. Unsupported Phase-5 sections such as `options(...)` fail
-  closed until their checked loader/provider contract is implemented.
+  `#[property]`.
+- `#[property(options(source = S, depends_on(field, ...)))]` offers options that
+  `S: OptionSource` loads at run time. They are suggestions and never decide
+  whether a value is valid. `ValidSchema::load_field_options` serves a form's
+  request and `ValidSchema::check_loaders` lets admission refuse a schema whose
+  source nobody registered; see `docs/FORM_SCHEMA.md`.
 - `ValidSchema::root_shape()` is the authoritative `RootShape`: `Any`,
   `Scalar(ScalarSchema)`, `Record(RecordShape)`, or `Union(UnionShape)`.
   Kind, declarations, and root rules are derived views, not independent state.
@@ -236,6 +240,7 @@ Old empty record snapshots remain records, never implicitly become `null`.
 - Schema-bound loader dispatch creates bounded, alias-aware redacted snapshots,
   including nested secrets, wrong secret-bearing container shapes, and unknown
   mode payloads. Raw `LoaderContext` construction alone is not schema redaction.
+  A field's option source receives only the values that the field depends on.
 - Declared secrets are protected during preparation, before a `ValidValues`
   escapes. Secret and expression diagnostics redact payloads, including retained
   parser, evaluator, regex, and typed-decoder error chains.
