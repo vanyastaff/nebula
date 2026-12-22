@@ -16,7 +16,8 @@
 use std::cmp::Ordering;
 
 use nebula_validator::{
-    Predicate, RuleRef, RuleView, ValueRule, foundation::FieldPath as DataPath,
+    DiagnosticDisclosure, Predicate, RuleRef, RuleView, ValueRule,
+    foundation::FieldPath as DataPath,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -124,7 +125,7 @@ pub struct FormField {
     pub group: Option<String>,
     /// When the field is shown.
     pub visible: FormPolicy,
-    /// When a value must be supplied.
+    /// When a value must be supplied, whether or not the field is shown.
     pub required: FormPolicy,
     /// Whether the value may be, or must be, an expression.
     pub expression: ExpressionMode,
@@ -387,6 +388,13 @@ pub enum FormExportError {
         /// Key of the field that declares the condition.
         field: String,
     },
+    /// A field condition compares a value that contains a secret, so the
+    /// document would have to carry the secret it is compared with.
+    #[error("the condition on field `{field}` compares a value that contains a secret")]
+    SecretComparison {
+        /// Key of the field that declares the condition.
+        field: String,
+    },
     /// A field refers to a location that has no address in the submitted value.
     #[error("field `{field}` refers to a location outside the submitted value")]
     UnaddressableReference {
@@ -447,8 +455,9 @@ impl FormField {
 impl ValidSchema {
     /// Describe this schema as a form.
     ///
-    /// Secret defaults are never included. Rules the document cannot express
-    /// are announced by `server_rules` instead of being dropped silently.
+    /// Values that contain a secret are never included. Rules the document
+    /// cannot express are announced by `server_rules` instead of being dropped
+    /// silently.
     ///
     /// ```
     /// use nebula_schema::{HasSchema, Schema};
@@ -477,7 +486,7 @@ impl ValidSchema {
     ///
     /// Returns [`FormExportError`] for historical or unknown declarations and
     /// for a condition or dependency that cannot be expressed over the value
-    /// the form submits.
+    /// the form submits, or that would publish a secret.
     #[tracing::instrument(
         name = "schema.form.export",
         level = "debug",
@@ -589,9 +598,9 @@ impl Addresses<'_> {
             constraints.max_items = list.max_items.map(|count| count as usize);
         }
         let described = constraints.absorb_all(property.rules());
-        // The accepted values of a secret are themselves secret.
-        let withheld =
-            matches!(property, Property::Secret(_)) && constraints.one_of.take().is_some();
+        // Accepted values that contain a secret are themselves secret.
+        let secret_bearing = field_subtree_has_secret(property);
+        let withheld = secret_bearing && constraints.one_of.take().is_some();
         Ok(FormField {
             key: property.key().as_str().to_owned(),
             label: property
@@ -600,10 +609,7 @@ impl Addresses<'_> {
                 .unwrap_or_else(|| readable_key(property.key().as_str())),
             description: property.description().cloned(),
             placeholder: property.placeholder().cloned(),
-            default: property
-                .default()
-                .filter(|_| !field_subtree_has_secret(property))
-                .cloned(),
+            default: property.default().filter(|_| !secret_bearing).cloned(),
             group: property.group().cloned(),
             visible: match property.visible() {
                 VisibilityMode::Always => FormPolicy::Always,
@@ -744,9 +750,16 @@ impl Addresses<'_> {
         rule: RuleRef<'_>,
     ) -> Result<FormCondition, FormExportError> {
         match rule.view() {
-            RuleView::Predicate(predicate) => self
-                .predicate(predicate)
-                .ok_or_else(|| unaddressable(property)),
+            RuleView::Predicate(predicate) => {
+                let presence = matches!(predicate, Predicate::Set(_) | Predicate::Empty(_));
+                if !presence && self.contains_secret(predicate.field()) {
+                    return Err(FormExportError::SecretComparison {
+                        field: property.key().as_str().to_owned(),
+                    });
+                }
+                self.predicate(predicate)
+                    .ok_or_else(|| unaddressable(property))
+            },
             RuleView::All(children) => Ok(FormCondition::All {
                 conditions: children
                     .map(|child| self.condition_at(property, child))
@@ -813,6 +826,33 @@ impl Addresses<'_> {
             },
             _ => return None,
         })
+    }
+
+    /// Whether the value at `path` may contain a secret, in any mode variant.
+    fn contains_secret(&self, path: &DataPath) -> bool {
+        let mut segments = path.segments();
+        let Some(root) = segments.next() else {
+            return self.properties.iter().any(field_subtree_has_secret);
+        };
+        let mut targets: Vec<&Property> = named(self.properties, &root).into_iter().collect();
+        for segment in segments {
+            targets = targets
+                .into_iter()
+                .flat_map(|target| match target {
+                    Property::Object(object) => {
+                        named(&object.fields, &segment).into_iter().collect()
+                    },
+                    Property::List(list) => list.item.as_deref().into_iter().collect(),
+                    Property::Mode(mode) if segment == MODE_PAYLOAD_KEY => mode
+                        .variants
+                        .iter()
+                        .map(|variant| variant.field.as_ref())
+                        .collect(),
+                    _ => Vec::new(),
+                })
+                .collect();
+        }
+        targets.into_iter().any(field_subtree_has_secret)
     }
 
     /// Pointer over the submitted value for a reference over the evaluated one.
@@ -956,10 +996,22 @@ fn tighten(slot: &mut Option<Number>, bound: &Number, stricter: Ordering) -> boo
     }
 }
 
+/// Order two bounds by the validator's own comparison, which stays exact where
+/// an integer and a float would round to the same number.
 fn compare(left: &Number, right: &Number) -> Option<Ordering> {
-    match (left.as_i128(), right.as_i128()) {
-        (Some(left), Some(right)) => Some(left.cmp(&right)),
-        _ => left.as_f64()?.partial_cmp(&right.as_f64()?),
+    let left = Value::Number(left.clone());
+    let accepts = |rule: ValueRule| {
+        rule.validate_value(&left, DiagnosticDisclosure::OmitValue)
+            .is_ok()
+    };
+    match (
+        accepts(ValueRule::Min(right.clone())),
+        accepts(ValueRule::Max(right.clone())),
+    ) {
+        (true, true) => Some(Ordering::Equal),
+        (true, false) => Some(Ordering::Greater),
+        (false, true) => Some(Ordering::Less),
+        (false, false) => None,
     }
 }
 
@@ -972,6 +1024,10 @@ fn set_once<T: PartialEq>(slot: &mut Option<T>, value: T) -> bool {
         *slot = Some(value);
         true
     }
+}
+
+fn named<'a>(fields: &'a [Property], key: &str) -> Option<&'a Property> {
+    fields.iter().find(|field| field.key().as_str() == key)
 }
 
 fn unaddressable(property: &Property) -> FormExportError {

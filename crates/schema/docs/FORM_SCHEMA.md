@@ -87,7 +87,9 @@ A field of `input.type` `mode` always submits `{"mode": "<key>", "value": payloa
 3. Condition paths are JSON Pointers over the submitted value. A missing value
    satisfies only `ne` and `empty`. If a referenced value is an expression, its
    result is unknown, so show the field.
-4. Do not submit a value for a field that is hidden.
+4. `required` holds whether or not the field is shown. Submit a hidden field
+   only while it is required, with the value already entered or its `default`.
+   If it has neither, name the missing field: the server will refuse the form.
 5. `server_rules: true`, on the document or on a field, means the server checks
    something the document does not describe. A locally valid form can be
    rejected, so show the server's field errors.
@@ -98,8 +100,8 @@ A field of `input.type` `mode` always submits `{"mode": "<key>", "value": payloa
    `required`. The API serves credential and resource forms through
    `FormSchema::literal_only()`: both store literal data, so an expression typed
    there would be kept as text.
-8. Mask `secret` inputs. The document never contains a secret default or the
-   accepted values of a secret.
+8. Mask `secret` inputs. The document never contains a default or accepted
+   values for a field that is a secret or contains one.
 9. Fall back to a JSON editor for an unknown `input.type` or `root.kind`, and
    treat a condition with an unknown `op` like one whose result is unknown.
 

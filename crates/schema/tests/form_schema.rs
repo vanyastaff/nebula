@@ -1,9 +1,9 @@
 //! The form contract: what a client reads to draw a configuration form.
 
 use nebula_schema::{
-    FORM_SCHEMA_VERSION, FieldKey, FormExportError, FormField, FormRoot, FormSchema, HasSchema,
-    HasSelectOptions, ModeField, NoticeSeverity, Property, Rule, ScalarSchema, Schema,
-    SelectOption, SerdeTagging, ValidSchema, field_key,
+    AuthoredValue, FORM_SCHEMA_VERSION, FieldKey, FormExportError, FormField, FormRoot, FormSchema,
+    HasSchema, HasSelectOptions, ModeField, NoticeSeverity, Property, Rule, ScalarSchema, Schema,
+    SelectOption, SerdeTagging, ValidSchema, VisibilityMode, field_key,
 };
 use nebula_validator::{Predicate, foundation::FieldPath};
 use pretty_assertions::assert_eq;
@@ -511,4 +511,106 @@ fn a_dependency_reaches_through_nested_lists() {
         field(&form(&schema), "table")["input"]["source"]["depends_on"],
         json!(["/matrix/0/0/region"])
     );
+}
+
+#[test]
+fn accepted_values_that_contain_a_secret_are_withheld() {
+    const CANARY: &str = "sk-live-canary";
+    let secret = || Property::secret(field_key!("token"));
+    let schema = Schema::builder()
+        .property(
+            Property::object(field_key!("auth"))
+                .property(secret())
+                .with_rule(Rule::one_of([json!({"token": CANARY})]).unwrap()),
+        )
+        .property(
+            Property::list(field_key!("tokens"))
+                .item(secret())
+                .with_rule(Rule::one_of([json!([CANARY])]).unwrap()),
+        )
+        .build()
+        .expect("schema");
+
+    let form = form(&schema);
+    assert!(!form.to_string().contains(CANARY));
+    for key in ["auth", "tokens"] {
+        assert_eq!(field(&form, key)["server_rules"], true, "{key}");
+    }
+}
+
+#[test]
+fn a_condition_never_publishes_a_value_that_contains_a_secret() {
+    let conditional = |rule: Rule| {
+        Schema::builder()
+            .property(
+                Property::mode(field_key!("auth")).variant(
+                    "bearer",
+                    "Bearer",
+                    Property::object(field_key!("bearer"))
+                        .property(Property::secret(field_key!("token")).required()),
+                ),
+            )
+            .property(Property::string(field_key!("region")).visible_when(rule))
+            .build()
+            .expect("schema")
+    };
+
+    for (pointer, value) in [
+        (
+            "/auth",
+            json!({"mode": "bearer", "value": {"token": "canary"}}),
+        ),
+        ("/auth/value", json!({"token": "canary"})),
+    ] {
+        let error = conditional(eq(pointer, value)).form().unwrap_err();
+        assert!(
+            matches!(&error, FormExportError::SecretComparison { field } if field == "region"),
+            "{pointer}: {error}"
+        );
+        assert!(!format!("{error} {error:?}").contains("canary"));
+    }
+    form(&conditional(eq("/auth/mode", "bearer")));
+}
+
+#[test]
+fn the_stricter_bound_wins_beyond_float_precision() {
+    let schema = Schema::builder()
+        .property(
+            Property::number(field_key!("offset"))
+                .with_rule(Rule::min_value_f64(9_007_199_254_740_992.0).unwrap())
+                .with_rule(Rule::min_value(9_007_199_254_740_993)),
+        )
+        .build()
+        .expect("schema");
+
+    let form = form(&schema);
+    let offset = field(&form, "offset");
+    assert_eq!(
+        offset["constraints"]["min"],
+        json!(9_007_199_254_740_993_i64)
+    );
+}
+
+#[test]
+fn a_hidden_field_keeps_its_requirement() {
+    let schema = Schema::builder()
+        .property(
+            Property::string(field_key!("region"))
+                .visible(VisibilityMode::Never)
+                .required()
+                .default(json!("eu")),
+        )
+        .build()
+        .expect("schema");
+
+    let form = form(&schema);
+    let region = field(&form, "region");
+    assert_eq!(region["visible"], "never");
+    assert_eq!(region["required"], "always");
+    let accepts = |value: Value| {
+        let value = AuthoredValue::from_data(value).expect("literal data");
+        schema.validate(value).is_ok()
+    };
+    assert!(accepts(json!({"region": region["default"]})));
+    assert!(!accepts(json!({})));
 }
