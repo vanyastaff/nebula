@@ -91,19 +91,22 @@ A field of `input.type` `mode` always submits `{"mode": "<key>", "value": payloa
 5. `server_rules: true`, on the document or on a field, means the server checks
    something the document does not describe. A locally valid form can be
    rejected, so show the server's field errors.
-6. Offer an expression editor only where `expression` is `allowed` or
+6. `constraints.format` is a server check, not a hint. `url` is narrower than
+   URL syntax: it takes `http://` or `https://` and needs a dot in the host, so
+   `http://localhost` is refused. `email` takes `name@host`.
+7. Offer an expression editor only where `expression` is `allowed` or
    `required`. The API serves credential and resource forms through
    `FormSchema::literal_only()`: both store literal data, so an expression typed
    there would be kept as text.
-7. Mask `secret` inputs. The document never contains a secret default or the
+8. Mask `secret` inputs. The document never contains a secret default or the
    accepted values of a secret.
-8. Fall back to a JSON editor for an unknown `input.type` or `root.kind`, and
+9. Fall back to a JSON editor for an unknown `input.type` or `root.kind`, and
    treat a condition with an unknown `op` like one whose result is unknown.
 
 ## Compatibility
 
 `version` is `FORM_SCHEMA_VERSION`. Adding an optional member or a new
-`input.type`, `op` or constraint keeps the version, because of rule 8. Removing
+`input.type`, `op` or constraint keeps the version, because of rule 9. Removing
 or reinterpreting anything raises it.
 
 `form()` returns `FormExportError` for historical policy, an unknown property

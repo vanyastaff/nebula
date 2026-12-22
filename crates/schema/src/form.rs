@@ -245,7 +245,8 @@ pub struct FormConstraints {
 pub enum FormFormat {
     /// An email address.
     Email,
-    /// An absolute URL.
+    /// An `http://` or `https://` address whose host contains a dot, so
+    /// `http://localhost` is refused.
     Url,
 }
 
@@ -524,6 +525,7 @@ impl ValidSchema {
                 }
             },
             RootShape::Union(union) => {
+                server_rules = !union.property().rules().is_empty();
                 let (default_variant, variants) = match union.property() {
                     Property::Mode(mode) => {
                         (mode.default_variant.clone(), mode.variants.as_slice())
@@ -859,10 +861,12 @@ impl Addresses<'_> {
                     .find(|variant| variant.key == segment)?
                     .field
             };
-            let container = match property {
-                Property::List(list) => list.item.as_deref(),
-                other => Some(other),
-            };
+            // The next key names a member of the innermost item, however many
+            // lists surround it.
+            let mut container = Some(property);
+            while let Some(Property::List(list)) = container {
+                container = list.item.as_deref();
+            }
             (scope, variants) = match container {
                 Some(Property::Object(object)) => (object.fields.iter().collect(), [].as_slice()),
                 Some(Property::Mode(mode)) => (Vec::new(), mode.variants.as_slice()),

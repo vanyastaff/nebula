@@ -2,8 +2,8 @@
 
 use nebula_schema::{
     FORM_SCHEMA_VERSION, FieldKey, FormExportError, FormField, FormRoot, FormSchema, HasSchema,
-    HasSelectOptions, NoticeSeverity, Property, Rule, ScalarSchema, Schema, SelectOption,
-    ValidSchema, field_key,
+    HasSelectOptions, ModeField, NoticeSeverity, Property, Rule, ScalarSchema, Schema,
+    SelectOption, SerdeTagging, ValidSchema, field_key,
 };
 use nebula_validator::{Predicate, foundation::FieldPath};
 use pretty_assertions::assert_eq;
@@ -474,4 +474,41 @@ fn a_notice_shows_its_severity_and_asks_for_no_value() {
         json!({"type": "notice", "severity": "danger"})
     );
     assert_eq!(notice["required"], "never");
+}
+
+#[test]
+fn a_rule_on_the_whole_choice_is_announced() {
+    let auth = |mode: ModeField| {
+        let mode = mode.variant(
+            "token",
+            "Token",
+            Property::string(FieldKey::new("token").unwrap()),
+        );
+        form(&ValidSchema::union(mode, SerdeTagging::External).unwrap())
+    };
+    let plain = Property::mode(field_key!("auth"));
+    let ruled = plain.clone().with_rule(eq("/auth/value", "x"));
+    assert_eq!(auth(plain).get("server_rules"), None);
+    assert_eq!(auth(ruled)["server_rules"], true);
+}
+
+#[test]
+fn a_dependency_reaches_through_nested_lists() {
+    let cell =
+        Property::object(field_key!("cell")).property(Property::string(field_key!("region")));
+    let schema = Schema::builder()
+        .property(
+            Property::list(field_key!("matrix")).item(Property::list(field_key!("row")).item(cell)),
+        )
+        .property(
+            Property::select(field_key!("table"))
+                .loader("tables")
+                .depends_on(nebula_schema::FieldPath::parse("matrix[0][0].region").unwrap()),
+        )
+        .build()
+        .unwrap();
+    assert_eq!(
+        field(&form(&schema), "table")["input"]["source"]["depends_on"],
+        json!(["/matrix/0/0/region"])
+    );
 }
