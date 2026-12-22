@@ -297,7 +297,7 @@ fn expand_unit(input: &DeriveInput) -> syn::Result<TokenStream2> {
     ))
 }
 
-/// Where a nested record lands; its conditions follow it differently.
+/// Where a nested record or union lands; its conditions follow it differently.
 #[derive(Clone, Copy)]
 enum NestedPosition {
     Member,
@@ -312,13 +312,15 @@ fn nested_field_expr(
     position: NestedPosition,
     crate_path: &TokenStream2,
 ) -> TokenStream2 {
-    let fields = match position {
-        NestedPosition::Member => quote! {
-            #crate_path::__private::embedded_record_fields(&nested_key, record)?
-        },
-        NestedPosition::ListItem => quote! {
-            #crate_path::__private::list_item_fields(record)?
-        },
+    let (fields, mode) = match position {
+        NestedPosition::Member => (
+            quote! { #crate_path::__private::embedded_record_fields(&nested_key, record)? },
+            quote! { #crate_path::__private::embedded_union(&nested_key, union)? },
+        ),
+        NestedPosition::ListItem => (
+            quote! { #crate_path::__private::list_item_fields(record)? },
+            quote! { #crate_path::__private::list_item_union(&nested_key, union)? },
+        ),
     };
     quote! {{
         let nested_key = #key;
@@ -339,9 +341,13 @@ fn nested_field_expr(
                 let #binding = #crate_path::Property::object(nested_key).properties(nested_fields);
                 #field_property
             }
-            #crate_path::RootShape::Scalar(_) | #crate_path::RootShape::Union(_) => {
+            #crate_path::RootShape::Union(union) => {
+                let #binding = #mode;
+                #field_property
+            }
+            #crate_path::RootShape::Scalar(_) => {
                 return ::core::result::Result::Err(#crate_path::ValidationError::builder("derive.unsupported_nested_root")
-                    .message("nested scalar and union roots cannot be represented by record field derivation")
+                    .message("a nested scalar root cannot be represented by record field derivation")
                     .build().into());
             }
         }

@@ -406,11 +406,25 @@ impl Rule {
     /// # Errors
     /// Returns the exhausted text budget when the longer paths no longer fit.
     pub fn rebased(&self, prefix: &FieldPath) -> Result<Self, RuleBuildError> {
+        self.moved(&FieldPath::root(), prefix)
+    }
+
+    /// Returns this rule with the predicate references under `from` moved under
+    /// `to`; other references keep their path.
+    ///
+    /// [`rebased`](Self::rebased) covers a value that gains a parent. This also
+    /// covers a value that is declared under another key in its new place.
+    ///
+    /// # Errors
+    /// Returns the exhausted text budget when the longer paths no longer fit.
+    pub fn moved(&self, from: &FieldPath, to: &FieldPath) -> Result<Self, RuleBuildError> {
         let mut nodes = self.nodes.clone();
         for node in &mut nodes {
             if let RuleNode::Predicate(predicate) = node {
                 let field = predicate.field_mut();
-                *field = prefix.append(field);
+                if let Some(rest) = field.strip_prefix(from) {
+                    *field = to.append(&rest);
+                }
             }
         }
         let stats = limits::measure_parts(&nodes, self.root)?;

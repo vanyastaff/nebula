@@ -281,6 +281,22 @@ impl FieldPath {
             .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
     }
 
+    /// The rest of the path below `prefix`, or `None` when it is not a prefix.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nebula_validator::foundation::FieldPath;
+    /// let user = FieldPath::single("user");
+    /// assert_eq!(user.push("name").strip_prefix(&user), Some(FieldPath::single("name")));
+    /// assert_eq!(FieldPath::single("username").strip_prefix(&user), None);
+    /// ```
+    #[must_use]
+    pub fn strip_prefix(&self, prefix: &Self) -> Option<Self> {
+        let suffix = self.0.strip_prefix(prefix.as_str())?;
+        (suffix.is_empty() || suffix.starts_with('/')).then(|| Self(Cow::Owned(suffix.to_owned())))
+    }
+
     /// Creates a new path by appending a segment.
     ///
     /// # Examples

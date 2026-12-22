@@ -95,7 +95,9 @@ key. Historical definitions retain their wire representation but cannot validate
 current values or export a current contract; migration requires fresh admission.
 Do not generalize policy-v2 display separation to legacy readers or stored exports.
 
-Basic value rules are projected where supported. Conditional predicate bodies,
+Basic value rules are projected where supported. `one_of` on a property that is a
+secret or contains one is withheld, because its accepted values are secret; the
+server still checks it. Conditional predicate bodies,
 transformers, and arbitrary field-rule semantics are not completely represented.
 Open record/object properties and permissive dynamic shapes also mean
 this document cannot be used to infer a closed runtime contract. File annotations

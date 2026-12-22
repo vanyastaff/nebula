@@ -375,7 +375,10 @@ pub mod __private {
     //! `nebula_schema::__private::serde_json` instead of a bare `::serde_json`
     //! path — the latter only resolves if the deriving crate happens to have an
     //! unrenamed `serde_json` dependency of its own.
-    pub use crate::embed::{embedded_record_fields, list_item_fields, union_payload_fields};
+    pub use crate::embed::{
+        embedded_record_fields, embedded_union, list_item_fields, list_item_union,
+        union_payload_fields,
+    };
     pub use crate::key::LiteralFieldKey;
     pub use nebula_validator as validator;
     pub use {serde, serde_json, tracing};

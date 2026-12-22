@@ -284,7 +284,7 @@ every family already has complete derive support.
 |---|---|
 | Text | String shape, checked patterns, length, URL and email rules. Markdown, rich text and temporal input hints do not add format validation. |
 | Numbers and boolean | Integer/number/boolean shapes and checked numeric bounds. Currency and step-oriented widgets carry no financial semantics. |
-| Choice and modes | Static single/multiple selection, mode payloads, root externally/adjacently tagged unions. Nested derived unions still require explicit supported declarations. |
+| Choice and modes | Static single/multiple selection, mode payloads, root externally/adjacently tagged unions. An enum field of a derived struct is a mode when the enum is tagged with `#[serde(tag = "mode", content = "value")]`; another tagging fails construction. An enum inside a newtype variant is still refused. |
 | Collections | Property-level lists, item rules, uniqueness and nested objects. `#[property(validate(items(min = 1, max = 8), unique))]` constrains supplied lists without changing optional absence. Graph documents describe arrays and typed dictionaries; unsupported lowering rejects them. Root arrays never acquire synthetic wrapper fields. |
 | Secrets | Protected value storage, redacted diagnostics, explicit trusted decoding through `SecretInput`. A password widget alone provides no protection. |
 | Defaults and conditions | Existing defaults are annotations, not automatic input materialization; construction checks cover only supported field kinds and literal rules. Conditions use checked validator rules; `#[property]` declares them with `visible_when` and `required_when` on `Option<T>` fields of the same record. |

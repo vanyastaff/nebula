@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NoticeField::severity` builder; the severity could only be set by assignment.
 - `FormSchema::literal_only()` for owners that never evaluate expressions.
 
+### Added: Enum Fields
+
+- `#[derive(Schema)]` turns a struct field whose type is a payload-carrying enum
+  into a mode field, also inside `Option` and `Vec`. The enum must be tagged with
+  `#[serde(tag = "mode", content = "value")]`, the shape a mode submits; another
+  tagging fails with `derive.unsupported_nested_tagging`. Before, every such
+  field failed with `derive.unsupported_nested_root`.
+
+### Fixed: Secret Values in the JSON Schema Export
+
+- `ValidSchema::json_schema()` no longer writes the `one_of` values of a property
+  that is a secret or contains one. Validation still applies the rule.
+
 ### Fixed: Conditions of Embedded Records
 
 - A record embedded by `#[derive(Schema)]` in another record or in a union

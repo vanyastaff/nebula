@@ -94,9 +94,23 @@ impl nebula_core::DeclaresDependencies for Search {
 impl PoolProvider for Search {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+#[serde(tag = "mode", content = "value", rename_all = "snake_case")]
+pub enum Recipient {
+    #[property(display(label = "Everyone"))]
+    Everyone,
+    #[property(display(label = "One channel"))]
+    Channel {
+        #[property(display(label = "Channel"), validate(non_empty))]
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
 pub struct NotifyInput {
     #[property(display(label = "Message", widget = textarea), validate(non_empty))]
     message: String,
+    #[property(display(label = "Recipient"))]
+    recipient: Recipient,
     retry: Retry,
 }
 
@@ -219,6 +233,21 @@ async fn an_action_serves_its_input_form() {
         json!({"type": "string", "hint": "text", "widget": "multiline"})
     );
     assert_retry_condition(field(fields, "retry"));
+
+    let recipient = field(fields, "recipient");
+    assert_eq!(recipient["label"], "Recipient");
+    assert_eq!(recipient["input"]["type"], "mode");
+    let [everyone, channel] = recipient["input"]["variants"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+    else {
+        panic!("two variants");
+    };
+    assert_eq!(*everyone, json!({"key": "everyone", "label": "Everyone"}));
+    assert_eq!(channel["label"], "One channel");
+    let name = field(&channel["payload"]["input"]["fields"], "name");
+    assert_eq!(name["required"], "always");
 }
 
 #[tokio::test]

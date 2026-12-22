@@ -31,7 +31,7 @@ an internal technical boundary, not a separately supported downstream API.
 - `src/transformer.rs` - checked regex/capture configuration; infallible string-only application
 - `src/json_schema.rs` — `schemars`-feature Draft 2020-12 export with `x-nebula-*` extensions
 - `src/form.rs` — `ValidSchema::form()`, the versioned form description served by the API; `docs/FORM_SCHEMA.md` is its contract, update both together
-- `src/embed.rs` — embeds a record into another record or a union; conditions address the value from its root, so every embedding must rebase them
+- `src/embed.rs` — embeds a record or a union into another record, a list or a union payload; conditions address the value from its root, so every embedding must move them
 - `docs/JSON_SCHEMA_EXTENSIONS.md` — versioned export-extension registry; update it with any `x-nebula-*` key change
 - `macros/src/attrs.rs`, `macros/src/derive_schema.rs` — `#[derive(Schema)]`, including the structured `#[property(...)]` primitive
 

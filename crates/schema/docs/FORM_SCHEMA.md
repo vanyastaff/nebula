@@ -48,6 +48,34 @@ struct Delivery {
   record-local condition. An inbound graph of such a type fails with
   `schema.type.conditional_field` instead of publishing the field as optional.
 
+A choice that brings its own fields is an enum:
+
+```rust
+#[derive(Schema, Deserialize)]
+#[serde(tag = "mode", content = "value", rename_all = "snake_case")]
+enum Auth {
+    #[property(display(label = "No auth"))]
+    None,
+    Bearer {
+        #[property(display(label = "Token"), input(secret))]
+        token: ApiToken,
+    },
+}
+
+#[derive(Schema, Deserialize)]
+struct Request {
+    #[property(display(label = "Authorization"))]
+    auth: Auth,
+}
+```
+
+- The field becomes an input of type `mode`. The tagging is fixed because a mode
+  submits `{"mode": "bearer", "value": {"token": ..}}`; an enum with another
+  tagging fails construction with `derive.unsupported_nested_tagging`.
+- `Option<Auth>` makes the choice optional and `Vec<Auth>` a list of choices. A
+  `Vec` item cannot declare conditions, as above.
+- An enum that is the whole input may keep any external or adjacent tagging.
+
 ## Document
 
 ```json

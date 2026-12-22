@@ -320,8 +320,8 @@ execution stays centralized at `validate_rules_with_ctx` and
   evaluation adapters, safe projections, loader boundaries, and checked primitives.
 - `has_schema.rs` and `macros/`: checked schema discovery and derives.
 - `form.rs`: the versioned form description of an admitted schema.
-  [FORM_SCHEMA.md](FORM_SCHEMA.md) is its contract. `embed.rs` rebases the
-  conditions of a record that a derive embeds in a larger schema.
+  [FORM_SCHEMA.md](FORM_SCHEMA.md) is its contract. `embed.rs` moves the
+  conditions of a record or union that a derive embeds in a larger schema.
 - `json_schema.rs`: optional Draft 2020-12 export with versioned
   `x-nebula-*` extensions. [JSON_SCHEMA_EXTENSIONS.md](JSON_SCHEMA_EXTENSIONS.md)
   is the extension registry. Exported metadata does not replace validation or

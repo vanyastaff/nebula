@@ -174,6 +174,18 @@ fn rebasing_moves_every_predicate_and_nothing_else() {
 }
 
 #[test]
+fn moving_renames_only_the_references_under_the_old_path() {
+    let flag = |pointer| {
+        Rule::predicate(Predicate::IsTrue(FieldPath::from_pointer(pointer).unwrap())).unwrap()
+    };
+    let rule = |first, second| Rule::all([flag(first), flag(second)]).unwrap();
+    let moved = rule("/choice/value/on", "/choices")
+        .moved(&FieldPath::single("choice"), &FieldPath::single("auth"))
+        .unwrap();
+    assert_eq!(moved, rule("/auth/value/on", "/choices"));
+}
+
+#[test]
 fn rebasing_respects_the_text_budget() {
     let prefix = FieldPath::single("x".repeat(super::MAX_RULE_TEXT_BYTES));
     let rule = Rule::predicate(Predicate::IsTrue(FieldPath::single("flag"))).unwrap();

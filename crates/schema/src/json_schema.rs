@@ -17,6 +17,7 @@ mod export_budget;
 use export_budget::ExportBudget;
 
 use crate::{
+    context::field_subtree_has_secret,
     field::{
         ComputedReturn, ListField, ModeField, ModeVariant, NumberField, ObjectField, Property,
         SelectField,
@@ -191,7 +192,7 @@ fn schema_for_scalar(scalar: &ScalarSchema) -> Result<schemars::Schema, JsonSche
     if let Some(maximum) = scalar.maximum() {
         root.insert("maximum".to_owned(), Value::Number(maximum.clone()));
     }
-    apply_value_rules(&mut root, scalar.root_rules());
+    apply_value_rules(&mut root, scalar.root_rules(), false);
     apply_root_rule_annotations(&mut root, scalar.root_rules())?;
     schemars::Schema::try_from(Value::Object(root)).map_err(JsonSchemaExportError::InvalidSchema)
 }
@@ -438,7 +439,11 @@ fn field_schema_value(
         Property::Unknown(_) => Map::new(),
     };
 
-    apply_value_rules(&mut core_schema, field.rules());
+    apply_value_rules(
+        &mut core_schema,
+        field.rules(),
+        field_subtree_has_secret(field),
+    );
     apply_required_value_constraints(field, &mut core_schema);
     let mut schema = apply_expression_mode(core_schema, *field.expression(), budget)?;
     apply_common_keywords(field, &mut schema);
@@ -688,7 +693,13 @@ fn apply_required_value_constraints(field: &Property, schema: &mut Map<String, V
     }
 }
 
-fn apply_value_rules(schema: &mut Map<String, Value>, rules: &[nebula_validator::Rule]) {
+/// Accepted values that contain a secret are themselves secret, so a
+/// `secret_bearing` declaration keeps its `one_of` out of the document.
+fn apply_value_rules(
+    schema: &mut Map<String, Value>,
+    rules: &[nebula_validator::Rule],
+    secret_bearing: bool,
+) {
     use nebula_validator::{RuleView, ValueRule};
     for rule in rules {
         if let RuleView::Value(v) = rule.view() {
@@ -704,6 +715,7 @@ fn apply_value_rules(schema: &mut Map<String, Value>, rules: &[nebula_validator:
                 ValueRule::Max(max) => ("maximum", Value::Number(max.clone())),
                 ValueRule::GreaterThan(min) => ("exclusiveMinimum", Value::Number(min.clone())),
                 ValueRule::LessThan(max) => ("exclusiveMaximum", Value::Number(max.clone())),
+                ValueRule::OneOf(_) if secret_bearing => continue,
                 ValueRule::OneOf(values) if values.is_empty() => ("not", Value::Object(Map::new())),
                 ValueRule::OneOf(values) => ("enum", Value::Array(values.clone())),
                 ValueRule::MinItems(n) => ("minItems", Value::from(*n)),
