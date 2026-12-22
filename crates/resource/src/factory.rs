@@ -988,10 +988,8 @@ impl std::fmt::Debug for ResourceActivatorRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // `dyn ResourceFactory` is not `Debug` (and closes over per-`R`
         // closures via `KindActivator`) — list the registered kinds only.
-        let mut kinds: Vec<&str> = self.factories.keys().map(String::as_str).collect();
-        kinds.sort_unstable();
         f.debug_struct("ResourceActivatorRegistry")
-            .field("kinds", &kinds)
+            .field("kinds", &self.kinds())
             .finish()
     }
 }
@@ -1036,6 +1034,14 @@ impl ResourceActivatorRegistry {
     #[must_use]
     pub fn factory(&self, kind: &str) -> Option<&Arc<dyn ResourceFactory>> {
         self.factories.get(kind)
+    }
+
+    /// The registered kinds in key order, for a catalog of what can be created.
+    #[must_use]
+    pub fn kinds(&self) -> Vec<&str> {
+        let mut kinds: Vec<&str> = self.factories.keys().map(String::as_str).collect();
+        kinds.sort_unstable();
+        kinds
     }
 
     /// Number of registered kinds.

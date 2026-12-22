@@ -71,9 +71,36 @@ fn catalog_snapshot_preserves_every_registered_definition() {
                 .expect("admitted schema exports")
                 .to_value()
         );
+        let form = metadata
+            .base()
+            .schema()
+            .form()
+            .expect("form exports")
+            .literal_only();
+        assert_eq!(
+            descriptor.form_json,
+            Some(serde_json::to_value(form).expect("form encodes"))
+        );
         assert!(listed.iter().any(|listed| listed.key == descriptor.key));
     }
     assert!(port.get_type("unknown").is_none());
+}
+
+#[test]
+fn a_schema_without_a_form_stays_in_the_catalog() {
+    use nebula_schema::{Property, Rule, Schema, field_key};
+
+    let whole_value: Rule =
+        serde_json::from_value(serde_json::json!({"eq": ["/auth", {"token": "canary"}]}))
+            .expect("rule");
+    let schema = Schema::builder()
+        .property(
+            Property::object(field_key!("auth")).property(Property::secret(field_key!("token"))),
+        )
+        .property(Property::string(field_key!("region")).visible_when(whole_value))
+        .build()
+        .expect("schema");
+    assert_eq!(RegistryCredentialSchema::form("custom", &schema), None);
 }
 
 #[test]

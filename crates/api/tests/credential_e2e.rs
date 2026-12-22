@@ -781,6 +781,21 @@ async fn credential_lifecycle_and_acquisition_answer_through_the_facade() {
     let app = app::build_app(state.clone(), &config);
     let resp = app
         .oneshot(auth_get_csrf(
+            "/api/v1/credentials/types/api_key/form",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "known type has a form");
+    let served: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+    assert_eq!(
+        served["form"]["root"]["fields"][1]["input"]["type"], "secret",
+        "the API key is entered as a secret"
+    );
+
+    let app = app::build_app(state.clone(), &config);
+    let resp = app
+        .oneshot(auth_get_csrf(
             "/api/v1/credentials/types/no_such_type",
             &token,
         ))

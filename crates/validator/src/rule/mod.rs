@@ -37,7 +37,7 @@ pub use value::ValueRule;
 use self::limits::RuleStats;
 use crate::{
     engine::{DeferredReason, DiagnosticDisclosure, EvaluationOutcome, ExecutionMode},
-    foundation::{ValidationError, ValidationErrorKind},
+    foundation::{FieldPath, ValidationError, ValidationErrorKind},
 };
 
 type NodeId = usize;
@@ -393,6 +393,28 @@ impl Rule {
                 RuleView::Value(_) | RuleView::Deferred(_) => {},
             }
         }
+    }
+
+    /// Returns this rule with every predicate reference moved under `prefix`.
+    ///
+    /// Predicates address the evaluated context from its root. A rule written
+    /// against a record that later becomes a member of a larger value must be
+    /// rebased onto the member's path, or it would read an unrelated sibling
+    /// of the new root. Value and deferred rules carry no context reference and
+    /// are kept as they are.
+    ///
+    /// # Errors
+    /// Returns the exhausted text budget when the longer paths no longer fit.
+    pub fn rebased(&self, prefix: &FieldPath) -> Result<Self, RuleBuildError> {
+        let mut nodes = self.nodes.clone();
+        for node in &mut nodes {
+            if let RuleNode::Predicate(predicate) = node {
+                let field = predicate.field_mut();
+                *field = prefix.append(field);
+            }
+        }
+        let stats = limits::measure_parts(&nodes, self.root)?;
+        Ok(Self::from_bounded_parts(nodes, self.root, stats))
     }
 
     /// Boolean predicate evaluation against a structured context.

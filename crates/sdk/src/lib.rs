@@ -181,8 +181,9 @@ pub mod __private {
 
         pub mod __private {
             pub use nebula_schema::__private::{
-                LiteralFieldKey, field_key_from_validated_literal, serde, serde_json, tracing,
-                union_newtype_payload, validator,
+                LiteralFieldKey, embedded_record_fields, field_key_from_validated_literal,
+                list_item_fields, serde, serde_json, tracing, union_newtype_payload,
+                union_payload_fields, validator,
             };
         }
     }

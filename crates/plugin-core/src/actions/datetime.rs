@@ -223,6 +223,7 @@ impl HasSchema for DateTimeInput {
                     .property(super::input_schema::nullable_object_data())
                     .property(
                         Property::select(field_key!("op"))
+                            .label("Operation")
                             .option("format", "Format")
                             .option("parse", "Parse")
                             .option("add", "Add")
@@ -232,44 +233,55 @@ impl HasSchema for DateTimeInput {
                     )
                     .property(
                         Property::string(field_key!("input"))
-                            .required_when(selected(&["format", "parse", "add", "subtract"])?),
+                            .label("Input")
+                            .active_when(selected(&["format", "parse", "add", "subtract"])?),
                     )
                     .property(
                         Property::dynamic(field_key!("format"))
+                            .label("Format")
                             .description(
                                 "String format; parse also accepts null. An empty string is valid.",
                             )
                             .with_rule(nullable_format)
+                            .visible_when(selected(&["format", "parse"])?)
                             .required_when(selected(&["format"])?),
                     )
                     .property(
                         Property::dynamic(field_key!("tz_offset_seconds"))
+                            .label("UTC offset, seconds")
                             .description(
                                 "Nullable i32 UTC offset; serde checks the integer representation.",
                             )
-                            .with_rule(nullable_offset),
+                            .with_rule(nullable_offset)
+                            .visible_when(selected(&["format"])?),
                     )
                     .property(
                         Property::integer(field_key!("amount"))
+                            .label("Amount")
                             .min_int(0)
                             .max_int(i64::MAX)
-                            .required_when(selected(&["add", "subtract"])?),
+                            .active_when(selected(&["add", "subtract"])?),
                     )
                     .property(
                         Property::select(field_key!("unit"))
+                            .label("Unit")
                             .option("milliseconds", "Milliseconds")
                             .option("seconds", "Seconds")
                             .option("minutes", "Minutes")
                             .option("hours", "Hours")
                             .option("days", "Days")
                             .option("weeks", "Weeks")
-                            .required_when(selected(&["add", "subtract", "diff"])?),
+                            .active_when(selected(&["add", "subtract", "diff"])?),
                     )
                     .property(
-                        Property::string(field_key!("from")).required_when(selected(&["diff"])?),
+                        Property::string(field_key!("from"))
+                            .label("From")
+                            .active_when(selected(&["diff"])?),
                     )
                     .property(
-                        Property::string(field_key!("to")).required_when(selected(&["diff"])?),
+                        Property::string(field_key!("to"))
+                            .label("To")
+                            .active_when(selected(&["diff"])?),
                     )
                     .build()
             })

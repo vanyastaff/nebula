@@ -16,7 +16,7 @@ use nebula_credential::{
         TokenPostRequest, TokenPostResponse,
     },
 };
-use nebula_schema::JsonSchemaExportError;
+use nebula_schema::{JsonSchemaExportError, ValidSchema};
 use nebula_storage_port::SecretBytes;
 use zeroize::Zeroizing;
 
@@ -183,6 +183,7 @@ impl RegistryCredentialSchema {
         capabilities: Capabilities,
     ) -> Result<CredentialTypeDescriptor, JsonSchemaExportError> {
         let key = metadata.base().key().as_str().to_owned();
+        let form_json = Self::form(&key, metadata.base().schema());
         Ok(CredentialTypeDescriptor {
             key,
             name: metadata.base().name().to_owned(),
@@ -197,7 +198,21 @@ impl RegistryCredentialSchema {
             icon: metadata.base().icon().as_inline().map(str::to_owned),
             documentation_url: metadata.base().documentation_url().map(str::to_owned),
             schema_json: metadata.base().schema().json_schema()?.to_value(),
+            form_json,
         })
+    }
+
+    /// A type whose schema has no form stays in the catalog without one.
+    fn form(key: &str, schema: &ValidSchema) -> Option<serde_json::Value> {
+        let form = schema
+            .form()
+            .inspect_err(|error| tracing::warn!(%key, %error, "credential type has no form"))
+            .ok()?
+            // Credential properties never resolve expressions.
+            .literal_only();
+        serde_json::to_value(form)
+            .inspect_err(|error| tracing::warn!(%key, %error, "credential form failed to encode"))
+            .ok()
     }
 }
 

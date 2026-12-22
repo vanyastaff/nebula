@@ -189,6 +189,8 @@ pub mod context;
 pub mod definition;
 /// Directional schema newtypes (`InputSchema`/`OutputSchema`) — polarity-typed.
 pub mod directed;
+/// Embedding admitted records into larger schemas without losing conditions.
+pub(crate) mod embed;
 /// Error types for schema operations.
 pub mod error;
 /// Expression wrapper and [`ExpressionContext`] trait.
@@ -197,6 +199,8 @@ pub mod expression;
 pub mod field;
 /// Internal schema tree traversal helpers.
 pub(crate) mod field_tree;
+/// Renderable form descriptions projected from admitted schemas.
+pub mod form;
 /// Traits linking Rust types to schema definitions.
 pub mod has_schema;
 /// UI hints for string input rendering.
@@ -309,6 +313,10 @@ pub use field::{
     ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField, Property, SecretField,
     SelectField, StringField, UnknownField,
 };
+pub use form::{
+    FORM_SCHEMA_VERSION, FormCondition, FormConstraints, FormExportError, FormField, FormFormat,
+    FormInput, FormOptionSource, FormPolicy, FormRoot, FormSchema, FormVariant,
+};
 pub use type_schema::PropertyType as PropertyTypeContract;
 pub use type_schema::{
     InputCodec, OutputCodec, PropertyType, SchemaDirection, SchemaTypeBuilder, SchemaTypeUse,
@@ -367,6 +375,7 @@ pub mod __private {
     //! `nebula_schema::__private::serde_json` instead of a bare `::serde_json`
     //! path — the latter only resolves if the deriving crate happens to have an
     //! unrenamed `serde_json` dependency of its own.
+    pub use crate::embed::{embedded_record_fields, list_item_fields, union_payload_fields};
     pub use crate::key::LiteralFieldKey;
     pub use nebula_validator as validator;
     pub use {serde, serde_json, tracing};
@@ -407,6 +416,7 @@ pub mod __private {
     #[tracing::instrument(name = "schema.union.newtype_payload", level = "trace", skip_all,
         fields(kind = ?payload.kind(), has_root_rules = !payload.root_rules().is_empty()))]
     pub fn union_newtype_payload(
+        union_root: &crate::FieldKey,
         wire_key: crate::FieldKey,
         payload: crate::ValidSchema,
         enum_name: &str,
@@ -434,7 +444,10 @@ pub mod __private {
         }
         ::core::result::Result::Ok(
             crate::Property::object(wire_key)
-                .properties(payload.properties().iter().cloned())
+                .properties(union_payload_fields(
+                    union_root,
+                    payload.properties().to_vec(),
+                )?)
                 .into(),
         )
     }

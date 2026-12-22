@@ -1,4 +1,4 @@
-//! Catalog DTOs — action and plugin catalog response types.
+//! Catalog DTOs: action, plugin and resource type catalog response types.
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
@@ -12,7 +12,7 @@ pub struct ActionSummary {
     pub key: String,
     /// Human-readable name
     pub name: String,
-    /// Interface version as `"major.minor"` (e.g. `"1.0"`)
+    /// Interface version (e.g. `"1.0.0"`)
     pub version: String,
 }
 
@@ -34,10 +34,48 @@ pub struct ActionDetailResponse {
     pub name: String,
     /// Short description
     pub description: String,
-    /// Interface version as `"major.minor"`
+    /// Interface version (e.g. `"1.0.0"`)
     pub version: String,
     /// Isolation level name
     pub isolation_level: String,
+}
+
+/// Summary entry in the resource type list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ResourceTypeSummary {
+    /// Resource type key, used as `kind` when a resource is created
+    pub key: String,
+    /// Human-readable name
+    pub name: String,
+    /// Short description
+    pub description: String,
+    /// Interface version (e.g. `"1.0.0"`)
+    pub version: String,
+}
+
+/// Response for `GET /resource-types`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ListResourceTypesResponse {
+    /// Resource types this instance accepts, ordered by key
+    pub types: Vec<ResourceTypeSummary>,
+}
+
+/// Response for `GET /actions/{key}/form`, `GET /credentials/types/{key}/form`
+/// and `GET /resource-types/{key}/form`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ComponentFormResponse {
+    /// Description of the form that edits the component's input: ordered
+    /// fields, labels, widgets, constraints and visibility conditions. Absent
+    /// when the input has no form description; offer a JSON editor then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<serde_json::Value>,
+    /// Description of the form that edits a resource's `topology` settings.
+    /// Absent for other components and when the type publishes no settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology_form: Option<serde_json::Value>,
 }
 
 /// Summary entry in the plugin list.

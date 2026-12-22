@@ -263,6 +263,16 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **Forms for credentials, actions and resources.** `ValidSchema::form()`
+  describes a configuration as ordered fields with labels, groups, widgets,
+  constraints and visibility conditions
+  ([contract](crates/schema/docs/FORM_SCHEMA.md)). The API serves it from
+  `GET /actions/{key}/form`, `GET /credentials/types/{key}/form` and
+  `GET /resource-types/{key}/form`, which also has `topology_form`.
+  `GET /resource-types` lists what can be created.
+- `#[property(display(visible_when(..)), input(required_when(..)))]` declares
+  conditional fields in `#[derive(Schema)]`.
+
 - **The worker backs off when idle and wakes on enqueue.** An idle control
   consumer doubles its poll delay after each empty claim, up to a ceiling
   (default ten poll intervals, so one claim a second instead of ten), and
@@ -288,6 +298,9 @@ changes are expected between minor releases — call them out here.
   migration 0016 indexes terminal executions by `finished_at`.
 
 ### Fixed
+
+- `GET /actions` and `GET /actions/{key}` answered 503 on `nebula-server`: the
+  action catalog was never filled. It now lists the linked release's actions.
 
 - **An unregistered resource is no longer reported as a missing
   credential.** `nebula_resource::Error::to_core_error` projected

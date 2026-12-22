@@ -1,0 +1,5 @@
+error: field conditions address the record's own fields; use field(name) instead of root("..")
+ --> tests/compile_fail/derive_condition_root_reference.rs:6:39
+  |
+6 |     #[property(input(required_when(eq(root("/mode"), "custom"))))]
+  |                                       ^^^^^^^^^^^^^

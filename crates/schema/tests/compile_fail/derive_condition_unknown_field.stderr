@@ -1,0 +1,5 @@
+error: condition references an absent inbound field
+ --> tests/compile_fail/derive_condition_unknown_field.rs:5:46
+  |
+5 |     #[property(display(visible_when(eq(field(preset), "custom"))))]
+  |                                              ^^^^^^

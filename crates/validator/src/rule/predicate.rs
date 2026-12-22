@@ -98,6 +98,24 @@ impl Predicate {
         }
     }
 
+    pub(super) fn field_mut(&mut self) -> &mut FieldPath {
+        match self {
+            Self::Eq(f, _)
+            | Self::Ne(f, _)
+            | Self::Gt(f, _)
+            | Self::Gte(f, _)
+            | Self::Lt(f, _)
+            | Self::Lte(f, _)
+            | Self::IsTrue(f)
+            | Self::IsFalse(f)
+            | Self::Set(f)
+            | Self::Empty(f)
+            | Self::Contains(f, _)
+            | Self::Matches(f, _)
+            | Self::In(f, _) => f,
+        }
+    }
+
     /// Evaluates the predicate against context. Missing field → per-variant
     /// defaults: `Eq/Gt/Gte/Lt/Lte/IsTrue/IsFalse/Set/Contains/Matches/In` → false;
     /// `Ne` → true; `Empty` → true.

@@ -34,7 +34,11 @@ use syn::{Data, DataEnum, DeriveInput, Fields, Ident, Variant, ext::IdentExt};
 
 use crate::{
     attrs::{FieldAttrs, RenameRule, SerdeAttrs, ValidateAttrs},
-    derive_schema::{FieldContext, build_field_expr, cached_schema_impl, resolve_field_key},
+    derive_schema::{
+        FieldContext, build_field_expr, cached_schema_impl, declare_condition_fields,
+        resolve_field_key,
+    },
+    named_conditions::FieldConditionScope,
     type_infer::{FieldKind, classify},
 };
 
@@ -161,9 +165,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     Ok(cached_schema_impl(
         input,
         quote! {
-            let mut __mode = #crate_path::Property::mode(
-                #crate_path::FieldKey::new(#UNION_ROOT_KEY)?,
-            );
+            let __union_root = #crate_path::FieldKey::new(#UNION_ROOT_KEY)?;
+            let mut __mode = #crate_path::Property::mode(__union_root.clone());
             #( __mode = __mode #variant_calls; )*
             #crate_path::ValidSchema::union(__mode, #tagging)
         },
@@ -258,6 +261,7 @@ fn build_variant_call(
                         let __nebula_payload_schema = <#payload_ty as #crate_path::HasSchema>::schema()?;
                         __nebula_payload_schema.ensure_current_semantics()?;
                         #crate_path::__private::union_newtype_payload(
+                            &__union_root,
                             #crate_path::FieldKey::new(#wire_key)?,
                             __nebula_payload_schema,
                             #enum_name,
@@ -275,6 +279,8 @@ fn build_variant_call(
             }
         },
         Fields::Named(named) => {
+            let mut condition_scope = FieldConditionScope::default();
+            declare_condition_fields(&mut condition_scope, &named.named, variant_serde.rename_all)?;
             let mut field_exprs = Vec::with_capacity(named.named.len());
             for field in &named.named {
                 let field_name = field.ident.as_ref().ok_or_else(|| {
@@ -320,6 +326,7 @@ fn build_variant_call(
                     &field_attr,
                     &validate,
                     &field_read_aliases,
+                    &condition_scope,
                     crate_path,
                 )?);
             }
@@ -327,7 +334,10 @@ fn build_variant_call(
                 #crate_path::Property::object(
                     #crate_path::FieldKey::new(#wire_key)?,
                 )
-                #( .property(#field_exprs) )*
+                .properties(#crate_path::__private::union_payload_fields(
+                    &__union_root,
+                    ::std::vec![#(#field_exprs),*],
+                )?)
             };
             Ok(quote! { .variant(#wire_key, #label, #payload) })
         },

@@ -149,3 +149,33 @@ fn hostile_internal_arena_is_rejected_and_drops_without_recursion() {
         .join()
         .expect("flat rule drop must not overflow the stack");
 }
+
+#[test]
+fn rebasing_moves_every_predicate_and_nothing_else() {
+    let mode = |pointer| {
+        Rule::predicate(Predicate::Eq(
+            FieldPath::from_pointer(pointer).unwrap(),
+            json!("custom"),
+        ))
+        .unwrap()
+    };
+    let rule = |pointer| {
+        Rule::all([
+            Rule::min_length(3),
+            Rule::not(mode(pointer))
+                .unwrap()
+                .with_message("not custom")
+                .unwrap(),
+        ])
+        .unwrap()
+    };
+    let rebased = rule("/mode").rebased(&FieldPath::single("a/b")).unwrap();
+    assert_eq!(rebased, rule("/a~1b/mode"));
+}
+
+#[test]
+fn rebasing_respects_the_text_budget() {
+    let prefix = FieldPath::single("x".repeat(super::MAX_RULE_TEXT_BYTES));
+    let rule = Rule::predicate(Predicate::IsTrue(FieldPath::single("flag"))).unwrap();
+    assert_matches!(rule.rebased(&prefix), Err(RuleBuildError::TextLimit { .. }));
+}

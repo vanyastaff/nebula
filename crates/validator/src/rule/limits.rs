@@ -353,7 +353,7 @@ pub(super) fn check_rule_limits_parts(
     measure_parts(nodes, root).map(|_| ())
 }
 
-fn measure_parts(nodes: &[RuleNode], root: usize) -> Result<RuleStats, RuleBuildError> {
+pub(super) fn measure_parts(nodes: &[RuleNode], root: usize) -> Result<RuleStats, RuleBuildError> {
     let mut budget = RuleBudgetState::default();
     let mut max_depth = 1;
     let mut pending = vec![(root, 1_usize)];

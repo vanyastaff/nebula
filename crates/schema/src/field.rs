@@ -915,6 +915,15 @@ define_field!(NoticeField {
     severity: NoticeSeverity = NoticeSeverity::Info,
 } expr: ExpressionMode::Forbidden);
 
+impl NoticeField {
+    /// Set how prominent the notice is.
+    #[must_use]
+    pub const fn severity(mut self, severity: NoticeSeverity) -> Self {
+        self.severity = severity;
+        self
+    }
+}
+
 /// Severity level for notice field rendering.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1541,11 +1550,64 @@ impl Property {
         with_known_field!(self, |f| f.rules.as_slice(), &[])
     }
 
+    /// Move every condition of this property under `prefix`; children are the
+    /// caller's walk. An unknown property keeps its raw descriptor and is
+    /// rejected at admission.
+    pub(crate) fn rebase_conditions(
+        &mut self,
+        prefix: &nebula_validator::foundation::FieldPath,
+    ) -> Result<(), nebula_validator::RuleBuildError> {
+        with_known_field!(
+            self,
+            |f| {
+                if let VisibilityMode::When(rule) = &mut f.visible {
+                    *rule = rule.rebased(prefix)?;
+                }
+                if let RequiredMode::When(rule) = &mut f.required {
+                    *rule = rule.rebased(prefix)?;
+                }
+                for rule in &mut f.rules {
+                    *rule = rule.rebased(prefix)?;
+                }
+                Ok(())
+            },
+            Ok(())
+        )
+    }
+
     /// Shared transformer accessor.
     #[inline]
     #[must_use]
     pub const fn transformers(&self) -> &[Transformer] {
         with_known_field!(self, |f| f.transformers.as_slice(), &[])
+    }
+
+    /// The author's label, if any.
+    #[inline]
+    #[must_use]
+    pub const fn label(&self) -> Option<&String> {
+        with_known_field!(self, |f| f.label.as_ref(), None)
+    }
+
+    /// The author's help text, if any.
+    #[inline]
+    #[must_use]
+    pub const fn description(&self) -> Option<&String> {
+        with_known_field!(self, |f| f.description.as_ref(), None)
+    }
+
+    /// The author's text for an empty input, if any.
+    #[inline]
+    #[must_use]
+    pub const fn placeholder(&self) -> Option<&String> {
+        with_known_field!(self, |f| f.placeholder.as_ref(), None)
+    }
+
+    /// The author's form section, if any.
+    #[inline]
+    #[must_use]
+    pub const fn group(&self) -> Option<&String> {
+        with_known_field!(self, |f| f.group.as_ref(), None)
     }
 
     /// Shared default-value accessor.

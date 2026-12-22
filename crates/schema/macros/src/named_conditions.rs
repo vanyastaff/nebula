@@ -58,6 +58,7 @@ pub(crate) fn declarations(
             keys: &keys,
             active: BTreeSet::new(),
             nodes: 0,
+            root_references: true,
         };
         expansion.active.insert(key.clone());
         let rule = expansion.rule(expression, 1)?;
@@ -74,11 +75,52 @@ pub(crate) fn declarations(
     })
 }
 
+/// Names a field-level condition can refer to: the record's own inbound fields
+/// and its named conditions.
+#[derive(Default)]
+pub(crate) struct FieldConditionScope<'a> {
+    definitions: BTreeMap<String, &'a Expr>,
+    keys: BTreeMap<String, String>,
+}
+
+impl<'a> FieldConditionScope<'a> {
+    pub(crate) fn new(attributes: &'a SchemaStructAttrs) -> Self {
+        Self {
+            definitions: attributes
+                .conditions
+                .iter()
+                .map(|(name, expression)| (name.unraw().to_string(), expression))
+                .collect(),
+            keys: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn declare(&mut self, field: &syn::Ident, key: &str) {
+        self.keys.insert(field.unraw().to_string(), key.to_owned());
+    }
+
+    /// Lower a condition to a `Rule` expression relative to the record.
+    ///
+    /// `root("..")` is refused, also through a named condition: the record can be
+    /// embedded in another one, which moves every reference with it.
+    pub(crate) fn lower(&self, expression: &Expr) -> syn::Result<TokenStream> {
+        Expansion {
+            definitions: &self.definitions,
+            keys: &self.keys,
+            active: BTreeSet::new(),
+            nodes: 0,
+            root_references: false,
+        }
+        .rule(expression, 1)
+    }
+}
+
 struct Expansion<'a> {
     definitions: &'a BTreeMap<String, &'a Expr>,
     keys: &'a BTreeMap<String, String>,
     active: BTreeSet<String>,
     nodes: usize,
+    root_references: bool,
 }
 
 impl Expansion<'_> {
@@ -209,6 +251,10 @@ impl Expansion<'_> {
                         )
                     })
             },
+            ("root", _) if !self.root_references => Err(syn::Error::new_spanned(
+                expression,
+                "field conditions address the record's own fields; use field(name) instead of root(\"..\")",
+            )),
             ("root", Expr::Lit(value)) => match &value.lit {
                 Lit::Str(pointer) => Ok(pointer.value()),
                 _ => Err(syn::Error::new_spanned(

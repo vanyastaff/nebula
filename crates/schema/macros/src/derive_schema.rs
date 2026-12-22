@@ -5,7 +5,10 @@
 
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
-use syn::{Data, DataStruct, DeriveInput, Fields, Ident, Type, ext::IdentExt};
+use syn::{
+    Data, DataStruct, DeriveInput, Field, Fields, Ident, Token, Type, ext::IdentExt,
+    punctuated::Punctuated,
+};
 
 use crate::{
     attrs::{
@@ -13,6 +16,7 @@ use crate::{
         RenameRule, SchemaStructAttrs, SerdeAttrs, ValidateAttrs, check_skipped_attributes,
         reject_field_attributes,
     },
+    named_conditions::FieldConditionScope,
     type_infer::{FieldKind, classify, secret_leaf_type},
 };
 
@@ -95,6 +99,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     let schema_attrs = SchemaStructAttrs::from_attrs(&input.attrs)?;
     let container_serde = SerdeAttrs::from_attrs(&input.attrs)?;
 
+    let mut condition_scope = FieldConditionScope::new(&schema_attrs);
+    declare_condition_fields(&mut condition_scope, fields, container_serde.rename_all)?;
+
     let mut field_exprs = Vec::with_capacity(fields.len());
     let mut field_keys: Vec<(String, Span)> = Vec::with_capacity(fields.len());
     // Read-aliases (from `#[serde(alias)]`) and emit-as output keys (from
@@ -167,6 +174,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             &field_attr,
             &validate,
             &field_read_aliases,
+            &condition_scope,
             &crate_path,
         )?;
         field_exprs.push(expr);
@@ -188,6 +196,24 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 .build()
         },
     ))
+}
+
+/// Register every inbound field, so that a condition can refer to a field that is
+/// declared later.
+pub(crate) fn declare_condition_fields(
+    scope: &mut FieldConditionScope<'_>,
+    fields: &Punctuated<Field, Token![,]>,
+    rename_all: Option<RenameRule>,
+) -> syn::Result<()> {
+    for field in fields {
+        let Some(name) = &field.ident else { continue };
+        let serde = SerdeAttrs::from_attrs(&field.attrs)?;
+        if serde.skip || FieldAttrs::from_attrs(&field.attrs)?.skip {
+            continue;
+        }
+        scope.declare(name, &resolve_field_key(name, &serde, rename_all)?);
+    }
+    Ok(())
 }
 
 /// Cache the complete checked construction result for either derive shape.
@@ -249,9 +275,8 @@ fn expand_unit(input: &DeriveInput) -> syn::Result<TokenStream2> {
         .iter()
         .filter(|attr| attr.path().is_ident("serde"))
     {
-        let entries = attribute.parse_args_with(
-            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-        )?;
+        let entries =
+            attribute.parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)?;
         for entry in entries {
             if ["from", "try_from", "into", "remote", "transparent"]
                 .iter()
@@ -272,19 +297,36 @@ fn expand_unit(input: &DeriveInput) -> syn::Result<TokenStream2> {
     ))
 }
 
+/// Where a nested record lands; its conditions follow it differently.
+#[derive(Clone, Copy)]
+enum NestedPosition {
+    Member,
+    ListItem,
+}
+
 fn nested_field_expr(
     ty: &Type,
     key: &TokenStream2,
     binding: &Ident,
     field_property: &TokenStream2,
+    position: NestedPosition,
     crate_path: &TokenStream2,
 ) -> TokenStream2 {
+    let fields = match position {
+        NestedPosition::Member => quote! {
+            #crate_path::__private::embedded_record_fields(&nested_key, record)?
+        },
+        NestedPosition::ListItem => quote! {
+            #crate_path::__private::list_item_fields(record)?
+        },
+    };
     quote! {{
+        let nested_key = #key;
         let nested_schema = <#ty as #crate_path::HasSchema>::schema()?;
         nested_schema.ensure_current_semantics()?;
         match nested_schema.root_shape() {
             #crate_path::RootShape::Any => {
-                let #binding = #crate_path::Property::dynamic(#key);
+                let #binding = #crate_path::Property::dynamic(nested_key);
                 #field_property
             }
             #crate_path::RootShape::Record(record) => {
@@ -293,7 +335,8 @@ fn nested_field_expr(
                         .message("nested record root rules require an explicit field declaration")
                         .build().into());
                 }
-                let #binding = #crate_path::Property::object(#key).properties(record.properties().iter().cloned());
+                let nested_fields = #fields;
+                let #binding = #crate_path::Property::object(nested_key).properties(nested_fields);
                 #field_property
             }
             #crate_path::RootShape::Scalar(_) | #crate_path::RootShape::Union(_) => {
@@ -536,6 +579,7 @@ pub(crate) fn build_field_expr(
     field_attr: &FieldAttrs,
     validate: &ValidateAttrs,
     read_aliases: &[String],
+    conditions: &FieldConditionScope<'_>,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     build_field_expr_at(
@@ -544,7 +588,10 @@ pub(crate) fn build_field_expr(
         field_attr,
         validate,
         crate_path,
-        FieldExprSite::Declaration { read_aliases },
+        FieldExprSite::Declaration {
+            read_aliases,
+            conditions,
+        },
     )
 }
 
@@ -574,8 +621,13 @@ pub(crate) fn build_graph_field_expr(
 /// graph use site that contributes only facets to an authoritative graph.
 #[derive(Clone, Copy)]
 enum FieldExprSite<'a> {
-    Declaration { read_aliases: &'a [String] },
-    GraphUse { validate_secret_input: bool },
+    Declaration {
+        read_aliases: &'a [String],
+        conditions: &'a FieldConditionScope<'a>,
+    },
+    GraphUse {
+        validate_secret_input: bool,
+    },
 }
 
 fn build_field_expr_at(
@@ -586,11 +638,14 @@ fn build_field_expr_at(
     crate_path: &TokenStream2,
     site: FieldExprSite<'_>,
 ) -> syn::Result<TokenStream2> {
-    let (read_aliases, graph_facets, validate_secret_input) = match site {
-        FieldExprSite::Declaration { read_aliases } => (read_aliases, false, true),
+    let (read_aliases, conditions, graph_facets, validate_secret_input) = match site {
+        FieldExprSite::Declaration {
+            read_aliases,
+            conditions,
+        } => (read_aliases, Some(conditions), false, true),
         FieldExprSite::GraphUse {
             validate_secret_input,
-        } => (&[][..], true, validate_secret_input),
+        } => (&[][..], None, true, validate_secret_input),
     };
     let FieldContext {
         name: field_name,
@@ -648,6 +703,10 @@ fn build_field_expr_at(
         crate_path,
     );
 
+    if let Some(conditions) = conditions {
+        property_builder = apply_conditions(property_builder, field_attr, conditions)?;
+    }
+
     property_builder = apply_alias_decorators(property_builder, field_attr, read_aliases);
 
     let field_property = quote! { #property_builder.into_property() };
@@ -669,6 +728,7 @@ fn build_field_expr_at(
             &key,
             &nested_binding,
             &field_property,
+            NestedPosition::Member,
             crate_path,
         ));
     }
@@ -783,6 +843,26 @@ fn apply_validation_decorators(
         property_builder = quote! { #property_builder.with_rule(#crate_path::Rule::email()) };
     }
     property_builder
+}
+
+/// Condition stage: lower `visible_when` and `required_when` against the
+/// record's own fields. A graph use site has no such stage: its definition is
+/// shared between locations, and `property_facets` refuses the inbound graph.
+fn apply_conditions(
+    property_builder: TokenStream2,
+    field_attr: &FieldAttrs,
+    conditions: &FieldConditionScope<'_>,
+) -> syn::Result<TokenStream2> {
+    let mut property_builder = property_builder;
+    if let Some(condition) = &field_attr.visible_when {
+        let rule = conditions.lower(condition)?;
+        property_builder = quote! { #property_builder.visible_when(#rule) };
+    }
+    if let Some(condition) = &field_attr.required_when {
+        let rule = conditions.lower(condition)?;
+        property_builder = quote! { #property_builder.required_when(#rule) };
+    }
+    Ok(property_builder)
 }
 
 /// Alias stage: chain the field's read-aliases and its `emit_as` output key.
@@ -1128,6 +1208,35 @@ fn ensure_field_attr_combinations(
         ));
     }
 
+    if field_attr.hidden && field_attr.visible_when.is_some() {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`display(hidden)` conflicts with `display(visible_when(..))`",
+        ));
+    }
+    if validate.required && field_attr.required_when.is_some() {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`input(required)` conflicts with `input(required_when(..))`",
+        ));
+    }
+    if validate.required && field_attr.visible_when.is_some() {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "a field that is always required cannot be hidden by `visible_when(..)`: a hidden \
+             field is still validated; use `required_when(..)` with the same condition",
+        ));
+    }
+    if (field_attr.visible_when.is_some() || field_attr.required_when.is_some())
+        && !kind.is_optional()
+    {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`visible_when(..)` and `required_when(..)` require an `Option<T>` field: the value is \
+             absent while the condition does not hold",
+        ));
+    }
+
     if field_attr.enum_select && field_attr.secret {
         return Err(syn::Error::new_spanned(
             field_name,
@@ -1241,6 +1350,7 @@ fn list_field_expr(
                 &item_key,
                 &binding,
                 &quote! { #binding.into_property() },
+                NestedPosition::ListItem,
                 crate_path,
             );
             return Ok(quote! { #crate_path::Property::list(#key).item(#item) });

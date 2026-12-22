@@ -168,6 +168,12 @@ pub struct CredentialTypeDescriptor {
     /// from `ValidSchema::json_schema()`; the api projects it before the
     /// wire (strips `x-nebula-root-rules` + predicate operands).
     pub schema_json: serde_json::Value,
+    /// `ValidSchema::form()` of the credential's input. It carries the field
+    /// conditions a form needs; whole-value rules appear only as a flag. It is
+    /// `literal_only()`, because credentials never evaluate expressions.
+    /// Absent when the schema has no form description; the type stays usable
+    /// through `schema_json`.
+    pub form_json: Option<serde_json::Value>,
 }
 
 /// Read a complete credential catalog admitted by the composition root.

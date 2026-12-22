@@ -112,6 +112,7 @@ anyhow = { workspace = true }
 nebula-plugin-core = { path = "../crates/plugin-core" }
 nebula-engine = { path = "../crates/engine" }
 axum = { workspace = true }
+tower = { version = "0.5", features = ["util"] }
 jsonwebtoken = { workspace = true }
 nebula-api = { path = "../crates/api", features = ["test-util"] }
 nebula-credential = { path = "../crates/credential" }

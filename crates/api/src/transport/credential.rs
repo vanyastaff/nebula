@@ -44,6 +44,7 @@ use crate::domain::credential::dto::{
 };
 
 use crate::{
+    domain::catalog::dto::ComponentFormResponse,
     domain::credential::dto::{
         ContinueResolveRequest, ContinueResolveResponse, CreateCredentialRequest,
         CredentialCapabilities, CredentialResponse, CredentialSummary, CredentialTestFailureCodeV1,
@@ -924,6 +925,24 @@ pub async fn get_credential_type(state: &AppState, key: &str) -> ApiResult<Crede
         .ok_or_else(|| ApiError::ServiceUnavailable(NO_CRED_SCHEMA_PORT.to_owned()))?;
     port.get_type(key)
         .map(credential_type_info_from_descriptor)
+        .ok_or_else(|| ApiError::NotFound(format!("unknown credential type: {key}")))
+}
+
+/// The form of one credential type, with the same refusals as
+/// [`get_credential_type`].
+pub async fn get_credential_type_form(
+    state: &AppState,
+    key: &str,
+) -> ApiResult<ComponentFormResponse> {
+    let port = state
+        .credential_schema
+        .as_ref()
+        .ok_or_else(|| ApiError::ServiceUnavailable(NO_CRED_SCHEMA_PORT.to_owned()))?;
+    port.get_type(key)
+        .map(|descriptor| ComponentFormResponse {
+            form: descriptor.form_json,
+            topology_form: None,
+        })
         .ok_or_else(|| ApiError::NotFound(format!("unknown credential type: {key}")))
 }
 

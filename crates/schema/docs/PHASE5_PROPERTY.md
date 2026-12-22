@@ -200,7 +200,7 @@ Property attributes are optional; the Rust data domain supplies the baseline.
 
 | Section | Accepted keys and argument shapes |
 |---|---|
-| display | `label = "..."`, `description = "..."`, `placeholder = "..."`, `hint = "..."`, `group = "..."`, `widget = token`, `hidden`; `example = literal` and `visible_when(C)` fail closed until schema-owned storage and checked conditions land. |
+| display | `label = "..."`, `description = "..."`, `placeholder = "..."`, `hint = "..."`, `group = "..."`, `widget = token`, `hidden`, `visible_when(C)`; `example = literal` fails closed until schema-owned storage lands. |
 | input | `required`, `required_when(C)`, `expressions = allowed\|forbidden\|required`, `secret`. |
 | validate | `non_empty`, `length(min = n, max = n)`, `range(min = number, max = number)`, `pattern = "..."`, `url`, `email`. Either bound may be omitted, but not both. |
 | options | `source = RustPath`, `depends_on(reference, ...)`, `mode = closed\|suggestions`. Source is required; mode defaults to suggestions. |
@@ -214,7 +214,9 @@ in validate. Existing InputHint values may back a widget, not redefine this key.
 Enum variants accept only `property(display(label = "...", description = "..."))`.
 Other property sections on variants or fields of unsupported shapes are rejected.
 
-`hidden` conflicts with `visible_when`; `required` conflicts with `required_when`.
+`hidden` conflicts with `visible_when`; `required` conflicts with `required_when`
+and with `visible_when`. Both conditions need an `Option<T>` field and read only
+the record's own fields; see [FORM_SCHEMA.md](FORM_SCHEMA.md#authoring).
 There is no flat property key/default/emit_as/skip/skip_fingerprint, no
 `validate(required)`, and no expression flags outside input.
 `expressions = allowed` is the baseline for data fields; credential property

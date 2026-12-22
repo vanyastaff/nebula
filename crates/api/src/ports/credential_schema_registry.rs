@@ -16,7 +16,7 @@ use nebula_credential::{
     ApiKeyCredential, BasicAuthCredential, OAuth2Credential, SigningKeyCredential,
 };
 use nebula_credential::{Capabilities, CredentialDefinition, CredentialRegistry};
-use nebula_schema::JsonSchemaExportError;
+use nebula_schema::{JsonSchemaExportError, ValidSchema};
 
 /// Complete catalog snapshot exported from a registered credential set.
 pub struct RegistryCredentialSchema {
@@ -59,6 +59,7 @@ impl RegistryCredentialSchema {
     ) -> Result<CredentialTypeDescriptor, JsonSchemaExportError> {
         let key = meta.base().key().as_str().to_owned();
         let schema_json = meta.base().schema().json_schema()?.to_value();
+        let form_json = Self::form(&key, meta.base().schema());
         Ok(CredentialTypeDescriptor {
             key,
             name: meta.base().name().to_owned(),
@@ -68,7 +69,21 @@ impl RegistryCredentialSchema {
             icon: meta.base().icon().as_inline().map(str::to_owned),
             documentation_url: meta.base().documentation_url().map(str::to_owned),
             schema_json,
+            form_json,
         })
+    }
+
+    /// A type whose schema has no form stays in the catalog without one.
+    fn form(key: &str, schema: &ValidSchema) -> Option<serde_json::Value> {
+        let form = schema
+            .form()
+            .inspect_err(|error| tracing::warn!(%key, %error, "credential type has no form"))
+            .ok()?
+            // Credential properties never resolve expressions.
+            .literal_only();
+        serde_json::to_value(form)
+            .inspect_err(|error| tracing::warn!(%key, %error, "credential form failed to encode"))
+            .ok()
     }
 }
 

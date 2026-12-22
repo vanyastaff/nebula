@@ -52,8 +52,8 @@ use nebula_action::{
     ActionContext, ActionError, ActionOutput, ActionResult, StatelessAction, result::WaitCondition,
 };
 use nebula_schema::{
-    HasSchema, Predicate, Property, Rule, Schema, ValidSchema, ValidationReport, ValuePath,
-    field_key,
+    HasSchema, InputHint, Predicate, Property, Rule, Schema, ValidSchema, ValidationReport,
+    ValuePath, field_key,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -132,27 +132,40 @@ fn build_delay_input_schema() -> Result<ValidSchema, ValidationReport> {
     Schema::builder()
         .property(
             Property::select(field_key!("mode"))
+                .label("Wait")
                 .option("for", "For a duration")
                 .option("until", "Until an instant")
                 .required(),
         )
         .property(
             Property::integer(field_key!("amount"))
+                .label("Amount")
                 .min_int(1)
-                .required_when(requires_for),
+                .active_when(requires_for),
         )
         .property(
             Property::select(field_key!("unit"))
+                .label("Unit")
                 .option("milliseconds", "Milliseconds")
                 .option("seconds", "Seconds")
                 .option("minutes", "Minutes")
                 .option("hours", "Hours")
                 .option("days", "Days")
                 .option("weeks", "Weeks")
-                .required_when(requires_for_unit),
+                .active_when(requires_for_unit),
         )
-        .property(Property::string(field_key!("datetime")).required_when(requires_until))
-        .property(Property::dynamic(field_key!("data")))
+        .property(
+            Property::string(field_key!("datetime"))
+                .label("Resume at")
+                .placeholder("2026-06-19T00:00:00Z")
+                .hint(InputHint::DateTime)
+                .active_when(requires_until),
+        )
+        .property(
+            Property::dynamic(field_key!("data"))
+                .label("Data")
+                .description("Passed through unchanged after the wait."),
+        )
         .build()
 }
 

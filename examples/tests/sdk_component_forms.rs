@@ -1,0 +1,247 @@
+//! Authored action, resource and credential types read back as forms.
+//!
+//! The types below are declared the way an integration author declares them and
+//! are served by the real API router, so this covers the whole path from a
+//! derive attribute to the document an editor draws. It lives in the examples
+//! member because `nebula-api` itself must not depend on `nebula-resource`.
+
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use nebula_api::{
+    ApiConfig, AppState, app, ports::credential_schema_registry::try_default_registry_port,
+};
+use nebula_engine::{
+    ActionRegistry,
+    resource::{KindActivator, ResourceActivatorRegistry},
+};
+use nebula_resource::{prelude::*, topology::pooled::PoolProvider};
+use nebula_sdk::{prelude::Schema, simple_action};
+use nebula_storage::inmem::{
+    InMemoryControlQueue, InMemoryExecutionStore, InMemoryJournalReader, InMemoryNodeResultStore,
+    InMemoryStartAcceptanceStore, InMemoryTurnHandoff, InMemoryWorkflowStore,
+    InMemoryWorkflowVersionStore,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct Retry {
+    #[property(display(label = "Strategy"))]
+    strategy: String,
+    #[property(
+        display(label = "Delay, ms", visible_when(eq(field(strategy), "fixed"))),
+        input(required_when(eq(field(strategy), "fixed"))),
+        validate(range(1..=60000))
+    )]
+    delay_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Schema)]
+struct SearchConfig {
+    #[property(display(label = "Endpoint", group = "Connection"), validate(url))]
+    endpoint: String,
+    #[property(display(label = "Retry"))]
+    retry: Retry,
+}
+
+impl ResourceConfig for SearchConfig {
+    fn fingerprint(&self) -> u64 {
+        nebula_resource::ConfigFingerprint::new()
+            .field("endpoint", &self.endpoint)
+            .field("strategy", &self.retry.strategy)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
+struct Search;
+
+impl Component for Search {
+    type Kind = kind::Resource;
+    type Config = SearchConfig;
+
+    const KEY: &'static str = "example.search";
+
+    fn metadata() -> Metadata {
+        Metadata::new(nebula_resource::metadata_name!("Search"), "Search cluster")
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for Search {
+    type Instance = ();
+    type Topology = Pooled<Self>;
+
+    async fn create(&self, _: &SearchConfig, _: &ResourceContext) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+nebula_resource::no_credential_slots!(Search);
+
+impl nebula_core::DeclaresDependencies for Search {
+    fn dependencies() -> nebula_core::Dependencies {
+        nebula_core::Dependencies::new()
+    }
+}
+
+impl PoolProvider for Search {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct NotifyInput {
+    #[property(display(label = "Message", widget = textarea), validate(non_empty))]
+    message: String,
+    retry: Retry,
+}
+
+simple_action! {
+    name: Notify,
+    key: "example.notify",
+    input: NotifyInput,
+    output: Value,
+    async fn execute(&self, input, _ctx) {
+        Ok(nebula_action::ActionResult::success(json!({"sent": input.message})))
+    }
+}
+
+fn router(config: &ApiConfig) -> Router {
+    let executions = InMemoryExecutionStore::new();
+    let versions = InMemoryWorkflowVersionStore::new();
+    let workflows = InMemoryWorkflowStore::new_with_versions(&versions, &executions);
+
+    let mut resources = ResourceActivatorRegistry::new();
+    resources
+        .insert(
+            Search::KEY,
+            Arc::new(KindActivator::configurable(|| Search)),
+        )
+        .expect("resource definition is admitted");
+    let actions = ActionRegistry::new();
+    actions
+        .register_stateless_instance(Notify)
+        .expect("action definition is admitted");
+
+    let state = AppState::new(
+        Arc::new(workflows),
+        Arc::new(versions),
+        Arc::new(executions.clone()),
+        Arc::new(InMemoryNodeResultStore::new()),
+        Arc::new(InMemoryJournalReader::new(&executions)),
+        Arc::new(InMemoryControlQueue::new(&executions)),
+        Arc::new(InMemoryStartAcceptanceStore::new(&executions)),
+        Arc::new(InMemoryTurnHandoff::new(&executions)),
+        Arc::new(InMemoryStartAcceptanceStore::new(&executions)),
+        config.jwt_secret.clone(),
+    )
+    .with_resource_registrars(Arc::new(resources))
+    .with_action_registry(Arc::new(actions))
+    .with_credential_schema(try_default_registry_port().expect("first-party credential catalog"));
+    app::build_app(state, config)
+}
+
+async fn get(path: &str) -> Value {
+    let config = ApiConfig::for_test();
+    let now = chrono::Utc::now().timestamp().unsigned_abs();
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &nebula_api::middleware::auth::Claims {
+            sub: nebula_core::UserId::new().to_string(),
+            iat: now,
+            exp: now + 3_600,
+        },
+        &jsonwebtoken::EncodingKey::from_secret(config.jwt_secret.as_bytes()).unwrap(),
+    )
+    .unwrap();
+    let response = router(&config)
+        .oneshot(
+            Request::get(format!("/api/v1{path}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+fn field<'a>(fields: &'a Value, key: &str) -> &'a Value {
+    fields
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == key)
+        .unwrap_or_else(|| panic!("field `{key}`"))
+}
+
+fn assert_retry_condition(retry: &Value) {
+    let delay = field(&retry["input"]["fields"], "delay_ms");
+    let fixed = json!({"when": {"op": "eq", "path": "/retry/strategy", "value": "fixed"}});
+    assert_eq!(delay["visible"], fixed);
+    assert_eq!(delay["required"], fixed);
+    assert_eq!(delay["constraints"], json!({"min": 1, "max": 60_000}));
+}
+
+#[tokio::test]
+async fn a_resource_type_serves_its_config_and_topology_forms() {
+    let listed = get("/resource-types").await;
+    assert_eq!(
+        listed,
+        json!({"types": [{"key": "example.search", "name": "Search", "description": "Search cluster", "version": "1.0.0"}]})
+    );
+
+    let detail = get("/resource-types/example.search/form").await;
+    let fields = &detail["form"]["root"]["fields"];
+    let endpoint = field(fields, "endpoint");
+    assert_eq!(endpoint["group"], "Connection");
+    assert_eq!(endpoint["constraints"], json!({"format": "url"}));
+    assert_eq!(
+        endpoint["expression"], "forbidden",
+        "configs are literal data"
+    );
+    assert_retry_condition(field(fields, "retry"));
+    assert_eq!(detail["topology_form"]["root"]["kind"], "fields");
+}
+
+#[tokio::test]
+async fn an_action_serves_its_input_form() {
+    let detail = get("/actions/example.notify/form").await;
+    let fields = &detail["form"]["root"]["fields"];
+    assert_eq!(
+        field(fields, "message")["input"],
+        json!({"type": "string", "hint": "text", "widget": "multiline"})
+    );
+    assert_retry_condition(field(fields, "retry"));
+}
+
+#[tokio::test]
+async fn every_first_party_credential_serves_its_form() {
+    let listed = get("/credentials/types").await;
+    let types = listed["types"].as_array().unwrap();
+    assert!(!types.is_empty());
+    for entry in types {
+        let key = entry["key"].as_str().unwrap();
+        let served = get(&format!("/credentials/types/{key}/form")).await;
+        assert_eq!(served["form"]["version"], 1, "{key}");
+        assert!(
+            !served["form"]
+                .to_string()
+                .contains(r#""expression":"allowed""#),
+            "{key} offers an expression credentials never evaluate",
+        );
+    }
+    let api_key = get("/credentials/types/api_key/form").await;
+    let secret = field(&api_key["form"]["root"]["fields"], "api_key");
+    assert_eq!(secret["input"]["type"], "secret");
+
+    // One of several grants: the editor offers a choice, then its fields.
+    let oauth2 = get("/credentials/types/oauth2/form").await;
+    assert_eq!(oauth2["form"]["root"]["kind"], "choice");
+}

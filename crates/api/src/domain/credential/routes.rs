@@ -14,4 +14,5 @@ pub fn router() -> OpenApiRouter<AppState> {
         // Credential type discovery (system-wide catalog)
         .routes(routes!(handler::list_credential_types))
         .routes(routes!(handler::get_credential_type))
+        .routes(routes!(handler::get_credential_type_form))
 }

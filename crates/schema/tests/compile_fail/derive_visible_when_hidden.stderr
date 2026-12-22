@@ -1,0 +1,5 @@
+error: `display(hidden)` conflicts with `display(visible_when(..))`
+ --> tests/compile_fail/derive_visible_when_hidden.rs:7:5
+  |
+7 |     body: Option<String>,
+  |     ^^^^
