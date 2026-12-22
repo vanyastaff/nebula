@@ -79,6 +79,9 @@ format, and the `Rule` wire encoding — are catalogued in
 
 ### Added
 
+- `Rule::rebased(prefix)` moves every predicate reference under a path, for a
+  rule whose record becomes a member of a larger value.
+
 - `MAX_ERROR_TREE_DEPTH` is exported from `nebula_validator::foundation`.
 - `PredicateContext::from_json` documents its depth contract: the context counts
   bindings iteratively, but `serde_json::Value` still drops recursively, so an
