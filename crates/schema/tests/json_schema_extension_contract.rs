@@ -234,3 +234,31 @@ fn generic_validation_does_not_enforce_exported_root_rules() {
         .unwrap();
     assert_eq!(resolved.values().to_json(), accepted);
 }
+
+#[test]
+fn accepted_values_that_contain_a_secret_are_withheld() {
+    const CANARY: &str = "sk-live-canary";
+    let secret = || Property::secret(field_key!("token"));
+    let schema = Schema::builder()
+        .property(secret().with_rule(Rule::one_of([CANARY]).unwrap()))
+        .property(
+            Property::object(field_key!("auth"))
+                .property(secret())
+                .with_rule(Rule::one_of([json!({"token": CANARY})]).unwrap()),
+        )
+        .property(
+            Property::string(field_key!("region")).with_rule(Rule::one_of(["eu", "us"]).unwrap()),
+        )
+        .build()
+        .unwrap();
+
+    let exported = schema.json_schema().unwrap().to_value();
+    assert!(!exported.to_string().contains(CANARY));
+    assert!(exported.to_string().contains(r#""enum":["eu","us"]"#));
+
+    let wrong = json!({"token": "other", "auth": {"token": CANARY}, "region": "eu"});
+    let report = schema
+        .validate(AuthoredValue::from_data(wrong).unwrap())
+        .unwrap_err();
+    assert_eq!(report.errors().next().unwrap().code(), "one_of");
+}
