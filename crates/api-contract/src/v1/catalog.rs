@@ -12,7 +12,7 @@ pub struct ActionSummary {
     pub key: String,
     /// Human-readable name
     pub name: String,
-    /// Interface version as `"major.minor"` (e.g. `"1.0"`)
+    /// Interface version (e.g. `"1.0.0"`)
     pub version: String,
 }
 
@@ -34,7 +34,7 @@ pub struct ActionDetailResponse {
     pub name: String,
     /// Short description
     pub description: String,
-    /// Interface version as `"major.minor"`
+    /// Interface version (e.g. `"1.0.0"`)
     pub version: String,
     /// Isolation level name
     pub isolation_level: String,
@@ -50,7 +50,7 @@ pub struct ResourceTypeSummary {
     pub name: String,
     /// Short description
     pub description: String,
-    /// Interface version as `"major.minor"` (e.g. `"1.0"`)
+    /// Interface version (e.g. `"1.0.0"`)
     pub version: String,
 }
 
