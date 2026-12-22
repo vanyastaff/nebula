@@ -19,7 +19,7 @@ use super::dto::{
     UpdateCredentialRequest,
 };
 use crate::{
-    domain::shared::AckResponse,
+    domain::{catalog::dto::ComponentFormResponse, shared::AckResponse},
     error::{ApiError, ApiResult, ProblemDetails},
     extractors::credential::{
         validate_credential_id, validate_credential_key, validate_credential_name,
@@ -628,5 +628,35 @@ pub async fn get_credential_type(
     validate_credential_key(&key)?;
 
     let response = crate::transport::credential::get_credential_type(&state, &key).await?;
+    Ok(Json(response))
+}
+
+/// GET /credentials/types/{key}/form — Get the form of a credential type.
+///
+/// Returns the description a client draws the create form from: ordered
+/// fields, labels, widgets, constraints and visibility conditions.
+#[utoipa::path(
+    get,
+    path = "/credentials/types/{key}/form",
+    tag = "workspaces.credentials",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("key" = String, Path, description = "Credential type key (e.g. `api_key`, `basic_auth`)."),
+    ),
+    responses(
+        (status = 200, description = "Credential input form.", body = ComponentFormResponse),
+        (status = 400, description = "Invalid credential type key.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 404, description = "Credential type not registered.", body = ProblemDetails),
+        (status = 503, description = "Credential catalog/form read-model is not configured.", body = ProblemDetails),
+    ),
+)]
+pub async fn get_credential_type_form(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> ApiResult<Json<ComponentFormResponse>> {
+    validate_credential_key(&key)?;
+
+    let response = crate::transport::credential::get_credential_type_form(&state, &key).await?;
     Ok(Json(response))
 }

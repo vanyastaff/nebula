@@ -266,10 +266,10 @@ changes are expected between minor releases — call them out here.
 - **Forms for credentials, actions and resources.** `ValidSchema::form()`
   describes a configuration as ordered fields with labels, groups, widgets,
   constraints and visibility conditions
-  ([contract](crates/schema/docs/FORM_SCHEMA.md)). The API serves it as `form`
-  in `GET /credentials/types`, `GET /credentials/types/{key}`,
-  `GET /actions/{key}` and the new `GET /resource-types/{key}`, which also has
-  `topology_form`. `GET /resource-types` lists what can be created.
+  ([contract](crates/schema/docs/FORM_SCHEMA.md)). The API serves it from
+  `GET /actions/{key}/form`, `GET /credentials/types/{key}/form` and
+  `GET /resource-types/{key}/form`, which also has `topology_form`.
+  `GET /resource-types` lists what can be created.
 - `#[property(display(visible_when(..)), input(required_when(..)))]` declares
   conditional fields in `#[derive(Schema)]`.
 

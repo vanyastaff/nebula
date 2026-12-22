@@ -29,7 +29,7 @@ pub(super) fn decode(name: &str, value: Value) -> Option<bool> {
         "ActionDetailResponse" => decode::<v1::catalog::ActionDetailResponse>(value),
         "ResourceTypeSummary" => decode::<v1::catalog::ResourceTypeSummary>(value),
         "ListResourceTypesResponse" => decode::<v1::catalog::ListResourceTypesResponse>(value),
-        "ResourceTypeDetailResponse" => decode::<v1::catalog::ResourceTypeDetailResponse>(value),
+        "ComponentFormResponse" => decode::<v1::catalog::ComponentFormResponse>(value),
         "PluginSummary" => decode::<v1::catalog::PluginSummary>(value),
         "ListPluginsResponse" => decode::<v1::catalog::ListPluginsResponse>(value),
         "PluginDetailResponse" => decode::<v1::catalog::PluginDetailResponse>(value),

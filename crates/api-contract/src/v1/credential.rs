@@ -704,9 +704,6 @@ pub struct CredentialTypeInfo {
     pub capabilities: CredentialCapabilities,
     /// JSON Schema describing the input fields for this credential type.
     pub schema: serde_json::Value,
-    /// Description of the form that edits those fields: order, labels, groups,
-    /// widgets, constraints and visibility conditions.
-    pub form: serde_json::Value,
     /// Optional icon identifier or URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,

@@ -784,7 +784,7 @@ async fn catalog_read_models_return_their_contract_types() {
             .iter()
             .any(|action| action.key == "core.echo")
     );
-    let (_, action) = exchange(
+    exchange(
         &app,
         &spec,
         "get_action",
@@ -792,8 +792,16 @@ async fn catalog_read_models_return_their_contract_types() {
         200,
     )
     .await;
-    let action: v1::catalog::ActionDetailResponse = serde_json::from_value(action).unwrap();
-    assert!(action.form.is_some(), "an action describes its input form");
+    let (_, form) = exchange(
+        &app,
+        &spec,
+        "get_action_form",
+        request("GET", "/api/v1/actions/core.echo/form", Some(&jwt), None),
+        200,
+    )
+    .await;
+    let form: v1::catalog::ComponentFormResponse = serde_json::from_value(form).unwrap();
+    assert!(form.form.is_some(), "an action describes its input form");
     let (_, listed) = exchange(
         &app,
         &spec,
@@ -807,8 +815,13 @@ async fn catalog_read_models_return_their_contract_types() {
     exchange(
         &app,
         &spec,
-        "get_resource_type",
-        request("GET", "/api/v1/resource-types/unknown", Some(&jwt), None),
+        "get_resource_type_form",
+        request(
+            "GET",
+            "/api/v1/resource-types/unknown/form",
+            Some(&jwt),
+            None,
+        ),
         404,
     )
     .await;

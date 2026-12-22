@@ -194,11 +194,10 @@ async fn a_resource_type_serves_its_config_and_topology_forms() {
     let listed = get("/resource-types").await;
     assert_eq!(
         listed,
-        json!({"types": [{"key": "example.search", "name": "Search", "version": "1.0.0"}]})
+        json!({"types": [{"key": "example.search", "name": "Search", "description": "Search cluster", "version": "1.0.0"}]})
     );
 
-    let detail = get("/resource-types/example.search").await;
-    assert_eq!(detail["description"], "Search cluster");
+    let detail = get("/resource-types/example.search/form").await;
     let fields = &detail["form"]["root"]["fields"];
     let endpoint = field(fields, "endpoint");
     assert_eq!(endpoint["group"], "Connection");
@@ -213,7 +212,7 @@ async fn a_resource_type_serves_its_config_and_topology_forms() {
 
 #[tokio::test]
 async fn an_action_serves_its_input_form() {
-    let detail = get("/actions/example.notify").await;
+    let detail = get("/actions/example.notify/form").await;
     let fields = &detail["form"]["root"]["fields"];
     assert_eq!(
         field(fields, "message")["input"],
@@ -228,20 +227,21 @@ async fn every_first_party_credential_serves_its_form() {
     let types = listed["types"].as_array().unwrap();
     assert!(!types.is_empty());
     for entry in types {
-        assert_eq!(entry["form"]["version"], 1, "{}", entry["key"]);
+        let key = entry["key"].as_str().unwrap();
+        let served = get(&format!("/credentials/types/{key}/form")).await;
+        assert_eq!(served["form"]["version"], 1, "{key}");
         assert!(
-            !entry["form"]
+            !served["form"]
                 .to_string()
                 .contains(r#""expression":"allowed""#),
-            "{} offers an expression credentials never evaluate",
-            entry["key"]
+            "{key} offers an expression credentials never evaluate",
         );
     }
-    let api_key = get("/credentials/types/api_key").await;
+    let api_key = get("/credentials/types/api_key/form").await;
     let secret = field(&api_key["form"]["root"]["fields"], "api_key");
     assert_eq!(secret["input"]["type"], "secret");
 
     // One of several grants: the editor offers a choice, then its fields.
-    let oauth2 = get("/credentials/types/oauth2").await;
+    let oauth2 = get("/credentials/types/oauth2/form").await;
     assert_eq!(oauth2["form"]["root"]["kind"], "choice");
 }

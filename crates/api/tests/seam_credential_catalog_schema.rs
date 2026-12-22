@@ -88,7 +88,6 @@ async fn catalog_lists_types_with_projected_schema() {
         t0["schema"]["properties"]["api_key"]["minLength"], 2,
         "standard JSON-Schema keywords are kept (public contract)"
     );
-    assert_eq!(t0["form"]["version"], 1, "the form travels with the schema");
     // #6: cross-field predicate logic MUST NOT leak.
     assert!(
         !text.contains("x-nebula-root-rules"),
@@ -104,6 +103,28 @@ async fn catalog_lists_types_with_projected_schema() {
             .is_none(),
         "predicate-bearing mode operand must be stripped; got: {text}"
     );
+}
+
+#[tokio::test]
+async fn a_credential_type_serves_its_form_and_refuses_unknown_keys() {
+    let config = ApiConfig::for_test();
+    let token = create_test_jwt();
+    for (key, expected) in [
+        ("api_key", StatusCode::OK),
+        ("does-not-exist", StatusCode::NOT_FOUND),
+    ] {
+        let (state, _q) = common::create_state_with_queue().await;
+        let app = app::build_app(state.with_credential_schema(Arc::new(OneTypePort)), &config);
+        let resp = app
+            .oneshot(auth_get(&format!("{TYPES_PATH}/{key}/form"), &token))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected, "{key}");
+        if expected == StatusCode::OK {
+            let json: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+            assert_eq!(json["form"]["version"], 1);
+        }
+    }
 }
 
 #[tokio::test]

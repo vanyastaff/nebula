@@ -21,8 +21,8 @@
   },
   {
     "method": "get",
-    "path": "/api/v1/resource-types/{key}",
-    "operation_id": "get_resource_type",
+    "path": "/api/v1/resource-types/{key}/form",
+    "operation_id": "get_resource_type_form",
     "status": 200,
     "reason": "Success requires a resource-kind registrar built from a nebula-resource factory; deny.toml forbids nebula-api from depending on nebula-resource, so the API fixtures can only reach the 404/503 branches. examples/tests/sdk_component_forms.rs covers the success response through the same router."
   },
