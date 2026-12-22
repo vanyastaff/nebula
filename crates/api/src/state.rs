@@ -520,8 +520,8 @@ pub struct AppState {
     /// [`AppState::with_resource_registrars`].
     pub resource_registrars: Option<Arc<nebula_engine::ResourceActivatorRegistry>>,
 
-    /// Loads options for form fields within limits shared by all requests.
-    pub(crate) form_options: nebula_engine::FormOptions,
+    /// Loads what forms offer within limits shared by all requests.
+    pub(crate) form_sources: nebula_engine::FormSources,
 
     /// Optional **read-only** resource runtime-status port.
     ///
@@ -703,7 +703,7 @@ impl AppState {
             journal_reader,
             resource_store: None,
             resource_registrars: None,
-            form_options: nebula_engine::FormOptions::default(),
+            form_sources: nebula_engine::FormSources::default(),
             resource_status: None,
             resume_token_store: None,
             resume_producer: None,

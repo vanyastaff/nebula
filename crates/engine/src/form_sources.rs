@@ -1,4 +1,5 @@
-//! Loading the options a form offers while a user fills it in.
+//! Loading what a form offers while a user fills it in: the options of a select
+//! and the fields of a dynamic record.
 //!
 //! `nebula-schema` finds the loader behind a field and decides which values it
 //! may see. It has no clock and knows no tenant, so the limits live here: how
@@ -9,8 +10,10 @@ use std::{collections::HashMap, panic::AssertUnwindSafe, sync::Arc, time::Durati
 
 use futures::FutureExt;
 use nebula_action::ActionFactory;
+use nebula_resource::ResourceDefinition;
 use nebula_schema::{
-    FieldOptionsRequest, LoaderRegistry, LoaderResult, SelectOption, ValidSchema, ValidationError,
+    FormField, LoaderRegistry, LoaderResult, SelectOption, SourceRequest, ValidSchema,
+    ValidationError,
 };
 use nebula_storage_port::Scope;
 use parking_lot::Mutex;
@@ -31,33 +34,33 @@ const MAX_LOADS: usize = 64;
 /// several fields to fill, and an eighth of the process at most.
 const MAX_WORKSPACE_LOADS: usize = 8;
 
-/// Why the options of a field could not be loaded.
+/// Why a source could not fill in a form.
 ///
 /// None of these carries what the loader or the provider behind it said.
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
-pub enum FormOptionsError {
+pub enum FormSourceError {
     /// The request does not fit the form: no such field, a field without a
     /// source, or values of another shape.
     #[error("the request does not fit the form")]
     Request(#[source] ValidationError),
-    /// The source failed or returned an unusable page.
-    #[error("the option source failed")]
+    /// The source failed or returned what a form cannot offer.
+    #[error("the form source failed")]
     Source,
     /// The source did not answer in time.
-    #[error("the option source did not answer in time")]
+    #[error("the form source did not answer in time")]
     TimedOut,
     /// Too many loads are already running.
-    #[error("too many options are being loaded")]
+    #[error("too many form sources are being loaded")]
     Busy,
 }
 
-/// Loads the options of action and resource forms.
+/// Loads the options and the fields of action and resource forms.
 ///
 /// Share one instance per process: it holds the limits. Clones are cheap and
 /// share them.
 #[derive(Debug, Clone)]
-pub struct FormOptions {
+pub struct FormSources {
     limits: Arc<Limits>,
 }
 
@@ -70,13 +73,13 @@ struct Limits {
     workspaces: Mutex<HashMap<Scope, Arc<Semaphore>>>,
 }
 
-impl Default for FormOptions {
+impl Default for FormSources {
     fn default() -> Self {
         Self::with_limits(LOAD_TIMEOUT, WAIT_TIMEOUT, MAX_WORKSPACE_LOADS)
     }
 }
 
-impl FormOptions {
+impl FormSources {
     fn with_limits(load_timeout: Duration, wait_timeout: Duration, workspace_loads: usize) -> Self {
         Self {
             limits: Arc::new(Limits {
@@ -89,45 +92,80 @@ impl FormOptions {
         }
     }
 
-    /// Load options for a field of an action's input form.
+    /// Load a page of options for a select of an action's input form.
     ///
     /// # Errors
     ///
-    /// Returns [`FormOptionsError`] when the request does not fit the form, or
+    /// Returns [`FormSourceError`] when the request does not fit the form, or
     /// the source fails, is too slow or has to wait too long for its turn.
     ///
     /// cancel-safe: dropping the call drops the loader and frees its turn.
-    pub async fn load_for_action(
+    pub async fn options_for_action(
         &self,
         scope: &Scope,
         factory: &dyn ActionFactory,
-        request: FieldOptionsRequest,
-    ) -> Result<LoaderResult<SelectOption>, FormOptionsError> {
+        request: SourceRequest,
+    ) -> Result<LoaderResult<SelectOption>, FormSourceError> {
         let schema = factory.definition().base().schema();
-        self.load(scope, schema, &factory.loaders(), request).await
+        self.options(scope, schema, &factory.loaders(), request)
+            .await
     }
 
-    /// Load options for a field of a resource's `config` form, whose values are
-    /// data and never expressions.
+    /// Load the fields of a dynamic record of an action's input form.
     ///
     /// # Errors
     ///
-    /// As [`load_for_action`](Self::load_for_action), and
-    /// [`FormOptionsError::Source`] when the type has no admitted definition.
+    /// As [`options_for_action`](Self::options_for_action).
     ///
     /// cancel-safe: dropping the call drops the loader and frees its turn.
-    pub async fn load_for_resource(
+    pub async fn fields_for_action(
+        &self,
+        scope: &Scope,
+        factory: &dyn ActionFactory,
+        request: SourceRequest,
+    ) -> Result<Vec<FormField>, FormSourceError> {
+        let schema = factory.definition().base().schema();
+        self.fields(scope, schema, &factory.loaders(), request)
+            .await
+    }
+
+    /// Load a page of options for a select of a resource's `config` form, whose
+    /// values are data and never expressions.
+    ///
+    /// # Errors
+    ///
+    /// As [`options_for_action`](Self::options_for_action), and
+    /// [`FormSourceError::Source`] when the type has no admitted definition.
+    ///
+    /// cancel-safe: dropping the call drops the loader and frees its turn.
+    pub async fn options_for_resource(
         &self,
         scope: &Scope,
         factory: &dyn ResourceFactory,
-        request: FieldOptionsRequest,
-    ) -> Result<LoaderResult<SelectOption>, FormOptionsError> {
-        let definition = factory.definition().map_err(|error| {
-            tracing::error!(resource_key = %factory.key(), %error, "resource type has no definition");
-            FormOptionsError::Source
-        })?;
+        request: SourceRequest,
+    ) -> Result<LoaderResult<SelectOption>, FormSourceError> {
+        let definition = resource_definition(factory)?;
         let schema = definition.base().schema();
-        self.load(scope, schema, &factory.loaders(), request.literal_only())
+        self.options(scope, schema, &factory.loaders(), request.literal_only())
+            .await
+    }
+
+    /// Load the fields of a dynamic record of a resource's `config` form.
+    ///
+    /// # Errors
+    ///
+    /// As [`options_for_resource`](Self::options_for_resource).
+    ///
+    /// cancel-safe: dropping the call drops the loader and frees its turn.
+    pub async fn fields_for_resource(
+        &self,
+        scope: &Scope,
+        factory: &dyn ResourceFactory,
+        request: SourceRequest,
+    ) -> Result<Vec<FormField>, FormSourceError> {
+        let definition = resource_definition(factory)?;
+        let schema = definition.base().schema();
+        self.fields(scope, schema, &factory.loaders(), request.literal_only())
             .await
     }
 
@@ -136,13 +174,39 @@ impl FormOptions {
         skip_all,
         fields(workspace_id = %scope.workspace_id, field = %request.field)
     )]
-    async fn load(
+    async fn options(
         &self,
         scope: &Scope,
         schema: &ValidSchema,
         loaders: &LoaderRegistry,
-        request: FieldOptionsRequest,
-    ) -> Result<LoaderResult<SelectOption>, FormOptionsError> {
+        request: SourceRequest,
+    ) -> Result<LoaderResult<SelectOption>, FormSourceError> {
+        self.in_turn(scope, schema.load_field_options(loaders, request))
+            .await
+    }
+
+    #[tracing::instrument(
+        name = "engine.form_fields",
+        skip_all,
+        fields(workspace_id = %scope.workspace_id, field = %request.field)
+    )]
+    async fn fields(
+        &self,
+        scope: &Scope,
+        schema: &ValidSchema,
+        loaders: &LoaderRegistry,
+        request: SourceRequest,
+    ) -> Result<Vec<FormField>, FormSourceError> {
+        self.in_turn(scope, schema.load_record_fields(loaders, request))
+            .await
+    }
+
+    /// Runs one load within the limits of the process and of the workspace.
+    async fn in_turn<T>(
+        &self,
+        scope: &Scope,
+        load: impl Future<Output = Result<T, ValidationError>>,
+    ) -> Result<T, FormSourceError> {
         let limits = &*self.limits;
         let workspace = limits.workspace(scope);
         let turn = async {
@@ -150,33 +214,42 @@ impl FormOptions {
             Ok::<_, AcquireError>((own, limits.process.acquire().await?))
         };
         let Ok(Ok(_turn)) = timeout(limits.wait_timeout, turn).await else {
-            tracing::warn!("no turn to load options within the wait limit");
-            return Err(FormOptionsError::Busy);
+            tracing::warn!("no turn to load within the wait limit");
+            return Err(FormSourceError::Busy);
         };
-        let load = AssertUnwindSafe(schema.load_field_options(loaders, request)).catch_unwind();
+        let load = AssertUnwindSafe(load).catch_unwind();
         match timeout(limits.load_timeout, load).await {
             Ok(Ok(result)) => result.map_err(failure),
             Ok(Err(_)) => {
-                tracing::error!("option source panicked");
-                Err(FormOptionsError::Source)
+                tracing::error!("form source panicked");
+                Err(FormSourceError::Source)
             },
             Err(_) => {
-                tracing::warn!("option source did not answer within the load limit");
-                Err(FormOptionsError::TimedOut)
+                tracing::warn!("form source did not answer within the load limit");
+                Err(FormSourceError::TimedOut)
             },
         }
     }
 }
 
+fn resource_definition(
+    factory: &dyn ResourceFactory,
+) -> Result<&ResourceDefinition, FormSourceError> {
+    factory.definition().map_err(|error| {
+        tracing::error!(resource_key = %factory.key(), %error, "resource type has no definition");
+        FormSourceError::Source
+    })
+}
+
 /// Admission proved that every source is registered, so whatever goes wrong
 /// behind the form is the source's failure and the rest is the request's.
-fn failure(error: ValidationError) -> FormOptionsError {
+fn failure(error: ValidationError) -> FormSourceError {
     match error.code() {
         "loader.failed" | "loader.result_too_large" | "loader.not_registered" => {
-            tracing::warn!(code = %error.code(), "option source failed");
-            FormOptionsError::Source
+            tracing::warn!(code = %error.code(), "form source failed");
+            FormSourceError::Source
         },
-        _ => FormOptionsError::Request(error),
+        _ => FormSourceError::Request(error),
     }
 }
 
@@ -215,5 +288,5 @@ impl Drop for WorkspaceLoads<'_> {
 }
 
 #[cfg(test)]
-#[path = "form_options_tests.rs"]
+#[path = "form_sources_tests.rs"]
 mod tests;

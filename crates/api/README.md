@@ -1094,6 +1094,8 @@ above for the enforcement guarantee.
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/executions/{exec}/restart`            | Restart execution `(honest 501)`                                           |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/actions/{key}/options`                | Load the options of a field of the action form                             |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/options`         | Load the options of a field of the resource `config` form                  |
+| `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/actions/{key}/fields`                 | Load the fields of a dynamic record of the action form                     |
+| `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/fields`          | Load the fields of a dynamic record of the resource `config` form          |
 | `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/resources`                            | List resources `(honest 501)`                                              |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/resolve`                  | Start credential acquisition (facade; complete / pending / retry)          |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/resolve/continue`         | Continue multi-step credential acquisition (facade)                        |
@@ -1192,6 +1194,7 @@ fail the aggregation.
 | `PUT /api/v1/orgs/{org}/workspaces/{ws}/resources/{res}` (`update_resource`) | `200` | Same registrar constraint as `create_resource`. |
 | `GET /api/v1/resource-types/{key}/form` (`get_resource_type_form`) | `200` | Same registrar constraint as `create_resource`. `examples/tests/sdk_component_forms.rs` covers the success response through the same router. |
 | `POST /api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/options` (`load_resource_type_options`) | `200` | Same registrar constraint as `create_resource`. `examples/tests/sdk_component_forms.rs` covers the success response through the same router. |
+| `POST /api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/fields` (`load_resource_type_fields`) | `200` | Same registrar constraint as `create_resource`. `examples/tests/sdk_component_forms.rs` covers the success response through the same router. |
 | `GET /api/v1/openapi.json` | undocumented route | The document itself. |
 | `GET /api/v1/docs/` | undocumented route | Swagger UI static assets. |
 | `POST /resume` | undocumented route | Token-authorized wait-state transport outside the versioned REST contract. |

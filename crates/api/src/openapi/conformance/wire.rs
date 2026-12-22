@@ -33,6 +33,8 @@ pub(super) fn decode(name: &str, value: Value) -> Option<bool> {
         "FormOptionsRequest" => decode::<v1::catalog::FormOptionsRequest>(value),
         "FormOptionsResponse" => decode::<v1::catalog::FormOptionsResponse>(value),
         "FormOption" => decode::<v1::catalog::FormOption>(value),
+        "FormFieldsRequest" => decode::<v1::catalog::FormFieldsRequest>(value),
+        "FormFieldsResponse" => decode::<v1::catalog::FormFieldsResponse>(value),
         "PluginSummary" => decode::<v1::catalog::PluginSummary>(value),
         "ListPluginsResponse" => decode::<v1::catalog::ListPluginsResponse>(value),
         "PluginDetailResponse" => decode::<v1::catalog::PluginDetailResponse>(value),

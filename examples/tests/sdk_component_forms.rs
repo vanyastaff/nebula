@@ -26,8 +26,8 @@ use nebula_engine::{
 use nebula_resource::{prelude::*, topology::pooled::PoolProvider};
 use nebula_sdk::{
     prelude::{
-        AuthoredValue, LoaderContext, LoaderResult, OptionSource, Schema, SelectOption,
-        ValidationError,
+        AuthoredValue, FieldSource, LoaderContext, LoaderResult, OptionSource, Property, Schema,
+        SelectOption, SourceField, ValidationError,
     },
     simple_action,
 };
@@ -67,12 +67,34 @@ impl OptionSource for Known {
     }
 }
 
+/// Names the placeholders of the text that the form holds.
+struct Placeholders;
+
+impl FieldSource for Placeholders {
+    const KEY: &'static str = "example.placeholders";
+
+    async fn load(context: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
+        let text = ["endpoint", "message"]
+            .into_iter()
+            .find_map(|name| context.values.get(name).and_then(AuthoredValue::as_str))
+            .unwrap_or_default();
+        Ok(text
+            .split('{')
+            .skip(1)
+            .filter_map(|rest| rest.split_once('}'))
+            .map(|(name, _)| SourceField::new(name, |key| Property::string(key).required()))
+            .collect())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Schema)]
 struct SearchConfig {
     #[property(display(label = "Endpoint", group = "Connection"), validate(url))]
     endpoint: String,
     #[property(options(source = Known, depends_on(endpoint)))]
     index: String,
+    #[property(fields(source = Placeholders, depends_on(endpoint)))]
+    variables: Option<serde_json::Map<String, Value>>,
     #[property(display(label = "Retry"))]
     retry: Retry,
 }
@@ -82,6 +104,7 @@ impl ResourceConfig for SearchConfig {
         nebula_resource::ConfigFingerprint::new()
             .field("endpoint", &self.endpoint)
             .field("index", &self.index)
+            .field("variables", &json!(self.variables).to_string())
             .field("strategy", &self.retry.strategy)
             .finish()
     }
@@ -141,6 +164,8 @@ pub struct NotifyInput {
     recipient: Recipient,
     #[property(options(source = Known, depends_on(message)))]
     template: Option<String>,
+    #[property(fields(source = Placeholders, depends_on(message)))]
+    placeholders: Option<serde_json::Map<String, Value>>,
     retry: Retry,
 }
 
@@ -220,16 +245,16 @@ async fn get(path: &str) -> Value {
     call(Request::get(format!("/api/v1{path}")), Body::empty()).await
 }
 
-/// Ask for the options of a form field, as an editor does.
-async fn options(component: &str, field: &str, values: Value) -> Value {
+/// Ask for the `options` or the `fields` of a form field, as an editor does.
+async fn load(what: &str, component: &str, field: &str, values: Value) -> Value {
     let request = Request::post(format!(
-        "/api/v1/orgs/{ORG}/workspaces/{WORKSPACE}/{component}/options"
+        "/api/v1/orgs/{ORG}/workspaces/{WORKSPACE}/{component}/{what}"
     ))
     .header("content-type", "application/json")
     .header("x-csrf-token", "token")
     .header("cookie", "__Host-nebula-csrf=token");
     let body = json!({"field": field, "values": values});
-    call(request, Body::from(body.to_string())).await["options"].take()
+    call(request, Body::from(body.to_string())).await[what].take()
 }
 
 async fn call(request: axum::http::request::Builder, body: Body) -> Value {
@@ -331,7 +356,8 @@ async fn an_action_serves_its_input_form() {
 
 #[tokio::test]
 async fn a_form_loads_the_options_of_its_fields() {
-    let indexes = options(
+    let indexes = load(
+        "options",
         "resource-types/example.search",
         "/index",
         json!({"endpoint": "https://search.example"}),
@@ -342,13 +368,37 @@ async fn a_form_loads_the_options_of_its_fields() {
         json!([{"value": "main", "label": "main of https://search.example", "disabled": false}])
     );
 
-    let templates = options(
+    let templates = load(
+        "options",
         "actions/example.notify",
         "/template",
         json!({"message": "hi"}),
     )
     .await;
     assert_eq!(templates[0]["label"], "main of hi");
+}
+
+#[tokio::test]
+async fn a_form_loads_the_fields_of_its_records() {
+    let variables = load(
+        "fields",
+        "resource-types/example.search",
+        "/variables",
+        json!({"endpoint": "https://{Region 1}.example"}),
+    )
+    .await;
+    assert_eq!(variables[0]["key"], "Region 1");
+    assert_eq!(variables[0]["expression"], "forbidden");
+
+    let placeholders = load(
+        "fields",
+        "actions/example.notify",
+        "/placeholders",
+        json!({"message": "Hi {name}"}),
+    )
+    .await;
+    assert_eq!(placeholders[0]["key"], "name");
+    assert_eq!(placeholders[0]["expression"], "allowed");
 }
 
 #[tokio::test]

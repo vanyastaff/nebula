@@ -9,14 +9,15 @@ use axum::{
 use nebula_action::{ActionDefinition, ActionFactory};
 use nebula_core::TenantContext;
 use nebula_engine::{
-    FieldOptionsRequest, FormOptionsError, LoaderResult, ResourceFactory, SelectOption,
+    FormField, FormSourceError, LoaderResult, ResourceFactory, SelectOption, SourceRequest,
 };
 
 use crate::{
     domain::catalog::dto::{
-        ActionDetailResponse, ActionSummary, ComponentFormResponse, FormOption, FormOptionsRequest,
-        FormOptionsResponse, ListActionsResponse, ListPluginsResponse, ListResourceTypesResponse,
-        PluginDetailResponse, PluginSummary, ResourceTypeSummary,
+        ActionDetailResponse, ActionSummary, ComponentFormResponse, FormFieldsRequest,
+        FormFieldsResponse, FormOption, FormOptionsRequest, FormOptionsResponse,
+        ListActionsResponse, ListPluginsResponse, ListResourceTypesResponse, PluginDetailResponse,
+        PluginSummary, ResourceTypeSummary,
     },
     error::{ApiError, ApiResult, ProblemDetails, ValidationFieldError},
     extractors::ApiJson,
@@ -324,10 +325,10 @@ pub async fn load_action_options(
     let scope = request_scope(&tenant)?;
     let (_, factory) = registered_action(&state, &key)?;
     let page = state
-        .form_options
-        .load_for_action(&scope, &*factory, options_request(body))
+        .form_sources
+        .options_for_action(&scope, &*factory, options_request(body))
         .await
-        .map_err(options_error)?;
+        .map_err(source_error)?;
     Ok(Json(options_response(page)))
 }
 
@@ -370,15 +371,119 @@ pub async fn load_resource_type_options(
     let scope = request_scope(&tenant)?;
     let factory = registered_resource_type(&state, &key)?;
     let page = state
-        .form_options
-        .load_for_resource(&scope, &**factory, options_request(body))
+        .form_sources
+        .options_for_resource(&scope, &**factory, options_request(body))
         .await
-        .map_err(options_error)?;
+        .map_err(source_error)?;
     Ok(Json(options_response(page)))
 }
 
-fn options_request(body: FormOptionsRequest) -> FieldOptionsRequest {
-    FieldOptionsRequest::new(body.field, body.values.into())
+/// Load the fields of a dynamic record of an action's input form.
+///
+/// For a field of type `dynamic` whose form description names a `source`, such
+/// as the columns of the table that the user has chosen.
+///
+/// # Errors
+///
+/// As [`load_action_options`].
+#[utoipa::path(
+    post,
+    path = "/orgs/{org}/workspaces/{ws}/actions/{key}/fields",
+    tag = "workspaces.forms",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("key" = String, Path, description = "Action key (e.g. `http.request`)."),
+    ),
+    request_body = FormFieldsRequest,
+    responses(
+        (status = 200, description = "The fields of the record.", body = FormFieldsResponse),
+        (status = 400, description = "Invalid action key, no record with a source at this address, or values of another shape.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller cannot edit workflows in this workspace.", body = ProblemDetails),
+        (status = 404, description = "Action key is not registered.", body = ProblemDetails),
+        (status = 429, description = "The workspace is already loading too much.", body = ProblemDetails),
+        (status = 502, description = "The source failed or did not answer in time.", body = ProblemDetails),
+        (status = 503, description = "Action registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+pub async fn load_action_fields(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, key)): Path<(String, String, String)>,
+    ApiJson(body): ApiJson<FormFieldsRequest>,
+) -> ApiResult<Json<FormFieldsResponse>> {
+    let scope = request_scope(&tenant)?;
+    let (_, factory) = registered_action(&state, &key)?;
+    let fields = state
+        .form_sources
+        .fields_for_action(&scope, &*factory, fields_request(body))
+        .await
+        .map_err(source_error)?;
+    fields_response(&fields)
+}
+
+/// Load the fields of a dynamic record of a resource's `config` form.
+///
+/// Works as the fields of an action's form do.
+///
+/// # Errors
+///
+/// As [`load_action_options`], for the resource type registry.
+#[utoipa::path(
+    post,
+    path = "/orgs/{org}/workspaces/{ws}/resource-types/{key}/fields",
+    tag = "workspaces.forms",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("key" = String, Path, description = "Resource type key (e.g. `postgres.pool`)."),
+    ),
+    request_body = FormFieldsRequest,
+    responses(
+        (status = 200, description = "The fields of the record.", body = FormFieldsResponse),
+        (status = 400, description = "No record with a source at this address, or values of another shape.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller cannot edit resources in this workspace.", body = ProblemDetails),
+        (status = 404, description = "Resource type is not registered.", body = ProblemDetails),
+        (status = 429, description = "The workspace is already loading too much.", body = ProblemDetails),
+        (status = 502, description = "The source failed or did not answer in time.", body = ProblemDetails),
+        (status = 503, description = "Resource registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+pub async fn load_resource_type_fields(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, key)): Path<(String, String, String)>,
+    ApiJson(body): ApiJson<FormFieldsRequest>,
+) -> ApiResult<Json<FormFieldsResponse>> {
+    let scope = request_scope(&tenant)?;
+    let factory = registered_resource_type(&state, &key)?;
+    let fields = state
+        .form_sources
+        .fields_for_resource(&scope, &**factory, fields_request(body))
+        .await
+        .map_err(source_error)?;
+    fields_response(&fields)
+}
+
+fn fields_request(body: FormFieldsRequest) -> SourceRequest {
+    SourceRequest::new(body.field, body.values.into())
+}
+
+fn fields_response(fields: &[FormField]) -> ApiResult<Json<FormFieldsResponse>> {
+    let fields = fields
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<_, _>>()
+        .map_err(|error| ApiError::Internal(format!("form fields serialize: {error}")))?;
+    Ok(Json(FormFieldsResponse { fields }))
+}
+
+fn options_request(body: FormOptionsRequest) -> SourceRequest {
+    SourceRequest::new(body.field, body.values.into())
         .with_filter(body.filter)
         .with_cursor(body.cursor)
 }
@@ -400,9 +505,9 @@ fn options_response(page: LoaderResult<SelectOption>) -> FormOptionsResponse {
     }
 }
 
-fn options_error(error: FormOptionsError) -> ApiError {
+fn source_error(error: FormSourceError) -> ApiError {
     match error {
-        FormOptionsError::Request(cause) => {
+        FormSourceError::Request(cause) => {
             let at_field =
                 cause.code().starts_with("field.") || cause.code().starts_with("loader.");
             let pointer = if at_field {
@@ -419,7 +524,7 @@ fn options_error(error: FormOptionsError) -> ApiError {
                 )],
             }
         },
-        FormOptionsError::Busy => ApiError::RateLimitExceeded,
+        FormSourceError::Busy => ApiError::RateLimitExceeded,
         other => ApiError::UpstreamError(other.to_string()),
     }
 }
