@@ -28,7 +28,7 @@ use crate::{
     Rule, ScalarKind, SecretWidget, SelectOption, SelectWidget, SerdeTagging, StringWidget,
     ValidSchema, ValidationReport, VisibilityMode,
     context::field_subtree_has_secret,
-    embed::MODE_PAYLOAD_KEY,
+    embed::{MODE_PAYLOAD_KEY, MODE_SELECTOR_KEY},
     field::{ModeField, ModeVariant},
 };
 
@@ -37,9 +37,6 @@ use crate::{
 /// It is independent of [`SCHEMA_WIRE_VERSION`](crate::SCHEMA_WIRE_VERSION):
 /// the stored schema can evolve without changing what a form client reads.
 pub const FORM_SCHEMA_VERSION: u16 = 1;
-
-/// Key of the variant selector in the internal `{mode, value}` envelope.
-const MODE_SELECTOR_KEY: &str = "mode";
 
 /// A complete, ordered description of a configuration form.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

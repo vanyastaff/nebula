@@ -604,6 +604,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "expression.unresolved",
     // derive and typed codec definitions
     "derive.unsupported_nested_root",
+    "derive.unsupported_nested_tagging",
     "derive.unsupported_nested_rules",
     "schema.codec.default_encoding",
     "schema.codec.default_mismatch",

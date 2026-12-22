@@ -1,16 +1,19 @@
-//! Embedding an admitted record inside a larger schema.
+//! Embedding an admitted record or union inside a larger schema.
 //!
-//! Conditions address the submitted value from its root. A record that was
-//! admitted on its own therefore speaks about *its* root, and has to be rebased
+//! Conditions address the submitted value from its root. A schema that was
+//! admitted on its own therefore speaks about *its* root, and has to be moved
 //! when a derive makes it a member of another record or a union payload. Without
 //! that step `field(mode)` in a nested record would read the parent's `mode`.
 
 use nebula_validator::{RuleBuildError, foundation::FieldPath as DataPath};
 
 use crate::{
-    FieldKey, Property, RecordShape, RequiredMode, ValidationError, ValidationReport,
-    VisibilityMode,
+    FieldKey, Property, RecordShape, RequiredMode, SerdeTagging, UnionShape, ValidationError,
+    ValidationReport, VisibilityMode, field::ModeField,
 };
+
+/// Key of the variant selector in the internal `{mode, value}` envelope.
+pub(crate) const MODE_SELECTOR_KEY: &str = "mode";
 
 /// Key of the payload in the internal `{mode, value}` envelope.
 pub(crate) const MODE_PAYLOAD_KEY: &str = "value";
@@ -26,10 +29,13 @@ pub fn embedded_record_fields(
     key: &FieldKey,
     record: &RecordShape,
 ) -> Result<Vec<Property>, ValidationReport> {
-    rebase(
-        record.properties().to_vec(),
+    let mut fields = record.properties().to_vec();
+    move_conditions(
+        fields.iter_mut().collect(),
+        &DataPath::root(),
         &DataPath::single(key.as_str()),
-    )
+    )?;
+    Ok(fields)
 }
 
 /// The fields as a payload of the union whose root property is `union_root`.
@@ -41,12 +47,85 @@ pub fn embedded_record_fields(
 #[tracing::instrument(name = "schema.embed.union_payload", level = "trace", skip_all)]
 pub fn union_payload_fields(
     union_root: &FieldKey,
-    fields: Vec<Property>,
+    mut fields: Vec<Property>,
 ) -> Result<Vec<Property>, ValidationReport> {
-    rebase(
-        fields,
+    move_conditions(
+        fields.iter_mut().collect(),
+        &DataPath::root(),
         &DataPath::single(union_root.as_str()).push(MODE_PAYLOAD_KEY),
-    )
+    )?;
+    Ok(fields)
+}
+
+/// The union as a mode field declared at `key`.
+///
+/// A mode submits `{"mode": .., "value": ..}`, so serde reads the same value
+/// only for an enum tagged that way.
+///
+/// # Errors
+///
+/// Returns `derive.unsupported_nested_tagging` for any other tagging and
+/// `schema.condition.rebase` when a moved condition no longer fits the rule text
+/// budget.
+#[tracing::instrument(name = "schema.embed.union", level = "trace", skip_all, fields(key = %key))]
+pub fn embedded_union(key: &FieldKey, union: &UnionShape) -> Result<ModeField, ValidationReport> {
+    let mut mode = mode_field(key, union)?;
+    let from = DataPath::single(union.property().key().as_str());
+    let to = DataPath::single(key.as_str());
+    for rule in &mut mode.rules {
+        *rule = rule.moved(&from, &to).map_err(over_budget)?;
+    }
+    let payloads = mode
+        .variants
+        .iter_mut()
+        .map(|variant| variant.field.as_mut())
+        .collect();
+    move_conditions(payloads, &from, &to)?;
+    Ok(mode)
+}
+
+/// The union as the item of a list.
+///
+/// # Errors
+///
+/// Returns `derive.unsupported_nested_tagging` as [`embedded_union`] does, and
+/// `schema.condition.list_item` as [`list_item_fields`] does.
+#[tracing::instrument(name = "schema.embed.list_item_union", level = "trace", skip_all, fields(key = %key))]
+pub fn list_item_union(key: &FieldKey, union: &UnionShape) -> Result<ModeField, ValidationReport> {
+    let mode = mode_field(key, union)?;
+    refuse_conditions(vec![union.property()])?;
+    Ok(mode)
+}
+
+/// The union's mode under a new key; the use site decides whether it is
+/// required.
+fn mode_field(key: &FieldKey, union: &UnionShape) -> Result<ModeField, ValidationReport> {
+    let same_wire = matches!(
+        union.tagging(),
+        SerdeTagging::Adjacent { tag, content }
+            if tag == MODE_SELECTOR_KEY && content == MODE_PAYLOAD_KEY
+    );
+    let Property::Mode(mode) = union.property() else {
+        return Err(unsupported_tagging(key));
+    };
+    if !same_wire {
+        return Err(unsupported_tagging(key));
+    }
+    let mut mode = mode.clone();
+    mode.key = key.clone();
+    mode.required = RequiredMode::Never;
+    Ok(mode)
+}
+
+fn unsupported_tagging(key: &FieldKey) -> ValidationReport {
+    ValidationError::builder("derive.unsupported_nested_tagging")
+        .param("field", key.as_str().to_owned())
+        .message(format!(
+            "`{key}` holds an enum, which is submitted as {{\"mode\": .., \"value\": ..}}; \
+             tag the enum with #[serde(tag = \"mode\", content = \"value\")]"
+        ))
+        .build()
+        .into()
 }
 
 /// The record's fields as the item of a list.
@@ -57,7 +136,11 @@ pub fn union_payload_fields(
 /// a condition has a single address, and a list has one value per row.
 #[tracing::instrument(name = "schema.embed.list_item", level = "trace", skip_all)]
 pub fn list_item_fields(record: &RecordShape) -> Result<Vec<Property>, ValidationReport> {
-    let mut pending: Vec<&Property> = record.properties().iter().collect();
+    refuse_conditions(record.properties().iter().collect())?;
+    Ok(record.properties().to_vec())
+}
+
+fn refuse_conditions(mut pending: Vec<&Property>) -> Result<(), ValidationReport> {
     while let Some(property) = pending.pop() {
         if is_conditional(property) {
             return Err(ValidationError::builder("schema.condition.list_item")
@@ -68,7 +151,7 @@ pub fn list_item_fields(record: &RecordShape) -> Result<Vec<Property>, Validatio
         }
         push_children(property, &mut pending);
     }
-    Ok(record.properties().to_vec())
+    Ok(())
 }
 
 fn is_conditional(property: &Property) -> bool {
@@ -96,10 +179,13 @@ fn push_children<'a>(property: &'a Property, pending: &mut Vec<&'a Property>) {
     }
 }
 
-fn rebase(mut fields: Vec<Property>, prefix: &DataPath) -> Result<Vec<Property>, ValidationReport> {
-    let mut pending: Vec<&mut Property> = fields.iter_mut().collect();
+fn move_conditions(
+    mut pending: Vec<&mut Property>,
+    from: &DataPath,
+    to: &DataPath,
+) -> Result<(), ValidationReport> {
     while let Some(property) = pending.pop() {
-        property.rebase_conditions(prefix).map_err(over_budget)?;
+        property.move_conditions(from, to).map_err(over_budget)?;
         match property {
             Property::Object(object) => pending.extend(&mut object.fields),
             Property::List(list) => pending.extend(list.item.as_deref_mut()),
@@ -113,7 +199,7 @@ fn rebase(mut fields: Vec<Property>, prefix: &DataPath) -> Result<Vec<Property>,
             _ => {},
         }
     }
-    Ok(fields)
+    Ok(())
 }
 
 fn over_budget(error: RuleBuildError) -> ValidationReport {

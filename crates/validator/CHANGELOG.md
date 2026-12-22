@@ -79,6 +79,8 @@ format, and the `Rule` wire encoding — are catalogued in
 
 ### Added
 
+- `Rule::moved(from, to)` moves the predicate references under one path to
+  another, and `FieldPath::strip_prefix` gives the rest of a path below a prefix.
 - `Rule::rebased(prefix)` moves every predicate reference under a path, for a
   rule whose record becomes a member of a larger value.
 

@@ -1550,24 +1550,25 @@ impl Property {
         with_known_field!(self, |f| f.rules.as_slice(), &[])
     }
 
-    /// Move every condition of this property under `prefix`; children are the
-    /// caller's walk. An unknown property keeps its raw descriptor and is
-    /// rejected at admission.
-    pub(crate) fn rebase_conditions(
+    /// Move the references of this property's conditions from `from` to `to`;
+    /// children are the caller's walk. An unknown property keeps its raw
+    /// descriptor and is rejected at admission.
+    pub(crate) fn move_conditions(
         &mut self,
-        prefix: &nebula_validator::foundation::FieldPath,
+        from: &nebula_validator::foundation::FieldPath,
+        to: &nebula_validator::foundation::FieldPath,
     ) -> Result<(), nebula_validator::RuleBuildError> {
         with_known_field!(
             self,
             |f| {
                 if let VisibilityMode::When(rule) = &mut f.visible {
-                    *rule = rule.rebased(prefix)?;
+                    *rule = rule.moved(from, to)?;
                 }
                 if let RequiredMode::When(rule) = &mut f.required {
-                    *rule = rule.rebased(prefix)?;
+                    *rule = rule.moved(from, to)?;
                 }
                 for rule in &mut f.rules {
-                    *rule = rule.rebased(prefix)?;
+                    *rule = rule.moved(from, to)?;
                 }
                 Ok(())
             },

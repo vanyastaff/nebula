@@ -82,9 +82,10 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 /// tagged union (`SchemaKind::Union`) — one variant per enum variant, honoring
 /// serde's enum tagging (external by default, or adjacent via
 /// `#[serde(tag = "..", content = "..")]`); internally-tagged and untagged enums,
-/// and tuple variants with more than one field, are rejected. (To embed an enum as
-/// a select *field* inside a struct, use `#[field(enum_select)]` +
-/// `#[derive(EnumSelect)]` instead.)
+/// and tuple variants with more than one field, are rejected. An enum used as a
+/// struct field becomes a mode field and must be tagged with
+/// `#[serde(tag = "mode", content = "value")]`. (For a choice without payloads,
+/// `#[field(enum_select)]` + `#[derive(EnumSelect)]` gives a select instead.)
 ///
 /// Supported attributes:
 /// - `#[property(...)]` — structured Phase-5 property sections:
