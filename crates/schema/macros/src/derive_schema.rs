@@ -850,6 +850,16 @@ fn apply_validation_decorators(
     if validate.unique {
         property_builder = quote! { #property_builder.unique() };
     }
+    if let Some(key) = &validate.unique_by {
+        property_builder = quote! {
+            #property_builder.with_rule(#crate_path::Rule::unique_by(#key).map_err(|error| {
+                #crate_path::ValidationError::builder("schema.invalid_unique_by")
+                    .message("unique_by key is invalid")
+                    .source(error)
+                    .build()
+            })?)
+        };
+    }
 
     // Length rules apply to String / Secret.
     if let Some(min) = validate.min_length {
@@ -1123,6 +1133,9 @@ fn apply_property_widget(
         PropertyWidget::List if matches!(inner, FieldKind::List(_)) => {
             Ok(quote! { #property_builder.widget(#crate_path::ListWidget::Plain) })
         },
+        PropertyWidget::KeyValue if matches!(inner, FieldKind::List(_)) => {
+            Ok(quote! { #property_builder.widget(#crate_path::ListWidget::KeyValue) })
+        },
         PropertyWidget::Text | PropertyWidget::Textarea => Err(unsupported(
             "`display(widget = text|textarea)` applies only to non-secret text properties",
         )),
@@ -1141,8 +1154,8 @@ fn apply_property_widget(
         PropertyWidget::Object => Err(unsupported(
             "`display(widget = object)` requires nested-object widget storage and is not implemented by this derive yet",
         )),
-        PropertyWidget::List => Err(unsupported(
-            "`display(widget = list)` applies only to list properties",
+        PropertyWidget::List | PropertyWidget::KeyValue => Err(unsupported(
+            "`display(widget = list|key_value)` applies only to list properties",
         )),
     }
 }
@@ -1250,7 +1263,10 @@ fn ensure_value_rule_applicability(
     );
     for (invalid, message) in [
         (
-            (validate.min_items.is_some() || validate.max_items.is_some() || validate.unique)
+            (validate.min_items.is_some()
+                || validate.max_items.is_some()
+                || validate.unique
+                || validate.unique_by.is_some())
                 && !matches!(kind, FieldKind::List(_)),
             "items/unique validation applies only to list properties",
         ),
@@ -1344,6 +1360,7 @@ fn ensure_options_applicability(
         min_items: None,
         max_items: None,
         unique: false,
+        unique_by: None,
         min: None,
         max: None,
         pattern: None,

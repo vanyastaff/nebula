@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use proc_macro2::Span;
 use syn::{
     Attribute, Expr, ExprLit, Lit, LitInt, LitStr, Meta, Token,
+    ext::IdentExt,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
     spanned::Spanned,
@@ -91,6 +92,7 @@ pub(crate) enum PropertyWidget {
     Radio,
     Object,
     List,
+    KeyValue,
 }
 
 /// Typed literal carried by `#[field(default = ...)]`.
@@ -138,6 +140,7 @@ pub(crate) struct ValidateAttrs {
     pub min_items: Option<u32>,
     pub max_items: Option<u32>,
     pub unique: bool,
+    pub unique_by: Option<String>,
     pub min: Option<i64>,
     pub max: Option<RangeUpperBound>,
     pub pattern: Option<String>,
@@ -353,6 +356,7 @@ struct PropertyValidate {
     min_items: Option<u32>,
     max_items: Option<u32>,
     unique: bool,
+    unique_by: Option<String>,
     min: Option<i64>,
     max: Option<RangeUpperBound>,
     pattern: Option<String>,
@@ -464,6 +468,11 @@ impl PropertyAttrs {
                 "validate(items.max)",
             )?;
             merge_flag(&mut out.unique, validate.unique, "validate(unique)")?;
+            merge_opt(
+                &mut out.unique_by,
+                validate.unique_by,
+                "validate(unique_by)",
+            )?;
             if validate.non_empty {
                 out.min_length = Some(out.min_length.unwrap_or(0).max(1));
             }
@@ -823,6 +832,7 @@ enum PropertyValidateEntry {
         max: Option<RangeUpperBound>,
     },
     Pattern(String),
+    UniqueBy(String),
 }
 
 impl Parse for PropertyValidate {
@@ -838,6 +848,7 @@ impl Parse for PropertyValidate {
                 PropertyValidateEntry::Items { .. } => "items".to_owned(),
                 PropertyValidateEntry::Range { .. } => "range".to_owned(),
                 PropertyValidateEntry::Pattern(_) => "pattern".to_owned(),
+                PropertyValidateEntry::UniqueBy(_) => "unique_by".to_owned(),
             };
             record_setting(&mut seen, &name, entry.span)?;
             match entry.value {
@@ -866,6 +877,7 @@ impl Parse for PropertyValidate {
                     out.max = max;
                 },
                 PropertyValidateEntry::Pattern(pattern) => out.pattern = Some(pattern),
+                PropertyValidateEntry::UniqueBy(key) => out.unique_by = Some(key),
             }
         }
         Ok(out)
@@ -885,6 +897,14 @@ impl Parse for PropertyValidateEntry {
                     name.span(),
                     "validation flag `unique` does not accept arguments",
                 )),
+                "unique_by" => {
+                    // The key as submitted, which may be a Rust keyword.
+                    let key = content.call(syn::Ident::parse_any)?;
+                    if !content.is_empty() {
+                        return Err(content.error("`unique_by` takes one key of the list item"));
+                    }
+                    Ok(Self::UniqueBy(key.unraw().to_string()))
+                },
                 "length" => match parse_length(&content)? {
                     ValidateEntry::Length { min, max } => Ok(Self::Length { min, max }),
                     _ => Err(syn::Error::new(
@@ -998,6 +1018,7 @@ fn parse_widget(value: &Expr, span: Span) -> syn::Result<PropertyWidget> {
         "radio" => PropertyWidget::Radio,
         "object" => PropertyWidget::Object,
         "list" => PropertyWidget::List,
+        "key_value" => PropertyWidget::KeyValue,
         other => {
             return Err(syn::Error::new(
                 span,

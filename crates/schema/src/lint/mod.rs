@@ -7,7 +7,7 @@ use nebula_validator::{
 };
 
 use crate::{
-    FieldPath, ListField, ModeField, Property, RequiredMode, VisibilityMode,
+    FieldPath, ListField, ListWidget, ModeField, Property, RequiredMode, VisibilityMode,
     context::field_subtree_has_secret,
     error::{ValidationError, ValidationReport},
     field_tree::{defined_field_paths, walk_schema_fields},
@@ -905,11 +905,65 @@ fn lint_list_new(
         // collision pass never sees it — check write_on_secret on it directly.
         lint_secret_emit_as(item_field, path, report);
     }
+    if list.widget == ListWidget::KeyValue && !is_pair(list.item.as_deref()) {
+        report.push(
+            ValidationError::builder("widget.key_value_item")
+                .at(path.clone())
+                .message("a key-value list needs items with two fields: the text of the key, then the value")
+                .build(),
+        );
+    }
+    lint_unique_by(list, path, report);
     match list.item.as_deref() {
         Some(Property::Object(obj)) => lint_fields_new(&obj.fields, path, root_keys, report),
         Some(Property::List(inner)) => lint_list_new(inner, path, root_keys, report),
         Some(Property::Mode(inner)) => lint_mode_new(inner, path, root_keys, report),
         _ => {},
+    }
+}
+
+fn is_pair(item: Option<&Property>) -> bool {
+    let Some(Property::Object(item)) = item else {
+        return false;
+    };
+    matches!(
+        item.fields.as_slice(),
+        [Property::String(_) | Property::Select(_), _]
+    )
+}
+
+/// A key that the item does not declare is a mistyped one: the rule skips items
+/// without a value at the key, so it would never find a duplicate.
+fn lint_unique_by(list: &ListField, path: &FieldPath, report: &mut ValidationReport) {
+    let Some(Property::Object(item)) = list.item.as_deref() else {
+        return;
+    };
+    let mut pending: Vec<_> = list.rules.iter().map(Rule::root).collect();
+    while let Some(rule) = pending.pop() {
+        match rule.view() {
+            RuleView::Deferred(DeferredRule::UniqueBy(key)) => {
+                let declared = key.segments().next().is_none_or(|first| {
+                    item.fields
+                        .iter()
+                        .any(|field| field.key().as_str() == first)
+                });
+                if !declared {
+                    report.push(
+                        ValidationError::builder("dangling_reference")
+                            .at(path.clone())
+                            .param("reference", key.as_str().to_owned())
+                            .message(format!(
+                                "`unique_by` names `{}`, which the list item does not declare",
+                                key.as_str()
+                            ))
+                            .build(),
+                    );
+                }
+            },
+            RuleView::All(children) | RuleView::Any(children) => pending.extend(children),
+            RuleView::Not(inner) | RuleView::Described { inner, .. } => pending.push(inner),
+            _ => {},
+        }
     }
 }
 
