@@ -150,6 +150,9 @@ struct Message {
 
 A field of `input.type` `mode` always submits `{"mode": "<key>", "value": payload}`.
 
+A field of `input.type` `json` takes any JSON value, and `null` too unless it is
+required. Offer a JSON editor, and leave the key out while the editor is empty.
+
 ## Loading options
 
 A `select` with `input.source` gets its options from the server:

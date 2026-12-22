@@ -458,6 +458,33 @@ fn a_literal_only_form_offers_no_expression_at_any_depth() {
 }
 
 #[test]
+fn a_json_field_takes_any_value() {
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "declares the fields")]
+    struct Input {
+        payload: serde_json::Value,
+        extra: Option<serde_json::Value>,
+    }
+
+    let schema = Input::schema().expect("schema");
+
+    let form = form(&schema);
+    assert_eq!(
+        field(&form, "payload")["input"],
+        json!({"type": "json"}),
+        "a derived JSON value has no loader to wait for"
+    );
+    for value in [json!(1), json!("text"), json!([1, {}]), json!({"a": 1})] {
+        assert!(is_valid(&schema, json!({"payload": value})), "{value}");
+    }
+    assert!(is_valid(&schema, json!({"payload": 1, "extra": null})));
+    assert!(
+        !is_valid(&schema, json!({"payload": null})),
+        "required means a value other than null"
+    );
+}
+
+#[test]
 fn a_notice_shows_its_severity_and_asks_for_no_value() {
     let schema = Schema::builder()
         .property(

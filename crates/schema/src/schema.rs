@@ -543,6 +543,9 @@ fn normalize_property_for_runtime(property: &mut Property) {
         Property::Computed(computed) => {
             dedupe_rules_and_transformers(&mut computed.rules, &mut computed.transformers);
         },
+        Property::Json(json) => {
+            dedupe_rules_and_transformers(&mut json.rules, &mut json.transformers);
+        },
         Property::Dynamic(dynamic) => {
             dedupe_rules_and_transformers(&mut dynamic.rules, &mut dynamic.transformers);
             dedupe_depends_on_paths(&mut dynamic.depends_on);

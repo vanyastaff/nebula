@@ -426,6 +426,7 @@ fn field_schema_value(
         Property::Mode(f) => mode_schema(f, budget)?,
         Property::File(f) => file_schema(f.multiple),
         Property::Computed(f) => computed_schema(f.returns),
+        Property::Json(_) => Map::new(),
         // Runtime-only payload from loader; keep intentionally permissive.
         Property::Dynamic(_) => Map::new(),
         // Display-only field in UI forms; no value contract.
@@ -495,6 +496,7 @@ fn apply_common_keywords(field: &Property, schema: &mut Map<String, Value>) {
         Property::Code(f) => (&f.label, &f.description, &f.default),
         Property::File(f) => (&f.label, &f.description, &f.default),
         Property::Computed(f) => (&f.label, &f.description, &f.default),
+        Property::Json(f) => (&f.label, &f.description, &f.default),
         Property::Dynamic(f) => (&f.label, &f.description, &f.default),
         Property::Notice(f) => (&f.label, &f.description, &f.default),
         // An unknown future field has no typed label/description/default slots;

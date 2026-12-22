@@ -10,7 +10,8 @@
 
 use crate::{
     FieldKey, InputSchema, OutputSchema, Property, RequiredMode, RootShape, ScalarKind,
-    ScalarSchema, SchemaKind, SerdeTagging, ValidSchema, field::ModeField,
+    ScalarSchema, SchemaKind, SerdeTagging, ValidSchema, context::field_subtree_has_secret,
+    field::ModeField,
 };
 use nebula_validator::{DiagnosticDisclosure, ValueRule};
 use serde_json::{Number, Value};
@@ -386,10 +387,10 @@ pub enum UnknownReason {
     /// Historical policy evidence cannot prove a current data contract.
     UnsupportedPolicy,
     /// The producer side is opaque, so it cannot be *proven* to match a typed
-    /// consumer: either the producer schema is the gradual `Any`
-    /// ([`SchemaKind::Any`]), or a matched `List` field's producer item carries
-    /// no item schema while the consumer's item is typed (wrapped in a
-    /// [`NestedUnknown`](Self::NestedUnknown) under the list key).
+    /// consumer: the producer schema is the gradual `Any` ([`SchemaKind::Any`]),
+    /// or, wrapped in a [`NestedUnknown`](Self::NestedUnknown) under the field's
+    /// key, a matched producer field is `Json` or a `List` without an item
+    /// schema.
     OpaqueProducer,
     /// Scalar domains overlap, but the producer's kind or inclusive bounds do
     /// not prove containment in the consumer domain.
@@ -679,7 +680,7 @@ fn collect_fields(
 ///
 /// Provable conflicts (cardinality, type mismatch, nested, unhandled `Mode`
 /// variant) become [`SchemaIncompat`]; the leniencies the binary check silently
-/// passes — `Dynamic`/`Computed` and float→int narrowing — become
+/// passes — `Dynamic`/`Computed`, a `Json` producer and float→int narrowing — become
 /// [`UnknownReason`] so a strict policy can see them. `Number` int→float
 /// widening and equal primitive variants are provably compatible (nothing
 /// pushed).
@@ -690,6 +691,14 @@ fn collect_pair(
     strict: bool,
     acc: &mut Explain,
 ) {
+    // Any value is JSON, but a secret would lose its protection in a plain one.
+    if matches!(consumer_field, Property::Json(_))
+        && !matches!(producer_field, Property::Unknown(_))
+        && !field_subtree_has_secret(producer_field)
+    {
+        return;
+    }
+
     // Dynamic/Computed on either side: loader/expression-backed, concrete shape
     // unknown until runtime — not statically provable in either direction.
     if matches!(producer_field, Property::Dynamic(_) | Property::Computed(_))
@@ -715,6 +724,12 @@ fn collect_pair(
     }
 
     match (producer_field, consumer_field) {
+        (Property::Json(_), _) => {
+            acc.unknown.push(UnknownReason::NestedUnknown {
+                key: key.clone(),
+                inner: Box::new(UnknownReason::OpaqueProducer),
+            });
+        },
         (Property::File(p), Property::File(c)) => {
             if p.multiple != c.multiple {
                 acc.incompat.push(SchemaIncompat::CardinalityMismatch {

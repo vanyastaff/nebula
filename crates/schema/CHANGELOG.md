@@ -40,6 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Schema construction reports `secret.loader_dependency` for a dependency on a
   secret, and `schema.condition.list_item` for one inside a list row.
 
+### Added: JSON Fields
+
+- `Property::json` declares a field that takes any JSON value, and `form()`
+  describes it as `{"type": "json"}`. `#[derive(Schema)]` uses it for
+  `serde_json::Value`; it used `Property::dynamic`, which is meant for fields that
+  a loader describes.
+- A producer of any shape is assignable to a `json` consumer. For `dynamic` this
+  stays unknown.
+
 ### Changed: Selects with a Loader
 
 - A `SelectField` with a loader accepts values outside its declared options.

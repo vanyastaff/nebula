@@ -58,7 +58,7 @@ These are **partial structural contracts**, not a claim of serde equivalence:
   form-style `Field::required()` also rejects empty collections. Non-empty key
   and aggregation lists use that stronger requirement intentionally.
 - Optional means absent, not nullable. Object-or-null `data` fields stay
-  explicitly dynamic; the existing action check validates their nullable
+  declared as `json`; the existing action check validates their nullable
   shape. No null-to-object transformation is introduced.
 - Recursive, key-sniffed `Condition` contents remain opaque inside a declared
   object. The real condition deserializer validates that recursive union.

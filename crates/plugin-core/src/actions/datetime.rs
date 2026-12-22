@@ -237,7 +237,7 @@ impl HasSchema for DateTimeInput {
                             .active_when(selected(&["format", "parse", "add", "subtract"])?),
                     )
                     .property(
-                        Property::dynamic(field_key!("format"))
+                        Property::json(field_key!("format"))
                             .label("Format")
                             .description(
                                 "String format; parse also accepts null. An empty string is valid.",
@@ -247,7 +247,7 @@ impl HasSchema for DateTimeInput {
                             .required_when(selected(&["format"])?),
                     )
                     .property(
-                        Property::dynamic(field_key!("tz_offset_seconds"))
+                        Property::json(field_key!("tz_offset_seconds"))
                             .label("UTC offset, seconds")
                             .description(
                                 "Nullable i32 UTC offset; serde checks the integer representation.",

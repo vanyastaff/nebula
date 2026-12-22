@@ -348,6 +348,8 @@ pub enum FormInput {
         /// The type the expression returns.
         returns: ComputedReturn,
     },
+    /// Any JSON value; offer a JSON editor.
+    Json,
     /// Fields known only at run time; offer a raw editor until they are loaded.
     Dynamic {
         /// Where the fields come from.
@@ -687,6 +689,7 @@ impl Addresses<'_> {
             Property::Computed(field) => FormInput::Computed {
                 returns: field.returns,
             },
+            Property::Json(_) => FormInput::Json,
             Property::Dynamic(field) => FormInput::Dynamic {
                 source: field
                     .loader

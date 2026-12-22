@@ -77,7 +77,7 @@ impl HasSchema for SetFieldsInput {
                     Property::object(field_key!("item"))
                         .description("Assignment; serde requires both keys while allowing empty names and null values.")
                         .property(Property::string(field_key!("name")))
-                        .property(Property::dynamic(field_key!("value"))),
+                        .property(Property::json(field_key!("value"))),
                 ))
                 .build()
         }).clone()

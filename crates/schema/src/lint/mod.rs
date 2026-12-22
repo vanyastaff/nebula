@@ -341,10 +341,11 @@ fn lint_default_type(field: &Property, path: &FieldPath, report: &mut Validation
                 false
             }
         },
-        // File, Computed, Dynamic, Notice, Unknown: skip default type validation
+        // File, Computed, Json, Dynamic, Notice, Unknown: skip default type validation
         // (`Unknown` is opaque — this version cannot type-check its default).
         Property::File(_)
         | Property::Computed(_)
+        | Property::Json(_)
         | Property::Dynamic(_)
         | Property::Notice(_)
         | Property::Unknown(_) => return,
@@ -417,6 +418,7 @@ pub(crate) fn lint_current_secret_defaults(
             | Property::Code(_)
             | Property::File(_)
             | Property::Computed(_)
+            | Property::Json(_)
             | Property::Dynamic(_)
             | Property::Notice(_)
             | Property::Unknown(_) => {},
@@ -482,6 +484,7 @@ fn default_contains_secret(field: &Property, default: &serde_json::Value) -> boo
                 | Property::Code(_)
                 | Property::File(_)
                 | Property::Computed(_)
+                | Property::Json(_)
                 | Property::Dynamic(_)
                 | Property::Notice(_)
                 | Property::Unknown(_),

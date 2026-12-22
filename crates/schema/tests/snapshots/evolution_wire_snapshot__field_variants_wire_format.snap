@@ -129,6 +129,10 @@ expression: variants
     "returns": "string"
   },
   {
+    "type": "json",
+    "key": "j"
+  },
+  {
     "type": "dynamic",
     "key": "d",
     "depends_on": [],

@@ -911,6 +911,8 @@ impl ComputedField {
     }
 }
 
+define_field!(JsonField {} expr: ExpressionMode::Allowed);
+
 define_field!(DynamicField {
     depends_on: Vec<FieldPath> = Vec::new(),
     loader: Option<String> = None,
@@ -993,6 +995,8 @@ pub enum Property {
     File(FileField),
     /// Computed field (expression always required).
     Computed(ComputedField),
+    /// Any JSON value: an object, a list, text, a number, a boolean or null.
+    Json(JsonField),
     /// Dynamic field (schema resolved at runtime via loader).
     Dynamic(DynamicField),
     /// Notice/info field (display-only).
@@ -1067,6 +1071,7 @@ macro_rules! with_field {
             Property::Code($f) => $body,
             Property::File($f) => $body,
             Property::Computed($f) => $body,
+            Property::Json($f) => $body,
             Property::Dynamic($f) => $body,
             Property::Notice($f) => $body,
             Property::Unknown($f) => $body,
@@ -1074,7 +1079,7 @@ macro_rules! with_field {
     };
 }
 
-/// Apply a token body to the 13 *known* [`Property`] variants, yielding
+/// Apply a token body to the 14 *known* [`Property`] variants, yielding
 /// `$fallback` for [`Property::Unknown`] (which stores no rules, transformers,
 /// defaults, aliases, or `emit_as`). Total by construction — no variant is
 /// left to a caller-side `match` that could forget the `Unknown` arm.
@@ -1092,6 +1097,7 @@ macro_rules! with_known_field {
             Property::Code($f) => $body,
             Property::File($f) => $body,
             Property::Computed($f) => $body,
+            Property::Json($f) => $body,
             Property::Dynamic($f) => $body,
             Property::Notice($f) => $body,
             Property::Unknown(_) => $fallback,
@@ -1101,9 +1107,9 @@ macro_rules! with_known_field {
 
 /// The known `type` discriminators — routes deserialization between a known
 /// variant and the forward-compat [`Property::Unknown`] preservation path.
-const KNOWN_FIELD_TYPES: [&str; 13] = [
+const KNOWN_FIELD_TYPES: [&str; 14] = [
     "string", "secret", "number", "boolean", "select", "object", "list", "mode", "code", "file",
-    "computed", "dynamic", "notice",
+    "computed", "json", "dynamic", "notice",
 ];
 
 /// Private mirror of the *known* [`Property`] variants carrying the derived
@@ -1123,6 +1129,7 @@ enum KnownField {
     Code(CodeField),
     File(FileField),
     Computed(ComputedField),
+    Json(JsonField),
     Dynamic(DynamicField),
     Notice(NoticeField),
 }
@@ -1141,6 +1148,7 @@ impl From<KnownField> for Property {
             KnownField::Code(f) => Self::Code(f),
             KnownField::File(f) => Self::File(f),
             KnownField::Computed(f) => Self::Computed(f),
+            KnownField::Json(f) => Self::Json(f),
             KnownField::Dynamic(f) => Self::Dynamic(f),
             KnownField::Notice(f) => Self::Notice(f),
         }
@@ -1163,6 +1171,7 @@ impl Property {
             Self::Code(f) => KnownField::Code(f.clone()),
             Self::File(f) => KnownField::File(f.clone()),
             Self::Computed(f) => KnownField::Computed(f.clone()),
+            Self::Json(f) => KnownField::Json(f.clone()),
             Self::Dynamic(f) => KnownField::Dynamic(f.clone()),
             Self::Notice(f) => KnownField::Notice(f.clone()),
             Self::Unknown(_) => return None,
@@ -1494,6 +1503,22 @@ impl Property {
         Ok(ComputedField::with_key(key))
     }
 
+    /// Create `JsonField`, whose value is any JSON.
+    #[must_use]
+    pub fn json(key: FieldKey) -> JsonField {
+        JsonField::new(key)
+    }
+
+    /// Fallible variant of [`Property::json`] for runtime-provided keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns `invalid_key` when `key` cannot be parsed into a [`FieldKey`].
+    pub fn try_json(key: impl AsRef<str>) -> Result<JsonField, ValidationError> {
+        let key = Self::parse_key_or_error(key.as_ref())?;
+        Ok(JsonField::with_key(key))
+    }
+
     /// Create `DynamicField`.
     #[must_use]
     pub fn dynamic(key: FieldKey) -> DynamicField {
@@ -1710,6 +1735,7 @@ impl Property {
             Self::Code(_) => "code",
             Self::File(_) => "file",
             Self::Computed(_) => "computed",
+            Self::Json(_) => "json",
             Self::Dynamic(_) => "dynamic",
             Self::Notice(_) => "notice",
             // The real (future) discriminator lives in the `unknown_type` field;
@@ -1770,6 +1796,7 @@ impl_from_field!(ListField, List);
 impl_from_field!(ModeField, Mode);
 impl_from_field!(CodeField, Code);
 impl_from_field!(FileField, File);
+impl_from_field!(JsonField, Json);
 impl_from_field!(DynamicField, Dynamic);
 
 impl From<ComputedField> for Property {

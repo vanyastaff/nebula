@@ -921,14 +921,13 @@ impl ValidSchema {
     ///   every key the real value may carry. Treating a missing key as "unknown"
     ///   rather than "wrong" is the load-bearing, deliberately conservative
     ///   choice here.
-    /// - **Empty `Object`** — opaque (the dominant real shape for a nested
-    ///   `serde_json::Value` field, which derives to a fieldless `Object`, not
-    ///   `Any`).
+    /// - **Empty `Object`** — opaque: it declares that the value is an object and
+    ///   nothing about its keys.
     /// - **`List`** — closed *for the node itself* (a numeric-index segment is
     ///   required: [`PathResolveError::NonIndexOnList`] otherwise), but its
     ///   `item` is reclassified at the descent step: `None` (untyped) or an
     ///   opaque item (e.g. `Vec<serde_json::Value>`) → [`PathWalk::Opaque`].
-    /// - **`Mode`/`Dynamic`/`Computed`/`Unknown`, or any `Property` variant this
+    /// - **`Mode`/`Json`/`Dynamic`/`Computed`/`Unknown`, or any `Property` variant this
     ///   version does not yet know about** — opaque, via an explicit wildcard
     ///   arm so a future variant defaults to opaque rather than silently
     ///   becoming hard-errorable.
@@ -1251,7 +1250,7 @@ enum PathStep<'a> {
 /// - Non-empty `Object`: not opaque (closed for descending into a key that is
 ///   actually declared).
 /// - Everything else — empty `Object`, `Select`, `File`, `Notice`, `Mode`,
-///   `Dynamic`, `Computed`, `Unknown`, any future variant — is opaque.
+///   `Json`, `Dynamic`, `Computed`, `Unknown`, any future variant — is opaque.
 ///
 /// Public because a caller that already has a single resolved [`Property`] in
 /// hand (not a whole schema) needs the SAME classification to decide whether
@@ -1310,7 +1309,7 @@ fn walk_step<'a>(current: &'a Property, segment: &str) -> PathStep<'a> {
         | Property::Code(_) => PathStep::Unresolved(PathResolveError::DescendPastLeaf {
             segment: segment.to_owned(),
         }),
-        // Empty `Object`, `Select`, `File`, `Notice`, `Mode`, `Dynamic`,
+        // Empty `Object`, `Select`, `File`, `Notice`, `Mode`, `Json`, `Dynamic`,
         // `Computed`, `Unknown`, or any future `Property` variant: opaque.
         _ => PathStep::Opaque,
     }
@@ -1332,6 +1331,7 @@ fn rekeyed(mut field: Property, key: FieldKey) -> Property {
         Property::Code(f) => f.key = key,
         Property::File(f) => f.key = key,
         Property::Computed(f) => f.key = key,
+        Property::Json(f) => f.key = key,
         Property::Dynamic(f) => f.key = key,
         Property::Notice(f) => f.key = key,
         // `UnknownField.key` is private to this crate's `field` module, so it

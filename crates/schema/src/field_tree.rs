@@ -51,6 +51,7 @@ pub(crate) fn ensure_supported_properties(properties: &[Property]) -> Result<(),
             | Property::Code(_)
             | Property::File(_)
             | Property::Computed(_)
+            | Property::Json(_)
             | Property::Dynamic(_)
             | Property::Notice(_)
             | Property::Unknown(_) => {},
@@ -98,6 +99,7 @@ fn unsupported_property_at(property: &Property, path: ValuePath) -> Option<Value
         | Property::Code(_)
         | Property::File(_)
         | Property::Computed(_)
+        | Property::Json(_)
         | Property::Dynamic(_)
         | Property::Notice(_) => None,
     }

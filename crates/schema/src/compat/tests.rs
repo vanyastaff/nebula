@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use serde_json::json;
 
 use super::*;
@@ -574,6 +576,44 @@ fn explain_dynamic_field_is_unknown_not_ok() {
     assert_eq!(
         explain_assignable(&producer, &consumer),
         Assignability::Unknown(vec![UnknownReason::DynamicLoaderBacked { key: fk("name") }]),
+    );
+}
+
+/// A JSON field takes whatever the producer has, and proves nothing about what
+/// it gives.
+#[test]
+fn json_field_accepts_any_producer_and_proves_nothing_as_one() {
+    let schema = |field: Property| {
+        crate::Schema::builder()
+            .property(field)
+            .build()
+            .expect("schema")
+    };
+    let json = schema(Property::json(fk("name")).into());
+
+    for producer in [
+        Property::json(fk("name")).into(),
+        Property::string(fk("name")).into(),
+        Property::dynamic(fk("name")).into(),
+        Property::object(fk("name"))
+            .property(Property::boolean(fk("inner")))
+            .into(),
+    ] {
+        assert_eq!(
+            explain_assignable(&schema(producer), &json),
+            Assignability::Yes
+        );
+    }
+    assert_eq!(
+        explain_assignable(&json, &required_record("name")),
+        Assignability::Unknown(vec![UnknownReason::NestedUnknown {
+            key: fk("name"),
+            inner: Box::new(UnknownReason::OpaqueProducer),
+        }]),
+    );
+    assert_matches!(
+        explain_assignable(&schema(Property::secret(fk("name")).into()), &json),
+        Assignability::No(_)
     );
 }
 

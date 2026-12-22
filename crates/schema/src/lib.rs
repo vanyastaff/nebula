@@ -310,9 +310,9 @@ pub use expression::{
 /// and non-required.
 pub use field::ModeField;
 pub use field::{
-    BooleanField, CodeField, ComputedField, ComputedReturn, DynamicField, FileField, ListField,
-    ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField, Property, SecretField,
-    SelectField, StringField, UnknownField,
+    BooleanField, CodeField, ComputedField, ComputedReturn, DynamicField, FileField, JsonField,
+    ListField, ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField, Property,
+    SecretField, SelectField, StringField, UnknownField,
 };
 pub use field_options::FieldOptionsRequest;
 pub use form::{

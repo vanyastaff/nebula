@@ -251,9 +251,9 @@ fn nested_scalar_roots_are_rejected_instead_of_erased() {
 }
 
 #[test]
-fn derived_any_fields_are_dynamic_and_preserve_opaque_data() {
+fn derived_any_fields_are_json_and_preserve_opaque_data() {
     let schema = schema_of::<NestedUnknown>().unwrap();
-    assert_matches!(schema.properties()[0], Property::Dynamic(_));
+    assert_matches!(schema.properties()[0], Property::Json(_));
     assert_eq!(
         schema.walk_reference_path(&ValuePath::from_pointer("/inner/arbitrary/path").unwrap()),
         PathWalk::Opaque
@@ -271,7 +271,7 @@ fn derived_any_fields_are_dynamic_and_preserve_opaque_data() {
     let Property::List(list) = &list_schema.properties()[0] else {
         panic!("expected list");
     };
-    assert_matches!(list.item.as_deref(), Some(Property::Dynamic(_)));
+    assert_matches!(list.item.as_deref(), Some(Property::Json(_)));
     roundtrip(UnknownList {
         items: vec![
             Value::Null,

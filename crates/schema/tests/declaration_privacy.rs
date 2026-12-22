@@ -27,6 +27,7 @@ fn assert_typed_debug(field: &Property) {
         Property::Code(field) => assert_private_debug(field),
         Property::File(field) => assert_private_debug(field),
         Property::Computed(field) => assert_private_debug(field),
+        Property::Json(field) => assert_private_debug(field),
         Property::Dynamic(field) => assert_private_debug(field),
         Property::Notice(field) => assert_private_debug(field),
         Property::Unknown(field) => assert_private_debug(field),
@@ -46,6 +47,7 @@ fn assert_typed_debug(field: &Property) {
 #[case::code(Property::code(field_key!("field")).default(json!(PRIVATE)).into())]
 #[case::file(Property::file(field_key!("field")).default(json!(PRIVATE)).into())]
 #[case::computed(Property::computed(field_key!("field")).default(json!(PRIVATE)).into())]
+#[case::json(Property::json(field_key!("field")).default(json!(PRIVATE)).into())]
 #[case::dynamic(Property::dynamic(field_key!("field")).default(json!(PRIVATE)).into())]
 #[case::notice(Property::notice(field_key!("field")).default(json!(PRIVATE)).into())]
 fn defaults_are_private_before_lint_without_changing_wire_or_equality(#[case] field: Property) {

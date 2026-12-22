@@ -139,6 +139,7 @@ impl LegacyGraph {
             | Property::Mode(_)
             | Property::File(_)
             | Property::Computed(_)
+            | Property::Json(_)
             | Property::Dynamic(_)
             | Property::Notice(_)
             | Property::Unknown(_) => return Err(unsupported("property_kind")),

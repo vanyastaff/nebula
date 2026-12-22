@@ -280,6 +280,7 @@ impl Checks {
                 }
             },
             Property::Computed(_)
+            | Property::Json(_)
             | Property::Dynamic(_)
             | Property::Notice(_)
             | Property::Unknown(_) => {},

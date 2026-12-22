@@ -7,9 +7,9 @@
 //! Covers:
 //! - The property authoring surface (`Property`, `PropertyRef`) plus the legacy
 //!   `Property` carrier during migration.
-//! - All 13 property variants (`StringField`, `SecretField`, `NumberField`, `BooleanField`,
+//! - All 14 property variants (`StringField`, `SecretField`, `NumberField`, `BooleanField`,
 //!   `SelectField`, `ObjectField`, `ListField`, `ModeField`, `CodeField`, `FileField`,
-//!   `ComputedField`, `DynamicField`, `NoticeField`) and their associated enums (`ComputedReturn`,
+//!   `ComputedField`, `JsonField`, `DynamicField`, `NoticeField`) and their associated enums (`ComputedReturn`,
 //!   `ModeVariant`, `NoticeSeverity`).
 //! - The closure-style DSL trait (`PropertyCollector`) so `.string()/.select()/…` are discoverable on
 //!   `SchemaBuilder` without a separate import.
@@ -26,7 +26,7 @@ pub use nebula_validator::{Predicate, Rule};
 pub use crate::{
     AuthoredValue, BooleanField, CodeField, CompiledProgram, CompiledValue, ComputedField,
     ComputedReturn, DynamicField, EvalFuture, Expression, ExpressionContext, ExpressionMode,
-    FieldKey, FieldPath, FileField, HasSchema, HasSelectOptions, InputHint, ListField,
+    FieldKey, FieldPath, FileField, HasSchema, HasSelectOptions, InputHint, JsonField, ListField,
     LoaderContext, LoaderRegistry, ModeField, ModeVariant, NoticeField, NoticeSeverity,
     NumberField, ObjectField, PendingValidation, ProgramSyntax, Property, PropertyRef,
     RedactedLoaderContext, RequiredMode, ResolvedValue, ResolvedValues, RootShape, ScalarKind,
@@ -54,7 +54,7 @@ mod coverage_smoke {
         fn _f(_: &StringField, _: &SecretField, _: &NumberField, _: &BooleanField) {}
         fn _g(_: &SelectField, _: &ObjectField, _: &ListField, _: &ModeField) {}
         fn _h(_: &CodeField, _: &FileField, _: &ComputedField, _: &DynamicField) {}
-        fn _i(_: &NoticeField) {}
+        fn _i(_: &JsonField, _: &NoticeField) {}
         let _: Option<Property> = None;
         let _: Option<PropertyRef> = None;
         // Property-variant companions.
