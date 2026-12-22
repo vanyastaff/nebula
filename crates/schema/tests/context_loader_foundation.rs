@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use nebula_expression::CompiledProgram;
 use nebula_schema::{
     AuthoredValue, Expression, LoaderContext, LoaderRegistry, LoaderResult, Property,
-    ResolvedValue, Schema, SecretValue, ValidSchema, ValuePath, ValueTree,
+    ResolvedValue, Schema, SecretValue, SourceField, ValidSchema, ValuePath, ValueTree,
     context::{predicate_context_for, root_predicate_context_for},
     field_key,
     secret::SECRET_REDACTED,
@@ -306,7 +306,9 @@ async fn schema_dispatch_never_receives_code_or_explicit_secret_nodes() {
         .build()
         .unwrap();
     let registry = LoaderRegistry::new().register_record("capture", |context| async move {
-        Ok(LoaderResult::done(vec![context.values.to_json()]))
+        Ok(LoaderResult::done(vec![SourceField::new("seen", |key| {
+            Property::json(key).default(context.values.to_json())
+        })]))
     });
     let mut values = AuthoredValue::object();
     values
@@ -326,9 +328,13 @@ async fn schema_dispatch_never_receives_code_or_explicit_secret_nodes() {
         .await
         .unwrap();
     assert_eq!(
-        result.items,
-        vec![json!({"code": SECRET_REDACTED, "token": SECRET_REDACTED})]
+        result.items[0].property.default(),
+        Some(&json!({"code": SECRET_REDACTED, "token": SECRET_REDACTED}))
     );
+}
+
+fn safe_field() -> SourceField {
+    SourceField::new("safe", Property::string)
 }
 
 #[rstest::rstest]
@@ -370,7 +376,7 @@ async fn schema_loader_entrypoints_bind_secret_redaction(
         })
         .register_record("records", |context| async move {
             assert_eq!(context.values.to_json(), json!({"token": SECRET_REDACTED}));
-            Ok(LoaderResult::done(vec![json!("safe")]))
+            Ok(LoaderResult::done(vec![safe_field()]))
         });
     let key = if options { "choice" } else { "record" };
     let context = LoaderContext::new(
@@ -409,7 +415,7 @@ async fn schema_loader_entrypoints_bind_secret_redaction(
                     .await
                     .unwrap()
                     .items,
-                vec![json!("safe")]
+                vec![safe_field()]
             );
             assert_eq!(
                 draft
@@ -417,7 +423,7 @@ async fn schema_loader_entrypoints_bind_secret_redaction(
                     .await
                     .unwrap()
                     .items,
-                vec![json!("safe")]
+                vec![safe_field()]
             );
         },
         (true, true) => {
@@ -447,7 +453,7 @@ async fn schema_loader_entrypoints_bind_secret_redaction(
                     .await
                     .unwrap()
                     .items,
-                vec![json!("safe")]
+                vec![safe_field()]
             );
             assert_eq!(
                 schema
@@ -455,7 +461,7 @@ async fn schema_loader_entrypoints_bind_secret_redaction(
                     .await
                     .unwrap()
                     .items,
-                vec![json!("safe")]
+                vec![safe_field()]
             );
         },
     }

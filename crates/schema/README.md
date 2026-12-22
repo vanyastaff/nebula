@@ -146,6 +146,10 @@ when the current node is a list.
   whether a value is valid. `ValidSchema::load_field_options` serves a form's
   request and `ValidSchema::check_loaders` lets admission refuse a schema whose
   source nobody registered; see `docs/FORM_SCHEMA.md`.
+- `#[property(fields(source = S, depends_on(field, ...)))]` on a map declares a
+  record whose fields `S: FieldSource` describes at run time, such as the columns
+  of a chosen table. `ValidSchema::load_record_fields` serves them in the form's
+  own format.
 - `ValidSchema::root_shape()` is the authoritative `RootShape`: `Any`,
   `Scalar(ScalarSchema)`, `Record(RecordShape)`, or `Union(UnionShape)`.
   Kind, declarations, and root rules are derived views, not independent state.

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    LoaderContext, LoaderRegistry, LoaderResult, Property, SelectOption,
+    LoaderContext, LoaderRegistry, LoaderResult, Property, SelectOption, SourceField,
     error::{ValidationError, ValidationReport},
     field_tree::{mode_variant_path, walk_schema_fields},
     path::{FieldPath, PathSegment},
@@ -150,7 +150,7 @@ impl Schema {
             .await
     }
 
-    /// Resolve dynamic record payloads for a dynamic field through registry.
+    /// Resolve the fields of a dynamic record through the registry.
     ///
     /// # Errors
     ///
@@ -162,12 +162,12 @@ impl Schema {
         key: &str,
         registry: &LoaderRegistry,
         context: LoaderContext,
-    ) -> Result<LoaderResult<Value>, ValidationError> {
+    ) -> Result<LoaderResult<SourceField>, ValidationError> {
         let path = FieldPath::root().join(parse_top_level_key(key)?);
         self.load_dynamic_records_at(&path, registry, context).await
     }
 
-    /// Resolve dynamic record payloads for a field at a nested schema path.
+    /// Resolve the fields of a dynamic record at a nested schema path.
     ///
     /// Uses the same schema-path addressing rules as [`Schema::load_select_options_at`].
     ///
@@ -181,7 +181,7 @@ impl Schema {
         path: &FieldPath,
         registry: &LoaderRegistry,
         context: LoaderContext,
-    ) -> Result<LoaderResult<Value>, ValidationError> {
+    ) -> Result<LoaderResult<SourceField>, ValidationError> {
         let loader_key = resolve_dynamic_loader_path(self.properties(), path)?;
         registry
             .load_records(&loader_key, context.redacted(self.properties())?)

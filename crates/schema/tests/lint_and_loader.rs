@@ -1,8 +1,12 @@
 use nebula_schema::{
     AuthoredValue, FieldPath, LoaderContext, LoaderRegistry, LoaderResult, Property, Schema,
-    ValidationReport, field_key,
+    SourceField, ValidationReport, field_key,
 };
 use serde_json::json;
+
+fn column(name: &str) -> SourceField {
+    SourceField::new(name, Property::string)
+}
 
 fn raw_schema(fields: impl IntoIterator<Item = Property>) -> Schema {
     let fields: Vec<Property> = fields.into_iter().collect();
@@ -131,10 +135,7 @@ async fn loader_registry_resolves_select_and_dynamic_loaders() {
                 .and_then(nebula_schema::ValueTree::as_str)
                 .unwrap_or("none")
                 .to_owned();
-            Ok(LoaderResult::done(vec![json!({
-                "id": "res_1",
-                "workspace": workspace
-            })]))
+            Ok(LoaderResult::done(vec![column(&workspace)]))
         });
 
     let mut values = AuthoredValue::object();
@@ -156,8 +157,7 @@ async fn loader_registry_resolves_select_and_dynamic_loaders() {
         .load_dynamic_records("resource", &registry, context)
         .await
         .expect("resource records should load");
-    assert_eq!(records.items.len(), 1);
-    assert_eq!(records.items[0]["workspace"], json!("ws_1"));
+    assert_eq!(records.items, vec![column("ws_1")]);
 }
 
 #[tokio::test]
@@ -186,7 +186,7 @@ async fn valid_schema_loader_apis_resolve_loaders() {
             )]))
         })
         .register_record("resource_loader", |_ctx| async {
-            Ok(LoaderResult::done(vec![json!({"id": "res_1"})]))
+            Ok(LoaderResult::done(vec![column("res_1")]))
         });
 
     let context = LoaderContext::new("workspace", AuthoredValue::object());
@@ -226,7 +226,7 @@ async fn nested_schema_loader_apis_resolve_object_paths() {
         })
         .register_record("resource_loader", |ctx| async move {
             assert_eq!(ctx.field_key, "config.resource");
-            Ok(LoaderResult::done(vec![json!({"id": "res_nested"})]))
+            Ok(LoaderResult::done(vec![column("res_nested")]))
         });
 
     let workspace_path = FieldPath::parse("config.workspace").unwrap();
@@ -251,8 +251,7 @@ async fn nested_schema_loader_apis_resolve_object_paths() {
         )
         .await
         .expect("nested resource records should load");
-    assert_eq!(records.items.len(), 1);
-    assert_eq!(records.items[0]["id"], json!("res_nested"));
+    assert_eq!(records.items, vec![column("res_nested")]);
 }
 
 #[tokio::test]
@@ -317,7 +316,7 @@ async fn nested_valid_schema_loader_api_resolves_mode_variant_paths() {
 
     let registry = LoaderRegistry::new().register_record("resource_loader", |ctx| async move {
         assert_eq!(ctx.field_key, "auth.oauth.resource");
-        Ok(LoaderResult::done(vec![json!({"id": "oauth_resource"})]))
+        Ok(LoaderResult::done(vec![column("oauth_resource")]))
     });
 
     let path = FieldPath::parse("auth.oauth.resource").unwrap();
@@ -330,8 +329,7 @@ async fn nested_valid_schema_loader_api_resolves_mode_variant_paths() {
         .await
         .expect("mode-variant resource records should load");
 
-    assert_eq!(records.items.len(), 1);
-    assert_eq!(records.items[0]["id"], json!("oauth_resource"));
+    assert_eq!(records.items, vec![column("oauth_resource")]);
 }
 
 #[tokio::test]

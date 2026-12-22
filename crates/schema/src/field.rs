@@ -938,14 +938,25 @@ define_field!(DynamicField {
 } expr: ExpressionMode::Allowed);
 
 impl DynamicField {
-    /// Resolve payload from a named loader.
+    /// Resolve the fields of the record from a named loader.
     #[must_use]
     pub fn loader(mut self, loader_key: impl Into<String>) -> Self {
         self.loader = Some(loader_key.into());
         self
     }
 
-    /// Add a dependency path used as loader context.
+    /// Resolve the fields of the record from `S`.
+    ///
+    /// The type that declares the field registers `S` in
+    /// [`HasSchema::register_loaders`](crate::HasSchema::register_loaders).
+    #[must_use]
+    pub fn source<S: crate::FieldSource>(self) -> Self {
+        self.loader(S::KEY)
+    }
+
+    /// Declare a value the fields depend on.
+    ///
+    /// A loader receives only the values declared here.
     #[must_use]
     pub fn depends_on(mut self, path: impl Into<FieldPath>) -> Self {
         self.depends_on.push(path.into());
@@ -1016,7 +1027,7 @@ pub enum Property {
     Computed(ComputedField),
     /// Any JSON value: an object, a list, text, a number, a boolean or null.
     Json(JsonField),
-    /// Dynamic field (schema resolved at runtime via loader).
+    /// A record whose fields are known only at run time and come from a loader.
     Dynamic(DynamicField),
     /// Notice/info field (display-only).
     Notice(NoticeField),
@@ -1639,6 +1650,15 @@ impl Property {
             },
             Ok(())
         )
+    }
+
+    /// The loader that offers the property's options or fields.
+    pub(crate) fn loader_key(&self) -> Option<&str> {
+        match self {
+            Self::Select(field) => field.loader.as_deref(),
+            Self::Dynamic(field) => field.loader.as_deref(),
+            _ => None,
+        }
     }
 
     /// Values the property's loader depends on.

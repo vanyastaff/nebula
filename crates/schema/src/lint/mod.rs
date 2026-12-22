@@ -332,6 +332,7 @@ fn lint_default_type(field: &Property, path: &FieldPath, report: &mut Validation
         },
         Property::List(_) => matches!(default, Value::Array(_)),
         Property::Object(_) => matches!(default, Value::Object(_)),
+        Property::Dynamic(field) if field.loader.is_some() => default.is_object(),
         Property::Mode(_) => {
             // mode default must be an object with a "mode" key and
             // only "mode" and optionally "value" keys (no extras)

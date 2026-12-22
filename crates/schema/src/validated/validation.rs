@@ -284,6 +284,14 @@ impl Checks {
                     return;
                 }
             },
+            // A loader describes the fields of a record. Without one the
+            // declaration says nothing about the value.
+            Property::Dynamic(field) if field.loader.is_some() => {
+                if !matches!(value, ValueTree::Object(_)) {
+                    self.type_error(path, "object");
+                    return;
+                }
+            },
             Property::Computed(_)
             | Property::Json(_)
             | Property::Dynamic(_)

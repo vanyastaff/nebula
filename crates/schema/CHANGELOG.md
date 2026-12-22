@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fields, and on `Option` and `Vec` of one. `S` implements the new `OptionSource`;
   the derive registers it in the new `HasSchema::register_loaders`, and
   `loaders_of::<T>()` collects the loaders of a type.
-- `ValidSchema::load_field_options` answers a form's `FieldOptionsRequest`. The
+- `ValidSchema::load_field_options` answers a form's `SourceRequest`. The
   loader receives only the declared dependencies of the field.
 - `ValidSchema::check_loaders` reports `loader.not_registered` and the new
   `loader.duplicate_key`.
@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Schema construction reports `secret.loader_dependency` for a dependency on a
   secret, and `schema.condition.list_item` for one inside a list row.
 
+### Added: Records Described at Run Time
+
+- `#[property(fields(source = S, depends_on(field, ..)))]` on a map with string
+  keys declares a `dynamic` field, a record whose fields the new `FieldSource`
+  returns as `SourceField`s. `Property::dynamic(key).source::<S>()` does the same
+  in a schema built by hand.
+- `ValidSchema::load_record_fields` answers a form's `SourceRequest` with
+  `FormField`s.
+- `serde_json::Map<String, Value>` can be a field of a derived schema.
+
 ### Added: JSON Fields
 
 - `Property::json` declares a field that takes any JSON value, and `form()`
@@ -55,6 +65,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays unknown.
 - `SCHEMA_WIRE_VERSION` is 3: a definition can now hold the `json` kind and the
   `value_type` of a select, and an export can name the `json` kind.
+
+### Changed: Records with a Loader
+
+- A `DynamicField` with a loader accepts only an object, and any value inside it
+  may be an expression. Without a loader it still accepts any JSON value.
+- Record loaders return `LoaderResult<SourceField>`. They returned
+  `LoaderResult<Value>`, which said nothing about how to enter a value.
 
 ### Changed: Selects with a Loader
 

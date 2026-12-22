@@ -10,7 +10,7 @@ error: the record has no inbound field with this name
 21 |     #[property(options(source = Channels, depends_on(team)))]
    |                                                      ^^^^
 
-error: the options of a field cannot depend on the field itself
+error: the source of a field cannot depend on the field itself
   --> tests/compile_fail/derive_options_misuse.rs:27:54
    |
 27 |     #[property(options(source = Channels, depends_on(channel)))]

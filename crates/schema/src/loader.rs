@@ -6,7 +6,7 @@
 //! | Code | When |
 //! |------|------|
 //! | `loader.not_registered` | Named loader key not found in registry |
-//! | `loader.duplicate_key` | Two different option sources use one key |
+//! | `loader.duplicate_key` | Two different sources of one kind use one key |
 //! | `loader.failed` | Loader invocation returned an error |
 //! | `loader.result_too_large` | A loader page exceeded an item resource limit |
 //! | `recursion_limit` | A context exceeded the value depth limit before dispatch |
@@ -46,8 +46,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AuthoredValue, SelectOption, ValuePath, error::ValidationError, field::Property,
-    path::FieldPath as SchemaPath,
+    AuthoredValue, FieldKey, SelectOption, ValuePath, error::ValidationError, field::Property,
+    field_key, path::FieldPath as SchemaPath,
 };
 
 /// Boxed future used by async loader functions.
@@ -230,6 +230,86 @@ pub trait OptionSource: 'static {
     ) -> impl Future<Output = Result<LoaderResult<SelectOption>, ValidationError>> + Send;
 }
 
+/// Where a dynamic field gets the fields of its record, which are known only at
+/// run time: the columns of the chosen table, the parameters of the chosen model.
+///
+/// ```
+/// use nebula_schema::{
+///     AuthoredValue, FieldSource, LoaderContext, Property, Schema, SourceField, ValidationError,
+///     field_key,
+/// };
+/// use serde_json::{Map, Value};
+///
+/// struct Columns;
+///
+/// impl FieldSource for Columns {
+///     const KEY: &'static str = "shop.columns";
+///
+///     async fn load(context: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
+///         let table = context.values.get("table").and_then(AuthoredValue::as_str);
+///         Ok(match table {
+///             Some("orders") => vec![
+///                 SourceField::new("Order no.", |key| Property::integer(key).required()),
+///                 SourceField::new("Comment", Property::string),
+///             ],
+///             _ => vec![],
+///         })
+///     }
+/// }
+///
+/// #[derive(Schema)]
+/// struct Insert {
+///     table: String,
+///     #[property(fields(source = Columns, depends_on(table)))]
+///     row: Map<String, Value>,
+/// }
+/// ```
+///
+/// The schema checks only that the submitted value is an object. Which keys it
+/// may have is the source's answer of one moment, so the owner checks them when
+/// it uses the value.
+pub trait FieldSource: 'static {
+    /// Key that names the source in the schema; unique within one input type.
+    const KEY: &'static str;
+
+    /// Load the fields of the record.
+    ///
+    /// Errors are reported as those of [`OptionSource::load`].
+    fn load(
+        context: LoaderContext,
+    ) -> impl Future<Output = Result<Vec<SourceField>, ValidationError>> + Send;
+}
+
+/// One field of a dynamic record, as a [`FieldSource`] describes it.
+///
+/// It stands alone: it may not hold a secret, have a source of its own or depend
+/// on another field.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct SourceField {
+    /// The key to submit the value under. Any text, for example a column title.
+    pub name: String,
+    /// How the value is entered. Its key is a stand-in, and its label defaults to
+    /// `name`.
+    pub property: Property,
+}
+
+impl SourceField {
+    /// Describe the field that is submitted as `name`.
+    ///
+    /// A name may be any text and a [`FieldKey`] may not, so `property` receives a
+    /// stand-in for the key: `SourceField::new("Order no.", Property::integer)`.
+    pub fn new<P: Into<Property>>(
+        name: impl Into<String>,
+        property: impl FnOnce(FieldKey) -> P,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            property: property(field_key!("field")).into(),
+        }
+    }
+}
+
 /// Generic async loader wrapper.
 pub struct Loader<T: Send + 'static>(
     Arc<dyn Fn(LoaderContext) -> LoaderFuture<T> + Send + Sync + 'static>,
@@ -317,8 +397,8 @@ impl<T> From<Vec<T>> for LoaderResult<T> {
 
 /// Loader returning select options.
 pub type OptionLoader = Loader<SelectOption>;
-/// Loader returning dynamic record payloads.
-pub type RecordLoader = Loader<Value>;
+/// Loader returning the fields of a dynamic record.
+pub type RecordLoader = Loader<SourceField>;
 
 /// Build a runtime data path from a loader request's pointer or schema path.
 ///
@@ -356,19 +436,29 @@ pub const MAX_LOADER_PAGE_BYTES: usize = 1_048_576;
 /// Hard ceiling on JSON nesting inside one loader item.
 pub const MAX_LOADER_ITEM_DEPTH: u8 = crate::value::MAX_VALUE_DEPTH;
 
-trait LoaderPageItem: Serialize {
-    fn nested_value(&self) -> &Value;
+trait LoaderPageItem: Serialize + Send + 'static {
+    /// What this kind of loader is called in messages.
+    const KIND: &'static str;
+
+    /// Nesting of the JSON the item carries.
+    fn depth(&self) -> usize;
 }
 
-impl LoaderPageItem for Value {
-    fn nested_value(&self) -> &Value {
-        self
+impl LoaderPageItem for SourceField {
+    const KIND: &'static str = "record";
+
+    /// A default is the only free JSON here; nesting of the declaration itself
+    /// is limited when the fields are admitted.
+    fn depth(&self) -> usize {
+        self.property.default().map_or(0, json_depth)
     }
 }
 
 impl LoaderPageItem for SelectOption {
-    fn nested_value(&self) -> &Value {
-        &self.value
+    const KIND: &'static str = "option";
+
+    fn depth(&self) -> usize {
+        json_depth(&self.value)
     }
 }
 
@@ -389,7 +479,7 @@ fn enforce_page_bounds<T: LoaderPageItem>(
     }
 
     for item in &result.items {
-        let item_depth = json_depth(item.nested_value());
+        let item_depth = item.depth();
         if item_depth > usize::from(MAX_LOADER_ITEM_DEPTH) {
             return Err(loader_page_limit_error(
                 key,
@@ -510,13 +600,85 @@ impl Write for LoaderPageByteCounter {
     }
 }
 
+/// The loaders of one kind and the sources they came from.
+#[derive(Debug, Clone)]
+struct LoaderTable<T: Send + 'static> {
+    loaders: HashMap<String, Loader<T>>,
+    sources: HashMap<&'static str, TypeId>,
+    conflicts: BTreeSet<&'static str>,
+}
+
+impl<T: Send + 'static> Default for LoaderTable<T> {
+    fn default() -> Self {
+        Self {
+            loaders: HashMap::new(),
+            sources: HashMap::new(),
+            conflicts: BTreeSet::new(),
+        }
+    }
+}
+
+impl<T: LoaderPageItem> LoaderTable<T> {
+    fn add_source<S: 'static>(&mut self, key: &'static str, loader: Loader<T>) {
+        let source = TypeId::of::<S>();
+        match self.sources.get(key) {
+            Some(known) if *known == source => {},
+            None if !self.loaders.contains_key(key) => {
+                self.sources.insert(key, source);
+                self.loaders.insert(key.to_owned(), loader);
+            },
+            _ => {
+                self.conflicts.insert(key);
+            },
+        }
+    }
+
+    async fn load(
+        &self,
+        key: &str,
+        context: RedactedLoaderContext,
+    ) -> Result<LoaderResult<T>, ValidationError> {
+        let kind = T::KIND;
+        let field_path = field_path_from_key(&context.0.field_key);
+        let Some(loader) = self.loaders.get(key) else {
+            tracing::warn!(
+                target: "nebula_schema::loader",
+                loader_key = %key,
+                kind,
+                "loader not registered"
+            );
+            return Err(ValidationError::builder("loader.not_registered")
+                .at(field_path)
+                .message(format!("{kind} loader `{key}` is not registered"))
+                .param("loader", Value::String(key.to_owned()))
+                .build());
+        };
+        let result = loader.call(context).await.map_err(|e| {
+            tracing::warn!(
+                target: "nebula_schema::loader",
+                loader_key = %key,
+                kind,
+                code = %e.code(),
+                "loader call failed"
+            );
+            ValidationError::builder("loader.failed")
+                .at(field_path_from_err_or(&field_path, &e))
+                .message(format!("{kind} loader failed"))
+                .param("loader", Value::String(key.to_owned()))
+                .private_source(e)
+                .build()
+        })?;
+        enforce_page_bounds(result, key, &field_path)
+    }
+}
+
 /// Runtime registry for named loader functions.
+///
+/// Options and fields are named separately, so both may use one key.
 #[derive(Debug, Clone, Default)]
 pub struct LoaderRegistry {
-    option_loaders: HashMap<String, OptionLoader>,
-    record_loaders: HashMap<String, RecordLoader>,
-    option_sources: HashMap<&'static str, TypeId>,
-    conflicts: BTreeSet<&'static str>,
+    options: LoaderTable<SelectOption>,
+    records: LoaderTable<SourceField>,
 }
 
 impl LoaderRegistry {
@@ -532,30 +694,35 @@ impl LoaderRegistry {
     /// may use it. A different loader under the same key is kept out and
     /// reported by [`ValidSchema::check_loaders`](crate::ValidSchema::check_loaders).
     pub fn add_option_source<S: OptionSource>(&mut self) {
-        let source = TypeId::of::<S>();
-        match self.option_sources.get(S::KEY) {
-            Some(known) if *known == source => {},
-            None if !self.option_loaders.contains_key(S::KEY) => {
-                self.option_sources.insert(S::KEY, source);
-                self.option_loaders
-                    .insert(S::KEY.to_owned(), OptionLoader::new(S::load));
-            },
-            _ => {
-                self.conflicts.insert(S::KEY);
-            },
-        }
+        self.options
+            .add_source::<S>(S::KEY, OptionLoader::new(S::load));
     }
 
+    /// Register a [`FieldSource`] under its key, by the rules of
+    /// [`add_option_source`](Self::add_option_source).
+    pub fn add_field_source<S: FieldSource>(&mut self) {
+        let loader =
+            RecordLoader::new(
+                |context| async move { S::load(context).await.map(LoaderResult::done) },
+            );
+        self.records.add_source::<S>(S::KEY, loader);
+    }
+
+    /// Keys that two different sources of one kind claim.
     pub(crate) fn conflicts(&self) -> impl Iterator<Item = &'static str> {
-        self.conflicts.iter().copied()
+        self.options
+            .conflicts
+            .iter()
+            .chain(&self.records.conflicts)
+            .copied()
     }
 
     pub(crate) fn has_option_loader(&self, key: &str) -> bool {
-        self.option_loaders.contains_key(key)
+        self.options.loaders.contains_key(key)
     }
 
     pub(crate) fn has_record_loader(&self, key: &str) -> bool {
-        self.record_loaders.contains_key(key)
+        self.records.loaders.contains_key(key)
     }
 
     /// Register option loader using builder style.
@@ -565,7 +732,8 @@ impl LoaderRegistry {
         F: Fn(LoaderContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<LoaderResult<SelectOption>, ValidationError>> + Send + 'static,
     {
-        self.option_loaders
+        self.options
+            .loaders
             .insert(key.into(), OptionLoader::new(loader));
         self
     }
@@ -575,9 +743,10 @@ impl LoaderRegistry {
     pub fn register_record<F, Fut>(mut self, key: impl Into<String>, loader: F) -> Self
     where
         F: Fn(LoaderContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<LoaderResult<Value>, ValidationError>> + Send + 'static,
+        Fut: Future<Output = Result<LoaderResult<SourceField>, ValidationError>> + Send + 'static,
     {
-        self.record_loaders
+        self.records
+            .loaders
             .insert(key.into(), RecordLoader::new(loader));
         self
     }
@@ -603,46 +772,16 @@ impl LoaderRegistry {
         key: &str,
         context: RedactedLoaderContext,
     ) -> Result<LoaderResult<SelectOption>, ValidationError> {
-        let field_path = field_path_from_key(&context.0.field_key);
-        let Some(loader) = self.option_loaders.get(key) else {
-            tracing::warn!(
-                target: "nebula_schema::loader",
-                loader_key = %key,
-                "option loader not registered"
-            );
-            return Err(ValidationError::builder("loader.not_registered")
-                .at(field_path)
-                .message(format!("option loader `{key}` is not registered"))
-                .param("loader", Value::String(key.to_owned()))
-                .build());
-        };
-        let result = loader.call(context).await.map_err(|e| {
-            tracing::warn!(
-                target: "nebula_schema::loader",
-                loader_key = %key,
-                code = %e.code(),
-                "option loader call failed"
-            );
-            ValidationError::builder("loader.failed")
-                .at(field_path_from_err_or(&field_path, &e))
-                .message("option loader failed")
-                .param("loader", Value::String(key.to_owned()))
-                .private_source(e)
-                .build()
-        })?;
-        enforce_page_bounds(result, key, &field_path)
+        self.options.load(key, context).await
     }
 
     /// Resolve and execute record loader by key.
     ///
     /// # Errors
     ///
-    /// Returns `ValidationError` with code `loader.not_registered` when `key`
-    /// is not registered, or `loader.failed` if the loader returns an error.
-    /// Both errors carry the requesting field's path (from `context.field_key`).
+    /// As [`Self::load_options`].
     ///
-    /// cancel-safe: the registry holds no mutable state; a cancelled call drops
-    /// the in-flight loader future (see [`Loader::call`]).
+    /// cancel-safe: as [`Self::load_options`].
     #[tracing::instrument(
         level = "info",
         target = "nebula_schema::loader",
@@ -653,35 +792,8 @@ impl LoaderRegistry {
         &self,
         key: &str,
         context: RedactedLoaderContext,
-    ) -> Result<LoaderResult<Value>, ValidationError> {
-        let field_path = field_path_from_key(&context.0.field_key);
-        let Some(loader) = self.record_loaders.get(key) else {
-            tracing::warn!(
-                target: "nebula_schema::loader",
-                loader_key = %key,
-                "record loader not registered"
-            );
-            return Err(ValidationError::builder("loader.not_registered")
-                .at(field_path)
-                .message(format!("record loader `{key}` is not registered"))
-                .param("loader", Value::String(key.to_owned()))
-                .build());
-        };
-        let result = loader.call(context).await.map_err(|e| {
-            tracing::warn!(
-                target: "nebula_schema::loader",
-                loader_key = %key,
-                code = %e.code(),
-                "record loader call failed"
-            );
-            ValidationError::builder("loader.failed")
-                .at(field_path_from_err_or(&field_path, &e))
-                .message("record loader failed")
-                .param("loader", Value::String(key.to_owned()))
-                .private_source(e)
-                .build()
-        })?;
-        enforce_page_bounds(result, key, &field_path)
+    ) -> Result<LoaderResult<SourceField>, ValidationError> {
+        self.records.load(key, context).await
     }
 }
 

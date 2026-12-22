@@ -118,6 +118,42 @@ struct Message {
 - A source does not receive credentials yet, so it can list only what is
   reachable without them.
 
+A record whose fields are known only at run time, such as a row of the chosen
+table, gets them from a source too:
+
+```rust
+struct Columns;
+
+impl FieldSource for Columns {
+    const KEY: &'static str = "shop.columns";
+
+    async fn load(context: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
+        let table = context.values.get("table").and_then(AuthoredValue::as_str);
+        Ok(columns_of(table)
+            .await?
+            .map(|column| SourceField::new(column.title, Property::string))
+            .collect())
+    }
+}
+
+#[derive(Schema, Deserialize)]
+struct Insert {
+    table: String,
+    #[property(fields(source = Columns, depends_on(table)))]
+    row: serde_json::Map<String, Value>,
+}
+```
+
+- It applies to a map with string keys and to `Option` of one. The rules for
+  `depends_on`, registration and credentials are those of `options(..)`.
+- A field has a name, which is the key in the map and may be any text, and any
+  property without a secret, a source or a condition.
+- The source describes the form and does not decide what is valid. The server
+  checks that the value is an object and lets any of its values be an
+  expression; the component checks the rest, because the table may have changed
+  since the form was filled in.
+- For a value of any shape, use `serde_json::Value`, which becomes `json`.
+
 ## Document
 
 ```json
@@ -188,6 +224,37 @@ action and `.../resource-types/{key}/options` for a resource configuration:
 - `value_type` is the JSON type of such a value: send `42`, not `"42"`, when it
   is `integer`. It is absent when the declaration names no type. A listed option
   is valid whatever its type: send its value as it is.
+
+## Loading fields
+
+A field of `input.type` `dynamic` is an object whose fields the server describes
+on request:
+
+```json
+{"type": "dynamic", "source": {"loader": "shop.columns", "depends_on": ["/table"]}}
+```
+
+`POST /orgs/{org}/workspaces/{ws}/actions/{key}/fields` loads them for an action
+and `.../resource-types/{key}/fields` for a resource configuration:
+
+```json
+{"field": "/row", "values": {"table": "orders"}}
+```
+
+```json
+{"fields": [{"key": "Order no.", "label": "Order no.", "required": "always",
+             "expression": "allowed", "input": {"type": "number", "integer": true}}]}
+```
+
+- `field` and `values` are those of a request for options. Ask when the form
+  shows the field and again when a value at `depends_on` changes.
+- Each entry is a field as this document describes it, with one difference: `key`
+  may be any text. Escape it as RFC 6901 requires when you build a pointer.
+- Keep a value whose key is not among the loaded fields, show it, and let the
+  user remove it. The list may have changed, and dropping the value would lose
+  what the user entered.
+- Until the fields are loaded, on `429`, on `502`, and for a `dynamic` field
+  without `source`, offer a JSON editor.
 
 ## Client rules
 

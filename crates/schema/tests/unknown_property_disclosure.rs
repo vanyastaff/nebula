@@ -5,13 +5,13 @@ use std::sync::{
 
 use nebula_schema::{
     AuthoredValue, FieldPath, LoaderContext, LoaderRegistry, LoaderResult, Property, Schema,
-    SelectOption, ValidSchema, ValidationError,
+    SelectOption, SourceField, ValidSchema, ValidationError,
     context::{predicate_context_for, root_predicate_context_for},
     field_key,
     schema::MAX_SCHEMA_DEPTH,
 };
 use rstest::rstest;
-use serde_json::{Value, json};
+use serde_json::json;
 
 const PAYLOAD: &str = "unknown-private-value";
 const DESCRIPTOR: &str = "unknown-private-descriptor";
@@ -142,7 +142,7 @@ async fn raw_schema_loaders_reject_unknown_declarations_without_dispatch(
         })
         .register_record("records", move |_| {
             record_calls.fetch_add(1, Ordering::SeqCst);
-            async { Ok(LoaderResult::<Value>::done(vec![])) }
+            async { Ok(LoaderResult::<SourceField>::done(vec![])) }
         });
     let options = LoaderContext::new("choice", values.clone());
     let records = LoaderContext::new("record", values);
@@ -221,7 +221,7 @@ async fn overdeep_raw_schema_loader_stops_before_support_scan_and_dispatch() {
     let callback_calls = Arc::clone(&calls);
     let registry = LoaderRegistry::new().register_record("records", move |_| {
         callback_calls.fetch_add(1, Ordering::SeqCst);
-        async { Ok(LoaderResult::<Value>::done(vec![])) }
+        async { Ok(LoaderResult::<SourceField>::done(vec![])) }
     });
     let result = draft
         .load_dynamic_records(

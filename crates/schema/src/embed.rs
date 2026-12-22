@@ -169,7 +169,7 @@ fn refuse_references(mut pending: Vec<&Property>) -> Result<(), ValidationReport
     Ok(())
 }
 
-fn is_conditional(property: &Property) -> bool {
+pub(crate) fn is_conditional(property: &Property) -> bool {
     let mut references = Vec::new();
     if let VisibilityMode::When(rule) = property.visible() {
         rule.field_references(&mut references);

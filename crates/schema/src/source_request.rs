@@ -1,4 +1,5 @@
-//! Loading the options a form offers for one of its fields.
+//! Loading what a form offers for one of its fields while a user fills it in:
+//! the options of a select or the fields of a dynamic record.
 //!
 //! A form addresses a field by where its value sits in the submitted data, so
 //! this is the only place that turns such an address back into a declaration.
@@ -10,22 +11,23 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::{
-    AuthoredValue, FieldPath, LoaderContext, LoaderRegistry, LoaderResult, Property, RootShape,
-    SelectOption, SerdeTagging, UnionShape, ValidSchema, ValidationError, ValidationReport,
-    ValuePath,
-    context::projected_values,
-    embed::{MODE_PAYLOAD_KEY, MODE_SELECTOR_KEY},
-    field::{ModeField, SelectField},
+    AuthoredValue, FieldKey, FieldPath, FormField, FormRoot, LoaderContext, LoaderRegistry,
+    LoaderResult, Property, RootShape, Schema, SelectOption, SerdeTagging, SourceField, UnionShape,
+    ValidSchema, ValidationError, ValidationReport, ValuePath,
+    context::{field_subtree_has_secret, projected_values},
+    embed::{MODE_PAYLOAD_KEY, MODE_SELECTOR_KEY, is_conditional},
+    field::ModeField,
     field_tree::{declared_value_path, push_children},
+    validated::rekeyed,
 };
 
-/// A form's request for the options of one field.
+/// A form's request for what the source of one field offers.
 ///
 /// `Debug` never prints the values, which may hold what a user typed into a
 /// secret field.
 #[derive(Clone)]
 #[non_exhaustive]
-pub struct FieldOptionsRequest {
+pub struct SourceRequest {
     /// JSON Pointer to the field's value in the submitted data, for example
     /// `/recipients/0/channel`. The value itself need not exist yet.
     pub field: String,
@@ -38,18 +40,18 @@ pub struct FieldOptionsRequest {
     literal: bool,
 }
 
-impl std::fmt::Debug for FieldOptionsRequest {
+impl std::fmt::Debug for SourceRequest {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("FieldOptionsRequest")
+            .debug_struct("SourceRequest")
             .field("field", &self.field)
             .field("literal", &self.literal)
             .finish_non_exhaustive()
     }
 }
 
-impl FieldOptionsRequest {
-    /// Ask for the first page of options of the field at `field`.
+impl SourceRequest {
+    /// Ask for the first page of what the field at `field` offers.
     #[must_use]
     pub fn new(field: impl Into<String>, values: Value) -> Self {
         Self {
@@ -113,23 +115,85 @@ impl ValidSchema {
     pub async fn load_field_options(
         &self,
         registry: &LoaderRegistry,
-        request: FieldOptionsRequest,
+        request: SourceRequest,
     ) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        let (loader, context) = self.source_call(request, "select")?;
+        registry.load_options(loader, context.projected()).await
+    }
+
+    /// Load the fields of the dynamic record a form shows at `request.field`.
+    ///
+    /// The loader receives what it does in
+    /// [`load_field_options`](Self::load_field_options). Each returned field
+    /// describes one key of the record: `key` is the name to submit the value
+    /// under and may be any text.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`load_field_options`](Self::load_field_options) for a field that
+    /// is not dynamic or names no loader, and `loader.failed` when the loader
+    /// returns fields that a form cannot offer.
+    #[tracing::instrument(
+        name = "schema.record_fields",
+        level = "debug",
+        skip_all,
+        fields(field = %request.field)
+    )]
+    pub async fn load_record_fields(
+        &self,
+        registry: &LoaderRegistry,
+        request: SourceRequest,
+    ) -> Result<Vec<FormField>, ValidationError> {
+        let literal = request.literal;
+        let (loader, context) = self.source_call(request, "dynamic")?;
+        let page = registry.load_records(loader, context.projected()).await?;
+        record_form(page.items, literal).inspect_err(|error| {
+            tracing::warn!(
+                target: "nebula_schema::loader",
+                loader_key = %loader,
+                reason = %error.message(),
+                "record loader returned unusable fields"
+            );
+        })
+    }
+
+    /// The loader behind the field of type `expected` at `request.field`, and
+    /// what it may see.
+    fn source_call(
+        &self,
+        request: SourceRequest,
+        expected: &'static str,
+    ) -> Result<(&str, LoaderContext), ValidationError> {
         let address = ValuePath::from_pointer(&request.field).map_err(|error| {
             ValidationError::builder("field.not_found")
                 .message("the field address is not a JSON Pointer")
                 .source(error)
                 .build()
         })?;
-        let select = select_at(self, &address, &request.values)?;
-        let loader = select
-            .loader
-            .as_deref()
+        let property = property_at(self, &address, &request.values).ok_or_else(|| {
+            ValidationError::builder("field.not_found")
+                .at(address.clone())
+                .message("no field has a value at this address")
+                .build()
+        })?;
+        if property.type_name() != expected {
+            return Err(ValidationError::builder("field.type_mismatch")
+                .at(address)
+                .param("expected", expected)
+                .param("actual", property.type_name())
+                .message(format!(
+                    "the field is not a {expected} field (got {})",
+                    property.type_name()
+                ))
+                .build());
+        }
+        let loader = property
+            .loader_key()
             .filter(|key| !key.trim().is_empty())
             .ok_or_else(|| {
                 ValidationError::builder("loader.missing_config")
-                    .at(address.clone())
-                    .message("the field has only declared options")
+                    .at(address)
+                    .message("the field has no source")
                     .build()
             })?;
         let values = if request.literal {
@@ -139,11 +203,11 @@ impl ValidSchema {
         };
         let mut context = LoaderContext::new(
             request.field,
-            dependency_values(self.properties(), &select.depends_on, &values)?,
+            dependency_values(self.properties(), property.loader_dependencies(), &values)?,
         );
         context.filter = request.filter;
         context.cursor = request.cursor;
-        registry.load_options(loader, context.projected()).await
+        Ok((loader, context))
     }
 
     /// Check that `registry` can serve every loader this schema names.
@@ -161,24 +225,17 @@ impl ValidSchema {
             report.push(
                 ValidationError::builder("loader.duplicate_key")
                     .param("loader", key.to_owned())
-                    .message(format!("two option sources use the key `{key}`"))
+                    .message(format!("two sources use the key `{key}`"))
                     .build(),
             );
         }
         let mut pending: Vec<&Property> = self.properties().iter().collect();
         while let Some(property) = pending.pop() {
-            let missing = match property {
-                Property::Select(field) => field
-                    .loader
-                    .as_deref()
-                    .filter(|key| !registry.has_option_loader(key)),
-                Property::Dynamic(field) => field
-                    .loader
-                    .as_deref()
-                    .filter(|key| !registry.has_record_loader(key)),
-                _ => None,
+            let registered = |key: &str| match property {
+                Property::Dynamic(_) => registry.has_record_loader(key),
+                _ => registry.has_option_loader(key),
             };
-            if let Some(key) = missing {
+            if let Some(key) = property.loader_key().filter(|key| !registered(key)) {
                 report.push(
                     ValidationError::builder("loader.not_registered")
                         .param("field", property.key().as_str().to_owned())
@@ -199,30 +256,73 @@ impl ValidSchema {
     }
 }
 
-/// The select whose value sits at `address` in `wire`.
-fn select_at<'s>(
-    schema: &'s ValidSchema,
-    address: &ValuePath,
-    wire: &Value,
-) -> Result<&'s SelectField, ValidationError> {
-    let property = property_at(schema, address, wire).ok_or_else(|| {
-        ValidationError::builder("field.not_found")
-            .at(address.clone())
-            .message("no field has a value at this address")
-            .build()
-    })?;
-    match property {
-        Property::Select(select) => Ok(select),
-        other => Err(ValidationError::builder("field.type_mismatch")
-            .at(address.clone())
-            .param("expected", "select")
-            .param("actual", other.type_name())
-            .message(format!(
-                "the field is not a select field (got {})",
-                other.type_name()
-            ))
-            .build()),
+/// Describe the fields a source returned the way the form describes its own.
+fn record_form(fields: Vec<SourceField>, literal: bool) -> Result<Vec<FormField>, ValidationError> {
+    // Messages never quote a field: its name is the provider's data.
+    let unusable =
+        |message: &'static str| ValidationError::builder("loader.failed").message(message);
+    let mut names = Vec::with_capacity(fields.len());
+    let mut seen = HashSet::with_capacity(fields.len());
+    let mut schema = Schema::builder();
+    for (index, SourceField { name, property }) in fields.into_iter().enumerate() {
+        if name.is_empty() {
+            return Err(unusable("a returned field has no name").build());
+        }
+        if !seen.insert(name.clone()) {
+            return Err(unusable("two returned fields have the same name").build());
+        }
+        if field_subtree_has_secret(&property) {
+            return Err(unusable(
+                "a returned field holds a secret, which only a declared field protects",
+            )
+            .build());
+        }
+        if refers_elsewhere(&property) {
+            return Err(
+                unusable("a returned field has a source or a condition of its own").build(),
+            );
+        }
+        names.push((name, property.label().is_some()));
+        // Names are free text and keys are identifiers, so admission sees a
+        // stand-in for each name.
+        schema = schema.property(rekeyed(property, FieldKey::new(format!("field_{index}"))?));
     }
+    let form = schema
+        .build()
+        .map_err(|report| {
+            unusable("a returned field is not a valid declaration")
+                .private_source(report)
+                .build()
+        })?
+        .form()
+        .map_err(|error| {
+            unusable("a returned field cannot be shown in a form")
+                .private_source(error)
+                .build()
+        })?;
+    let form = if literal { form.literal_only() } else { form };
+    let FormRoot::Fields { mut fields } = form.root else {
+        return Ok(Vec::new());
+    };
+    for (field, (name, labelled)) in fields.iter_mut().zip(names) {
+        if !labelled {
+            field.label.clone_from(&name);
+        }
+        field.key = name;
+    }
+    Ok(fields)
+}
+
+/// Whether anything in `property` needs a value outside it or a loader.
+fn refers_elsewhere(property: &Property) -> bool {
+    let mut pending = vec![property];
+    while let Some(property) = pending.pop() {
+        if is_conditional(property) || property.loader_key().is_some() {
+            return true;
+        }
+        push_children(property, &mut pending);
+    }
+    false
 }
 
 /// Walks the declaration and the value together, because only the value says

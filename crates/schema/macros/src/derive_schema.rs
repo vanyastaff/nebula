@@ -230,6 +230,10 @@ pub(crate) fn loader_registration(
         let source = &options.source;
         return Some(quote! { __registry.add_option_source::<#source>(); });
     }
+    if let Some(fields) = &field_attr.fields {
+        let source = &fields.source;
+        return Some(quote! { __registry.add_field_source::<#source>(); });
+    }
     if field_attr.secret || field_attr.enum_select {
         return None;
     }
@@ -711,7 +715,8 @@ fn build_field_expr_at(
     let graph_reference = graph_facets
         && matches!(inner, FieldKind::UserDefined(_))
         && !field_attr.secret
-        && !field_attr.enum_select;
+        && !field_attr.enum_select
+        && field_attr.fields.is_none();
     let mut property_builder = if graph_reference {
         quote!(#crate_path::Property::json(#key))
     } else if graph_facets && matches!(inner, FieldKind::List(_)) {
@@ -774,6 +779,7 @@ fn build_field_expr_at(
     }
     if let FieldKind::UserDefined(ty) = inner
         && !field_attr.enum_select
+        && field_attr.fields.is_none()
         && !graph_facets
     {
         // Each branch finishes its concrete builder before joining as a Field.
@@ -919,7 +925,7 @@ fn apply_conditions(
     Ok(property_builder)
 }
 
-/// Dependency stage: name the fields of the same record an option source reads.
+/// Dependency stage: name the fields of the same record a source reads.
 fn apply_dependencies(
     property_builder: TokenStream2,
     field_name: &Ident,
@@ -929,14 +935,14 @@ fn apply_dependencies(
 ) -> syn::Result<TokenStream2> {
     let mut property_builder = property_builder;
     for dependency in field_attr
-        .options
-        .iter()
-        .flat_map(|options| &options.depends_on)
+        .source()
+        .into_iter()
+        .flat_map(|source| &source.depends_on)
     {
         if dependency == field_name {
             return Err(syn::Error::new_spanned(
                 dependency,
-                "the options of a field cannot depend on the field itself",
+                "the source of a field cannot depend on the field itself",
             ));
         }
         let key = scope.key(dependency)?;
@@ -982,9 +988,6 @@ fn base_property_expr(
     nested_binding: &Ident,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
-    // A secret property's Rust leaf type is checked below against the explicit
-    // `SecretInput` contract. Both String and user-defined wrappers map to the
-    // schema's string-shaped Secret field.
     if let Some(options) = &field_attr.options {
         let source = &options.source;
         let (value, multiple) = match inner {
@@ -1006,6 +1009,13 @@ fn base_property_expr(
                 .expression_mode(#crate_path::ExpressionMode::Allowed)
         });
     }
+    if let Some(fields) = &field_attr.fields {
+        let source = &fields.source;
+        return Ok(quote! { #crate_path::Property::dynamic(#key).source::<#source>() });
+    }
+    // A secret property's Rust leaf type is checked below against the explicit
+    // `SecretInput` contract. Both String and user-defined wrappers map to the
+    // schema's string-shaped Secret field.
     Ok(match inner {
         FieldKind::String | FieldKind::UserDefined(_) if field_attr.secret => quote! {
             #crate_path::Property::secret(#key)
@@ -1350,6 +1360,43 @@ fn ensure_options_applicability(
     Ok(())
 }
 
+/// `fields(source = ..)` declares an open record, so the type has to hold keys
+/// nobody knows at compile time. Rules that describe other values are refused by
+/// [`ensure_value_rule_applicability`].
+fn ensure_fields_applicability(
+    field_name: &Ident,
+    inner: &FieldKind,
+    field_attr: &FieldAttrs,
+) -> syn::Result<()> {
+    if field_attr.options.is_some() || field_attr.enum_select {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`fields(..)` describes a record and cannot be combined with a list of options",
+        ));
+    }
+    if field_attr.secret {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`fields(..)` cannot be combined with `input(secret)`: only a declared field protects \
+             a secret",
+        ));
+    }
+    if field_attr.widget.is_some() || field_attr.hint.is_some() {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "a field with `fields(..)` has no `widget` or `hint`: its source describes the inputs",
+        ));
+    }
+    if !matches!(inner, FieldKind::UserDefined(_)) {
+        return Err(syn::Error::new_spanned(
+            field_name,
+            "`fields(..)` applies to a map with string keys, such as \
+             `serde_json::Map<String, Value>`, and to `Option` of one",
+        ));
+    }
+    Ok(())
+}
+
 /// The attribute-compatibility gauntlet: every early-return pairing/exclusivity check
 /// on `#[field]`/`#[validate]` combinations, run before any field expression is built.
 fn ensure_field_attr_combinations(
@@ -1406,6 +1453,9 @@ fn ensure_field_attr_combinations(
 
     if field_attr.options.is_some() {
         ensure_options_applicability(field_name, inner, field_attr, validate)?;
+    }
+    if field_attr.fields.is_some() {
+        ensure_fields_applicability(field_name, inner, field_attr)?;
     }
     if field_attr.enum_select && field_attr.secret {
         return Err(syn::Error::new_spanned(

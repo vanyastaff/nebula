@@ -353,7 +353,8 @@ pub enum FormInput {
     },
     /// Any JSON value; offer a JSON editor.
     Json,
-    /// Fields known only at run time; offer a raw editor until they are loaded.
+    /// A record whose fields are known only at run time. Load them from `source`;
+    /// without one, or until they are loaded, offer a JSON editor.
     Dynamic {
         /// Where the fields come from.
         #[serde(default, skip_serializing_if = "Option::is_none")]
