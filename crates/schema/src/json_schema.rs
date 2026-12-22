@@ -23,7 +23,7 @@ use crate::{
         SelectField,
     },
     mode::{ExpressionMode, RequiredMode, VisibilityMode},
-    validated::{RootShape, ScalarKind, ScalarSchema, SerdeTagging},
+    validated::{RootShape, ScalarSchema, SerdeTagging},
 };
 
 /// Canonical draft URI emitted by [`ValidSchema::json_schema`](crate::validated::ValidSchema::json_schema).
@@ -174,14 +174,7 @@ impl crate::validated::ValidSchema {
 }
 
 fn schema_for_scalar(scalar: &ScalarSchema) -> Result<schemars::Schema, JsonSchemaExportError> {
-    let scalar_type = match scalar.kind() {
-        ScalarKind::Null => "null",
-        ScalarKind::Boolean => "boolean",
-        ScalarKind::String => "string",
-        ScalarKind::Integer => "integer",
-        ScalarKind::Number => "number",
-    };
-    let mut root = primitive_schema(scalar_type);
+    let mut root = primitive_schema(scalar.kind().name());
     root.insert(
         "$schema".to_owned(),
         Value::String(DRAFT_2020_12.to_owned()),
@@ -538,10 +531,9 @@ fn select_schema(field: &SelectField) -> Map<String, Value> {
         out.extend(select_item_schema_map(field));
         // A single option may be any JSON kind except an array, even when
         // custom values make membership unconstrained.
-        out.insert(
-            "type".to_owned(),
-            serde_json::json!(["null", "boolean", "number", "string", "object"]),
-        );
+        out.entry("type").or_insert_with(|| {
+            serde_json::json!(["null", "boolean", "number", "string", "object"])
+        });
     }
     out
 }
@@ -553,6 +545,9 @@ fn select_item_schema(field: &SelectField) -> Value {
 fn select_item_schema_map(field: &SelectField) -> Map<String, Value> {
     let mut item = Map::new();
     if !field.is_closed() {
+        if let Some(kind) = field.value_type {
+            item.insert("type".to_owned(), Value::String(kind.name().to_owned()));
+        }
         return item;
     }
     if field.options.is_empty() {

@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loader receives only the declared dependencies of the field.
 - `ValidSchema::check_loaders` reports `loader.not_registered` and the new
   `loader.duplicate_key`.
+- `SelectField::value_type` declares the type of a value outside the options. The
+  schema checks it, `form()` carries it, and the derive sets it for a field with
+  `options(..)`.
 - Schema construction reports `secret.loader_dependency` for a dependency on a
   secret, and `schema.condition.list_item` for one inside a list row.
 
@@ -56,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validation knew only the declared ones.
 - The loader dependencies of an embedded record move with it, as its conditions
   do.
+- `next_cursor` counts towards `MAX_LOADER_PAGE_BYTES`.
 
 ### Fixed: Secret Values in the JSON Schema Export
 

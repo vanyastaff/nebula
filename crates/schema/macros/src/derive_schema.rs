@@ -987,12 +987,21 @@ fn base_property_expr(
     // schema's string-shaped Secret field.
     if let Some(options) = &field_attr.options {
         let source = &options.source;
-        let multiple = matches!(inner, FieldKind::List(_)).then(|| quote! { .multiple() });
+        let (value, multiple) = match inner {
+            FieldKind::List(item) => (&**item, Some(quote! { .multiple() })),
+            value => (value, None),
+        };
+        let value_type = if matches!(value, FieldKind::IntegerNumber(_)) {
+            quote! { Integer }
+        } else {
+            quote! { String }
+        };
         // The options are suggestions for a plain value, so the field keeps
         // that value's expression policy, not the one of a closed select.
         return Ok(quote! {
             #crate_path::Property::select(#key)
                 .source::<#source>()
+                .value_type(#crate_path::ScalarKind::#value_type)
                 #multiple
                 .expression_mode(#crate_path::ExpressionMode::Allowed)
         });

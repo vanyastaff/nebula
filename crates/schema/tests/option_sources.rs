@@ -3,7 +3,7 @@
 
 use nebula_schema::{
     AuthoredValue, ExpressionMode, FieldOptionsRequest, FieldPath, HasSchema, LoaderContext,
-    LoaderRegistry, LoaderResult, OptionSource, Property, PropertyTypeContract, Schema,
+    LoaderRegistry, LoaderResult, OptionSource, Property, PropertyTypeContract, ScalarKind, Schema,
     SchemaDirection, SecretInput, SelectOption, ValidSchema, ValidationError, field_key,
 };
 use pretty_assertions::assert_eq;
@@ -325,6 +325,68 @@ fn a_loaded_option_list_does_not_decide_what_is_valid() {
     assert_eq!(report.errors().next().unwrap().code(), "option.invalid");
     let report = check(json!({"channel": ["general"]})).unwrap_err();
     assert_eq!(report.errors().next().unwrap().code(), "type_mismatch");
+}
+
+#[test]
+fn a_value_outside_the_options_still_has_the_type_of_the_field() {
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "only the schema is read")]
+    struct Pick {
+        #[property(options(source = Regions))]
+        name: Option<String>,
+        #[property(options(source = Regions))]
+        ids: Option<Vec<u32>>,
+    }
+
+    let schema = Pick::schema().unwrap();
+    let mistakes = |values: Value| {
+        let values = AuthoredValue::from_template_json(values).unwrap();
+        match schema.validate(values) {
+            Ok(_) => Vec::new(),
+            Err(report) => report
+                .errors()
+                .map(|error| (error.code().to_owned(), error.path().to_string()))
+                .collect(),
+        }
+    };
+    let mismatch = |path: &str| ("type_mismatch".to_owned(), path.to_owned());
+
+    assert_eq!(mistakes(json!({"name": "any text", "ids": [1, 2]})), []);
+    assert_eq!(mistakes(json!({"name": "{{ $json.name }}"})), []);
+    assert_eq!(mistakes(json!({"name": {"a": 1}})), [mismatch("/name")]);
+    assert_eq!(
+        mistakes(json!({"name": 5, "ids": [1, "2", 2.5]})),
+        [mismatch("/name"), mismatch("/ids/1"), mismatch("/ids/2")]
+    );
+
+    let form = serde_json::to_value(schema.form().unwrap()).unwrap();
+    let input = |index: usize| &form["root"]["fields"][index]["input"];
+    assert_eq!(input(0)["value_type"], "string");
+    assert_eq!(input(1)["value_type"], "integer");
+
+    let exported = schema.json_schema().unwrap();
+    let ids = &exported.as_value()["properties"]["ids"];
+    assert_eq!(
+        ids["anyOf"][0]["items"],
+        json!({"type": "integer"}),
+        "{ids}"
+    );
+}
+
+#[test]
+fn a_declared_option_decides_before_the_value_type() {
+    let schema = Schema::builder()
+        .property(
+            Property::select(field_key!("size"))
+                .option("auto", "Automatic")
+                .value_type(ScalarKind::Integer),
+        )
+        .build()
+        .unwrap();
+    let input = AuthoredValue::from_data(json!({"size": "auto"})).unwrap();
+    assert!(schema.validate(input).is_ok());
+    let form = serde_json::to_value(schema.form().unwrap()).unwrap();
+    assert_eq!(form["root"]["fields"][0]["input"].get("value_type"), None);
 }
 
 #[test]

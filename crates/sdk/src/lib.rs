@@ -169,10 +169,10 @@ pub mod __private {
         pub use nebula_schema::{
             AdmittedSchemaGraph, AuthoredValue, BooleanWidget, ExpressionMode, FieldKey, FieldPath,
             HasSchema, HasSelectOptions, InputCodec, InputHint, ListWidget, LoaderRegistry,
-            NumberWidget, ObjectWidget, OutputCodec, Property, RootShape, Rule, ScalarSchema,
-            Schema, SchemaDirection, SchemaTypeBuilder, SchemaTypeUse, SecretInput, SecretWidget,
-            SelectOption, SelectWidget, SerdeTagging, StringWidget, ValidSchema, ValidationError,
-            ValidationReport, VisibilityMode,
+            NumberWidget, ObjectWidget, OutputCodec, Property, RootShape, Rule, ScalarKind,
+            ScalarSchema, Schema, SchemaDirection, SchemaTypeBuilder, SchemaTypeUse, SecretInput,
+            SecretWidget, SelectOption, SelectWidget, SerdeTagging, StringWidget, ValidSchema,
+            ValidationError, ValidationReport, VisibilityMode,
         };
 
         pub mod error {

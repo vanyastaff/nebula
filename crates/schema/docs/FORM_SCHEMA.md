@@ -159,6 +159,7 @@ A `select` with `input.source` gets its options from the server:
 
 ```json
 {"type": "select", "options": [], "searchable": true, "allow_custom": true,
+ "value_type": "string",
  "source": {"loader": "chat.channels", "depends_on": ["/workspace"]}}
 ```
 
@@ -184,6 +185,8 @@ action and `.../resource-types/{key}/options` for a resource configuration:
 - Show a value that is not among the options as it is. It is valid.
 - On `429` and `502` offer to try again. The user can still type a value:
   `allow_custom` is always true for a field with a source.
+- `value_type` is the JSON type of such a value: send `42`, not `"42"`, when it
+  is `integer`. It is absent when the declaration names no type.
 
 ## Client rules
 

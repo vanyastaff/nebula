@@ -462,8 +462,8 @@ fn a_json_field_takes_any_value() {
     #[derive(Schema)]
     #[expect(dead_code, reason = "declares the fields")]
     struct Input {
-        payload: serde_json::Value,
-        extra: Option<serde_json::Value>,
+        payload: Value,
+        extra: Option<Value>,
     }
 
     let schema = Input::schema().expect("schema");

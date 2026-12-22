@@ -10,7 +10,7 @@ use serde_json::{Number, Value};
 
 use crate::{
     BooleanWidget, CodeWidget, FieldKey, FieldPath, InputHint, ListWidget, NumberWidget,
-    ObjectWidget, RequiredMode, SecretWidget, SelectOption, SelectWidget, StringWidget,
+    ObjectWidget, RequiredMode, ScalarKind, SecretWidget, SelectOption, SelectWidget, StringWidget,
     Transformer, VisibilityMode, error::ValidationError, mode::ExpressionMode,
 };
 
@@ -82,7 +82,7 @@ macro_rules! define_field {
             }
         }
     };
-    ($name:ident { $($extra:ident: $ty:ty = $dflt:expr),* $(,)? } expr: $expr_dflt:expr) => {
+    ($name:ident { $($(#[$extra_attribute:meta])* $extra:ident: $ty:ty = $dflt:expr),* $(,)? } expr: $expr_dflt:expr) => {
         define_field!(@definition $name {
             /// Stable field key.
             pub key: FieldKey,
@@ -123,7 +123,7 @@ macro_rules! define_field {
             #[serde(default, skip_serializing_if = "Vec::is_empty")]
             pub transformers: Vec<Transformer>,
             // Type-specific fields.
-            $(pub $extra: $ty,)*
+            $($(#[$extra_attribute])* pub $extra: $ty,)*
         });
 
         define_field!(@debug $name { $($extra),* });
@@ -598,6 +598,8 @@ define_field!(SelectField {
     multiple: bool = false,
     allow_custom: bool = false,
     searchable: bool = false,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value_type: Option<ScalarKind> = None,
     widget: SelectWidget = SelectWidget::Dropdown,
 } expr: ExpressionMode::Forbidden);
 
@@ -684,6 +686,17 @@ impl SelectField {
     #[must_use]
     pub const fn allow_custom(mut self) -> Self {
         self.allow_custom = true;
+        self
+    }
+
+    /// Declare the type of one chosen value.
+    ///
+    /// It is checked only where the options do not decide what is valid: for
+    /// custom values and for options that come from a loader. The form carries
+    /// it, so a client knows whether typed text stands for a number.
+    #[must_use]
+    pub const fn value_type(mut self, kind: ScalarKind) -> Self {
+        self.value_type = Some(kind);
         self
     }
 }
