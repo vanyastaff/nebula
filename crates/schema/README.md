@@ -250,6 +250,14 @@ Old empty record snapshots remain records, never implicitly become `null`.
   `expose`, and `SecretWire` are likewise explicit access, not ordinary JSON
   serialization.
 
+## Forms
+
+`ValidSchema::form()` projects an admitted schema into a renderable form:
+ordered fields with labels, groups, widgets, defaults, checkable constraints,
+and the conditions under which a field is shown or required. The API serves it
+for credential types, actions and resource types. The document and the client's
+obligations are described in [docs/FORM_SCHEMA.md](docs/FORM_SCHEMA.md).
+
 ## JSON Schema export
 
 With the optional `schemars` feature, `ValidSchema::json_schema()` returns
@@ -279,7 +287,7 @@ every family already has complete derive support.
 | Choice and modes | Static single/multiple selection, mode payloads, root externally/adjacently tagged unions. Nested derived unions still require explicit supported declarations. |
 | Collections | Property-level lists, item rules, uniqueness and nested objects. `#[property(validate(items(min = 1, max = 8), unique))]` constrains supplied lists without changing optional absence. Graph documents describe arrays and typed dictionaries; unsupported lowering rejects them. Root arrays never acquire synthetic wrapper fields. |
 | Secrets | Protected value storage, redacted diagnostics, explicit trusted decoding through `SecretInput`. A password widget alone provides no protection. |
-| Defaults and conditions | Existing defaults are annotations, not automatic input materialization; construction checks cover only supported field kinds and literal rules. Required conditions use checked validator rules; `#[property]` does not yet expose the full condition grammar. |
+| Defaults and conditions | Existing defaults are annotations, not automatic input materialization; construction checks cover only supported field kinds and literal rules. Conditions use checked validator rules; `#[property]` declares them with `visible_when` and `required_when` on `Option<T>` fields of the same record. |
 | Files and blobs | Existing `FileField` checks an opaque string or string-list shape. `accept` and `max_size` are hints; no admitted blob metadata, storage handoff, MIME verification or content-size proof exists yet. Inline bytes are not implied. |
 | Domain references | Temporal, identity, resource and network contracts beyond the existing URL/email rules need explicit admitted types. Input hints and unknown kind names never substitute for them. |
 

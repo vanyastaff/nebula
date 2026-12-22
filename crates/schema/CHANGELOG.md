@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: Forms
+
+- `ValidSchema::form()` returns a `FormSchema`: ordered fields with labels,
+  groups, widgets, defaults, checkable constraints, and conditions a client can
+  evaluate. It is versioned by `FORM_SCHEMA_VERSION`, independently of
+  `SCHEMA_WIRE_VERSION`. See `docs/FORM_SCHEMA.md`.
+- `#[property(display(visible_when(C)))]` and
+  `#[property(input(required_when(C)))]` on `Option<T>` fields.
+- `Property::label`, `description`, `placeholder` and `group` accessors.
+- `NoticeField::severity` builder; the severity could only be set by assignment.
+- `FormSchema::literal_only()` for owners that never evaluate expressions.
+
+### Fixed: Conditions of Embedded Records
+
+- A record embedded by `#[derive(Schema)]` in another record or in a union
+  payload keeps its conditions pointed at its own fields. Before, they were read
+  from the outer root: schema construction failed, or, when the outer record had
+  a field with the same key, the wrong field decided. A record with conditions
+  used as a `Vec<T>` item is now refused with `schema.condition.list_item`.
+
 ### Breaking Changes: Derive Serde Projection
 
 - `#[derive(Schema)]` also emits `PropertyType` and projects the type's serde

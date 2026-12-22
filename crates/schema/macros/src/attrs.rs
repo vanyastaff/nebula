@@ -38,6 +38,10 @@ pub(crate) struct FieldAttrs {
     pub secret: bool,
     pub multiline: bool,
     pub hidden: bool,
+    /// `#[property(display(visible_when(..)))]`, already checked as condition syntax.
+    pub visible_when: Option<Expr>,
+    /// `#[property(input(required_when(..)))]`, already checked as condition syntax.
+    pub required_when: Option<Expr>,
     pub widget: Option<PropertyWidget>,
     pub no_expression: bool,
     pub expression_required: bool,
@@ -260,6 +264,8 @@ impl FieldAttrs {
             || field.secret
             || field.multiline
             || field.hidden
+            || field.visible_when.is_some()
+            || field.required_when.is_some()
             || field.widget.is_some()
             || field.no_expression
             || field.expression_required
@@ -297,11 +303,13 @@ struct PropertyDisplay {
     group: Option<String>,
     widget: Option<PropertyWidget>,
     hidden: bool,
+    visible_when: Option<Expr>,
 }
 
 #[derive(Default, Debug)]
 struct PropertyInput {
     required: bool,
+    required_when: Option<Expr>,
     secret: bool,
     expressions: Option<PropertyExpressionMode>,
     default: Option<DefaultLit>,
@@ -360,6 +368,7 @@ impl PropertyAttrs {
             if display.hidden {
                 out.hidden = true;
             }
+            out.visible_when = display.visible_when;
             if display.widget.is_some() && out.multiline {
                 return Err(syn::Error::new(
                     Span::call_site(),
@@ -371,6 +380,7 @@ impl PropertyAttrs {
         if let Some(input) = self.input {
             merge_flag(&mut out.secret, input.secret, "input(secret)")?;
             merge_opt(&mut out.default, input.default, "input(default)")?;
+            out.required_when = input.required_when;
             if input.expressions.is_some() && (out.no_expression || out.expression_required) {
                 return Err(syn::Error::new(
                     Span::call_site(),
@@ -524,8 +534,31 @@ impl Parse for PropertySection {
     }
 }
 
+fn missing_condition(name: &syn::Ident) -> syn::Error {
+    syn::Error::new(
+        name.span(),
+        format!("`{name}` requires a condition, for example `{name}(eq(field(mode), \"custom\"))`"),
+    )
+}
+
+/// Parse the single parenthesized condition of a field-level setting.
+fn parse_condition(input: ParseStream) -> syn::Result<Expr> {
+    let content;
+    syn::parenthesized!(content in input);
+    let condition = content.parse()?;
+    if !content.is_empty() {
+        return Err(content.error("expected one checked condition"));
+    }
+    nebula_macro_support::slot::validate_condition(
+        &condition,
+        nebula_macro_support::slot::ConditionScope::LocalRecord,
+    )?;
+    Ok(condition)
+}
+
 enum DisplayEntry {
     KeyValue { name: syn::Ident, value: Expr },
+    VisibleWhen { name: syn::Ident, condition: Expr },
     Flag(syn::Ident),
 }
 
@@ -536,7 +569,9 @@ impl Parse for PropertyDisplay {
         let entries: Punctuated<DisplayEntry, Token![,]> = Punctuated::parse_terminated(input)?;
         for entry in entries {
             let name = match &entry {
-                DisplayEntry::KeyValue { name, .. } | DisplayEntry::Flag(name) => name,
+                DisplayEntry::KeyValue { name, .. }
+                | DisplayEntry::VisibleWhen { name, .. }
+                | DisplayEntry::Flag(name) => name,
             };
             record_setting(&mut seen, &name.to_string(), name.span())?;
             match entry {
@@ -574,14 +609,10 @@ impl Parse for PropertyDisplay {
                         },
                     }
                 },
+                DisplayEntry::VisibleWhen { condition, .. } => out.visible_when = Some(condition),
                 DisplayEntry::Flag(name) => match name.to_string().as_str() {
                     "hidden" => out.hidden = true,
-                    "visible_when" => {
-                        return Err(syn::Error::new(
-                            name.span(),
-                            "`display(visible_when(...))` requires checked Condition support and is not implemented by this derive yet",
-                        ));
-                    },
+                    "visible_when" => return Err(missing_condition(&name)),
                     other => {
                         return Err(syn::Error::new(
                             name.span(),
@@ -611,10 +642,10 @@ impl Parse for DisplayEntry {
                     format!("display flag `{name}` does not accept arguments"),
                 ));
             }
-            let content;
-            syn::parenthesized!(content in input);
-            let _ = content.parse::<proc_macro2::TokenStream>()?;
-            Ok(Self::Flag(name))
+            Ok(Self::VisibleWhen {
+                condition: parse_condition(input)?,
+                name,
+            })
         } else {
             Ok(Self::Flag(name))
         }
@@ -624,6 +655,7 @@ impl Parse for DisplayEntry {
 enum InputEntry {
     KeyValue { name: syn::Ident, value: syn::Ident },
     Default { name: syn::Ident, value: Expr },
+    RequiredWhen { name: syn::Ident, condition: Expr },
     Flag(syn::Ident),
 }
 
@@ -636,6 +668,7 @@ impl Parse for PropertyInput {
             let name = match &entry {
                 InputEntry::KeyValue { name, .. }
                 | InputEntry::Default { name, .. }
+                | InputEntry::RequiredWhen { name, .. }
                 | InputEntry::Flag(name) => name,
             };
             record_setting(&mut seen, &name.to_string(), name.span())?;
@@ -643,15 +676,11 @@ impl Parse for PropertyInput {
                 InputEntry::Default { value, .. } => {
                     out.default = Some(DefaultLit::from_expression(&value)?);
                 },
+                InputEntry::RequiredWhen { condition, .. } => out.required_when = Some(condition),
                 InputEntry::Flag(name) => match name.to_string().as_str() {
                     "required" => out.required = true,
                     "secret" => out.secret = true,
-                    "required_when" => {
-                        return Err(syn::Error::new(
-                            name.span(),
-                            "`input(required_when(...))` requires checked Condition support and is not implemented by this derive yet",
-                        ));
-                    },
+                    "required_when" => return Err(missing_condition(&name)),
                     other => {
                         return Err(syn::Error::new(
                             name.span(),
@@ -708,10 +737,10 @@ impl Parse for InputEntry {
                     format!("input flag `{name}` does not accept arguments"),
                 ));
             }
-            let content;
-            syn::parenthesized!(content in input);
-            let _ = content.parse::<proc_macro2::TokenStream>()?;
-            Ok(Self::Flag(name))
+            Ok(Self::RequiredWhen {
+                condition: parse_condition(input)?,
+                name,
+            })
         } else {
             Ok(Self::Flag(name))
         }

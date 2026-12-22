@@ -505,6 +505,23 @@ fn property_facets(
         &schema,
         validate_secret_input,
     )?;
+    // Graph definitions are shared between use sites and the graph evaluates
+    // presence from the value root, so a record-local condition has no single
+    // address there. Refuse it instead of publishing the field as optional.
+    let conditional = (attributes.visible_when.is_some() || attributes.required_when.is_some())
+        .then(|| {
+            quote! {
+                if __builder.direction() == #schema::SchemaDirection::Input {
+                    return ::core::result::Result::Err(
+                        #schema::ValidationError::builder("schema.type.conditional_field")
+                            .param("field", #key)
+                            .message("the definition graph cannot express a field condition local to a shared record")
+                            .build()
+                            .into(),
+                    );
+                }
+            }
+        });
     let field_type = &field.ty;
     // A serde provider is the codec's default; the literal is the schema's.
     // Admission refuses the graph unless the provider yields the literal.
@@ -565,6 +582,7 @@ fn property_facets(
         None => TokenStream::new(),
     };
     Ok(quote! {
+        #conditional
         let __declaration = #declaration;
         __property = __builder.property(__use, __declaration)?;
         #projected_default

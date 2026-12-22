@@ -54,6 +54,7 @@ fn identical_roots_with_different_policies_are_not_equal() {
 fn newtype_payload_extraction_cannot_promote_historical_schema() {
     let historical: ValidSchema = serde_json::from_str(r#"{"fields":[]}"#).unwrap();
     let report = nebula_schema::__private::union_newtype_payload(
+        &field_key!("union"),
         field_key!("payload"),
         historical,
         "Outer",
