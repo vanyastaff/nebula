@@ -74,7 +74,7 @@ pub(crate) enum CredentialCompositionError {
     #[error("credential registry registration failed")]
     Registry(#[from] nebula_credential::RegisterError),
     #[error("credential catalog schema export failed")]
-    Catalog(#[from] nebula_api::ports::credential_schema::CredentialCatalogExportError),
+    Catalog(#[from] nebula_schema::JsonSchemaExportError),
     #[error("credential dispatch registration failed")]
     Dispatch(#[from] DispatchError),
     #[error("credential service composition failed")]

@@ -940,7 +940,7 @@ pub async fn get_credential_type_form(
         .ok_or_else(|| ApiError::ServiceUnavailable(NO_CRED_SCHEMA_PORT.to_owned()))?;
     port.get_type(key)
         .map(|descriptor| ComponentFormResponse {
-            form: Some(descriptor.form_json),
+            form: descriptor.form_json,
             topology_form: None,
         })
         .ok_or_else(|| ApiError::NotFound(format!("unknown credential type: {key}")))

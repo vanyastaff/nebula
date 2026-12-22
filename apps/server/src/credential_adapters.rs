@@ -7,8 +7,7 @@ use std::{future::Future, sync::Arc};
 
 use futures::StreamExt as _;
 use nebula_api::ports::credential_schema::{
-    CredentialCapabilityFlags, CredentialCatalogExportError, CredentialSchemaPort,
-    CredentialTypeDescriptor,
+    CredentialCapabilityFlags, CredentialSchemaPort, CredentialTypeDescriptor,
 };
 use nebula_credential::{
     Capabilities, CredentialRegistry,
@@ -17,6 +16,7 @@ use nebula_credential::{
         TokenPostRequest, TokenPostResponse,
     },
 };
+use nebula_schema::{JsonSchemaExportError, ValidSchema};
 use nebula_storage_port::SecretBytes;
 use zeroize::Zeroizing;
 
@@ -166,9 +166,7 @@ pub(crate) struct RegistryCredentialSchema {
 impl RegistryCredentialSchema {
     /// Fail composition if any admitted schema cannot be exported.
     #[tracing::instrument(name = "server.credential_catalog.build", skip_all)]
-    pub(crate) fn new(
-        registry: Arc<CredentialRegistry>,
-    ) -> Result<Self, CredentialCatalogExportError> {
+    pub(crate) fn new(registry: Arc<CredentialRegistry>) -> Result<Self, JsonSchemaExportError> {
         let descriptors = registry
             .catalog()
             .map(|(metadata, capabilities)| Self::descriptor(metadata, capabilities))
@@ -183,20 +181,9 @@ impl RegistryCredentialSchema {
     fn descriptor(
         metadata: &nebula_credential::CredentialDefinition,
         capabilities: Capabilities,
-    ) -> Result<CredentialTypeDescriptor, CredentialCatalogExportError> {
+    ) -> Result<CredentialTypeDescriptor, JsonSchemaExportError> {
         let key = metadata.base().key().as_str().to_owned();
-        let schema = metadata.base().schema();
-        let schema_json = schema
-            .json_schema()
-            .map_err(|error| CredentialCatalogExportError::schema(&key, error))?
-            .to_value();
-        let form = schema
-            .form()
-            .map_err(|error| CredentialCatalogExportError::form(&key, error))?
-            // Credential properties never resolve expressions.
-            .literal_only();
-        let form_json = serde_json::to_value(form)
-            .map_err(|error| CredentialCatalogExportError::form(&key, error))?;
+        let form_json = Self::form(&key, metadata.base().schema());
         Ok(CredentialTypeDescriptor {
             key,
             name: metadata.base().name().to_owned(),
@@ -210,9 +197,22 @@ impl RegistryCredentialSchema {
             },
             icon: metadata.base().icon().as_inline().map(str::to_owned),
             documentation_url: metadata.base().documentation_url().map(str::to_owned),
-            schema_json,
+            schema_json: metadata.base().schema().json_schema()?.to_value(),
             form_json,
         })
+    }
+
+    /// A type whose schema has no form stays in the catalog without one.
+    fn form(key: &str, schema: &ValidSchema) -> Option<serde_json::Value> {
+        let form = schema
+            .form()
+            .inspect_err(|error| tracing::warn!(%key, %error, "credential type has no form"))
+            .ok()?
+            // Credential properties never resolve expressions.
+            .literal_only();
+        serde_json::to_value(form)
+            .inspect_err(|error| tracing::warn!(%key, %error, "credential form failed to encode"))
+            .ok()
     }
 }
 

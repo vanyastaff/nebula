@@ -9,14 +9,14 @@
 use std::sync::Arc;
 
 use crate::ports::credential_schema::{
-    CredentialCapabilityFlags, CredentialCatalogExportError, CredentialSchemaPort,
-    CredentialTypeDescriptor,
+    CredentialCapabilityFlags, CredentialSchemaPort, CredentialTypeDescriptor,
 };
 #[cfg(any(test, feature = "test-util"))]
 use nebula_credential::{
     ApiKeyCredential, BasicAuthCredential, OAuth2Credential, SigningKeyCredential,
 };
 use nebula_credential::{Capabilities, CredentialDefinition, CredentialRegistry};
+use nebula_schema::{JsonSchemaExportError, ValidSchema};
 
 /// Complete catalog snapshot exported from a registered credential set.
 pub struct RegistryCredentialSchema {
@@ -29,10 +29,10 @@ impl RegistryCredentialSchema {
     /// Export every admitted definition before making the catalog available.
     ///
     /// # Errors
-    /// Returns [`CredentialCatalogExportError`] if any schema or form fails to
-    /// export. No partial catalog or permissive replacement schema is published.
+    /// Returns [`JsonSchemaExportError`] if any schema fails to export. No
+    /// partial catalog or permissive replacement schema is published.
     #[tracing::instrument(name = "api.credential_catalog.build", skip_all)]
-    pub fn new(registry: Arc<CredentialRegistry>) -> Result<Self, CredentialCatalogExportError> {
+    pub fn new(registry: Arc<CredentialRegistry>) -> Result<Self, JsonSchemaExportError> {
         let descriptors = registry
             .catalog()
             .map(|(metadata, capabilities)| Self::descriptor(metadata, capabilities))
@@ -56,19 +56,10 @@ impl RegistryCredentialSchema {
     fn descriptor(
         meta: &CredentialDefinition,
         caps: Capabilities,
-    ) -> Result<CredentialTypeDescriptor, CredentialCatalogExportError> {
+    ) -> Result<CredentialTypeDescriptor, JsonSchemaExportError> {
         let key = meta.base().key().as_str().to_owned();
-        let schema = meta.base().schema();
-        let schema_json = schema
-            .json_schema()
-            .map_err(|error| CredentialCatalogExportError::schema(&key, error))?
-            .to_value();
-        let form = schema
-            .form()
-            .map_err(|error| CredentialCatalogExportError::form(&key, error))?
-            .literal_only();
-        let form_json = serde_json::to_value(form)
-            .map_err(|error| CredentialCatalogExportError::form(&key, error))?;
+        let schema_json = meta.base().schema().json_schema()?.to_value();
+        let form_json = Self::form(&key, meta.base().schema());
         Ok(CredentialTypeDescriptor {
             key,
             name: meta.base().name().to_owned(),
@@ -80,6 +71,19 @@ impl RegistryCredentialSchema {
             schema_json,
             form_json,
         })
+    }
+
+    /// A type whose schema has no form stays in the catalog without one.
+    fn form(key: &str, schema: &ValidSchema) -> Option<serde_json::Value> {
+        let form = schema
+            .form()
+            .inspect_err(|error| tracing::warn!(%key, %error, "credential type has no form"))
+            .ok()?
+            // Credential properties never resolve expressions.
+            .literal_only();
+        serde_json::to_value(form)
+            .inspect_err(|error| tracing::warn!(%key, %error, "credential form failed to encode"))
+            .ok()
     }
 }
 
@@ -104,7 +108,7 @@ pub enum CredentialCatalogBuildError {
     Registry(#[from] nebula_credential::RegisterError),
     /// An admitted credential schema could not be exported.
     #[error("credential catalog schema export failed")]
-    SchemaExport(#[from] CredentialCatalogExportError),
+    SchemaExport(#[from] JsonSchemaExportError),
 }
 
 /// Build the first-party catalog registry for API reference/test composition.

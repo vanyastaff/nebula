@@ -61,7 +61,9 @@ impl OneTypePort {
                 "x-nebula-root-rules": [ { "predicate": "leaked-cross-field-logic" } ],
                 "additionalProperties": false
             }),
-            form_json: serde_json::json!({"version": 1, "root": {"kind": "fields", "fields": []}}),
+            form_json: Some(
+                serde_json::json!({"version": 1, "root": {"kind": "fields", "fields": []}}),
+            ),
         }
     }
 }
