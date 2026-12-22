@@ -32,8 +32,9 @@ use utoipa_axum::{
 use crate::{
     access,
     domain::{
-        credential::handler as credential, execution::handler as execution,
-        resource::handler as resource, webhook::handler as webhook, workflow::handler as workflow,
+        catalog::handler as catalog, credential::handler as credential,
+        execution::handler as execution, resource::handler as resource,
+        webhook::handler as webhook, workflow::handler as workflow,
         workspace_membership::handler as workspace_membership,
     },
     middleware::no_store_authority_response,
@@ -89,6 +90,16 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(access::protected(
             Permission::WorkflowExecute,
             routes!(workflow::execute_workflow),
+        ))
+        // Options of form fields. They belong to a workspace, unlike the forms:
+        // a source may answer differently for each tenant.
+        .routes(access::protected(
+            Permission::WorkflowWrite,
+            routes!(catalog::load_action_options),
+        ))
+        .routes(access::protected(
+            Permission::ResourceWrite,
+            routes!(catalog::load_resource_type_options),
         ))
         // Executions
         .routes(access::protected(

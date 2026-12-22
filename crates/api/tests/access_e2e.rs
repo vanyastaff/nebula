@@ -27,7 +27,8 @@ use nebula_core::{OrgId, OrgRole, Principal, UserId, WorkspaceId, WorkspaceRole}
 use tower::ServiceExt;
 
 use common::{
-    TEST_ORG, TEST_WS, build_me_state, create_state_with_queue, me_support::jwt_for, ws_path,
+    TEST_ORG, TEST_WS, build_me_state, create_state_with_queue, form_fixture, me_support::jwt_for,
+    ws_path,
 };
 
 #[derive(Clone)]
@@ -212,6 +213,24 @@ async fn post_workflows_with_pat(state: AppState, pat: &str) -> Response<Body> {
     .expect("app must respond")
 }
 
+async fn load_options_with_pat(state: AppState, pat: &str) -> Response<Body> {
+    app::build_app(
+        form_fixture::with_form_action(state),
+        &ApiConfig::for_test(),
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(ws_path("/actions/chat.send/options"))
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {pat}"))
+            .body(Body::from(r#"{"field":"/channel"}"#))
+            .unwrap(),
+    )
+    .await
+    .expect("app must respond")
+}
+
 async fn workspace_members_with_pat(state: AppState, pat: &str, method: &str) -> Response<Body> {
     let path = match method {
         "GET" => ws_path("/members"),
@@ -273,6 +292,35 @@ async fn workspace_member_routes_require_both_pat_scope_and_tenant_role() {
         StatusCode::FORBIDDEN,
         "manage token scope cannot substitute for workspace-admin membership"
     );
+}
+
+/// Loading reaches out to other systems for the workspace, so reading the form
+/// is not enough.
+#[tokio::test]
+async fn form_options_need_the_right_to_edit_workflows() {
+    for (scope, role, status) in [
+        (
+            "workflows:write",
+            WorkspaceRole::WorkspaceEditor,
+            StatusCode::OK,
+        ),
+        (
+            "workflows:write",
+            WorkspaceRole::WorkspaceViewer,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "workflows:read",
+            WorkspaceRole::WorkspaceEditor,
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let (state, pat) = state_with_pat_and_workspace_role(vec![scope], role).await;
+
+        let response = load_options_with_pat(state, &pat).await;
+
+        assert_eq!(response.status(), status, "{scope} as {role:?}");
+    }
 }
 
 #[tokio::test]

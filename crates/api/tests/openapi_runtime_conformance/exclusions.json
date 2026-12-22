@@ -27,6 +27,13 @@
     "reason": "Success requires a resource-kind registrar built from a nebula-resource factory; deny.toml forbids nebula-api from depending on nebula-resource, so the API fixtures can only reach the 404/503 branches. examples/tests/sdk_component_forms.rs covers the success response through the same router."
   },
   {
+    "method": "post",
+    "path": "/api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/options",
+    "operation_id": "load_resource_type_options",
+    "status": 200,
+    "reason": "Success requires a resource-kind registrar built from a nebula-resource factory; deny.toml forbids nebula-api from depending on nebula-resource, so the API fixtures can only reach the 404/503 branches. examples/tests/sdk_component_forms.rs covers the success response through the same router."
+  },
+  {
     "method": "get",
     "path": "/api/v1/openapi.json",
     "reason": "Serves the OpenAPI document itself; describing the document inside itself is not part of the API contract."

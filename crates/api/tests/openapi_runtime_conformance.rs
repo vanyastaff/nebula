@@ -845,6 +845,49 @@ async fn catalog_read_models_return_their_contract_types() {
     .await;
 }
 
+#[tokio::test]
+async fn form_options_return_their_contract_types() {
+    let (state, _queue) = create_state_with_queue().await;
+    let state = common::form_fixture::with_form_action(state)
+        .with_resource_registrars(Arc::new(nebula_engine::ResourceActivatorRegistry::new()));
+    let app = build_app(state, &config());
+    let spec = fetch_spec(&app).await;
+    let jwt = create_test_jwt();
+    let ask = |workspace: &str| {
+        Some(wire(v1::catalog::FormOptionsRequest {
+            field: "/channel".to_owned(),
+            values: serde_json::Map::from_iter([("workspace".to_owned(), json!(workspace))]),
+            filter: None,
+            cursor: None,
+        }))
+    };
+    let action = ws_path("/actions/chat.send/options");
+
+    for (workspace, status) in [("acme", 200), ("down", 502)] {
+        exchange(
+            &app,
+            &spec,
+            "load_action_options",
+            request("POST", &action, Some(&jwt), ask(workspace)),
+            status,
+        )
+        .await;
+    }
+    exchange(
+        &app,
+        &spec,
+        "load_resource_type_options",
+        request(
+            "POST",
+            &ws_path("/resource-types/unknown/options"),
+            Some(&jwt),
+            ask("acme"),
+        ),
+        404,
+    )
+    .await;
+}
+
 /// Signup through password reset, including MFA enrollment and the two-step
 /// login it then requires, over cookie-bearing browser requests.
 #[tokio::test]
