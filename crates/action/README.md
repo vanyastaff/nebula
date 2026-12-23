@@ -111,8 +111,7 @@ for limits and the separation from durable plugin records.
 Action structs hold **only slot fields** (resources + credentials). User-facing form data lives on `Self::Input` (a separate `#[derive(Schema, Deserialize)]` companion struct).
 
 ```rust
-use nebula_action::{Action, StatelessAction};
-use nebula_credential::CredentialGuard;
+use nebula_action::{Action, CredentialHandle, StatelessAction};
 use nebula_resource::call::ResourceHandle;
 use nebula_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -142,7 +141,7 @@ struct SendTelegram {
     #[resource(key = "bot")]
     bot: ResourceHandle<TelegramBot>,
     #[credential(key = "auth")]
-    token: CredentialGuard<<TelegramCredential as nebula_credential::Credential>::Scheme>,
+    token: CredentialHandle<TelegramCredential>,
 }
 
 impl StatelessAction for SendTelegram {
@@ -174,19 +173,33 @@ host-only capability of the resource manager and the engine.
 
 | Field type | Semantics |
 |---|---|
-| `ResourceHandle<R>` / `CredentialGuard<C::Scheme>` | required (a handle checks nothing out at resolution) |
-| `Option<ResourceHandle<R>>` / `Option<CredentialGuard<C::Scheme>>` | optional |
+| `ResourceHandle<R>` / `CredentialHandle<C>` | required |
+| `Option<ResourceHandle<R>>` / `Option<CredentialHandle<C>>` | optional: `None` when nothing is bound |
 
-Credential slots resolve eagerly during `FromWorkflowNode`. Migrate
-`Lazy<CredentialGuard<S>>` to `CredentialGuard<S>` and
-`Option<Lazy<CredentialGuard<S>>>` to `Option<CredentialGuard<S>>`;
-use the populated guard directly instead of calling `.get(ctx).await`.
-The removed wrappers never deferred resolution: the factory resolved the guard
-before wrapping it. A `ResourceHandle<R>` acquires nothing to defer, so
-`Lazy<ResourceHandle<R>>` is also refused;
-`ResourceGuard<R>` in any wrapper is refused with the 0.27.0 migration hint.
+A `CredentialHandle<C>` names the credential **type** and holds its ready-to-use
+material: it dereferences to `C::Scheme`, for example a `SecretToken`, and wipes it when
+the node ends. The `key` attribute names the slot, by default after the field. Which
+stored credential fills the slot is chosen in the workflow and fixed when an execution
+is admitted; the action never sees its id.
 
-> **Note** — `#[credential]` slot fields hold `CredentialGuard<C::Scheme>` (the projected auth scheme), not `CredentialGuard<C>` (the credential type). The framework projects state→scheme before populating the slot. The `key` attribute names the slot; binding to a concrete `CredentialId` per workflow node uses the ADR-0042 hybrid mechanism (default = slot key, explicit override via `node.slot_bindings`).
+Slots are filled before the action runs, on every attempt. When a slot cannot be filled
+the node fails with a `CredentialSlotError`: its record names the slot and the reason, and
+the reason decides about a retry:
+
+| What happened | The node |
+|---|---|
+| the credential is being refreshed, the store is unavailable, an operation on it has not finished | retryable, with a wait |
+| the account owner has to log in again | retryable, with a wait of 30 s |
+| the credential is revoked, deleted, of another type, or its stored state cannot be read | fatal |
+| nothing is bound | fatal for a required slot, `None` for an optional one |
+
+An optional slot is `None` only when the workflow names nothing for it. If the credential
+it names was deleted, the execution does not start; if it cannot be used, the node fails.
+An action must not go on unauthenticated because a login expired.
+
+`Lazy<…>` around either handle is refused at compile time, because a slot has nothing to
+defer. So is `CredentialGuard<S>`, which names the material and not the credential type,
+and `ResourceGuard<R>` in any wrapper, with the 0.27.0 migration hint.
 
 ### `FromWorkflowNode` async factory
 
@@ -203,7 +216,7 @@ pub trait FromWorkflowNode: Sized + Send + 'static {
 }
 ```
 
-`#[derive(Action)]` emits the body — read `node.resource_binding(slot)` / `node.credential_binding(slot)` (an unbound resource slot falls back to the provider's contract key, a credential slot resolves by its slot key), call `ctx.resource_handle_by_id::<R>(id)` (`try_resource_handle_by_id` for an optional slot) / `ctx.resolve_credential_by_id::<C>(id)`, assemble `Self`. Plugin authors never write the body by hand.
+`#[derive(Action)]` emits the body — call `ctx.resource_handle_by_id::<R>(id)` with the node's binding, or the provider's contract key when the node has none, and `ctx.credential_by_slot::<C>(slot)` (the `try_` forms for an optional slot), assemble `Self`. Plugin authors never write the body by hand.
 
 ### Engine-side dispatch — `ActionFactory` + `ActionHandle`
 
@@ -229,16 +242,15 @@ Generic factories (`GenericStatelessFactory<A>`, `GenericStatefulFactory<A>`, �
 - `ActionResult` — execution result with flow-control intent (Success, Skip, Branch, Wait, Stop, Fail).
 - `ActionOutput` — first-class output type: value, binary data, reference, deferred result, collection. The next node reads binary data as a `nebula_schema::File`; an action can also put a `File` in its own `Output`. A node that reads a deferred result or a reference fails, because the engine neither waits nor reads external storage yet.
 - `ActionError`, `RetryHintCode` — typed error distinguishing retryable from fatal.
-- `Context`, `ActionContext`, `TriggerContext`, `ActionContextExt` — execution context traits + extension helpers (`resource_handle_by_id`, `try_resource_handle_by_id`, `resolve_credential_by_id`). `ActionRuntimeContext::has_resource` checks a key; there is no raw resource accessor on the context since 0.27.0.
+- `Context`, `ActionContext`, `TriggerContext`, `ActionContextExt` — execution context traits + extension helpers (`resource_handle_by_id`, `try_resource_handle_by_id`, `credential_by_slot`, `try_credential_by_slot`). `ActionRuntimeContext::has_resource` checks a key; there is no raw resource accessor on the context since 0.27.0.
 - `Dependencies`, `SlotField`, `SlotKind` (re-exported from `nebula-core`) — declarative slot metadata.
 - `WebhookConfig`, `SignaturePolicy`, `RequiredPolicy`, `SignatureScheme` — ADR-0022 signature enforcement.
 - `IsolationLevel`, `ActionKind` — in-process capability gating and node-taxonomy classification (also drives UI grouping / validation / audit).
-- `TestContextBuilder`, `StatefulTestHarness`, `TriggerTestHarness`, `SpyEmitter`, `SpyLogger`, `SpyScheduler` — testing utilities. To unit-test an action with resource slots, register the rows on a real `nebula_resource::Manager` and pass it to `TestContextBuilder::with_resource_manager`: the built context serves `ResourceHandle<R>`s by key (unbound slot identity, bound to the context's cancellation). Test handles carry library effect semantics — every unit runs, unjournaled; assert the engine's journaled / read-only routing in an engine test.
+- `TestContextBuilder`, `StatefulTestHarness`, `TriggerTestHarness`, `SpyEmitter`, `SpyLogger`, `SpyScheduler` — testing utilities. To unit-test an action with credential slots, bind material with `TestContextBuilder::with_credential::<C>(slot, material)`. For resource slots, register the rows on a real `nebula_resource::Manager` and pass it to `TestContextBuilder::with_resource_manager`: the built context serves `ResourceHandle<R>`s by key (unbound slot identity, bound to the context's cancellation). Test handles carry library effect semantics — every unit runs, unjournaled; assert the engine's journaled / read-only routing in an engine test.
 
 ### Macros
 
 - `#[derive(Action)]` — emits `Action` + `FromWorkflowNode` impls; parses `#[action(key, version, input, output, …)]` struct attribute and `#[resource]` / `#[credential]` field attributes.
-- `#[action]` attribute macro — reserved for advanced cases requiring ADR-0035 phantom-shim field rewriting (`CredentialRef<dyn Bearer>` → `CredentialRef<dyn BearerPhantom>`); 95% of plugin authors use the derive form.
 - `validate_action_package`, `ActionPackageValidationError` — package-level validation.
 
 ## Migration recipe (pre-v4 → v4)
@@ -383,5 +395,5 @@ See `docs/MATURITY.md` row for `nebula-action`.
 - ADR-0081 (M6 binding cascade — consolidates ADR-0042/0043/0044/0045).
 - Integration model: `docs/INTEGRATION_MODEL.md` §`nebula-action` (checkpoint and retry contracts).
 - In-process plugin registry: `crates/plugin/README.md` — `Plugin` trait + `PluginRegistry` (ADR-0091).
-- Siblings: `nebula-schema` (`ValidSchema` + `#[derive(Schema)]` for `Self::Input`), `nebula-credential` (`CredentialGuard` slot fields), `nebula-resource` (`ResourceHandle` slot fields, `ResourceAction`), `nebula-resilience` (retry/timeout/circuit-breaker inside actions).
+- Siblings: `nebula-schema` (`ValidSchema` + `#[derive(Schema)]` for `Self::Input`), `nebula-credential` (`CredentialHandle` slot fields), `nebula-resource` (`ResourceHandle` slot fields, `ResourceAction`), `nebula-resilience` (retry/timeout/circuit-breaker inside actions).
 - Resource sharing across nodes/workflows: see `crates/resource/README.md` "Shared resource pattern" — when multiple actions or workflows acquire the same `Resource` at the same scope, the manager dedupes by `(key_of::<R>(), ScopeLevel)` so a single `Resource::create` call serves every acquirer (e.g. one `TelegramBot` client for ten workflows).

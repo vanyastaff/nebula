@@ -96,6 +96,12 @@ pub trait Provider:
 }
 ```
 
+The message of an `Error` is for logs: it may quote the provider or the config,
+so whoever runs the workflow never sees it. `Error::with_detail("the server
+requires TLS")` adds a static text for them. It is shown on the record of the
+node that failed, and in the answer of the API when `ResourceConfig::validate`
+refuses a config. An `OperationError` has only that kind of text.
+
 `HasSchema::schema()` and `schema_of::<T>()` admit definitions through
 `Result<ValidSchema, ValidationReport>`. `ResourceFactory::definition()` performs
 the only resource admission, caches the resulting immutable

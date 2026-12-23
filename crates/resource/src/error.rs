@@ -179,7 +179,7 @@ impl ErrorKind {
     ///
     /// Consolidates the per-variant category and code into a single match so
     /// that adding a new variant only requires one update site.
-    fn classification(&self) -> (nebula_error::ErrorCategory, &'static str) {
+    pub(crate) fn classification(&self) -> (nebula_error::ErrorCategory, &'static str) {
         match self {
             Self::Transient => (nebula_error::ErrorCategory::External, "RESOURCE:TRANSIENT"),
             Self::Permanent => (
@@ -254,17 +254,33 @@ impl fmt::Display for ErrorKind {
 #[derive(Debug)]
 pub struct Error {
     kind: ErrorKind,
-    message: String,
+    /// Boxed, so that a `Result` with this error stays small.
+    text: Box<Text>,
     resource_key: Option<ResourceKey>,
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
+/// What an [`Error`] says, and to whom.
+#[derive(Debug, Clone)]
+struct Text {
+    /// For logs.
+    message: String,
+    /// For the record of the node that failed.
+    detail: Option<&'static str>,
+}
+
 impl Error {
     /// Creates a new error with the given kind and message.
+    ///
+    /// The message is for logs: it may quote the provider, so a failed node's
+    /// record leaves it out. See [`with_detail`](Self::with_detail).
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
-            message: message.into(),
+            text: Box::new(Text {
+                message: message.into(),
+                detail: None,
+            }),
             resource_key: None,
             source: None,
         }
@@ -276,7 +292,7 @@ impl Error {
     pub(crate) fn duplicate(&self) -> Self {
         Self {
             kind: self.kind.clone(),
-            message: self.message.clone(),
+            text: self.text.clone(),
             resource_key: self.resource_key.clone(),
             source: None,
         }
@@ -285,6 +301,12 @@ impl Error {
     /// Returns the error kind.
     pub fn kind(&self) -> &ErrorKind {
         &self.kind
+    }
+
+    /// What [`with_detail`](Self::with_detail) said, if anything.
+    #[must_use]
+    pub fn detail(&self) -> Option<&'static str> {
+        self.text.detail
     }
 
     /// Returns the resource key, if set.
@@ -325,6 +347,19 @@ impl Error {
     /// Attaches a resource key to this error.
     pub fn with_resource_key(mut self, key: ResourceKey) -> Self {
         self.resource_key = Some(key);
+        self
+    }
+
+    /// Says on the record of the node that failed what went wrong, to whoever
+    /// runs the workflow: "the server requires TLS". Without it the record
+    /// names the kind of failure only.
+    ///
+    /// The text is static, as an
+    /// [`OperationError`](crate::call::OperationError)'s is, so it cannot quote
+    /// the provider or the configuration.
+    #[must_use]
+    pub fn with_detail(mut self, detail: &'static str) -> Self {
+        self.text.detail = Some(detail);
         self
     }
 
@@ -471,6 +506,9 @@ impl From<nebula_core::CoreError> for Error {
     /// retry machinery reads. Callers attach the resource key via
     /// [`with_resource_key`](Error::with_resource_key).
     ///
+    /// `CoreError::CredentialUnavailable` follows the same rule: a resource
+    /// whose credential cannot be read for now is retried, not given up.
+    ///
     /// `CoreError::ResourceNotFound` maps back to
     /// [`NotFound`](ErrorKind::NotFound) with its key.
     /// `CoreError::CredentialNotFound` maps to
@@ -488,22 +526,26 @@ impl From<nebula_core::CoreError> for Error {
         // below — the alternative (moving `err` into the match) would
         // partial-move `detail` out of the `ResourceUnavailable` arm and
         // make the source-chain attachment impossible.
+        let unavailable = |retryable: bool, retry_after: Option<Duration>| match retry_after {
+            _ if !retryable => ErrorKind::Permanent,
+            Some(after) => ErrorKind::Exhausted {
+                retry_after: Some(after),
+            },
+            None => ErrorKind::Transient,
+        };
         let built = match &err {
             CoreError::ResourceUnavailable {
                 detail,
                 retryable,
                 retry_after,
                 ..
-            } => {
-                let kind = match (*retryable, *retry_after) {
-                    (true, Some(after)) => ErrorKind::Exhausted {
-                        retry_after: Some(after),
-                    },
-                    (true, None) => ErrorKind::Transient,
-                    (false, _) => ErrorKind::Permanent,
-                };
-                Self::new(kind, detail.clone())
-            },
+            } => Self::new(unavailable(*retryable, *retry_after), detail.clone()),
+            CoreError::CredentialUnavailable {
+                detail,
+                retryable,
+                retry_after,
+                ..
+            } => Self::new(unavailable(*retryable, *retry_after), *detail),
             CoreError::ResourceNotFound { key } => {
                 let not_found =
                     Self::new(ErrorKind::NotFound, format!("resource not found: {key}"));
@@ -531,7 +573,7 @@ impl fmt::Display for Error {
         if let Some(ref key) = self.resource_key {
             write!(f, "[{key}] ")?;
         }
-        write!(f, "{}", self.message)
+        write!(f, "{}", self.text.message)
     }
 }
 

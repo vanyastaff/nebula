@@ -106,7 +106,7 @@ deny = [
     # Dev-only: `crates/api/tests/knife.rs` wires the API + Engine composition
     # for the §13 knife integration test (ADR-0008 follow-up A2).
     "nebula-api",
-    # nebula-credential owns its resolver, refresh, and lease runtime; engine
+    # nebula-credential owns its resolver and refresh runtime; engine
     # integration is limited to accessor/wiring bridges. The api crate's direct
     # engine consumption is already listed above (ADR-0092).
     # nebula-worker is reusable exec-layer assembly: it wires the engine into
@@ -234,8 +234,8 @@ deny = [
     "nebula-worker-bin",
   ], reason = "Plugin is a Business-tier capability; its consumer set is explicit so lower layers cannot acquire registry or plan authority" },
 
-  # nebula-credential defines the credential contracts and owns the resolver,
-  # refresh, and lease runtime. It is shared infra (not a single-tier Business
+  # nebula-credential defines the credential contracts and owns the resolver
+  # and refresh runtime. It is shared infra (not a single-tier Business
   # crate): the Exec tier (engine/storage) and
   # the API tier consume it directly alongside the Business tier
   # (action/plugin/resource). The AGENTS.md layer map reflects this as a
@@ -268,7 +268,7 @@ deny = [
     "nebula-worker-bin",
     # Dev-only: worker lifecycle tests supply a read-only projection resolver.
     "nebula-worker",
-  ], reason = "Credential contracts and credential-owned resolver/refresh/lease runtime are shared infra; the listed Business/Exec/API consumers, first-party backends, test/composition harnesses, and server composition root may depend on them (no upward deps from core/*)" },
+  ], reason = "Credential contracts and credential-owned resolver/refresh runtime are shared infra; the listed Business/Exec/API consumers, first-party backends, test/composition harnesses, and server composition root may depend on them (no upward deps from core/*)" },
 
   # nebula-expression is a Core-tier expression evaluator. The wrapper
   # allowlist locks the current consumer set so future PRs cannot quietly
@@ -333,9 +333,8 @@ deny = [
     "nebula-workflow",
   ], reason = "Core vocabulary is importable from every tier above it; the list is the declared set of dependents" },
   { crate = "nebula-credential-macros", wrappers = [
-    "nebula-action",  # dev-only
     "nebula-credential",
-  ], reason = "Derive crate; consumed by nebula-action, nebula-credential" },
+  ], reason = "Derive crate; consumed by nebula-credential" },
   { crate = "nebula-component", wrappers = [
     "nebula-credential",
     "nebula-resource",

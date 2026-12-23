@@ -7,8 +7,8 @@ use std::{
 };
 
 use nebula_action::{
-    ActionError, BranchKey, OutputPort, action::Action, context::CredentialContextExt,
-    metadata::ActionMetadata, result::ActionResult, stateless::StatelessAction,
+    ActionError, BranchKey, OutputPort, action::Action, metadata::ActionMetadata,
+    result::ActionResult, stateless::StatelessAction,
 };
 use nebula_core::{ActionKey, Dependencies, action_key, port_key, scope::Principal};
 use nebula_storage_port::StorageError;
@@ -800,7 +800,10 @@ async fn trigger_context_construction_is_usable_in_engine() {
             .expect("scope + principal must produce a valid BaseContext"),
     );
     let ctx = nebula_action::TriggerRuntimeContext::new(base, WorkflowId::new(), node_key!("test"));
-    assert!(!ctx.has_credential_id("missing").await);
+    assert!(
+        !nebula_core::context::HasCredentials::credentials(&ctx)
+            .has(&nebula_core::credential_key!("missing"))
+    );
     assert!(ctx.schedule_after(Duration::from_millis(1)).await.is_err());
     assert!(
         ctx.emit_execution(serde_json::json!({"event":"tick"}), None)
@@ -1516,6 +1519,9 @@ mod contract_tests;
 
 #[path = "checkpoint_tests.rs"]
 mod checkpoint_tests;
+
+#[path = "credential_slot_tests.rs"]
+mod credential_slot_tests;
 
 #[path = "input_proof_tests.rs"]
 mod input_proof_tests;
@@ -3861,262 +3867,6 @@ fn error_is_terminal_classification() {
     ))));
 }
 
-// -- Credential allowlist enforcement (PRODUCT_CANON / — audit ) --
-
-/// Stateless action that acquires a credential by id and records the result.
-///
-/// Used by the allowlist tests: the `credential_id` input parameter selects
-/// which credential to probe. Registered via
-/// [`ActionRegistry::register_stateless_instance`] with per-probe metadata so
-/// distinct keys/names can be assigned without multiple struct definitions.
-///
-/// The outcome (success vs typed error) is surfaced via the execution result so
-/// tests can assert that denial propagates as a real `ActionError` rather than
-/// silently succeeding.
-struct CredProbeAction;
-
-impl Action for CredProbeAction {
-    const KEY: &'static str = "probe";
-    type Input = serde_json::Value;
-    type Output = serde_json::Value;
-
-    fn metadata() -> ActionMetadata {
-        pure_metadata(
-            nebula_action::metadata_name!("Probe"),
-            "acquires a credential",
-        )
-    }
-    fn dependencies() -> &'static Dependencies {
-        static D: OnceLock<Dependencies> = OnceLock::new();
-        D.get_or_init(Dependencies::new)
-    }
-}
-
-impl StatelessAction for CredProbeAction {
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        ctx: &(impl nebula_action::ActionContext + ?Sized),
-    ) -> Result<ActionResult<serde_json::Value>, ActionError> {
-        let id = input
-            .get("credential_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| ActionError::fatal("missing credential_id"))?;
-        // `credential_by_id` forwards `CredentialAccessError::AccessDenied`
-        // as `ActionError::CapabilityViolation` via the From impl in
-        // `nebula_action::error`. We want the typed error to bubble up so
-        // the engine records a NodeFailed — not to swallow it.
-        let _snapshot = ctx.credential_by_id(id).await?;
-        Ok(ActionResult::success(serde_json::json!({"ok": true})))
-    }
-}
-
-nebula_action::stateless_entry!(
-    /// A second credential probe, so one workflow can run two distinct probes.
-    ProbeA(CredProbeAction) = "probe_a",
-    pure_metadata(
-        nebula_action::metadata_name!("Probe A"),
-        "acquires a credential"
-    ),
-);
-
-nebula_action::stateless_entry!(
-    /// A third credential probe, so one workflow can run two distinct probes.
-    ProbeB(CredProbeAction) = "probe_b",
-    pure_metadata(
-        nebula_action::metadata_name!("Probe B"),
-        "acquires a credential"
-    ),
-);
-
-/// Register a credential probe action into the given registry.
-fn register_probe<A>(registry: &ActionRegistry, action: A)
-where
-    A: StatelessAction<Input = serde_json::Value, Output = serde_json::Value>
-        + Send
-        + Sync
-        + 'static,
-{
-    registry
-        .register_stateless_instance(action)
-        .expect("valid test catalog definition");
-}
-
-/// Build a workflow with a single `CredProbeAction` node that probes `cred_id`.
-fn probe_workflow(action: &str, cred_id: &str) -> WorkflowDefinition {
-    let n1 = node_key!("probe");
-    let node = NodeDefinition::new(n1, "probe", "core", action)
-        .unwrap()
-        .with_parameter("credential_id", cred_id);
-    make_workflow(vec![node], vec![])
-}
-
-/// Build a snapshot the resolver can return for any id. Used to prove that
-/// denial happens **before** the resolver is consulted, not as a side effect
-/// of the store returning nothing — deny-by-default must be a real policy
-/// check, not a lucky miss.
-/// Default-deny: an action that was never declared to the engine cannot
-/// acquire any credential — even one the resolver would happily return.
-#[tokio::test]
-async fn credential_access_denied_without_declaration() {
-    let registry = Arc::new(ActionRegistry::new());
-    register_probe(&registry, CredProbeAction);
-
-    let (engine, _) = make_engine(registry);
-    let engine = engine.with_credential_resolver(Arc::new(UnavailableSlotResolver));
-
-    let wf = probe_workflow("probe", "api_key");
-    let result = engine
-        .execute_unit_fixture(
-            &crate::store_seam::single_tenant_scope(),
-            &wf,
-            serde_json::json!(null),
-            ExecutionBudget::default(),
-        )
-        .await
-        .expect("engine returns Ok(ExecutionResult) even on node failure");
-
-    assert!(
-        !result.is_success(),
-        "undeclared action must not acquire credentials"
-    );
-    let err = result
-        .node_errors
-        .get(&node_key!("probe"))
-        .expect("failed node must carry an error message");
-    assert!(
-        // Falling back to `NoopCredentialAccessor` (no declaration bound the
-        // action to a real accessor) surfaces `CoreError::CredentialNotConfigured`,
-        // which `ActionError`'s `From<CoreError>` impl has no dedicated arm for
-        // and so maps through `fatal_from` — code `ACTION:FATAL`. A pin on the
-        // wrapper's constant `RUNTIME:ACTION_ERROR` would be pinning the bug
-        // `durable_error_envelope` fixed (the durable record silently taking
-        // the wrapper's classification instead of the action's own).
-        err.starts_with("ACTION:FATAL"),
-        "a missing durable manifest must fail closed with a typed code, got: {err}"
-    );
-}
-
-/// Storeless execution cannot manufacture credential authority outside a durable manifest.
-#[tokio::test]
-async fn storeless_execution_cannot_grant_credential_access() {
-    let registry = Arc::new(ActionRegistry::new());
-    register_probe(&registry, CredProbeAction);
-
-    let (engine, _) = make_engine(registry);
-    let engine = engine.with_credential_resolver(Arc::new(UnavailableSlotResolver));
-
-    let wf = probe_workflow("probe", "api_key");
-    let result = engine
-        .execute_unit_fixture(
-            &crate::store_seam::single_tenant_scope(),
-            &wf,
-            serde_json::json!(null),
-            ExecutionBudget::default(),
-        )
-        .await
-        .expect("engine returns Ok(ExecutionResult) even on node failure");
-
-    assert!(
-        !result.is_success(),
-        "storeless execution must not synthesize credential authority: {:?}",
-        result.node_errors
-    );
-}
-
-/// Mismatched: an action that declares credential `A` still cannot acquire
-/// credential `B`. Per-key enforcement, not per-action blanket allow.
-#[tokio::test]
-async fn credential_access_denied_for_mismatched_key() {
-    let registry = Arc::new(ActionRegistry::new());
-    register_probe(&registry, CredProbeAction);
-
-    let (engine, _) = make_engine(registry);
-    let engine = engine.with_credential_resolver(Arc::new(UnavailableSlotResolver));
-
-    let wf = probe_workflow("probe", "cred_b");
-    let result = engine
-        .execute_unit_fixture(
-            &crate::store_seam::single_tenant_scope(),
-            &wf,
-            serde_json::json!(null),
-            ExecutionBudget::default(),
-        )
-        .await
-        .expect("engine returns Ok(ExecutionResult) even on node failure");
-
-    assert!(
-        !result.is_success(),
-        "mismatched credential id must not be acquirable"
-    );
-    let err = result
-        .node_errors
-        .get(&node_key!("probe"))
-        .expect("failed node must carry an error message");
-    assert!(
-        // Same fail-closed path as `credential_access_denied_without_declaration`:
-        // a mismatched key never gets a real accessor wired in, so the
-        // `NoopCredentialAccessor` fallback's `CoreError::CredentialNotConfigured`
-        // maps through `ActionError::fatal_from` to `ACTION:FATAL`.
-        err.starts_with("ACTION:FATAL"),
-        "an unbound credential key must fail closed with a typed code, got: {err}"
-    );
-}
-
-/// Scoping: declarations for one `ActionKey` do not leak to others.
-#[tokio::test]
-async fn credential_declaration_is_per_action_key() {
-    let registry = Arc::new(ActionRegistry::new());
-    register_probe(&registry, ProbeA(CredProbeAction));
-    register_probe(&registry, ProbeB(CredProbeAction));
-
-    let (engine, _) = make_engine(registry);
-    let engine = engine.with_credential_resolver(Arc::new(UnavailableSlotResolver));
-
-    // probe_b tries shared_key → must fail even though probe_a has it declared.
-    let wf = probe_workflow("probe_b", "shared_key");
-    let result = engine
-        .execute_unit_fixture(
-            &crate::store_seam::single_tenant_scope(),
-            &wf,
-            serde_json::json!(null),
-            ExecutionBudget::default(),
-        )
-        .await
-        .expect("engine returns Ok(ExecutionResult)");
-
-    assert!(
-        !result.is_success(),
-        "declaration for probe_a must not leak to probe_b"
-    );
-}
-
-/// Attaching a resolver alone does not grant any credential slot.
-#[tokio::test]
-async fn resolver_without_durable_manifest_denies_every_slot() {
-    let registry = Arc::new(ActionRegistry::new());
-    register_probe(&registry, CredProbeAction);
-
-    let (engine, _) = make_engine(registry);
-    let engine = engine.with_credential_resolver(Arc::new(UnavailableSlotResolver));
-
-    let wf = probe_workflow("probe", "second");
-    let result = engine
-        .execute_unit_fixture(
-            &crate::store_seam::single_tenant_scope(),
-            &wf,
-            serde_json::json!(null),
-            ExecutionBudget::default(),
-        )
-        .await
-        .expect("engine returns Ok(ExecutionResult)");
-    assert!(
-        !result.is_success(),
-        "resolver presence without a durable manifest must deny: {:?}",
-        result.node_errors
-    );
-}
-
 // -- Regression tests for batch 2 (#299, #300, #301, #311, #321) --
 
 /// Issue #321 — the setup-failure path (parameter resolution error,
@@ -6037,6 +5787,28 @@ fn durable_failure_record_keeps_the_actions_own_text_out_of_every_surface() {
     );
 }
 
+/// What a resource failed the action with is on the record: its code as the
+/// source, and its text, which no provider can have written.
+#[test]
+fn durable_record_says_what_a_resource_failed_the_action_with() {
+    let call = nebula_resource::call::OperationError::rejected("404 Not Found");
+    let error = EngineError::Runtime(crate::runtime::RuntimeError::ActionError(call.into()));
+
+    let envelope = durable_error_envelope(&error);
+
+    assert_eq!(envelope.code().as_str(), "ACTION:FATAL");
+    assert_eq!(
+        envelope.source_codes(),
+        [nebula_error::ErrorCode::new("RESOURCE:PERMANENT")]
+    );
+    assert!(
+        envelope
+            .redacted_message()
+            .is_some_and(|message| message.contains("404 Not Found")),
+        "{envelope:?}"
+    );
+}
+
 /// A `RuntimeError::ActionError`-wrapped failure must be recorded under the
 /// wrapped action's own classification, not `RuntimeError::ActionError`'s
 /// constant `#[classify(category = "external", code = "RUNTIME:ACTION_ERROR",
@@ -7460,7 +7232,8 @@ impl StatelessAction for ReadStoredHandler {
 }
 
 /// A node whose resource could not be activated gets the reason as a retryable
-/// error, and the retry its policy allows gets the resource.
+/// error, and the retry its policy allows gets the resource. Without a retry
+/// the reason is what the node's record says.
 #[tokio::test]
 async fn a_node_learns_why_and_its_retry_gets_the_resource() {
     let inner = Arc::new(nebula_storage::inmem::InMemoryResourceStore::new());
@@ -7506,27 +7279,32 @@ async fn a_node_learns_why_and_its_retry_gets_the_resource() {
         kind: ResourceKey::new("activation.plain").unwrap(),
         refusals: std::sync::Mutex::default(),
     });
-    let workflow = make_workflow(
-        vec![
-            NodeDefinition::new(bind.clone(), "bind", "core", "bind_stored").unwrap(),
-            NodeDefinition::new(read.clone(), "read", "core", "read_stored")
-                .unwrap()
-                .with_retry(nebula_workflow::RetryConfig::fixed(3, 1)),
-        ],
-        vec![Connection::new(bind, read)],
-    );
+    let run = async |reader: NodeDefinition| {
+        let workflow = make_workflow(
+            vec![
+                NodeDefinition::new(bind.clone(), "bind", "core", "bind_stored").unwrap(),
+                reader,
+            ],
+            vec![Connection::new(bind.clone(), read.clone())],
+        );
+        probe
+            .engine
+            .execute_workflow_with_acquire_scope(
+                &scope,
+                &workflow,
+                serde_json::json!({}),
+                ExecutionBudget::default(),
+                Some(resource_acquire_scope_for(&scope)),
+            )
+            .await
+            .expect("the workflow runs")
+    };
+    let reader = NodeDefinition::new(read.clone(), "read", "core", "read_stored").unwrap();
 
-    let result = probe
-        .engine
-        .execute_workflow_with_acquire_scope(
-            &scope,
-            &workflow,
-            serde_json::json!({}),
-            ExecutionBudget::default(),
-            Some(resource_acquire_scope_for(&scope)),
-        )
-        .await
-        .expect("the workflow runs");
+    let result = run(reader
+        .clone()
+        .with_retry(nebula_workflow::RetryConfig::fixed(3, 1)))
+    .await;
 
     assert_eq!(
         *probe.refusals.lock().expect("refusals lock"),
@@ -7536,6 +7314,15 @@ async fn a_node_learns_why_and_its_retry_gets_the_resource() {
     assert!(
         result.is_success(),
         "the retry got the resource: {result:?}"
+    );
+
+    probe.store.down.store(true, Ordering::SeqCst);
+    let result = run(reader).await;
+    let shown = result.node_errors.get(&read).expect("the node failed");
+    assert!(
+        shown.contains("activation.plain: resource storage read failed")
+            && !shown.contains("db.internal"),
+        "{shown}"
     );
 }
 

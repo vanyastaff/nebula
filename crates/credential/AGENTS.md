@@ -2,7 +2,7 @@
 > Local guide for `crates/credential/`. Read [root AGENTS.md](../../AGENTS.md) first;
 > this guide adds crate-specific rules. Design and status: [README.md](README.md).
 
-**Purpose:** The typed Credential Contract — declares the split between stored `State` (encrypted at rest) and projected auth `Scheme` (what action code receives). Runtime resolve/refresh/rotation **orchestration** lives in `src/runtime/` and `CredentialService` (ADR-0092). `apps/server` owns production management, key, catalog, refresh, lease, and authority adapters; worker composition may build the read/project-only `CredentialProjectionRuntime` over the same secure persistence boundary. `nebula-api` retains only unsupported `test-util` fixtures; `nebula-engine` consumes typed runtime seams, and neither duplicates projection or refresh logic.
+**Purpose:** The typed Credential Contract — declares the split between stored `State` (encrypted at rest) and projected auth `Scheme` (what action code receives). Runtime resolve/refresh/rotation **orchestration** lives in `src/runtime/` and `CredentialService` (ADR-0092). `apps/server` owns production management, key, catalog, refresh, and authority adapters; worker composition may build the read/project-only `CredentialProjectionRuntime` over the same secure persistence boundary. `nebula-api` retains only unsupported `test-util` fixtures; `nebula-engine` consumes typed runtime seams, and neither duplicates projection or refresh logic.
 **Layer:** Shared-infra (credential contract) — importable by Exec/API/Business per the `deny.toml` `[bans].deny` `wrappers` allowlist; depends only on Core + cross-cutting (root AGENTS.md → Layered Dependency Map).
 
 ## Common Tasks
@@ -11,7 +11,6 @@
 |------|-------|
 | Add a credential or scheme | Implement the scheme's `AuthScheme`/sensitivity contract; define the type with `#[credential]` and contribute it from a plugin (`Plugin::credentials`; built-ins from `nebula-plugin-core`). That is the only registration: `PluginRegistry::freeze` fills the `CredentialRegistry` the server and the worker run. Never list types in a composition root. |
 | Add a new capability | Add sub-trait in `src/contract/` and its operation in `src/service/ops.rs` — capabilities are sub-trait membership, never const flags; the bits come from the operations a type declares. Duplicate-KEY `register` is fatal. |
-| Add external secret provider | Extend `ExternalProvider` chain in `src/provider/` (ADR-0051). Error-discriminated fallback: only `NotFound` falls through. |
 
 ## Commands
 
@@ -21,16 +20,15 @@
 ## Key files
 
 - `src/lib.rs` — flat root re-exports are the canonical surface (`use nebula_credential::SecretString`); submodules are escape hatches only.
-- `src/contract/` — `Credential` base trait + capability sub-traits (`Interactive`/`Refreshable`/`Revocable`/`Testable`/`Dynamic`), `CredentialRegistry`, resolve types.
+- `src/contract/` — `Credential` base trait + capability sub-traits (`Interactive`/`Refreshable`/`Revocable`/`Testable`), `CredentialRegistry`, resolve types.
 - `src/scheme/` — `AuthScheme` base + `SensitiveScheme`/`PublicScheme` dichotomy (§15.5) + 9 built-in scheme types.
 - `src/secrets/` — `SecretString`, `CredentialGuard`, PKCE helpers (AES-GCM crypto moved out, see below).
 - `src/runtime/refresh/` — `RefreshCoordinator` (L1 single-flight, durable L2 claim, reclaim sweep, scheduler). `src/service/capabilities.rs` is its only caller: there is one refresh path, do not add a second.
 - `src/service/facade.rs` — `CredentialService` construction; public technical reads and slot projection, crate-private management operations.
 - `src/runtime/projection/` — shared read-only slot projection and worker composition; service adapters delegate here.
-- `src/scope.rs` — shared tenant identity/authentication binding; `src/runtime/state_source.rs` — configured material source.
+- `src/scope.rs` — shared tenant identity/authentication binding.
 - `src/service/controller.rs` — one-decision authority boundary; `src/service/crud.rs` — semantic mutations and property validation.
 - `src/lifecycle.rs` — `CredentialLifecycleState`, the public status of a stored credential.
-- `src/provider/` — `ExternalProvider` chain for Vault/AWS/GCP/Azure secret managers (ADR-0051); error-discriminated fallback (only `NotFound` falls through).
 
 ## Conventions & never-do
 
@@ -62,7 +60,7 @@
 - `CredentialState` requires `ZeroizeOnDrop`; `Debug` redacts secrets; `CredentialGuard` is `!Clone` and drop-zeroizes.
 - Use authority is the backend-authored admission epoch in `CredentialOperationStatus::Open`: a projection is admitted at the epoch read with its material (`CredentialGuardMetadata::admission_epoch`), and a consumer must not keep using it once the credential reports another. Display edits and retry-gate writes send `Preserve` (no bytes); the durable reauthentication decision sends `Advance { Unchanged }`; only resolved material sends `Advance { Replace }`.
 - Refresh authority is the backend-authored material epoch, not serialized-byte equality or the general row version. Display/gate transitions preserve it; explicit material/reconnect, every durable reauthentication decision, and every successful refresh advance it even for byte-identical data and clear the old gate. Exact local finalization failures remain distinct from `OutcomeUnknown` for both winners and payload-free L1 waiters, and both retain the claim fail-closed.
-- First-party management/refresh wiring belongs in `apps/server`; worker wiring is limited to `CredentialProjectionRuntime` and must not construct refresh, lease, reclaim, or management authority. `nebula-api::ports::credential_service_factory` is an unsupported `test-util` fixture and must never acquire production or provider policy.
+- First-party management/refresh wiring belongs in `apps/server`; worker wiring is limited to `CredentialProjectionRuntime` and must not construct refresh, reclaim, or management authority. `nebula-api::ports::credential_service_factory` is an unsupported `test-util` fixture and must never acquire production or provider policy.
 - Supported authenticated HTTP management calls enter through `CredentialController`: one injected `CredentialTenantAuthority` decision, then one privately minted owner-bound command. Port-local owner/selector constructors and `CredentialPersistence` are public technical data/contracts, not authority and not supported SDK/API surfaces. Never add `None == admin`, expose those handles to handlers/integrations, or describe K1 as the K3 sole-writer/ledger closure.
 - Service management operations (`create`, `update`, `delete`, `test`, `refresh`, `revoke`, `resolve`, `reauthorize`, `continue_resolve`) are crate-private. External callers submit `CredentialCommand` through `CredentialController`; do not reopen direct service operations for fixtures. Public technical reads, binding validation, and slot projection remain available.
 
@@ -80,4 +78,4 @@
 - `docs/DESIGN.md` — current K1 authority and K2 persistence boundary plus explicit K3/K4
   follow-up work
 - `README.md` — current shipped design (v4 / Phase 5 trait shape, §15.4–15.8, migration recipe)
-- Canon §3.5 / §12.5 / §13.2; ADR-0081; ADR-0088 (crypto split), ADR-0051 (external providers), ADR-0033 (Plane B, in `HISTORICAL.md`)
+- Canon §3.5 / §12.5 / §13.2; ADR-0081; ADR-0088 (crypto split), ADR-0033 (Plane B, in `HISTORICAL.md`)

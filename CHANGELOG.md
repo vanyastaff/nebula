@@ -50,6 +50,44 @@ changes are expected between minor releases — call them out here.
   stored credential whose type is not registered answers `TypeUnknown` to
   refresh, test and revoke, where it answered `CapabilityUnsupported`.
 
+- **Leased credentials and external secret providers are removed.** Neither could
+  run: every operation refused an external source as not wired, and nothing ever
+  registered a lease. Credential material comes from the encrypted local store.
+
+  | Before | After |
+  |---|---|
+  | `Dynamic`, `fn release` and `LEASE_TTL` in `#[credential]`, `Capabilities::DYNAMIC`, `TypeCapabilities::dynamic`, `CredentialCapability::Dynamic` | delete |
+  | `LeaseLifecycle` and its config, `LeaseEvent`, `CredentialObserver::lease_bus` | delete; a revoke is announced once, as `CredentialEvent::Revoked` |
+  | `ExternalProvider`, `ExternalProviderChain`, `LeasedProvider`, `StateSource`, `ProviderCacheLayer` | delete |
+  | `CredentialServiceError::ExternalSourceNotWired`, `CredentialSlotResolveError::SourceUnavailable`, `CredentialObserveError::SourceUnavailable` | none; they cannot happen |
+  | `CredentialProjectionRuntime::from_secure_parts(store, registry, source)?` | `CredentialProjectionRuntime::from_secure_parts(store, registry)` |
+  | `CredentialService::from_secure_parts(.., lease, .., source)` | the same without `lease` and `source` |
+  | `CredentialLifecycleRuntime::compose_with_refresh_schedule(schedule, config, sweep, lease_config, lease_bus, metrics, build_service)` | `CredentialLifecycleRuntime::compose(service, schedule, config, sweep)`; the variant without a scheduler had no caller |
+  | `WorkflowEngine::spawn_resource_rotation_fanout(credential_bus, lease_bus)`, `ResourceFanoutDriver::try_spawn(.., lease_bus, ..)` | the same without `lease_bus` |
+  | `RefreshStrategyKind::Lease`, `RefreshStrategyKind::Watched` | delete; no scheme family could declare them |
+  | metrics `nebula.credential.dynamic_lease_*` | none; nothing counted them |
+
+- **An action can hold a credential.** A `#[credential]` slot of an action never
+  compiled with a real credential type: the derive read the material as the type.
+  The slot is now `CredentialHandle<C>`, which names the credential type and holds
+  its material. A slot that cannot be filled fails the node with its reason, which
+  the node's record now shows ("credential slot `token`: the credential is
+  revoked"): every failure used to say "fatal action failure" and none was retried,
+  not even a refresh in flight, and an optional slot turned each of them into `None`. A
+  workflow that names a deleted credential or resource for an optional slot no
+  longer starts; the slot used to be left empty.
+
+  | Before | After |
+  |---|---|
+  | `#[credential] token: CredentialGuard<..>`, `Option<..>` and `Lazy<..>` of it | `CredentialHandle<C>`, `Option<CredentialHandle<C>>` |
+  | `ActionContextExt::resolve_credential_by_id::<C>(id)` | `credential_by_slot::<C>(slot)`, `try_credential_by_slot::<C>(slot)` |
+  | `CredentialContextExt` (`credential_by_id`, `has_credential_id`) | a slot, or `ctx.credentials()` |
+  | `TestContextBuilder::with_credential(scheme)`, `with_credential_snapshot(key, snapshot)` | `with_credential::<C>(slot, scheme)` |
+  | `CredentialSnapshot`, `SnapshotError`, `CredentialRecord`, `CredentialAccessError`, `SchemeMismatch` | delete; only the test context used them |
+  | `CredentialRef`, `#[action_phantom]`, `#[capability]`, `nebula_core::Lazy` | delete; nothing could resolve them |
+  | `CoreError::CredentialNotFound` for every failed slot | that, or `CoreError::CredentialUnavailable` with a reason and whether to retry |
+  | `EngineCredentialAccessor::new(allowed_keys, resolve_fn, action_id)` | built by the engine from the binding manifest |
+
 - **`Provider::on_credential_refresh` says what it did with the instance.** It
   returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
   `Applied` when the instance works with the new credential, `Replace` when it
@@ -396,6 +434,8 @@ changes are expected between minor releases — call them out here.
 - `#[credential(optional)]` on a `CredentialSlot` field: a stored resource may
   leave the slot unbound. A slot that was bound and lost its credential is still
   refused.
+- `Error::with_detail` of `nebula-resource`: a static text for whoever runs the
+  workflow, next to the message, which is for logs.
 - `KindActivator::with_one_credential`: the credential slots of the kind are
   alternatives, such as a token or a login, and a stored resource that binds two
   is refused when it is saved.
@@ -547,6 +587,17 @@ changes are expected between minor releases — call them out here.
   `5.0`, and a node with such a field passed validation and then failed to read
   its parameters. The value is now taken as `5`.
 
+- **A failed node says what its resource failed it with.** Its record said only
+  `ACTION:FATAL` and "fatal action failure", for a `404` as for a revoked
+  credential.
+  - The record now carries the error of the managed call, `404 Not Found`, or why
+    the stored resource could not be used, and its code in `source_codes`. An
+    `OnError` branch and the execution events get the same text.
+  - Text that may quote a provider still stays out. A provider's author adds one
+    that cannot with `Error::with_detail`. The API also gives it when a kind
+    refuses a config that is being saved.
+  - A `4xx` or `5xx` in the HTTP adapter of `nebula-sdk` names its status in the
+    error's detail: `404 Not Found`, not `Not Found`.
 - **A workflow that uses a stored resource can start.** Every such start was
   refused with `WORKFLOW_START:UNSUPPORTED_BINDINGS`: the check dates from before
   the worker could activate a stored resource, and stayed after it could.
@@ -721,6 +772,22 @@ changes are expected between minor releases — call them out here.
   instant, and commits keep it due until the execution is terminal, on
   SQLite, PostgreSQL and the in-memory adapter. The durable-timer sweep
   cancels such an execution once its lease is free. No migration is needed.
+
+- **A cancel that arrives while a run starts or stops to wait takes effect.**
+  A worker acknowledged a `Cancel` as soon as it found the run in its own
+  process, and that was not always enough:
+  - A run that was just starting noticed the cancel only at the next lease
+    heartbeat, up to 10 seconds later.
+  - A run that was just stopping to wait for a signal lost it: the execution
+    stayed `Paused`, without a timer that would ever wake it. When the cancel
+    came right after the waiting node was stored, the node was cancelled and
+    the execution still read `Paused`, so not even the signal could end it.
+
+  The request is now always recorded on the execution row before the worker
+  looks for the run, and a run looks for it when it becomes visible to the
+  worker and again after it has released its lease. A `Cancel` that could not
+  be recorded stays in the queue. Because it is recorded, a cancel is also
+  applied when the worker stops right after it acknowledged the command.
 
 - **Metric label sets no longer grow without bound.** Every distinct label set
   used to create a new series that lived until `retain_recent`, and nothing

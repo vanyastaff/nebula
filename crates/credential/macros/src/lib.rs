@@ -1,7 +1,7 @@
 //! Proc-macro crate for credential authoring: the `#[credential]` attribute
 //! macro (canonical one-impl-block authoring), the `#[derive(AuthScheme)]`
-//! derive, the `#[derive(StateWireFingerprint)]` wire-shape fingerprint
-//! derive, and the `#[capability]` attribute macro.
+//! derive, and the `#[derive(StateWireFingerprint)]` wire-shape fingerprint
+//! derive.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -12,7 +12,6 @@ extern crate proc_macro;
 use proc_macro::TokenStream;
 
 mod auth_scheme;
-mod capability;
 mod credential_attr;
 mod state_wire_fingerprint;
 
@@ -24,7 +23,7 @@ mod state_wire_fingerprint;
 /// and the methods present and emits the base `Credential` impl, one
 /// capability sub-trait impl per capability **method** supplied (`refresh` ⇒
 /// `Refreshable`, `revoke` ⇒ `Revocable`, `test` ⇒ `Testable`,
-/// `continue_resolve` ⇒ `Interactive`, `release` ⇒ `Dynamic`), and the list of
+/// `continue_resolve` ⇒ `Interactive`), and the list of
 /// operations from which `CredentialRegistry` runs the type.
 ///
 /// Capability is **inferred from method presence**, never declared: a type
@@ -149,83 +148,6 @@ pub fn derive_auth_scheme(input: TokenStream) -> TokenStream {
 pub fn derive_state_wire_fingerprint(input: TokenStream) -> TokenStream {
     nebula_macro_support::paths::resolve_generated_crate_paths(
         state_wire_fingerprint::derive(input).into(),
-    )
-    .into()
-}
-
-/// Attribute macro for declaring a capability sub-trait.
-///
-/// Expands a single capability trait declaration into the full
-/// capability macro canonical form: real trait, service/scheme blanket impl,
-/// sealed-blanket, phantom trait, and phantom blanket. Hides the
-/// two-trait verbosity from everyday plugin and built-in code.
-///
-/// # Arguments
-///
-/// - `scheme_bound = <Path>` - the marker trait the credential's `Scheme` associated type must
-///   satisfy (e.g. `AcceptsBearer`).
-/// - `sealed = <Ident>` - the per-capability inner sealed trait inside the crate-root `mod
-///   sealed_caps` (e.g. `BearerSealed`). The crate author must declare this module manually; see
-///   capability macro 4.1 / 4.2.
-///
-/// # Visibility
-///
-/// The emitted phantom trait inherits the visibility of the capability
-/// trait (visibility-symmetry, per capability macro §1 amendment 2026-04-26).
-/// `pub trait Cap` produces `pub trait CapPhantom`; `pub(crate) trait
-/// Cap` produces `pub(crate) trait CapPhantom`. This composes correctly
-/// with crate-internal capabilities — forcing the phantom to a fixed
-/// visibility would leak crate-private capabilities through their
-/// phantoms onto the public surface.
-///
-/// The blocks below are attribute-syntax illustrations. Because this
-/// `proc-macro` crate cannot depend on `nebula_credential`, they are not
-/// standalone-runnable; see `nebula_credential::Credential` in the parent crate
-/// for a complete runnable example.
-///
-/// ```text
-/// // Crate-internal capability — phantom is also pub(crate).
-/// #[nebula_credential_macros::capability(scheme_bound = AcceptsBearer, sealed = LocalSealed)]
-/// pub(crate) trait LocalCapability: LocalService {}
-/// // Emits: pub(crate) trait LocalCapabilityPhantom: …
-///
-/// // Public capability — phantom is also pub.
-/// #[nebula_credential_macros::capability(scheme_bound = AcceptsBearer, sealed = BearerSealed)]
-/// pub trait BitbucketBearer: BitbucketCredential {}
-/// // Emits: pub trait BitbucketBearerPhantom: …
-/// ```
-///
-/// # Example
-///
-/// ```text
-/// // Crate-root module - declared once by the crate author.
-/// mod sealed_caps {
-///     pub trait BearerSealed {}
-///     pub trait BasicSealed {}
-/// }
-///
-/// // Service supertrait declared elsewhere in the same crate.
-/// pub trait BitbucketCredential: nebula_credential::Credential {}
-///
-/// // Capability declaration.
-/// #[nebula_credential_macros::capability(scheme_bound = AcceptsBearer, sealed = BearerSealed)]
-/// pub trait BitbucketBearer: BitbucketCredential {}
-/// ```
-///
-/// # Errors
-///
-/// Emits a compile error when:
-///
-/// - Either argument is missing or repeated.
-/// - The trait body is non-empty (capability traits are markers).
-/// - The trait has zero or multiple non-marker supertraits.
-///
-/// A missing `mod sealed_caps` or missing inner sealed trait surfaces
-/// as `E0433` at the emitted blanket impl line per capability macro 4.1.
-#[proc_macro_attribute]
-pub fn capability(args: TokenStream, input: TokenStream) -> TokenStream {
-    nebula_macro_support::paths::resolve_generated_crate_paths(
-        capability::expand(args, input).into(),
     )
     .into()
 }

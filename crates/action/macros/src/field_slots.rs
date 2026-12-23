@@ -10,13 +10,12 @@
 //! diagnostic: since 0.27.0 the handle is the only resource capability an
 //! action can name, because a lease bypasses the effect journal.
 //!
-//! A `#[credential]` field type must follow one of:
-//!
-//! - `CredentialGuard<C>` — required + eager
-//! - `Option<CredentialGuard<C>>` — optional + eager
-//!
-//! Lazy credential wrappers are rejected: the old expansion resolved the guard
-//! eagerly before wrapping it, so it never deferred acquisition.
+//! A `#[credential]` field holds the material of the bound credential —
+//! `CredentialHandle<C>` (required) or `Option<CredentialHandle<C>>`
+//! (optional), where `C` is the credential type. `CredentialGuard<S>` is
+//! refused: it names the auth scheme, and several credential types share one.
+//! Lazy wrappers are refused too, because the material is read before the
+//! action runs and nothing is left to defer.
 //!
 //! Detection is by path-tail name (last `PathSegment::ident`) so the
 //! macro accepts both bare `ResourceHandle<...>` and fully-qualified
@@ -41,6 +40,8 @@ pub(crate) struct ParsedSlotField {
     pub field_ident: Ident,
     /// User-supplied `key = "..."` override, or `None` to default to field name.
     pub key_override: Option<String>,
+    /// `purpose = "..."`: what the action needs the slot for, for the catalog.
+    pub purpose: Option<String>,
     /// Slot kind — resource or credential.
     pub kind: SlotKind,
     /// Whether the field is wrapped in `Option<...>`.
@@ -125,12 +126,14 @@ fn parse_one_slot(field: &Field, args: attrs::AttrArgs, kind: SlotKind) -> Resul
         .expect("named field must have an ident; checked by parse_slot_fields");
 
     let key_override = args.get_string("key");
+    let purpose = args.get_string("purpose");
 
     let FieldShape { optional, inner } = decode_field_type(&field.ty, kind)?;
 
     Ok(ParsedSlotField {
         field_ident,
         key_override,
+        purpose,
         kind,
         optional,
         inner_type: inner,
@@ -143,14 +146,6 @@ impl ParsedSlotField {
         self.key_override
             .clone()
             .unwrap_or_else(|| self.field_ident.to_string())
-    }
-
-    /// The slot kind name for diagnostics: "resource" or "credential".
-    pub(crate) fn kind_word(&self) -> &'static str {
-        match self.kind {
-            SlotKind::Resource => "resource",
-            SlotKind::Credential => "credential",
-        }
     }
 }
 
@@ -166,8 +161,13 @@ struct FieldShape {
 const REMOVED_RESOURCE_GUARD_SLOT: &str = "`ResourceGuard<T>` slots were removed in 0.27.0; \
      hold `ResourceHandle<T>` — a lease bypasses the effect journal";
 
-/// The old wrapper never deferred credential resolution.
-const REMOVED_LAZY_CREDENTIAL_SLOT: &str = "lazy credential slots are unsupported: the old wrapper resolved eagerly; use `CredentialGuard<T>` or `Option<CredentialGuard<T>>` instead";
+/// The diagnostic for a `Lazy` credential slot.
+const LAZY_CREDENTIAL_SLOT: &str = "a credential is read before the action runs, so there is nothing to defer; \
+     use `CredentialHandle<C>` or `Option<CredentialHandle<C>>`";
+
+/// The diagnostic for a `CredentialGuard<S>` credential slot.
+const SCHEME_CREDENTIAL_SLOT: &str = "`CredentialGuard<S>` names an auth scheme, which several credential types share; \
+     hold `CredentialHandle<C>` with the credential type `C`";
 
 /// Decode the field type, recognising the allowed shapes.
 fn decode_field_type(ty: &Type, kind: SlotKind) -> Result<FieldShape> {
@@ -221,13 +221,16 @@ fn decode_field_type(ty: &Type, kind: SlotKind) -> Result<FieldShape> {
         },
         SlotKind::Credential => {
             if lazy {
-                return Err(syn::Error::new_spanned(ty, REMOVED_LAZY_CREDENTIAL_SLOT));
+                return Err(syn::Error::new_spanned(ty, LAZY_CREDENTIAL_SLOT));
             }
-            let Some(inner) = strip_path_tail(&after_lazy, "CredentialGuard") else {
+            if strip_path_tail(&after_lazy, "CredentialGuard").is_some() {
+                return Err(syn::Error::new_spanned(ty, SCHEME_CREDENTIAL_SLOT));
+            }
+            let Some(inner) = strip_path_tail(&after_lazy, "CredentialHandle") else {
                 return Err(syn::Error::new_spanned(
                     ty,
                     format!(
-                        "field with `#[credential]` must have type `CredentialGuard<T>` \
+                        "field with `#[credential]` must have type `CredentialHandle<C>` \
                          (optionally wrapped in `Option<...>`) — got: {}",
                         quote!(#ty),
                     ),
@@ -268,6 +271,11 @@ pub(crate) fn emit_slot_field_registrations(slots: &[ParsedSlotField]) -> TokenS
             let slot_key = slot.slot_key();
             let inner_ty = &slot.inner_type;
             let required = !slot.optional;
+            let purpose = if let Some(purpose) = &slot.purpose {
+                quote!(::core::option::Option::Some(#purpose))
+            } else {
+                quote!(::core::option::Option::None)
+            };
             let kind_tokens = match slot.kind {
                 SlotKind::Resource => quote! {
                     ::nebula_core::SlotKind::Resource {
@@ -280,9 +288,7 @@ pub(crate) fn emit_slot_field_registrations(slots: &[ParsedSlotField]) -> TokenS
                     ::nebula_core::SlotKind::Credential {
                         type_id: ::std::any::TypeId::of::<#inner_ty>(),
                         type_name: ::std::any::type_name::<#inner_ty>(),
-                        key: ::nebula_core::CredentialKey::new(
-                            <#inner_ty as ::nebula_credential::Credential>::KEY
-                        ).expect("credential KEY must be a valid CredentialKey"),
+                        key: ::nebula_credential::key_of::<#inner_ty>(),
                     }
                 },
             };
@@ -293,7 +299,7 @@ pub(crate) fn emit_slot_field_registrations(slots: &[ParsedSlotField]) -> TokenS
                     kind: #kind_tokens,
                     required: #required,
                     lazy: false,
-                    purpose: ::core::option::Option::None,
+                    purpose: #purpose,
                 })
             }
         })
@@ -319,11 +325,6 @@ pub(crate) fn emit_slot_resolution_block(slots: &[ParsedSlotField]) -> (TokenStr
         let slot_key_lit = slot_key.as_str();
         let inner_ty = &slot.inner_type;
 
-        let binding_call = match slot.kind {
-            SlotKind::Resource => quote! { node.resource_binding(#slot_key_lit) },
-            SlotKind::Credential => quote! { node.credential_binding(#slot_key_lit) },
-        };
-        let kind_word = slot.kind_word();
         let optional = slot.optional;
 
         // A resource slot is always a `ResourceHandle<R>`: it checks nothing
@@ -337,6 +338,7 @@ pub(crate) fn emit_slot_resolution_block(slots: &[ParsedSlotField]) -> (TokenStr
         // no-binding path addresses the activated row by the provider
         // contract key rather than by the authored field name.
         if slot.kind == SlotKind::Resource {
+            let binding_call = quote! { node.resource_binding(#slot_key_lit) };
             let stmt = if optional {
                 quote! {
                     let #field = {
@@ -381,68 +383,33 @@ pub(crate) fn emit_slot_resolution_block(slots: &[ParsedSlotField]) -> (TokenStr
             continue;
         }
 
-        // Credential resolution dispatched through `ActionContextExt`, by
-        // the declared slot key: start admission already resolved any
-        // authored selector into the durable binding manifest.
-        let resolve_call = quote! {
-            <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
-                ::resolve_credential_by_id::<#inner_ty>(ctx, #slot_key_lit)
-                .await
-        };
-
-        // Build the per-slot resolution block. Each shape produces a
-        // value of the field's declared type.
-        //
-        // Optional-slot discipline: `None` means "binding absent" — no
-        // explicit binding AND the default-id resolution also returned
-        // nothing. A binding that is present but fails resolution (e.g.
-        // the credential id is invalid or inaccessible) is a
-        // hard error and must propagate, not silently become `None`.
-        // The `binding_present` variable captures whether an explicit
-        // binding was configured so the error arm can distinguish the
-        // two cases.
+        // A credential slot resolves by its declared key: start admission
+        // already turned any authored selector into the durable binding
+        // manifest. The error keeps the class the context chose, so an
+        // expired login or an unavailable store does not disable the retry
+        // policy. Only an unbound optional slot is `None`; a selector on the
+        // node means the slot is bound, and then its failure is reported even
+        // by a context that serves no credentials.
         let stmt = if optional {
             quote! {
-                let #field = {
-                    let explicit_binding = #binding_call;
-                    let slot_id = explicit_binding.unwrap_or(#slot_key_lit);
-                    match #resolve_call {
-                        Ok(guard) => Some(guard),
-                        Err(e) => {
-                            if explicit_binding.is_some() {
-                                // Binding was configured but resolution failed —
-                                // propagate as a hard error, not a silent None.
-                                return Err(::nebula_action::ActionError::fatal(
-                                    format!(
-                                        "failed to resolve explicitly-bound {} slot `{}` (id `{}`): {}",
-                                        #kind_word, #slot_key_lit, slot_id, e,
-                                    )
-                                ));
-                            }
-                            // No explicit binding; default-id resolution returned
-                            // nothing — treat as absent.
-                            let _ = e;
-                            None
-                        }
-                    }
+                let #field = if node.credential_binding(#slot_key_lit).is_some() {
+                    ::core::option::Option::Some(
+                        <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
+                            ::credential_by_slot::<#inner_ty>(ctx, #slot_key_lit)
+                            .await?
+                    )
+                } else {
+                    <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
+                        ::try_credential_by_slot::<#inner_ty>(ctx, #slot_key_lit)
+                        .await?
                 };
             }
         } else {
             quote! {
-                let #field = {
-                    let slot_id = #binding_call.unwrap_or(#slot_key_lit);
-                    match #resolve_call {
-                        Ok(guard) => guard,
-                        Err(e) => {
-                            return Err(::nebula_action::ActionError::fatal(
-                                format!(
-                                    "failed to resolve {} slot `{}` (id `{}`): {}",
-                                    #kind_word, #slot_key_lit, slot_id, e,
-                                )
-                            ));
-                        }
-                    }
-                };
+                let #field =
+                    <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
+                        ::credential_by_slot::<#inner_ty>(ctx, #slot_key_lit)
+                        .await?;
             }
         };
         stmts.push(stmt);
@@ -463,6 +430,7 @@ mod tests {
         ParsedSlotField {
             field_ident: format_ident!("auth"),
             key_override: None,
+            purpose: None,
             kind,
             optional: false,
             inner_type: syn::parse_quote!(DemoCredential),
@@ -534,15 +502,15 @@ mod tests {
     }
 
     #[test]
-    fn credential_guards_decode_required_or_optional() {
+    fn credential_handles_decode_required_or_optional() {
         for (ty, optional) in [
-            (syn::parse_quote!(CredentialGuard<Auth>), false),
+            (syn::parse_quote!(CredentialHandle<Auth>), false),
             (
-                syn::parse_quote!(Option<nebula_credential::CredentialGuard<Auth>>),
+                syn::parse_quote!(Option<nebula_action::CredentialHandle<Auth>>),
                 true,
             ),
         ] {
-            let shape = decode_field_type(&ty, SlotKind::Credential).expect("supported guard");
+            let shape = decode_field_type(&ty, SlotKind::Credential).expect("supported handle");
             assert_eq!(shape.optional, optional);
             let inner = &shape.inner;
             assert_eq!(quote!(#inner).to_string(), "Auth");
@@ -550,19 +518,31 @@ mod tests {
     }
 
     #[test]
-    fn lazy_credential_guards_are_rejected() {
+    fn lazy_credential_slots_are_rejected() {
         for ty in [
-            syn::parse_quote!(Lazy<CredentialGuard<Auth>>),
+            syn::parse_quote!(Lazy<CredentialHandle<Auth>>),
+            syn::parse_quote!(Option<Lazy<CredentialHandle<Auth>>>),
+            syn::parse_quote!(nebula_core::sync::Lazy<nebula_action::CredentialHandle<Auth>>),
             syn::parse_quote!(Option<Lazy<CredentialGuard<Auth>>>),
-            syn::parse_quote!(nebula_core::sync::Lazy<nebula_credential::CredentialGuard<Auth>>),
-            syn::parse_quote!(
-                Option<nebula_core::sync::Lazy<nebula_credential::CredentialGuard<Auth>>>
-            ),
         ] {
             let error = decode_field_type(&ty, SlotKind::Credential)
                 .err()
-                .expect("lazy guards must be rejected");
-            assert_eq!(error.to_string(), REMOVED_LAZY_CREDENTIAL_SLOT);
+                .expect("a lazy slot must be rejected");
+            assert_eq!(error.to_string(), LAZY_CREDENTIAL_SLOT);
+        }
+    }
+
+    #[test]
+    fn a_guard_over_a_scheme_points_at_the_credential_type() {
+        for ty in [
+            syn::parse_quote!(CredentialGuard<SecretToken>),
+            syn::parse_quote!(Option<nebula_credential::CredentialGuard<SecretToken>>),
+            syn::parse_quote!(CredentialGuard<<Auth as Credential>::Scheme>),
+        ] {
+            let error = decode_field_type(&ty, SlotKind::Credential)
+                .err()
+                .expect("a scheme does not say which credential the slot takes");
+            assert_eq!(error.to_string(), SCHEME_CREDENTIAL_SLOT);
         }
     }
 
@@ -571,7 +551,7 @@ mod tests {
         let error = decode_field_type(&syn::parse_quote!(ResourceHandle<Db>), SlotKind::Credential)
             .err()
             .expect("credentials have no row facade");
-        assert!(error.to_string().contains("CredentialGuard<T>"), "{error}");
+        assert!(error.to_string().contains("CredentialHandle<C>"), "{error}");
     }
 
     #[test]
@@ -625,16 +605,25 @@ mod tests {
 
     #[test]
     fn credential_resolution_uses_slot_key_not_authored_selector() {
-        let (block, _) = emit_slot_resolution_block(&[slot(SlotKind::Credential)]);
-        let expanded = block.to_string();
+        for optional in [false, true] {
+            let credential = ParsedSlotField {
+                optional,
+                ..slot(SlotKind::Credential)
+            };
+            let (block, _) = emit_slot_resolution_block(&[credential]);
+            let expanded = block.to_string();
 
-        assert!(expanded.contains("let slot_id = node . credential_binding"));
-        assert!(
-            expanded.contains("resolve_credential_by_id :: < DemoCredential > (ctx , \"auth\")")
-        );
-        assert!(
-            !expanded.contains("resolve_credential_by_id :: < DemoCredential > (ctx , slot_id)")
-        );
+            assert!(
+                expanded.contains(":: credential_by_slot :: < DemoCredential > (ctx , \"auth\")"),
+                "{expanded}"
+            );
+            assert_eq!(
+                expanded.contains(":: try_credential_by_slot :: < DemoCredential >"),
+                optional,
+                "{expanded}"
+            );
+            assert!(!expanded.contains("slot_id"), "{expanded}");
+        }
     }
 
     #[test]

@@ -1,11 +1,7 @@
 //! Compile-fail probe: same field cannot have both `#[resource]` and `#[credential]`.
 
-use nebula_action::{Action, CredentialGuard};
-
-// Fake credential type for the field signature; the macro errors out
-// before any trait checking on the inner type, so the probe only needs
-// the field to *parse* as `CredentialGuard<T>`.
-struct FakeCred;
+use nebula_action::{Action, CredentialHandle};
+use nebula_credential::BearerTokenCredential;
 
 #[derive(Action)]
 #[action(
@@ -16,7 +12,7 @@ struct FakeCred;
 struct BothSlots {
     #[resource]
     #[credential]
-    overloaded: CredentialGuard<FakeCred>,
+    overloaded: CredentialHandle<BearerTokenCredential>,
 }
 
 fn main() {}

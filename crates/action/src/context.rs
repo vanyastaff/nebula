@@ -15,7 +15,7 @@
 use std::{collections::HashMap, fmt, future::Future, pin::Pin, sync::Arc};
 
 use nebula_core::{
-    AttemptId, BaseContext, CredentialKey, NodeKey, PortKey, ResourceKey,
+    AttemptId, BaseContext, CoreError, CredentialKey, NodeKey, PortKey, ResourceKey,
     accessor::{Clock, CredentialAccessor, EventEmitter, Logger, MetricsEmitter, ResourceAccessor},
     context::{
         Context as CoreContext, HasCredentials, HasEventBus, HasLogger, HasMetrics, HasResources,
@@ -24,7 +24,7 @@ use nebula_core::{
     obs::{SpanId, TraceId},
     scope::{Principal, Scope},
 };
-use nebula_credential::{AuthScheme, CredentialGuard, CredentialSnapshot, ErasedCredentialGuard};
+use nebula_credential::{CredentialGuard, ErasedCredentialGuard};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
@@ -34,7 +34,7 @@ use crate::{
         default_credential_accessor, default_event_emitter, default_execution_emitter,
         default_metrics_emitter, default_resource_accessor, default_trigger_scheduler,
     },
-    error::ActionError,
+    error::{ActionError, CredentialSlotError},
 };
 
 // ── Action-specific capability traits ──────────────────────────────────────
@@ -699,96 +699,6 @@ impl fmt::Debug for TriggerRuntimeContext {
     }
 }
 
-// ── CredentialContextExt ───────────────────────────────────────────────────
-
-/// Ergonomic credential-access helpers for any context that carries a
-/// [`HasCredentials`] capability.
-///
-/// The methods here used to be typed helpers on the concrete contexts —
-/// since the contexts became marker traits, these moved into a blanket
-/// extension trait keyed on [`HasCredentials`]. Callers bring the trait
-/// into scope via `use nebula_action::CredentialContextExt;` or via the
-/// prelude.
-pub trait CredentialContextExt: HasCredentials {
-    /// Retrieve a credential snapshot by id through the configured accessor.
-    fn credential_by_id(
-        &self,
-        id: &str,
-    ) -> Pin<Box<dyn Future<Output = Result<CredentialSnapshot, ActionError>> + Send + '_>>
-    where
-        Self: Sync,
-    {
-        let id = id.to_owned();
-        Box::pin(async move {
-            let key = CredentialKey::new(&id)
-                .map_err(|e| ActionError::fatal(format!("invalid credential key `{id}`: {e}")))?;
-            let boxed = self
-                .credentials()
-                .resolve_any(&key)
-                .await
-                .map_err(ActionError::from)?;
-            boxed
-                .downcast::<CredentialSnapshot>()
-                .map(|b| *b)
-                .map_err(|_| {
-                    ActionError::fatal(format!(
-                        "credential `{id}`: resolve_any returned unexpected type (expected CredentialSnapshot)"
-                    ))
-                })
-        })
-    }
-
-    /// Retrieve a credential and project it to the concrete [`AuthScheme`] type.
-    fn credential_typed<'a, S: AuthScheme + 'a>(
-        &'a self,
-        id: &str,
-    ) -> Pin<Box<dyn Future<Output = Result<S, ActionError>> + Send + 'a>>
-    where
-        Self: Sync,
-    {
-        let id = id.to_owned();
-        Box::pin(async move {
-            let key = CredentialKey::new(&id)
-                .map_err(|e| ActionError::fatal(format!("invalid credential key `{id}`: {e}")))?;
-            let boxed = self
-                .credentials()
-                .resolve_any(&key)
-                .await
-                .map_err(ActionError::from)?;
-            let snapshot = boxed
-                .downcast::<CredentialSnapshot>()
-                .map(|b| *b)
-                .map_err(|_| {
-                    ActionError::fatal(format!(
-                        "credential `{id}`: resolve_any returned unexpected type"
-                    ))
-                })?;
-            snapshot
-                .into_project::<S>()
-                .map_err(|e| ActionError::fatal(format!("credential `{id}`: {e}")))
-        })
-    }
-
-    /// Check whether a credential exists by id.
-    fn has_credential_id<'a>(
-        &'a self,
-        id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>
-    where
-        Self: Sync,
-    {
-        Box::pin(async move {
-            let Ok(key) = CredentialKey::new(id) else {
-                return false;
-            };
-            self.credentials().has(&key)
-        })
-    }
-}
-
-/// Blanket impl — any type carrying `HasCredentials` gets the helpers.
-impl<T: ?Sized + HasCredentials> CredentialContextExt for T {}
-
 // ── ActionContextExt — typed slot acquisition (Phase 3 / Session 2) ────────
 
 /// Typed slot-acquisition helpers used by `#[derive(Action)]` factories.
@@ -883,49 +793,102 @@ pub trait ActionContextExt: HasResources + HasCredentials {
             .transpose()
     }
 
-    /// Resolve a [`CredentialGuard<C::Scheme>`] by string id.
+    /// The material of the credential bound to the slot `slot`.
     ///
-    /// Mirrors [`nebula_credential::CredentialRef::resolve`] but takes the
-    /// id directly so the derive-generated factory can pass the
-    /// slot binding without constructing an intermediate `CredentialRef<C>`.
+    /// The derive-generated factory calls this for a `#[credential]` field of
+    /// type [`CredentialHandle<C>`]. The slot key names the slot of this node,
+    /// never a credential: which credential it is was decided when the
+    /// execution was admitted.
     ///
     /// # Errors
     ///
-    /// Returns [`ActionError::Fatal`] if the id is not a valid
-    /// [`CredentialKey`], the credential is not registered, or the auth
-    /// scheme does not match `C::Scheme`.
-    #[expect(
-        clippy::type_complexity,
-        reason = "object-safe Pin<Box<dyn Future>> is required so derive-emitted call sites can dispatch through &dyn ActionContext"
-    )]
-    fn resolve_credential_by_id<'a, C>(
+    /// - [`ActionError::Retryable`] when waiting can cure it: the credential
+    ///   store is unavailable, a refresh is in flight, the account owner has to
+    ///   log in again.
+    /// - [`ActionError::CapabilityViolation`] when this node has no such slot.
+    /// - [`ActionError::Fatal`] otherwise: the credential is gone or revoked, or
+    ///   it is not a `C`.
+    fn credential_by_slot<'a, C>(
         &'a self,
-        id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<CredentialGuard<C::Scheme>, ActionError>> + Send + 'a>>
+        slot: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<CredentialHandle<C>, ActionError>> + Send + 'a>>
     where
         C: nebula_credential::Credential + 'a,
-        C::Scheme: zeroize::Zeroize + 'a,
         Self: Sync,
     {
         Box::pin(async move {
-            let key =
-                CredentialKey::new(id).map_err(|_| ActionError::fatal("invalid credential id"))?;
+            let key = credential_slot_key(slot)?;
             let boxed = self
                 .credentials()
                 .resolve_any(&key)
                 .await
-                .map_err(|_| ActionError::fatal("credential resolution failed"))?;
-            let erased = boxed
-                .downcast::<ErasedCredentialGuard>()
-                .map(|b| *b)
-                .map_err(|_| {
-                    ActionError::fatal("credential resolver returned an unexpected value type")
-                })?;
-            erased
-                .into_typed::<C::Scheme>()
-                .map_err(ActionError::fatal_from)
+                .map_err(|error| CredentialSlotError::fail(key.clone(), error))?;
+            typed_credential::<C>(key, boxed)
         })
     }
+
+    /// The material of the credential bound to the slot `slot`, or `None` when
+    /// nothing is bound.
+    ///
+    /// The optional-slot counterpart of
+    /// [`credential_by_slot`](Self::credential_by_slot): only an unbound slot
+    /// becomes `Ok(None)`. A bound credential that cannot be used stays an
+    /// error, so an action never runs unauthenticated because a login expired.
+    ///
+    /// # Errors
+    ///
+    /// As [`credential_by_slot`](Self::credential_by_slot).
+    #[expect(
+        clippy::type_complexity,
+        reason = "object-safe Pin<Box<dyn Future>> is required so derive-emitted call sites can dispatch through &dyn ActionContext"
+    )]
+    fn try_credential_by_slot<'a, C>(
+        &'a self,
+        slot: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CredentialHandle<C>>, ActionError>> + Send + 'a>>
+    where
+        C: nebula_credential::Credential + 'a,
+        Self: Sync,
+    {
+        Box::pin(async move {
+            let key = credential_slot_key(slot)?;
+            self.credentials()
+                .try_resolve_any(&key)
+                .await
+                .map_err(|error| CredentialSlotError::fail(key.clone(), error))?
+                .map(|boxed| typed_credential::<C>(key, boxed))
+                .transpose()
+        })
+    }
+}
+
+/// What a `#[credential]` slot of type `C` holds: the ready-to-use material of
+/// the bound credential, wiped from memory when the node ends.
+///
+/// It dereferences to `C::Scheme`, for example a
+/// [`SecretToken`](nebula_credential::scheme::SecretToken).
+pub type CredentialHandle<C> = CredentialGuard<<C as nebula_credential::Credential>::Scheme>;
+
+fn credential_slot_key(slot: &str) -> Result<CredentialKey, ActionError> {
+    CredentialKey::new(slot).map_err(|_| ActionError::fatal("invalid credential slot key"))
+}
+
+fn typed_credential<C: nebula_credential::Credential>(
+    slot: CredentialKey,
+    boxed: Box<dyn std::any::Any + Send + Sync>,
+) -> Result<CredentialHandle<C>, ActionError> {
+    let wanted = nebula_credential::key_of::<C>();
+    boxed
+        .downcast::<ErasedCredentialGuard>()
+        .ok()
+        .filter(|guard| *guard.metadata().credential_key() == wanted)
+        .and_then(|guard| guard.into_typed::<C::Scheme>().ok())
+        .ok_or_else(|| {
+            CredentialSlotError::fail(
+                slot,
+                CoreError::credential_unusable(wanted, "the credential is of another type"),
+            )
+        })
 }
 
 /// Blanket impl — any type with both `HasResources` and `HasCredentials` gets the helpers.
@@ -933,52 +896,36 @@ impl<T: ?Sized + HasResources + HasCredentials> ActionContextExt for T {}
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
+    use std::{any::Any, time::Duration};
 
     use super::*;
     use crate::testing::TestContextBuilder;
-    use nebula_core::CoreError;
-    use nebula_credential::BearerTokenCredential;
+    use nebula_credential::{
+        ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, SecretString, SecretToken,
+    };
 
-    const CREDENTIAL_ID_CANARY: &str = "opaque_canary_id_994";
-    const CREDENTIAL_MATERIAL_CANARY: &str = "credential-material-NEVER-DEBUG-994";
+    const SECRET_CANARY: &str = "credential-material-NEVER-DEBUG-994";
 
-    enum CredentialResponse {
-        UnexpectedType,
-        Failure,
-    }
-
-    struct StubCredentialAccessor {
-        response: CredentialResponse,
-    }
+    /// Answers every slot with the same outcome.
+    struct StubCredentialAccessor(fn(&CredentialKey) -> Result<(), CoreError>);
 
     impl CredentialAccessor for StubCredentialAccessor {
-        fn has(&self, _key: &CredentialKey) -> bool {
+        fn has(&self, _slot: &CredentialKey) -> bool {
             true
         }
 
         fn resolve_any(
             &self,
-            key: &CredentialKey,
+            slot: &CredentialKey,
         ) -> Pin<Box<dyn Future<Output = Result<Box<dyn Any + Send + Sync>, CoreError>> + Send + '_>>
         {
-            match self.response {
-                CredentialResponse::UnexpectedType => {
-                    Box::pin(async { Ok(Box::new(()) as Box<dyn Any + Send + Sync>) })
-                },
-                CredentialResponse::Failure => {
-                    let source = format!(
-                        "failed to resolve {} using {CREDENTIAL_MATERIAL_CANARY}",
-                        key.as_str()
-                    );
-                    Box::pin(async move { Err(CoreError::CredentialNotConfigured(source)) })
-                },
-            }
+            let outcome = (self.0)(slot).map(|()| Box::new(()) as Box<dyn Any + Send + Sync>);
+            Box::pin(async move { outcome })
         }
 
         fn try_resolve_any(
             &self,
-            _key: &CredentialKey,
+            slot: &CredentialKey,
         ) -> Pin<
             Box<
                 dyn Future<Output = Result<Option<Box<dyn Any + Send + Sync>>, CoreError>>
@@ -986,58 +933,178 @@ mod tests {
                     + '_,
             >,
         > {
-            Box::pin(async { Ok(None) })
+            let outcome = (self.0)(slot).map(|()| Some(Box::new(()) as Box<dyn Any + Send + Sync>));
+            Box::pin(async move { outcome })
         }
     }
 
-    fn context_with(response: CredentialResponse) -> ActionRuntimeContext {
-        TestContextBuilder::new()
+    /// The error of a required and of an optional slot; both must agree.
+    async fn slot_failure(answer: fn(&CredentialKey) -> Result<(), CoreError>) -> ActionError {
+        let context = TestContextBuilder::new()
             .build()
-            .with_credentials(Arc::new(StubCredentialAccessor { response }))
+            .with_credentials(Arc::new(StubCredentialAccessor(answer)));
+        let required = context
+            .credential_by_slot::<BearerTokenCredential>("token")
+            .await
+            .expect_err("a required slot fails");
+        let optional = context
+            .try_credential_by_slot::<BearerTokenCredential>("token")
+            .await
+            .expect_err("a bound optional slot fails the same way");
+        assert_eq!(reason(&required), reason(&optional));
+        assert_eq!(required.is_retryable(), optional.is_retryable());
+        required
     }
 
-    fn assert_error_is_fatal_and_redacted(error: &ActionError) {
+    /// What the engine puts on the record of the failed node.
+    fn reason(error: &ActionError) -> String {
+        std::error::Error::source(error)
+            .and_then(|source| source.downcast_ref::<CredentialSlotError>())
+            .unwrap_or_else(|| panic!("the slot must be named: {error:?}"))
+            .to_string()
+    }
+
+    fn token(text: &str) -> SecretToken {
+        SecretToken::new(SecretString::new(text))
+    }
+
+    #[tokio::test]
+    async fn a_slot_serves_the_material_bound_to_it() {
+        let context = TestContextBuilder::new()
+            .with_credential::<BearerTokenCredential>("reader", token("one"))
+            .with_credential::<BearerTokenCredential>("writer", token("two"))
+            .build();
+
+        for (slot, expected) in [("reader", "one"), ("writer", "two"), ("reader", "one")] {
+            let handle = context
+                .credential_by_slot::<BearerTokenCredential>(slot)
+                .await
+                .expect("the slot is bound");
+            assert_eq!(handle.token().expose_secret(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unbound_slot_is_empty_when_optional_and_denied_when_required() {
+        let context = TestContextBuilder::new().build();
+
+        let optional = context
+            .try_credential_by_slot::<BearerTokenCredential>("token")
+            .await
+            .expect("nothing is bound, and that is allowed");
+        assert!(optional.is_none());
+
+        let required = context
+            .credential_by_slot::<BearerTokenCredential>("token")
+            .await
+            .expect_err("a required slot must be bound");
+        std::assert_matches!(required, ActionError::CapabilityViolation { .. });
+    }
+
+    #[tokio::test]
+    async fn a_slot_refuses_a_credential_of_another_type() {
+        let context = TestContextBuilder::new()
+            .with_credential::<BearerTokenCredential>("token", token(SECRET_CANARY))
+            .build();
+
+        let login = context
+            .credential_by_slot::<BasicAuthCredential>("token")
+            .await
+            .expect_err("a token is not a login and a password");
+        // The same material as a bearer token, and still another credential.
+        let api_key = context
+            .credential_by_slot::<ApiKeyCredential>("token")
+            .await
+            .expect_err("a bearer token is not an API key");
+
+        for error in [login, api_key] {
+            assert_eq!(
+                reason(&error),
+                "credential slot `token`: the credential is of another type"
+            );
+            assert!(!format!("{error:?}").contains(SECRET_CANARY), "{error:?}");
+        }
+    }
+
+    /// The retry policy of the node reads these: a refresh in flight must not
+    /// look like a missing credential.
+    #[tokio::test]
+    async fn a_failure_that_passes_stays_retryable() {
+        let error = slot_failure(|key| {
+            Err(CoreError::credential_retry_later(
+                key.clone(),
+                "the credential is being refreshed",
+                Some(Duration::from_secs(7)),
+            ))
+        })
+        .await;
+
+        std::assert_matches!(error, ActionError::Retryable { .. });
+        assert_eq!(error.backoff_hint(), Some(Duration::from_secs(7)));
+        assert!(
+            reason(&error).contains("credential slot `token`: the credential is being refreshed"),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_that_stays_is_fatal_and_says_why() {
+        let unusable = slot_failure(|key| {
+            Err(CoreError::credential_unusable(
+                key.clone(),
+                "the credential is revoked",
+            ))
+        })
+        .await;
+        std::assert_matches!(unusable, ActionError::Fatal { .. });
+        assert_eq!(
+            reason(&unusable),
+            "credential slot `token`: the credential is revoked"
+        );
+
+        let missing = slot_failure(|key| Err(CoreError::credential_not_found(key.clone()))).await;
+        std::assert_matches!(missing, ActionError::Fatal { .. });
+        assert_eq!(
+            reason(&missing),
+            "credential slot `token`: the bound credential does not exist"
+        );
+    }
+
+    /// Text an accessor wrote freely may hold anything, so it is dropped.
+    #[tokio::test]
+    async fn free_text_of_an_accessor_never_reaches_the_action() {
+        let error = slot_failure(|_| {
+            Err(CoreError::CredentialNotConfigured(format!(
+                "could not use {SECRET_CANARY}"
+            )))
+        })
+        .await;
+
         std::assert_matches!(error, ActionError::Fatal { .. });
-        let rendered = format!("{error:?}\n{error}");
-        assert!(!rendered.contains(CREDENTIAL_ID_CANARY));
-        assert!(!rendered.contains(CREDENTIAL_MATERIAL_CANARY));
+        assert_eq!(
+            reason(&error),
+            "credential slot `token`: it could not be read"
+        );
+        assert!(!format!("{error:?}").contains(SECRET_CANARY), "{error:?}");
     }
 
     #[tokio::test]
-    async fn credential_slot_rejects_unexpected_accessor_type_without_exposing_id() {
-        let context = context_with(CredentialResponse::UnexpectedType);
-
-        let error = context
-            .resolve_credential_by_id::<BearerTokenCredential>(CREDENTIAL_ID_CANARY)
-            .await
-            .expect_err("an accessor value other than ErasedCredentialGuard must fail");
-
-        assert_error_is_fatal_and_redacted(&error);
+    async fn a_value_that_is_no_guard_is_refused() {
+        let error = slot_failure(|_| Ok(())).await;
+        std::assert_matches!(error, ActionError::Fatal { .. });
     }
 
     #[tokio::test]
-    async fn credential_slot_redacts_accessor_error_context() {
-        let context = context_with(CredentialResponse::Failure);
+    async fn an_invalid_slot_key_is_refused_without_echoing_it() {
+        let context = TestContextBuilder::new().build();
 
         let error = context
-            .resolve_credential_by_id::<BearerTokenCredential>(CREDENTIAL_ID_CANARY)
+            .credential_by_slot::<BearerTokenCredential>(&format!("{SECRET_CANARY} invalid"))
             .await
-            .expect_err("credential accessor failures must remain fatal");
+            .expect_err("a slot key has no spaces");
 
-        assert_error_is_fatal_and_redacted(&error);
-    }
-
-    #[tokio::test]
-    async fn credential_slot_rejects_invalid_id_without_echoing_it() {
-        let context = context_with(CredentialResponse::UnexpectedType);
-        let invalid_id = format!("{CREDENTIAL_ID_CANARY} invalid");
-
-        let error = context
-            .resolve_credential_by_id::<BearerTokenCredential>(&invalid_id)
-            .await
-            .expect_err("invalid credential ids must fail before accessor dispatch");
-
-        assert_error_is_fatal_and_redacted(&error);
+        std::assert_matches!(error, ActionError::Fatal { .. });
+        assert!(!format!("{error}\n{error:?}").contains(SECRET_CANARY));
     }
 
     // ── resource handles ─────────────────────────────────────────────────

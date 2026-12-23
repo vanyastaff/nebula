@@ -61,8 +61,6 @@ pub enum RegisterError {
     /// material: the [`refresh_classes`](crate::SchemeFamily::refresh_classes)
     /// of an opaque secret token, for example, hold `Static` only. Either the
     /// credential should not be refreshable, or the family is declared wrong.
-    /// `Lease` is governed by [`Dynamic`](crate::Dynamic) and never a family
-    /// class, so leased credentials are not the subject of this check.
     #[error(
         "unsound credential family for key '{key}': credential is Refreshable but \
          scheme family ({family_pattern:?}) declares no active refresh class \

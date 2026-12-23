@@ -110,7 +110,6 @@ trait implementations. Shared parsing means shared code, not shared macro state.
 | Schema derive | Keep schema-only HasSchema, PropertyType and checked declarations; emit neither Serde implementations nor directional codec evidence. |
 | EnumSelect derive | Keep for option labels; consume the same serde enum-domain declaration as Schema, without an independent casing/domain algorithm. |
 | Action derive | Keep; emit the complete Action impl and FromWorkflowNode adapter, using explicit input/output types and separate slots. |
-| action_phantom attribute | Remains a separate existing adapter; does not turn CredentialRef into a new slot shape or participate in property inference. |
 | credential impl attribute | Keep; own the complete Credential/capability impls from the annotated impl's recognized items. No new Credential struct derive. |
 | AuthScheme/capability macros | Keep their existing scheme and capability responsibilities. |
 | Resource derive | Keep slot plumbing and existing factory contribution responsibilities; never emit a partial Provider impl. |
@@ -917,8 +916,8 @@ removal: AtVersion(3.0.0)
 ```
 
 **Derived leaf facts.** Extend existing CredentialTypeInfo/TypeCapabilities and
-its registry projection to include INTERACTIVE and DYNAMIC alongside REFRESHABLE,
-TESTABLE and REVOCABLE. These five facts come from capability membership, never
+its registry projection to include INTERACTIVE alongside REFRESHABLE,
+TESTABLE and REVOCABLE. These four facts come from capability membership, never
 draft flags. Derive pattern from C::Scheme; AuthPattern remains cosmetic and cannot
 prove slot compatibility. Export the checked scheme key/version defined by the
 slot contract, never TypeId or a Rust type name. Reuse existing plugin snapshots

@@ -2,8 +2,7 @@
 //!
 //! What a credential *can* do is decided by its capability sub-traits
 //! ([`Interactive`](crate::Interactive), [`Refreshable`](crate::Refreshable),
-//! [`Revocable`](crate::Revocable), [`Testable`](crate::Testable),
-//! [`Dynamic`](crate::Dynamic)). What may be done with a stored one *now* is
+//! [`Revocable`](crate::Revocable), [`Testable`](crate::Testable)). What may be done with a stored one *now* is
 //! decided by durable state: the retry gate, the reauthentication flag and the
 //! operation claim. This module names that second answer for callers.
 

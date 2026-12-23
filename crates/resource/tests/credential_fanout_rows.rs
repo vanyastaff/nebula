@@ -236,7 +236,6 @@ impl Rows {
             Arc::clone(&self.manager),
             Some(Arc::clone(&self.store) as Arc<dyn CredentialSlotResolver>),
             Some(Arc::clone(&self.bus)),
-            None,
             Arc::new(|| {}),
         )
         .expect("the driver starts");

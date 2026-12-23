@@ -4,8 +4,9 @@
 //! is nothing to defer: the derive rejects the `Lazy` wrapper.
 
 use nebula_action::Action;
-use nebula_core::sync::Lazy;
 use nebula_resource::call::ResourceHandle;
+
+struct Lazy<T>(T);
 
 #[derive(Action)]
 #[action(

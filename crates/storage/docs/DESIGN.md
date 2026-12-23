@@ -61,7 +61,7 @@ owner-bound `CredentialPersistence`; `Scope`).
 | credential persistence | `SqliteCredentialPersistence` and `PgCredentialPersistence`, both implementing the port-local object-safe contract |
 | `KeyProvider` / `EnvKeyProvider` / `FileKeyProvider` | `src/credential/key_provider.rs` |
 | credential decorator-слои `EncryptionLayer`/`CacheLayer`/`AuditLayer` | `src/credential/layer/` |
-| `ProviderCacheLayer` / `InMemoryPendingStore` | `src/credential/provider_cache.rs`, `src/credential/pending/` |
+| `InMemoryPendingStore` | `src/credential/pending/` |
 | refresh-claim (ADR-0041) | `InMemoryRefreshClaimRepo` `src/credential/refresh_claim/in_memory.rs:48`, `SqliteRefreshClaimRepo` `…/sqlite.rs:33`, `PgRefreshClaimRepo` `…/postgres.rs:22`; трейт+DTO — алиасы на порт `src/credential/refresh_claim/mod.rs:37-41` |
 
 ## 3. Зависимости и зависимые
@@ -94,7 +94,7 @@ owner-bound `CredentialPersistence`; `Scope`).
   in-memory и `PgHttpIdempotencyStore`); отдельно от портового `IdempotencyGuard`.
 - `webhook_activation.rs` — `WebhookActivationSpec` в `triggers.config`.
 - `credential/` — credential-стора, `KeyProvider`, decorator-слои (`layer/`: encryption,
-  audit, cache), `provider_cache`, `pending`, `backup`, `refresh_claim/`.
+  audit, cache), `pending`, `backup`, `refresh_claim/`.
 - `sql_error.rs` — единственная классификация `sqlx::Error` → порт-`StorageError`
   (value-free) и `decode_u64`. Крейт-локального `StorageError` нет.
 - `test_support/` (cfg test) — фикстуры Plane-A строк; `tests/` —

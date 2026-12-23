@@ -83,7 +83,7 @@ mod tests {
     }
 
     // Capability membership checks moved to compile-time: the absence
-    // of `impl Interactive | Refreshable | Revocable | Testable | Dynamic`
+    // of `impl Interactive | Refreshable | Revocable | Testable`
     // for `BasicAuthCredential` is the type-level statement that this
     // credential is static. Probe 4 (compile_fail_engine_dispatch_capability)
     // pins this guarantee at the engine dispatch site.

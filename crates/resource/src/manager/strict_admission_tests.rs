@@ -520,7 +520,6 @@ async fn older_material_than_installed_refuses_as_unchecked() {
 async fn a_store_outage_refuses_without_suspending_or_tripping_the_recovery_gate() {
     for failure in [
         CredentialObserveError::Unavailable,
-        CredentialObserveError::SourceUnavailable,
         CredentialObserveError::InvalidState,
     ] {
         let observer = ScriptedObserver::answering(Err(failure));

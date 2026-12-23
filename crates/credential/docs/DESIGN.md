@@ -11,7 +11,7 @@
 The crate contains three tightly coupled contexts that share the typed credential contract:
 
 1. **Type system** — `Credential`, typed properties/state/scheme, capability traits, registry.
-2. **Runtime** — resolve/project, refresh, lease, pending-state, cached typed handles.
+2. **Runtime** — resolve/project, refresh, pending-state.
 3. **Management** — semantic service plus the authority-bound command controller.
 
 The read-only worker runtime and shared slot projection live in `src/runtime/projection/`.
@@ -276,7 +276,7 @@ indistinguishable and key/capability rejection occurs before the encryption laye
 Only after those checks pass does it load material, re-check the id, key, revision, material epoch,
 state kind/version, and reauthentication bit against the validated head, then run the projection
 the credential type was registered with. Callers receive an opaque
-`ErasedCredentialGuard`, never `CredentialSnapshot` or raw `Any`; checked typed extraction is the
+`ErasedCredentialGuard`; checked typed extraction is the
 only way to recover `CredentialGuard<S>`. Its secret-free metadata carries both material epoch and
 aggregate revision so resource slots can reject stale replacement attempts.
 
@@ -320,11 +320,20 @@ refresh join (`REFRESH_JOIN_*`, `REFRESH_BUSY_RETRY_AFTER`) is public so the res
 per-acquire read joins a refresh in flight for the same time as slot projection.
 
 `CredentialProjectionRuntime::from_secure_parts` is the worker composition surface for that
-boundary. It accepts only an already-secured `CredentialPersistence`, `CredentialRegistry`, and
-`StateSource`, and refuses a registry with a leased (`Dynamic`) type, because a worker owns no lease
-lifecycle. It deliberately cannot own or construct refresh coordination, lease lifecycle, reclaim
-tasks, pending acquisition state, or management command authority; those remain in the server
-management runtime.
+boundary. It accepts only an already-secured `CredentialPersistence` and a `CredentialRegistry`.
+It deliberately cannot own or construct refresh coordination, reclaim tasks, pending acquisition
+state, or management command authority; those remain in the server management runtime.
+
+### Where material comes from
+
+Credential material has one source: the encrypted local store. The crate used to carry the halves
+of two other ideas that no deployment could reach: reading material from an external secret manager
+(`ExternalProvider`, `StateSource::External`, refused by every operation as not wired) and leasing
+a secret per execution (`Dynamic`, `LeaseLifecycle`, no caller of `track`). Both are removed, which
+supersedes ADR-0051. If either is built, it starts from the need: which manager, who renews, what a
+worker without the management plane may do, and what a durable record of an issued lease looks like.
+The old scheduler kept leases in the memory of one process, so a restart forgot what it had to
+revoke.
 
 ### One table of types
 
@@ -343,8 +352,8 @@ stops the freeze.
 
 `nebula-sdk` is the sole supported Rust surface. Its credential authoring contract exposes
 `Credential` on `Component`, the shared `Metadata`, typed `Config`, the `#[credential]` impl
-macro and `AuthScheme` derive, the shared `Icon`/maturity/deprecation vocabulary, built-in credential types, typed
-snapshots/context, and universal OAuth types through the SDK prelude. `integration::credential`
+macro and `AuthScheme` derive, the shared `Icon`/maturity/deprecation vocabulary, built-in credential types, the
+context, `CredentialHandle` for action slots, and universal OAuth types through the SDK prelude. `integration::credential`
 exposes resolve and credential-test outcomes. SDK-only external fixtures compile and execute
 representative credential derives, while perimeter fixtures prove that owner authority, raw
 persistence, runtime constructors, credential records, and unscoped resolvers remain unavailable.

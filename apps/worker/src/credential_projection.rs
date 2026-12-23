@@ -4,14 +4,11 @@
 //! (credentials live beside tenancy and executions), applies the key policy,
 //! secures the concrete persistence adapter, and constructs the
 //! credential-owned projection runtime. It deliberately has no management
-//! command gateway, refresh coordinator, lease lifecycle, or reclaim sweep.
+//! command gateway, refresh coordinator, or reclaim sweep.
 
 use std::sync::Arc;
 
-use nebula_credential::{
-    CredentialProjectionRuntime, CredentialProjectionRuntimeBuildError, CredentialRegistry,
-    CredentialSlotResolver, StateSource,
-};
+use nebula_credential::{CredentialProjectionRuntime, CredentialRegistry, CredentialSlotResolver};
 #[cfg(feature = "postgres")]
 use nebula_storage::credential::PgCredentialPersistence;
 use nebula_storage::credential::{
@@ -72,9 +69,6 @@ pub enum CredentialProjectionCompositionError {
     /// The deployment database could not open or migrate the credential store.
     #[error("credential store initialization failed")]
     Store(#[source] CredentialStoreStartupError),
-    /// The credential-owned projection runtime rejected incomplete parts.
-    #[error("credential projection runtime construction failed")]
-    Projection(#[from] CredentialProjectionRuntimeBuildError),
 }
 
 /// Validated key configuration for the worker's first-party projection.
@@ -108,7 +102,7 @@ impl CredentialProjectionConfig {
     ///
     /// # Errors
     ///
-    /// Returns a typed store or projection-construction failure.
+    /// Returns a typed store failure.
     pub async fn compose(
         self,
         database: &DeploymentDatabase,
@@ -119,14 +113,14 @@ impl CredentialProjectionConfig {
                 let store = SqliteCredentialPersistence::connect_pool(pool.clone())
                     .await
                     .map_err(CredentialProjectionCompositionError::Store)?;
-                build_first_party_projection_with_keyring(store, types, self.keyring)?
+                build_first_party_projection_with_keyring(store, types, self.keyring)
             },
             #[cfg(feature = "postgres")]
             DeploymentDatabase::Postgres(pool) => {
                 let store = PgCredentialPersistence::connect_pool(pool.clone())
                     .await
                     .map_err(CredentialProjectionCompositionError::Store)?;
-                build_first_party_projection_with_keyring(store, types, self.keyring)?
+                build_first_party_projection_with_keyring(store, types, self.keyring)
             },
         };
         tracing::info!(
@@ -145,7 +139,7 @@ impl CredentialProjectionConfig {
 ///
 /// # Errors
 ///
-/// Returns a typed keyring or projection-construction failure.
+/// Returns a typed keyring failure.
 pub fn build_first_party_projection<P>(
     raw_store: P,
     types: Arc<CredentialRegistry>,
@@ -156,14 +150,16 @@ where
 {
     let keyring = CredentialKeyring::from_config(key_provider, None, None)
         .map_err(CredentialProjectionCompositionError::Keyring)?;
-    build_first_party_projection_with_keyring(raw_store, types, keyring)
+    Ok(build_first_party_projection_with_keyring(
+        raw_store, types, keyring,
+    ))
 }
 
 fn build_first_party_projection_with_keyring<P>(
     raw_store: P,
     types: Arc<CredentialRegistry>,
     keyring: CredentialKeyring,
-) -> Result<Arc<dyn CredentialSlotResolver>, CredentialProjectionCompositionError>
+) -> Arc<dyn CredentialSlotResolver>
 where
     P: CredentialPersistence + 'static,
 {
@@ -177,9 +173,7 @@ where
     ));
     let audit_sink: Arc<dyn AuditSink> = Arc::new(TracingAuditSink);
     let store: Arc<dyn CredentialPersistence> = Arc::new(AuditLayer::new(encrypted, audit_sink));
-    let projection =
-        CredentialProjectionRuntime::from_secure_parts(store, types, StateSource::LocalEncrypted)?;
-    Ok(Arc::new(projection))
+    Arc::new(CredentialProjectionRuntime::from_secure_parts(store, types))
 }
 
 /// Whether `NEBULA_CRED_DEV_KEY=1` selects the fixed development key.
@@ -394,8 +388,7 @@ mod tests {
             Arc::clone(&raw_store),
             linked_credential_types(),
             bridge_keyring,
-        )
-        .expect("bridge projection composes");
+        );
         let guard = bridge
             .resolve_slot(
                 &scope,

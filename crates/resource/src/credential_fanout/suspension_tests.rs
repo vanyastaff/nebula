@@ -722,7 +722,6 @@ async fn resolver_only_driver_observes_persisted_availability_without_hints() {
         Arc::clone(&fixture.manager),
         Some(resolver),
         None,
-        None,
         Arc::new(|| {}),
     )
     .expect("resolver-only driver");
@@ -792,7 +791,6 @@ async fn a_reauth_event_triggers_a_targeted_availability_scan() {
         Arc::clone(&fixture.manager),
         Some(resolver),
         Some(Arc::clone(&bus)),
-        None,
         Arc::new(|| {}),
     )
     .expect("valid bound resource manager");

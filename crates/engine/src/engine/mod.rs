@@ -333,7 +333,7 @@ pub struct WorkflowEngine {
     /// Live-driver guard for
     /// [`spawn_resource_rotation_fanout`](Self::spawn_resource_rotation_fanout).
     ///
-    /// The driver subscribes the credential/lease buses; spawning it
+    /// The driver subscribes the credential bus; spawning it
     /// twice would subscribe twice and **double-dispatch every
     /// refresh/revoke** to the resource fan-out (non-idempotent hooks
     /// fire 2×, `RotationOutcome` metrics inflated). The composition root
@@ -460,6 +460,15 @@ pub struct WorkflowEngine {
     /// [`DashMap::remove_if`] to remove only entries that still carry its
     /// own nonce — a defensive guard against an out-of-order drop from a
     /// losing attempt clobbering the winner's registration.
+    ///
+    /// A turn owns its lease for longer than it is listed here, so the
+    /// registry alone cannot deliver every `Cancel`. The recorded request
+    /// (`ExecutionStore::request_cancel`) covers the rest, by order: the
+    /// consumer records the request before it looks here, and a turn looks
+    /// for a recorded request after it was added
+    /// ([`register_running`](Self::register_running)) and again after it was
+    /// removed ([`release_turn_lease`](Self::release_turn_lease)). Whichever
+    /// side is late sees what the other one wrote.
     ///
     /// [`cancel_execution`] looks up the token here and cancels it,
     /// closing the A3 control-queue `Cancel` path into the
@@ -619,6 +628,8 @@ impl Drop for RunningRegistration {
 
 mod checkpoint;
 pub use checkpoint::inspect_execution_outputs;
+mod failure_cause;
+use failure_cause::failure_cause;
 mod frontier;
 mod handoff;
 mod input_ports;
@@ -982,15 +993,14 @@ impl WorkflowEngine {
     /// Start resource reconciliation against the engine's
     /// [`resource_fanout_index`](Self::resource_fanout_index) +
     /// [`resource_manager`](Self::with_resource_manager) to the
-    /// credential resolver. Optional rotation and revoke streams accelerate
-    /// durable reconciliation; closing a hint bus does not stop a resolver-backed driver.
+    /// credential resolver. An optional event stream accelerates durable
+    /// reconciliation; closing it does not stop a resolver-backed driver.
     ///
-    /// `credential_bus` / `lease_bus` are the buses the credential-runtime
-    /// composition root publishes on after a refresh CAS-persists fresh
-    /// material or a lease is revoked. A `CredentialEvent::Refreshed` drives
-    /// `ResourceFanoutIndex::dispatch_refresh`, and
-    /// `CredentialEvent::Revoked` / `LeaseEvent::LeaseRevoked` drive
-    /// `dispatch_revoke`, for every resolved resource row that bound the
+    /// `credential_bus` is the bus the credential-runtime composition root
+    /// publishes on after a refresh CAS-persists fresh material or a credential
+    /// is revoked. A `CredentialEvent::Refreshed` drives
+    /// `ResourceFanoutIndex::dispatch_refresh`, and `CredentialEvent::Revoked`
+    /// drives `dispatch_revoke`, for every resolved resource row that bound the
     /// credential.
     ///
     /// Returns a [`nebula_resource::ResourceFanoutDriver`] handle; **hold
@@ -1020,7 +1030,6 @@ impl WorkflowEngine {
     pub fn spawn_resource_rotation_fanout(
         &self,
         credential_bus: Option<Arc<nebula_eventbus::EventBus<nebula_credential::CredentialEvent>>>,
-        lease_bus: Option<Arc<nebula_eventbus::EventBus<nebula_credential::LeaseEvent>>>,
     ) -> Result<Option<nebula_resource::ResourceFanoutDriver>, ResourceReconciliationStartupError>
     {
         // Only a deployment with a resource manager has anything to fan
@@ -1036,7 +1045,7 @@ impl WorkflowEngine {
         let manager = Arc::clone(manager);
 
         // Claim the live-driver slot. If it was already set, the driver is
-        // already running on its own subscriber pair —
+        // already running on its own subscriber —
         // spawning again would double-subscribe and double-dispatch every
         // event, so reject the duplicate without subscribing.
         let generation = loop {
@@ -1074,7 +1083,6 @@ impl WorkflowEngine {
             manager,
             self.credential_resolver.clone(),
             credential_bus,
-            lease_bus,
             release_generation,
         ) {
             Ok(driver) => driver,
@@ -2132,22 +2140,7 @@ impl WorkflowEngine {
             status: final_status,
             termination_reason,
             integrity_violation,
-        } = determine_final_status(&failed_node, &cancel_token, &exec_state);
-        // `Running → Cancelled` is not a one-step transition (see
-        // `nebula_execution::transition` — issue #273 documents the shortcuts
-        // the state machine carved out). When the frontier loop tore down on
-        // a cancel token, bridge through `Cancelling` so the subsequent
-        // `transition_status(Cancelled)` is valid and the persisted row
-        // records the terminal outcome. Without the bridge, the `let _`
-        // swallows the invalid-transition error and the row stays at
-        // `Running`, producing a two-truth violation against the
-        // `ExecutionResult` the engine returns.
-        if final_status == ExecutionStatus::Cancelled
-            && exec_state.status == ExecutionStatus::Running
-        {
-            let _ = exec_state.transition_status(ExecutionStatus::Cancelling);
-        }
-        let _ = exec_state.transition_status(final_status);
+        } = settle_final_status(&failed_node, &cancel_token, &mut exec_state);
 
         self.emit_frontier_integrity_if_violated(execution_id, integrity_violation);
         tracing::info!(
@@ -2326,23 +2319,59 @@ impl WorkflowEngine {
         Ok(self.spawn_lease_guard(backend, execution_id, holder, frontier_cancel))
     }
 
-    /// Release a turn's lease, then finish a cancel recorded after the
-    /// heartbeat last looked.
+    /// List a turn that owns its lease as a live run: from here on a `Cancel`
+    /// or a `Resume` drained in this process reaches it through `running`.
     ///
-    /// A turn that parks the execution releases the lease while the execution
-    /// is still non-terminal. A `Cancel` drained on another worker meanwhile
-    /// recorded the request first and then found the lease held, so it left
-    /// the cancel to the holder. This read, strictly after the release, closes
-    /// that window: either it sees the request and cancels here, or the
-    /// request was recorded after it and the consumer's own lease attempt,
-    /// which follows the record, finds the lease free and cancels there.
+    /// A `Cancel` drained between the lease and this call recorded its request
+    /// and found no live run, so the lease's heartbeat looks for one now
+    /// rather than at its next renewal.
+    fn register_running(
+        &self,
+        execution_id: ExecutionId,
+        token: CancellationToken,
+        lease: Option<&LeaseGuard>,
+    ) -> (RunningRegistration, mpsc::Receiver<ResumeRequest>) {
+        let registration_id = NEXT_REGISTRATION_ID.fetch_add(1, Ordering::Relaxed);
+        let (resume_tx, resume_rx) = mpsc::channel::<ResumeRequest>(RESUME_CHANNEL_CAPACITY);
+        self.running.insert(
+            execution_id,
+            RunningEntry {
+                registration_id,
+                token,
+                resume_tx,
+            },
+        );
+        if let Some(guard) = lease {
+            guard.registered.notify_one();
+        }
+        let registration = RunningRegistration {
+            running: Arc::clone(&self.running),
+            execution_id,
+            registration_id,
+        };
+        (registration, resume_rx)
+    }
+
+    /// End a turn: take it off the list of live runs, release its lease, then
+    /// finish a cancel recorded after the heartbeat last looked.
+    ///
+    /// A turn that parks the execution ends while the execution is still
+    /// non-terminal. A `Cancel` drained meanwhile recorded the request first
+    /// and then either tripped the token of a turn that no longer looks at
+    /// it, or found the lease held, and left the cancel to this turn. The read
+    /// below, strictly after the registration is gone and the lease is free,
+    /// closes that window: either it sees the request and cancels here, or
+    /// the request was recorded after it, and then the consumer finds neither
+    /// a live run nor a held lease and cancels there.
     async fn release_turn_lease(
         &self,
         scope: &Scope,
         execution_id: ExecutionId,
+        registration: Option<RunningRegistration>,
         lease: Option<LeaseGuard>,
         status: ExecutionStatus,
     ) {
+        drop(registration);
         let Some(guard) = lease else {
             return;
         };
@@ -2419,6 +2448,8 @@ impl WorkflowEngine {
         let heartbeat_backend = backend.clone();
         let heartbeat_holder = holder.clone();
         let heartbeat_shutdown = CancellationToken::new();
+        let registered = Arc::new(tokio::sync::Notify::new());
+        let heartbeat_registered = Arc::clone(&registered);
         let metrics = self.metrics.clone();
         let heartbeat_lost_cloned = heartbeat_lost.clone();
         let heartbeat_shutdown_cloned = heartbeat_shutdown.clone();
@@ -2428,14 +2459,23 @@ impl WorkflowEngine {
             // acquired.
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             ticker.tick().await;
-            // A cancel recorded while no runner held the lease, or while a
-            // previous holder did, is this turn's to honour from the start.
-            observe_recorded_cancel(&heartbeat_backend, execution_id, &frontier_cancel).await;
             loop {
                 tokio::select! {
                     () = heartbeat_shutdown_cloned.cancelled() => {
                         // Normal shutdown from the caller after frontier exits.
                         break;
+                    }
+                    () = heartbeat_registered.notified() => {
+                        // A cancel recorded while no runner held the lease,
+                        // while a previous holder did, or before this turn was
+                        // listed as a live run is this turn's to honour from
+                        // the start.
+                        observe_recorded_cancel(
+                            &heartbeat_backend,
+                            execution_id,
+                            &frontier_cancel,
+                        )
+                        .await;
                     }
                     _ = ticker.tick() => {
                         match heartbeat_backend
@@ -2521,6 +2561,7 @@ impl WorkflowEngine {
             handle: Some(handle),
             shutdown: heartbeat_shutdown,
             heartbeat_lost,
+            registered,
         }
     }
 
@@ -2872,27 +2913,15 @@ impl WorkflowEngine {
         // `Leased`, final-persist errors — and is defensive against
         // clobbering a winner's registration if a losing attempt ever
         // slips through.
-        let registration_id = NEXT_REGISTRATION_ID.fetch_add(1, Ordering::Relaxed);
+        //
         // Live-frontier resume channel (W-S2b): the Sender is published on the
         // `RunningEntry` alongside the cancel token so a `Resume` for this
         // still-`Running` execution (a signal wait parked with a timeout)
         // reaches the live loop; the Receiver is owned by `run_frontier`. The
         // ack on each `ResumeRequest` gates the control-queue ack on the
         // durable self-arm checkpoint (P1#1).
-        let (resume_tx, mut resume_rx) = mpsc::channel::<ResumeRequest>(RESUME_CHANNEL_CAPACITY);
-        self.running.insert(
-            execution_id,
-            RunningEntry {
-                registration_id,
-                token: cancel_token.clone(),
-                resume_tx,
-            },
-        );
-        let _cancel_registration = RunningRegistration {
-            running: Arc::clone(&self.running),
-            execution_id,
-            registration_id,
-        };
+        let (registration, mut resume_rx) =
+            self.register_running(execution_id, cancel_token.clone(), lease.as_ref());
 
         // 6. Record start metric
         self.workflow_executions_started.inc();
@@ -2993,22 +3022,7 @@ impl WorkflowEngine {
             status: final_status,
             termination_reason,
             integrity_violation,
-        } = determine_final_status(&failed_node, &cancel_token, &exec_state);
-        // `Running → Cancelled` is not a one-step transition (see
-        // `nebula_execution::transition` — issue #273 documents the shortcuts
-        // the state machine carved out). When the frontier loop tore down on
-        // a cancel token, bridge through `Cancelling` so the subsequent
-        // `transition_status(Cancelled)` is valid and the persisted row
-        // records the terminal outcome. Without the bridge, the `let _`
-        // swallows the invalid-transition error and the row stays at
-        // `Running`, producing a two-truth violation against the
-        // `ExecutionResult` the engine returns.
-        if final_status == ExecutionStatus::Cancelled
-            && exec_state.status == ExecutionStatus::Running
-        {
-            let _ = exec_state.transition_status(ExecutionStatus::Cancelling);
-        }
-        let _ = exec_state.transition_status(final_status);
+        } = settle_final_status(&failed_node, &cancel_token, &mut exec_state);
 
         // If the heartbeat lost the lease mid-run, a sibling runner
         // now owns the canonical state. We MUST NOT persist the final
@@ -3085,8 +3099,14 @@ impl WorkflowEngine {
         // strictly after persist is load-bearing: a sibling runner
         // must not observe an available lease while our terminal
         // write is still in flight.
-        self.release_turn_lease(scope, execution_id, lease, reported_status)
-            .await;
+        self.release_turn_lease(
+            scope,
+            execution_id,
+            Some(registration),
+            lease,
+            reported_status,
+        )
+        .await;
 
         self.emit_final_event(execution_id, reported_status, elapsed, &failed_node);
         self.emit_frontier_integrity_if_violated(execution_id, integrity_violation);
@@ -4262,7 +4282,16 @@ fn mark_node_failed(
     node_key: NodeKey,
     err: &EngineError,
 ) -> ErrorEnvelope {
-    let envelope = durable_error_envelope(err);
+    mark_node_failed_as(exec_state, node_key, err, durable_error_envelope(err))
+}
+
+/// [`mark_node_failed`] with the failure record already built.
+fn mark_node_failed_as(
+    exec_state: &mut ExecutionState,
+    node_key: NodeKey,
+    err: &EngineError,
+    envelope: ErrorEnvelope,
+) -> ErrorEnvelope {
     if exec_state
         .transition_node(node_key.clone(), NodeState::Failed)
         .is_ok()
@@ -4308,7 +4337,9 @@ fn mark_node_failed(
 /// rendering that chain is exactly how provider text, and any secret the
 /// provider chose to quote, reached `executions.state`, the journal, API
 /// bodies, and every log line that re-read them. A cause the engine *can* name
-/// survives as a typed code in `source_codes` instead of as prose.
+/// survives as a typed code in `source_codes` instead of as prose. That is what
+/// a credential slot or a resource failed the action with ([`failure_cause()`]),
+/// and its text joins the message only where no provider could have written it.
 ///
 /// Bounding and control-character escaping are [`ErrorEnvelope`]'s job, so a
 /// message that arrives here oversized or containing a newline cannot forge a
@@ -4324,7 +4355,17 @@ fn mark_node_failed(
 /// The frontier constructs `TaskPanicked` with engine-authored text, never a
 /// formatted `JoinError` or its foreign panic payload.
 fn durable_error_envelope(error: &EngineError) -> ErrorEnvelope {
-    // `source_codes` is deliberately left empty. `EngineError::Action` and
+    durable_error_envelope_for(error, None)
+}
+
+/// [`durable_error_envelope`] for a node whose stored resources resolved to
+/// `rows`.
+fn durable_error_envelope_for(
+    error: &EngineError,
+    rows: Option<&HashMap<ResourceKey, BoundRow>>,
+) -> ErrorEnvelope {
+    // `source_codes` names what a credential slot or a resource failed the action with, and
+    // nothing else. `EngineError::Action` and
     // `EngineError::Execution` do delegate `Classify::code` straight to their
     // inner error's code, so echoing it as a source would duplicate the
     // record's own code and tell a reader nothing. The remaining typed causes
@@ -4333,10 +4374,11 @@ fn durable_error_envelope(error: &EngineError) -> ErrorEnvelope {
     // not invent one. A cause the engine cannot name stays out of the record;
     // the durable reader gets the outer code and nothing fabricated.
     //
-    // Walking `.source()` to collect codes is not the fix it looks like: `Classify` is not a
-    // supertrait of `Error`, so once a cause is behind `&dyn Error` its code is only reachable
+    // Walking `.source()` to collect every code is not the fix it looks like: `Classify` is not
+    // a supertrait of `Error`, so once a cause is behind `&dyn Error` its code is only reachable
     // by downcasting to a concrete type, one arm per type. That list would have to be kept in
-    // step with every error type in the workspace by hand.
+    // step with every error type in the workspace by hand. A credential slot fails an action with
+    // one type and a resource with one of two, whatever the credential or the resource is.
     let (code, category, retryable) = match error.as_action_error() {
         // See the fn-level doc: `RuntimeError::ActionError`'s derived
         // classification is a constant that shadows the wrapped action's
@@ -4352,7 +4394,19 @@ fn durable_error_envelope(error: &EngineError) -> ErrorEnvelope {
             nebula_error::Classify::is_retryable(error),
         ),
     };
-    ErrorEnvelope::new(code, category, retryable).with_redacted_message(error.to_string())
+    let envelope = ErrorEnvelope::new(code, category, retryable);
+    match error
+        .as_action_error()
+        .and_then(|error| failure_cause(error, rows))
+    {
+        Some(cause) => envelope
+            .with_redacted_message(match cause.text {
+                Some(text) => format!("{error}: {text}"),
+                None => error.to_string(),
+            })
+            .with_source_codes([cause.code]),
+        None => envelope.with_redacted_message(error.to_string()),
+    }
 }
 
 /// Failure record for a setup condition the frontier recognised itself.
@@ -4491,6 +4545,9 @@ struct LeaseGuard {
     /// Tripped by the heartbeat loop when renew returns `Ok(false)` or
     /// errors — the caller uses this to refuse final-state persistence.
     heartbeat_lost: CancellationToken,
+    /// Signalled once the turn is listed as a live run: the heartbeat then
+    /// looks for a cancel recorded before that.
+    registered: Arc<tokio::sync::Notify>,
 }
 
 impl LeaseGuard {
@@ -4568,12 +4625,13 @@ impl LeaseGuard {
 
 /// Trip `frontier_cancel` when a cancel was recorded for this execution.
 ///
-/// A `Cancel` drained on a worker that cannot reach this runner's cancel
-/// registry records the request on the execution row instead (see
-/// `dispatch_cancel`). The heartbeat reads it after acquiring and after every
-/// renewal. The token is the same one the local cancel path trips, so the
-/// frontier tears down exactly as for a local cancel. A failed read is logged
-/// and retried on the next beat: it says nothing about lease ownership.
+/// Every `Cancel` is recorded on the execution row before the worker that
+/// drained it looks for a live run (see `dispatch_cancel`), and one drained
+/// where this turn is not listed reaches it only through that record. The
+/// heartbeat reads it once the turn is listed and after every renewal. The
+/// token is the same one the local cancel path trips, so the frontier tears
+/// down exactly as for a local cancel. A failed read is logged and retried on
+/// the next beat: it says nothing about lease ownership.
 async fn observe_recorded_cancel(
     backend: &crate::store_seam::LeaseBackend,
     execution_id: ExecutionId,
@@ -4611,6 +4669,59 @@ impl Drop for LeaseGuard {
             handle.abort();
         }
     }
+}
+
+/// Decide how a finished frontier ended ([`determine_final_status`]) and move
+/// `exec_state` there, so the row the caller persists and the result it
+/// reports agree.
+///
+/// The state machine refuses no decision a frontier can reach. If it ever
+/// does, the row would keep a status the result contradicts, so that is
+/// logged as an error.
+fn settle_final_status(
+    failed_node: &Option<(NodeKey, String)>,
+    cancel_token: &CancellationToken,
+    exec_state: &mut ExecutionState,
+) -> FinalStatusDecision {
+    let decision = determine_final_status(failed_node, cancel_token, exec_state);
+    if let Err(error) = move_to_final_status(exec_state, decision.status) {
+        tracing::error!(
+            target = "engine::final_status",
+            execution_id = %exec_state.execution_id,
+            status = %exec_state.status,
+            decided = %decision.status,
+            %error,
+            "the state machine refused the decided final status"
+        );
+    }
+    decision
+}
+
+/// Move `exec_state` to `status`, through `Cancelling` where the state machine
+/// requires it.
+///
+/// Neither a `Running` nor a `Paused` execution reaches `Cancelled` in one
+/// step (see `nebula_execution::transition`). A turn can end cancelled from
+/// both: a node that parks the last of the work commits `Paused` in its own
+/// checkpoint, and a cancel can still trip the token before the frontier
+/// exits. `Created` goes straight to `Cancelled`: a pre-start cancel must not
+/// fabricate a `Running` phase it never had.
+fn move_to_final_status(
+    exec_state: &mut ExecutionState,
+    status: ExecutionStatus,
+) -> Result<(), nebula_execution::ExecutionError> {
+    if exec_state.status == status {
+        return Ok(());
+    }
+    if status == ExecutionStatus::Cancelled
+        && matches!(
+            exec_state.status,
+            ExecutionStatus::Running | ExecutionStatus::Paused
+        )
+    {
+        exec_state.transition_status(ExecutionStatus::Cancelling)?;
+    }
+    exec_state.transition_status(status)
 }
 
 /// Determine the final execution status with explanatory

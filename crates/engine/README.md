@@ -118,9 +118,10 @@ configuration, and process lifecycle.
 - `EngineControlDispatch` — the canonical engine-owned `ControlDispatch` impl. For
   `Start` / `Resume` / `Restart`: reads the current `ExecutionStatus` for the ADR-0008 §5
   idempotency guard, then delegates to `WorkflowEngine::resume_execution` under the
-  ADR-0015 lease scope. For `Cancel` / `Terminate`: signals
-  `WorkflowEngine::cancel_execution` on every non-orphan delivery (idempotent via the
-  underlying `CancellationToken`; see ADR-0016 for the cooperative-cancel contract).
+  ADR-0015 lease scope. For `Cancel` / `Terminate`: records the request on the execution
+  row, then signals `WorkflowEngine::cancel_execution`, on every non-orphan delivery
+  (idempotent via the underlying `CancellationToken`; see ADR-0016 for the
+  cooperative-cancel contract).
 - `ControlDispatchError` — typed error returned from `ControlDispatch` methods; recorded on
   the control-queue row via `mark_failed` (no auto-retry — ADR-0008 §5).
 - `ExecutionResult` — post-run summary returned to the API layer.
@@ -441,8 +442,11 @@ rewriting the stored plan or selecting a replacement revision.
   consumer, so those tests are component integration evidence rather than a
   deployed end-to-end claim. When installed, `Cancel` reaches the live frontier
   loop through the per-instance cancel registry
-  (`WorkflowEngine::cancel_execution`; ADR-0016); `Terminate` currently shares
-  the cooperative-cancel body.
+  (`WorkflowEngine::cancel_execution`; ADR-0016), and a loop the registry does
+  not list, on another worker or just starting or ending, through the request
+  recorded on the execution row (`tests/cancel_races.rs`,
+  `tests/lease_takeover.rs`); `Terminate` currently shares the
+  cooperative-cancel body.
 
 - **[L2-§10]** Engine and API knife tests manually compose in-memory ports,
   `ControlConsumer`, and `EngineControlDispatch` to exercise Start/Cancel

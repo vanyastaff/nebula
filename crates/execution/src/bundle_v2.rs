@@ -81,8 +81,6 @@ pub enum CredentialCapability {
     Revocable,
     /// Provider-side validation is required.
     Testable,
-    /// Dynamic material generation is required.
-    Dynamic,
 }
 
 /// Exact credential contract expected by one selected binding.
@@ -778,13 +776,14 @@ impl CanonicalFingerprintV2 {
 }
 
 impl CredentialCapability {
+    /// Part of a recorded fingerprint: a tag keeps its meaning, and 4 (a retired
+    /// capability) is not used again.
     const fn wire_tag(self) -> u8 {
         match self {
             Self::Interactive => 0,
             Self::Refreshable => 1,
             Self::Revocable => 2,
             Self::Testable => 3,
-            Self::Dynamic => 4,
         }
     }
 }

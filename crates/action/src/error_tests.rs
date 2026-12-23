@@ -420,7 +420,7 @@ mod managed_unit {
 
 #[test]
 fn core_resource_unavailable_retryable_becomes_action_retryable() {
-    let core = nebula_core::CoreError::resource_unavailable(
+    let core = CoreError::resource_unavailable(
         "postgres",
         "pool exhausted",
         true,
@@ -433,7 +433,7 @@ fn core_resource_unavailable_retryable_becomes_action_retryable() {
 
 #[test]
 fn core_resource_not_found_is_fatal_and_names_the_resource() {
-    let action: ActionError = nebula_core::CoreError::resource_not_found("postgres").into();
+    let action: ActionError = CoreError::resource_not_found("postgres").into();
     assert!(action.is_fatal(), "an unregistered resource never retries");
     let cause = std::error::Error::source(&action).expect("the core error is the cause");
     assert_eq!(cause.to_string(), "resource not found: postgres");

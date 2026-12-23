@@ -1,18 +1,18 @@
 //! Unified credential trait (CP6).
 //!
 //! Per Tech Spec §15.4 capability sub-trait split — the previous shape
-//! (CP4) carried five `const X: bool = false` capability flags plus
+//! (CP4) carried `const X: bool = false` capability flags plus
 //! defaulted method bodies for `continue_resolve` / `refresh` / `revoke`
-//! / `test` / `release`. A plugin author setting `const REFRESHABLE =
+//! / `test`. A plugin author setting `const REFRESHABLE =
 //! true` while forgetting to override `refresh()` produced a credential
 //! that *declared* refresh capability but silently returned a
 //! "not supported" outcome — the engine treated this as a benign
 //! outcome and the credential never refreshed in production. The same
-//! silent-downgrade vector existed for the four sister capabilities.
+//! silent-downgrade vector existed for its sister capabilities.
 //!
 //! CP5/CP6 splits the capability surface into per-capability sub-traits
-//! ([`Interactive`], [`Refreshable`], [`Revocable`], [`Testable`],
-//! [`Dynamic`]) — each carries the corresponding method without a
+//! ([`Interactive`], [`Refreshable`], [`Revocable`], [`Testable`]) —
+//! each carries the corresponding method without a
 //! defaulted body, so a plugin that fails to implement the capability
 //! method fails to compile (`E0046`). Engine dispatchers bind by
 //! sub-trait (`where C: Refreshable`); a non-`Refreshable` credential
@@ -24,7 +24,6 @@
 //! [`Refreshable`]: crate::Refreshable
 //! [`Revocable`]: crate::Revocable
 //! [`Testable`]: crate::Testable
-//! [`Dynamic`]: crate::Dynamic
 
 use std::future::Future;
 
@@ -70,7 +69,6 @@ use crate::{AuthScheme, CredentialContext, error::CredentialError, resolve::Stat
 /// | Token refresh | [`Refreshable`](crate::Refreshable) |
 /// | Provider-side revocation | [`Revocable`](crate::Revocable) |
 /// | Live health probe | [`Testable`](crate::Testable) |
-/// | Per-execution ephemeral lease | [`Dynamic`](crate::Dynamic) |
 ///
 /// # Examples
 ///

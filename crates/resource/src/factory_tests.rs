@@ -993,56 +993,53 @@ async fn rotation_authority_is_manager_scoped_and_driver_loss_demotes_ready_rows
 
 #[cfg(feature = "rotation")]
 #[tokio::test]
-async fn terminal_credential_revoke_clears_material_but_lease_revoke_does_not() {
-    for terminal in [false, true] {
-        let manager = Manager::new();
-        let index = crate::ResourceFanoutIndex::new();
-        let credential_id = CredentialId::new();
-        let identity = SlotIdentity::from_bindings([("auth", "credential")]);
-        let resource = BoundTestRes::new();
-        assert_eq!(
-            resource.slot.install_projected(
-                nebula_credential::CredentialGuardMetadata::new(
-                    credential_id,
-                    nebula_core::credential_key!("test.factory-credential"),
-                    1,
-                    1,
-                ),
-                Arc::new(nebula_credential::CredentialGuard::new(7_u64)),
+async fn a_revoke_clears_the_projected_material() {
+    let manager = Manager::new();
+    let index = crate::ResourceFanoutIndex::new();
+    let credential_id = CredentialId::new();
+    let identity = SlotIdentity::from_bindings([("auth", "credential")]);
+    let resource = BoundTestRes::new();
+    assert_eq!(
+        resource.slot.install_projected(
+            nebula_credential::CredentialGuardMetadata::new(
+                credential_id,
+                nebula_core::credential_key!("test.factory-credential"),
+                1,
+                1,
             ),
-            Ok(crate::SlotUpdate::Installed)
-        );
-        let slot = Arc::clone(&resource.slot);
-        manager
-            .register(crate::RegistrationSpec {
-                resource,
-                config: TestConfig {
-                    name: "resource".to_owned(),
-                },
-                scope: ScopeLevel::Global,
-                slot_identity: identity.clone(),
-                topology: Resident::<BoundTestRes>::new(resident::config::Config::default()),
-                recovery_gate: None,
-                rate_limit: None,
-            })
-            .expect("resource registers");
-        index.bind(
-            credential_id,
-            crate::key_of::<BoundTestRes>(),
-            ScopeLevel::Global,
-            "auth",
-            identity,
-        );
+            Arc::new(nebula_credential::CredentialGuard::new(7_u64)),
+        ),
+        Ok(crate::SlotUpdate::Installed)
+    );
+    let slot = Arc::clone(&resource.slot);
+    manager
+        .register(crate::RegistrationSpec {
+            resource,
+            config: TestConfig {
+                name: "resource".to_owned(),
+            },
+            scope: ScopeLevel::Global,
+            slot_identity: identity.clone(),
+            topology: Resident::<BoundTestRes>::new(resident::config::Config::default()),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+        .expect("resource registers");
+    index.bind(
+        credential_id,
+        crate::key_of::<BoundTestRes>(),
+        ScopeLevel::Global,
+        "auth",
+        identity,
+    );
 
-        let outcome = index.prepare_revoke(credential_id, &manager, terminal);
+    let outcome = index.prepare_revoke(credential_id, &manager);
 
-        assert_eq!(outcome.failed(), 0);
-        assert_eq!(
-            slot.load().is_none(),
-            terminal,
-            "only credential-level terminal authority may clear projected material"
-        );
-    }
+    assert_eq!(outcome.failed(), 0);
+    assert!(
+        slot.load().is_none(),
+        "a revoked credential leaves no projected material in the row"
+    );
 }
 
 #[cfg(feature = "rotation")]

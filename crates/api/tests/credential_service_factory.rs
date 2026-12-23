@@ -1,11 +1,9 @@
 //! The credential-service factory composes a working service and the wired
 //! service performs a real controller-create/service-get round-trip.
 //!
-//! This is the runtime proof for the factory's two load-bearing invariants:
-//! (1) `CredentialServiceBuilder::build` runs a capability⊆ops gate, so a
-//! successful build proves the default static types have matching base
-//! dispatch ops without advertising unsupported interactive capabilities; (2) the
-//! fixed dev key actually base64-decodes to a valid AES-256 key.
+//! This is the runtime proof that the default static types work through the
+//! composed service, and that the fixed dev key base64-decodes to a valid
+//! AES-256 key.
 
 use std::sync::Arc;
 
@@ -26,11 +24,7 @@ const TEST_KEY_B64: &str = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=";
 #[tokio::test]
 async fn factory_builds_service_and_create_round_trips() {
     let key = Arc::new(EnvKeyProvider::from_base64(TEST_KEY_B64).expect("valid 32-byte AES key"));
-    // `build()` runs the capability⊆ops gate; success proves the registry's
-    // advertised caps match the registered base ops for the static types.
-    let svc = with_memory_store(key)
-        .await
-        .expect("service composes (advertised caps match ops)");
+    let svc = with_memory_store(key).await.expect("service composes");
 
     // A non-interactive create round-trips through the wired ops + display.
     let scope = TenantScope::new("org", "ws");

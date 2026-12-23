@@ -18,7 +18,6 @@ use nebula_action::capability::default_resource_accessor;
 use nebula_core::NodeKey;
 use nebula_core::accessor::{CredentialAccessor, ResourceAccessor};
 use nebula_core::id::{ExecutionId, WorkflowId};
-use nebula_credential::default_credential_accessor;
 use nebula_error::ErrorCode;
 use nebula_execution::state::ExecutionState;
 use nebula_storage_port::Scope;
@@ -248,102 +247,24 @@ impl WorkflowEngine {
         let sem = semaphore.clone();
         let outputs_ref = outputs.clone();
 
-        // The exact durable manifest is the sole action credential allowlist.
-        // Direct/storeless execution and a missing site entry both deny every key.
-        let credential_bindings = self
+        // The durable manifest is the only grant of a credential: direct or
+        // storeless execution has none, so every slot is refused.
+        let manifest = self
             .credential_bindings_by_execution
             .get(&execution_id)
-            .map(|manifest| {
-                manifest
-                    .entries()
-                    .iter()
-                    .filter_map(|entry| match (entry.site(), entry.target()) {
-                        (
-                            nebula_execution::ExecutionBindingSiteV2::Node(site),
-                            nebula_execution::ExecutionBindingTargetV2::Credential {
-                                credential_id,
-                                contract,
-                            },
-                        ) if site == &node_key => Some((
-                            entry.slot_key().to_owned(),
-                            (*credential_id, contract.clone()),
-                        )),
-                        _ => None,
-                    })
-                    .collect::<HashMap<_, _>>()
-            })
-            .unwrap_or_default();
-        let allowed_keys = credential_bindings.keys().cloned().collect();
-        let credentials: Arc<dyn CredentialAccessor> = if let (Some(resolver), Some(scope)) = (
-            &self.credential_resolver,
+            .map(|manifest| Arc::clone(&manifest));
+        let source = self.credential_resolver.clone().zip(
             self.credential_scopes_by_execution
                 .get(&execution_id)
-                .map(|scope| scope.value().clone()),
-        ) {
-            let resolver = Arc::clone(resolver);
-            let cancel = cancel_token.clone();
-            let credential_bindings = Arc::new(credential_bindings);
-            Arc::new(EngineCredentialAccessor::new(
-                allowed_keys,
-                move |slot_key: &str| {
-                    let resolver = Arc::clone(&resolver);
-                    let scope = scope.clone();
-                    let cancel = cancel.clone();
-                    let binding = credential_bindings.get(slot_key).cloned();
-                    async move {
-                        let (credential_id, contract) = binding.ok_or_else(|| {
-                            nebula_core::CoreError::RegistryInvariant(
-                                "credential slot allowlist and manifest diverged",
-                            )
-                        })?;
-                        let required_capabilities = contract.required_capabilities().iter().fold(
-                            nebula_credential::Capabilities::empty(),
-                            |set, capability| {
-                                set | match capability {
-                                    nebula_execution::CredentialCapability::Interactive => {
-                                        nebula_credential::Capabilities::INTERACTIVE
-                                    },
-                                    nebula_execution::CredentialCapability::Refreshable => {
-                                        nebula_credential::Capabilities::REFRESHABLE
-                                    },
-                                    nebula_execution::CredentialCapability::Revocable => {
-                                        nebula_credential::Capabilities::REVOCABLE
-                                    },
-                                    nebula_execution::CredentialCapability::Testable => {
-                                        nebula_credential::Capabilities::TESTABLE
-                                    },
-                                    nebula_execution::CredentialCapability::Dynamic => {
-                                        nebula_credential::Capabilities::DYNAMIC
-                                    },
-                                }
-                            },
-                        );
-                        let key = contract.key().clone();
-                        let guard = resolver
-                            .resolve_slot(
-                                &scope,
-                                credential_id,
-                                key.clone(),
-                                required_capabilities,
-                                cancel,
-                            )
-                            .await
-                            .map_err(|error| {
-                                tracing::debug!(
-                                    credential.key = key.as_str(),
-                                    error = %error,
-                                    "credential slot resolution failed"
-                                );
-                                nebula_core::CoreError::credential_not_found(key)
-                            })?;
-                        Ok(Box::new(guard) as Box<dyn std::any::Any + Send + Sync>)
-                    }
-                },
-                node_def.action_key.as_str().to_owned(),
-            ))
-        } else {
-            default_credential_accessor()
-        };
+                .map(|scope| scope.clone()),
+        );
+        let credentials: Arc<dyn CredentialAccessor> = Arc::new(EngineCredentialAccessor::new(
+            manifest.as_deref(),
+            &nebula_execution::ExecutionBindingSiteV2::Node(node_key.clone()),
+            source,
+            cancel_token.clone(),
+            node_def.action_key.as_str().to_owned(),
+        ));
 
         // Build resource accessor: wrap the manager-backed global accessor in
         // a LayeredResourceAccessor (M6.1 — Phase 6). Phase 6 plugs in the

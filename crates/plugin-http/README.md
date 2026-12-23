@@ -65,6 +65,10 @@ What an answer means:
 | `4xx` that a repeat would not change | The node fails, or succeeds with `accept_rejections` |
 | `408`, `425`, `429`, `5xx`, no answer | The request is repeated where that is safe, then the node fails |
 
+The record of a failed node says which it was, such as `404 Not Found` or
+`could not connect`. It never quotes the answer; for that, set
+`accept_rejections`.
+
 A request that may have reached the provider is repeated only if that is safe:
 `GET`, `HEAD`, `OPTIONS`, `PUT` and `DELETE`, or a `POST` or `PATCH` with an
 `idempotency_key`. The provider then gets an `Idempotency-Key` header made from

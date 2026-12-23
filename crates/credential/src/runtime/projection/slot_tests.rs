@@ -301,7 +301,6 @@ async fn resolve_fixture(
     resolve_slot_with(
         store,
         registry,
-        &StateSource::LocalEncrypted,
         SlotResolutionRequest {
             scope,
             credential_id: id,

@@ -44,8 +44,6 @@ impl CredentialService {
     ///
     /// # Errors
     ///
-    /// - [`CredentialServiceError::ExternalSourceNotWired`] — the material does
-    ///   not live in the local store.
     /// - [`CredentialServiceError::NotFound`] — absent or cross-tenant id.
     /// - [`CredentialServiceError::CapabilityUnsupported`] — type is not `Testable`.
     /// - [`CredentialServiceError::Provider`] — the probe itself failed.
@@ -54,7 +52,6 @@ impl CredentialService {
         scope: &TenantScope,
         id: &str,
     ) -> Result<TestResult, CredentialServiceError> {
-        self.ensure_local_source()?;
         let stored = self.load_owned(scope, id).await?;
         let status = self
             .ensure_operation_open(&scope.selector(stored.credential_id()))
@@ -129,8 +126,6 @@ impl CredentialService {
     ///
     /// # Errors
     ///
-    /// - [`CredentialServiceError::ExternalSourceNotWired`] — the material does
-    ///   not live in the local store.
     /// - [`CredentialServiceError::NotFound`] — absent or cross-tenant id.
     /// - [`CredentialServiceError::CapabilityUnsupported`] — type is not `Refreshable`.
     /// - [`CredentialServiceError::OutcomeUnknown`] — provider/persistence
@@ -150,7 +145,6 @@ impl CredentialService {
         scope: &TenantScope,
         id: &str,
     ) -> Result<ManagementRefreshReport, CredentialServiceError> {
-        self.ensure_local_source()?;
         // Read the current head before attempting refresh. A failure proven to
         // occur before provider dispatch may fall back to still-valid material.
         // The report's `refreshed: false` keeps that fallback honest.
@@ -630,17 +624,17 @@ impl CredentialService {
         matches!(e, CredentialServiceError::TransientProvider(_))
     }
 
-    /// Revoke the credential at the provider, release any leases, and write a
-    /// revoke **tombstone** over the stored row (it is not deleted).
+    /// Revoke the credential at the provider and write a revoke **tombstone**
+    /// over the stored row (it is not deleted).
     ///
-    /// Owner-checked first. Provider-side revoke, lease release, and the
+    /// Owner-checked first. Provider-side revoke and the
     /// version-fenced tombstone transition run once inside the cancel-safe
     /// credential mutation coordinator. An erased integration error is
     /// outcome-unknown because the trait cannot prove provider-side revocation
     /// did not happen. A local finalization failure after provider success is
     /// non-replayable
     /// [`CredentialServiceError::RevokePostProviderPersistence`].
-    /// Lease release remains best-effort; the stored row then transitions into
+    /// After a confirmed revoke the stored row transitions into
     /// the structural tombstone state, which contains no live-only secret or
     /// metadata fields.
     /// On success [`CredentialObserver::on_revoke`](super::observer::CredentialObserver::on_revoke) fires.
@@ -663,8 +657,6 @@ impl CredentialService {
     ///
     /// # Errors
     ///
-    /// - [`CredentialServiceError::ExternalSourceNotWired`] — the material does
-    ///   not live in the local store.
     /// - [`CredentialServiceError::NotFound`] — absent, cross-tenant, or already-revoked id.
     /// - [`CredentialServiceError::CapabilityUnsupported`] — type is not `Revocable`.
     /// - [`CredentialServiceError::OutcomeUnknown`] — provider/persistence
@@ -677,7 +669,6 @@ impl CredentialService {
         scope: &TenantScope,
         id: &str,
     ) -> Result<(), CredentialServiceError> {
-        self.ensure_local_source()?;
         let stored = self.load_owned(scope, id).await?;
         let revoke = self.registered(stored.credential_key())?.revoke()?;
         let credential_id = stored.credential_id();
@@ -707,7 +698,6 @@ impl CredentialService {
         };
 
         let store = self.store.clone();
-        let lease = self.lease.clone();
         let observer = self.observer.clone();
         let selector_for_task = selector.clone();
         let id_owned = id.to_owned();
@@ -736,17 +726,6 @@ impl CredentialService {
                         // A stored state that does not decode fails before the
                         // provider implementation is entered.
                         Err(error) => return RefreshDisposition::no_state_change(Err(error)),
-                    }
-
-                    // Best effort inside the owned section: caller Drop cannot
-                    // interrupt the path between provider revoke and tombstone.
-                    let released = lease.revoke_for_credential(credential_id).await;
-                    if released > 0 {
-                        tracing::info!(
-                            credential.id = %id_owned,
-                            released,
-                            "released dynamic leases for revoked credential"
-                        );
                     }
 
                     // Finalize under the persisted revoke/material fence.

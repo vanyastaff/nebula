@@ -367,7 +367,7 @@ async fn credentials_urls_and_bodies_never_reach_debug_or_logs() {
     debug.push(format!("{response:?}"));
     let refused = managed.submit(request()).await.expect_err("401 is refused");
     assert_unit_error(&refused, &ErrorKind::Permanent, SentState::Sent);
-    assert_eq!(refused.detail(), "Unauthorized");
+    assert_eq!(refused.detail(), "401 Unauthorized");
     debug.push(format!("{refused:?}"));
     debug.push(refused.to_string());
     debug.push(Error::from(refused).to_string());
@@ -1109,7 +1109,7 @@ async fn a_body_over_its_budget_is_permanent_and_errors_are_not_streamed() {
         .await
         .expect_err("an error status is not streamed");
     assert_unit_error(&error, &ErrorKind::Permanent, SentState::Sent);
-    assert_eq!(error.detail(), "Not Found");
+    assert_eq!(error.detail(), "404 Not Found");
 }
 
 /// Grants every call and keeps what each one settled as.

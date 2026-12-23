@@ -49,10 +49,6 @@ impl CredentialService {
         props: Value,
         display: CredentialDisplay,
     ) -> Result<CredentialHead, CredentialServiceError> {
-        // Fail loud if an external source was configured but its
-        // resolution wiring is not implemented yet — never silently
-        // resolve from the local store under a Vault-configured service.
-        self.ensure_local_source()?;
         // The type must be registered (TypeUnknown closes the abuse where
         // an unregistered key reaches resolution).
         let registered = self.registered(credential_key)?;
@@ -269,9 +265,6 @@ impl CredentialService {
         // display-only update carries the existing state through.
         let resolved = match props {
             Some(props) => {
-                // Match create/acquisition: an external source must never
-                // fall back to resolving replacement material locally.
-                self.ensure_local_source()?;
                 let ctx = self.owner_context(scope);
                 Some(
                     self.registered(existing.credential_key())?

@@ -2,8 +2,8 @@ use std::sync::OnceLock;
 
 use nebula_action::{
     ActionRuntimeContext, FromWorkflowNode, InstanceFactory, TriggerRuntimeContext, action::Action,
-    context::CredentialContextExt, error::ActionError, metadata::ActionMetadata,
-    stateful::StatefulAction, stateless::StatelessAction,
+    error::ActionError, metadata::ActionMetadata, stateful::StatefulAction,
+    stateless::StatelessAction,
 };
 use nebula_core::{
     BaseContext, Dependencies,
@@ -606,7 +606,10 @@ async fn metrics_recorded_on_execution() {
 #[tokio::test]
 async fn trigger_context_construction_is_usable_in_runtime() {
     let ctx = test_trigger_context();
-    assert!(!ctx.has_credential_id("missing").await);
+    assert!(
+        !nebula_core::context::HasCredentials::credentials(&ctx)
+            .has(&nebula_core::credential_key!("missing"))
+    );
     assert!(
         ctx.schedule_after(std::time::Duration::from_millis(1))
             .await

@@ -1,9 +1,8 @@
 //! Compile-fail probe: two `#[credential(key = "...")]` slots with the same
 //! key on different fields are rejected at macro expansion.
 
-use nebula_action::{Action, CredentialGuard};
-
-struct FakeCred;
+use nebula_action::{Action, CredentialHandle};
+use nebula_credential::BearerTokenCredential;
 
 #[derive(Action)]
 #[action(
@@ -13,9 +12,9 @@ struct FakeCred;
 )]
 struct ConflictingSlotKeys {
     #[credential(key = "shared")]
-    cred_a: CredentialGuard<FakeCred>,
+    cred_a: CredentialHandle<BearerTokenCredential>,
     #[credential(key = "shared")]
-    cred_b: CredentialGuard<FakeCred>,
+    cred_b: CredentialHandle<BearerTokenCredential>,
 }
 
 fn main() {}

@@ -82,6 +82,16 @@ impl ResourceConfig for HttpPoolConfig {
         self.max_connections.hash(&mut h);
         h.finish()
     }
+
+    fn validate(&self) -> Result<(), nebula_resource::Error> {
+        if self.base_url.starts_with("ftp:") {
+            return Err(
+                nebula_resource::Error::permanent(format!("cannot use {}", self.base_url))
+                    .with_detail("base_url must use https"),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -309,6 +319,22 @@ fn known_kind_out_of_range_value_is_register_error() {
         matches!(err, RegistrarError::Register { .. }),
         "an out-of-range value is a schema (Register) failure, got {err:?}"
     );
+}
+
+/// The API shows the detail to whoever saves the row; the message, which may
+/// quote the config, stays in the server's log.
+#[test]
+fn a_kinds_own_refusal_keeps_the_detail_of_its_author() {
+    let err = registry_with_http_pool()
+        .validate(
+            "http_pool",
+            json!({ "base_url": "ftp://user:pass@x.test", "max_connections": 8 }),
+        )
+        .expect_err("the kind refuses the config");
+    let RegistrarError::Register { source, .. } = err else {
+        panic!("expected Register for a kind's own refusal, got {err:?}");
+    };
+    assert_eq!(source.detail(), Some("base_url must use https"));
 }
 
 /// An undeclared, secret-shaped field is rejected by the closed-set

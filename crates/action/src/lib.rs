@@ -113,7 +113,7 @@ pub use action::{Action, key_of};
 pub use agent::{AgentAction, AgentActionAdapter};
 pub use capability::{ExecutionEmitter, TriggerHealth, TriggerHealthSnapshot, TriggerScheduler};
 pub use context::{
-    ActionContext, ActionContextExt, ActionRuntimeContext, CredentialContextExt, HasNodeIdentity,
+    ActionContext, ActionContextExt, ActionRuntimeContext, CredentialHandle, HasNodeIdentity,
     HasSupportInputs, HasTriggerScheduling, HasWebhookEndpoint, SupportInputs, TriggerContext,
     TriggerRuntimeContext,
 };
@@ -127,7 +127,8 @@ pub use effect::{
     RemoteEffectPolicyBuilder, RemoteEffectPolicyError, StableKeyGuarantee,
 };
 pub use error::{
-    ActionError, ActionErrorExt, MAX_VALIDATION_DETAIL, RetryHintCode, ValidationReason,
+    ActionError, ActionErrorExt, CredentialSlotError, MAX_VALIDATION_DETAIL, RetryHintCode,
+    ValidationReason,
 };
 pub use factory::{
     ActionFactory, GenericAgentFactory, GenericControlFactory, GenericResourceFactory,
@@ -145,7 +146,7 @@ pub use metadata::{
     ActionAdmissionError, ActionCompatibilityError, ActionDefinition, ActionKind, ActionMetadata,
     ActionReadmissionError, IsolationLevel, RecordedActionDefinition,
 };
-pub use nebula_action_macros::{Action, action_phantom};
+pub use nebula_action_macros::Action;
 pub use nebula_core::{BranchKey, KeyValidationError, KeyValidationErrorKind, PortKey};
 pub use nebula_core::{
     Context, Dependencies,
@@ -153,7 +154,7 @@ pub use nebula_core::{
     context::{HasCredentials, HasEventBus, HasLogger, HasMetrics, HasResources},
 };
 pub use nebula_core::{OperationCallId, OperationId};
-pub use nebula_credential::{CredentialGuard, CredentialRef};
+pub use nebula_credential::CredentialGuard;
 pub use nebula_metadata::{
     Icon, MetadataBuildError, MetadataError, MetadataName, MetadataVersion, metadata_name,
 };
