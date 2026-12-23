@@ -938,7 +938,10 @@ impl Parse for PropertyValidateEntry {
                 "file" => parse_file(&content),
                 "each" => {
                     if content.is_empty() {
-                        return Err(syn::Error::new(name.span(), "each requires at least one rule"));
+                        return Err(syn::Error::new(
+                            name.span(),
+                            "each requires at least one rule",
+                        ));
                     }
                     let rules: PropertyValidate = content.parse()?;
                     if rules.file.is_some() {

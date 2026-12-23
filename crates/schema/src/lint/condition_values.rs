@@ -1,8 +1,9 @@
 //! Refuses a condition that compares a field with a value it never holds.
 //!
-//! `kind == "emial"` names an existing field, so the reference lints pass it,
-//! and the field it controls then never appears. The author learns about it
-//! here instead of the person who fills in the form.
+//! With the options `email` and `phone`, `kind == "mail"` names an existing
+//! field, so the reference lints pass it, and the field it controls never
+//! appears. The author learns about it here instead of the person who fills in
+//! the form.
 
 use nebula_validator::{Predicate, Rule, RuleView};
 use serde_json::Value;

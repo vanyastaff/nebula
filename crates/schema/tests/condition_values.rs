@@ -43,7 +43,7 @@ const REFUSED: [&str; 1] = ["rule.impossible_value /address"];
 #[test]
 fn an_option_that_does_not_exist_is_refused() {
     assert_eq!(
-        shown_when([kind().into()], eq("/kind", json!("emial"))),
+        shown_when([kind().into()], eq("/kind", json!("mail"))),
         REFUSED
     );
     let one_of = Predicate::In(
