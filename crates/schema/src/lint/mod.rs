@@ -932,22 +932,26 @@ fn is_pair(item: Option<&Property>) -> bool {
     )
 }
 
-/// A key that the item does not declare is a mistyped one: the rule skips items
-/// without a value at the key, so it would never find a duplicate.
+/// The rule skips items without a value at the key, so it would never find a
+/// duplicate under a key that the item does not declare or cannot hold.
 fn lint_unique_by(list: &ListField, path: &FieldPath, report: &mut ValidationReport) {
-    let Some(Property::Object(item)) = list.item.as_deref() else {
-        return;
+    let declares = |key: &str| match list.item.as_deref() {
+        Some(Property::Object(item)) => item.fields.iter().any(|field| field.key().as_str() == key),
+        Some(
+            Property::String(_)
+            | Property::Number(_)
+            | Property::Boolean(_)
+            | Property::Code(_)
+            | Property::File(_),
+        ) => false,
+        // A list of secrets already refuses the rule when it is resolved.
+        _ => true,
     };
     let mut pending: Vec<_> = list.rules.iter().map(Rule::root).collect();
     while let Some(rule) = pending.pop() {
         match rule.view() {
             RuleView::Deferred(DeferredRule::UniqueBy(key)) => {
-                let declared = key.segments().next().is_none_or(|first| {
-                    item.fields
-                        .iter()
-                        .any(|field| field.key().as_str() == first)
-                });
-                if !declared {
+                if !key.segments().next().is_none_or(|first| declares(&first)) {
                     report.push(
                         ValidationError::builder("dangling_reference")
                             .at(path.clone())

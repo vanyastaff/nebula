@@ -451,21 +451,21 @@ trait LoaderPageItem: Serialize + Send + 'static {
 impl LoaderPageItem for SourceField {
     const KIND: &'static str = "record";
 
-    /// The deepest of the declaration itself and of the defaults and options
-    /// anywhere in it. The values of a rule are limited where it is built.
+    /// The deepest value the declaration describes: a default or an option
+    /// counts from the level of the field that holds it. The values of a rule
+    /// are limited where it is built.
     fn depth(&self) -> usize {
         let mut deepest = 0;
         let mut level = vec![&self.property];
         for nesting in 0.. {
             let mut children = Vec::new();
             for property in level {
-                deepest = deepest
-                    .max(nesting)
-                    .max(property.default().map_or(0, json_depth));
+                let mut own = property.default().map_or(0, json_depth);
                 if let Property::Select(select) = property {
                     let options = select.options.iter().map(LoaderPageItem::depth);
-                    deepest = deepest.max(options.max().unwrap_or(0));
+                    own = own.max(options.max().unwrap_or(0));
                 }
+                deepest = deepest.max(own.saturating_add(nesting));
                 push_children(property, &mut children);
             }
             if children.is_empty() {

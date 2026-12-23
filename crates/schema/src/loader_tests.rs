@@ -211,6 +211,11 @@ async fn the_cursor_counts_towards_the_page_bytes() {
     Property::from(Property::string(field_key!("inner"))),
     |item, _| Property::list(key.clone()).item(item).into(),
 ))]
+#[case::default_inside_a_declaration(|key: FieldKey, _| (0..40).fold(
+    Property::from(Property::json(field_key!("inner"))
+        .default((0..25).fold(Value::Null, |value, _| Value::Array(vec![value])))),
+    |item, _| Property::list(key.clone()).item(item).into(),
+))]
 #[tokio::test]
 async fn load_records_rejects_excessive_item_depth(
     #[case] property: fn(FieldKey, Value) -> Property,
