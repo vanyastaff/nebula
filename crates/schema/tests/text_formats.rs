@@ -3,8 +3,7 @@
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, Utc};
 use nebula_schema::{
-    AuthoredValue, HasSchema, InputHint, Property, PropertyTypeContract, Rule, Schema,
-    SchemaDirection, TextFormat, ValidSchema, field_key,
+    AuthoredValue, HasSchema, InputHint, Property, Rule, Schema, TextFormat, ValidSchema, field_key,
 };
 use pretty_assertions::assert_eq;
 use serde::Deserialize;
@@ -195,28 +194,6 @@ fn a_condition_on_a_text_that_the_format_refuses_is_refused() {
         .map(nebula_schema::ValidationError::code)
         .collect();
     assert_eq!(codes, ["rule.impossible_value"]);
-}
-
-#[test]
-fn a_date_type_describes_itself() {
-    #[derive(Schema)]
-    #[expect(dead_code, reason = "only the schema is read")]
-    struct Shift {
-        date: NaiveDate,
-        moments: Vec<DateTime<Utc>>,
-        #[property(validate(format = decimal))]
-        total: String,
-    }
-    let graph =
-        <Shift as PropertyTypeContract>::definition(SchemaDirection::Input).expect("a graph");
-    let text = serde_json::to_string(&graph.to_document()).expect("a JSON graph");
-    for rule in [
-        r#"{"format":"date"}"#,
-        r#"{"format":"date_time"}"#,
-        r#"{"format":"decimal"}"#,
-    ] {
-        assert!(text.contains(rule), "{rule} in {text}");
-    }
 }
 
 #[cfg(feature = "schemars")]

@@ -273,7 +273,7 @@ mod tests {
             .into_iter()
             .collect::<Vec<_>>();
         assert_eq!(absolute_rewritable_path_at(&trees, 3), Some("serde_json"));
-        let trees = quote!(<T as ::nebula_schema::PropertyType>)
+        let trees = quote!(<T as ::nebula_schema::HasSchema>)
             .into_iter()
             .collect::<Vec<_>>();
         assert_eq!(

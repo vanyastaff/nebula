@@ -1759,9 +1759,39 @@ pub(crate) struct SerdeAttrs {
     /// struct-variant field), so it is rejected rather than silently ignored —
     /// ignoring it would desync the schema key from the wire key (a C1 break).
     pub rename_all_fields_span: Option<Span>,
+    /// `#[serde(transparent)]` on the container.
+    pub transparent: bool,
+    /// `#[serde(default)]` or `#[serde(default = "..")]`.
+    pub default: Option<SerdeDefault>,
+    /// The first option that changes the wire shape in a way the schema cannot
+    /// state.
+    unsupported: Option<syn::Error>,
+}
+
+/// What serde puts in place of an absent key.
+pub(crate) enum SerdeDefault {
+    /// `Default::default()`.
+    Trait(Span),
+    /// A function named by path.
+    Provider(syn::Path),
+}
+
+impl SerdeDefault {
+    pub(crate) fn span(&self) -> Span {
+        match self {
+            Self::Trait(span) => *span,
+            Self::Provider(path) => path.span(),
+        }
+    }
 }
 
 impl SerdeAttrs {
+    /// Refuse an option that would let serde read or write another shape than
+    /// the schema states.
+    pub(crate) fn ensure_supported(&self) -> syn::Result<()> {
+        self.unsupported.clone().map_or(Ok(()), Err)
+    }
+
     pub(crate) fn from_attrs(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut out = Self::default();
         for attr in attrs.iter().filter(|a| a.path().is_ident("serde")) {
@@ -1814,13 +1844,61 @@ impl SerdeAttrs {
                              `#[serde(rename_all = \"..\")]`",
                         ));
                     },
-                    // Every other serde attribute is irrelevant to the schema key.
-                    _ => {},
+                    Meta::Path(p) if p.is_ident("transparent") => out.transparent = true,
+                    Meta::Path(p) if p.is_ident("default") => {
+                        out.default = Some(SerdeDefault::Trait(p.span()));
+                    },
+                    Meta::NameValue(nv) if nv.path.is_ident("default") => {
+                        let mut provider: syn::Path =
+                            syn::parse_str(&expr_str(&nv.value, "default")?)?;
+                        // Errors about the function point at the authored attribute.
+                        for segment in &mut provider.segments {
+                            segment.ident.set_span(nv.value.span());
+                        }
+                        out.default = Some(SerdeDefault::Provider(provider));
+                    },
+                    Meta::NameValue(nv) if nv.path.is_ident("skip_serializing_if") => {
+                        if !is_option_is_none(&expr_str(&nv.value, "skip_serializing_if")?) {
+                            out.refuse(
+                                nv,
+                                "skip_serializing_if takes only Option::is_none here: with another \
+                                 function a required field can be missing from the output",
+                            );
+                        }
+                    },
+                    // These do not change the shape on the wire.
+                    meta if [
+                        "borrow",
+                        "bound",
+                        "crate",
+                        "deny_unknown_fields",
+                        "skip_serializing",
+                    ]
+                    .iter()
+                    .any(|name| meta.path().is_ident(name)) => {},
+                    _ => out.refuse(
+                        meta,
+                        "the schema cannot state what this serde option does to the value; \
+                         implement HasSchema by hand",
+                    ),
                 }
             }
         }
         Ok(out)
     }
+
+    fn refuse(&mut self, option: &impl quote::ToTokens, message: &str) {
+        self.unsupported
+            .get_or_insert_with(|| syn::Error::new_spanned(option, message));
+    }
+}
+
+/// Whether the path names `Option::is_none`, in short or in full.
+fn is_option_is_none(path: &str) -> bool {
+    matches!(
+        path.replace(' ', "").trim_start_matches("::"),
+        "Option::is_none" | "std::option::Option::is_none" | "core::option::Option::is_none"
+    )
 }
 
 /// Extract a string literal from a `name = "value"` serde meta.

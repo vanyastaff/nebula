@@ -1,7 +1,7 @@
 ---
 name: Schema, metadata and slot authoring
 status: proposed
-implementation: property value primitive partially shipped
+implementation: property value primitive partially shipped; directional codecs rejected
 last-reviewed: 2026-09-15
 related:
   - ../../../docs/INTEGRATION_MODEL.md
@@ -16,6 +16,13 @@ related:
 # Schema, metadata and slot authoring
 
 ## Status and Decision
+
+> **The codec part of this proposal is rejected.** `schema_type`, `PropertyType`,
+> `InputCodec`, `OutputCodec` and the definition graph were built, stayed without
+> a user and were removed: `ValidSchema` is the only model of a type, and
+> `#[derive(Schema)]` next to the serde derives is how a type gets one. Read the
+> passages below that require codec evidence as history. The parts about
+> properties, slots, metadata and trigger output still stand as a proposal.
 
 This is the proposed implementation contract for revising design-only PR1027.
 The user authorizes a breaking architectural redesign, superseding issue 992's

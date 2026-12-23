@@ -210,7 +210,7 @@ fn mode_has_closed_envelope_and_open_payload(#[case] input: Value, #[case] accep
 #[case::string(Property::string(field_key!("value")).no_expression().into(), json!("text"))]
 #[case::code(Property::code(field_key!("value")).no_expression().into(), json!("code"))]
 #[case::number(Property::number(field_key!("value")).no_expression().into(), json!(2.5))]
-#[case::integer(Property::number(field_key!("value")).integer().no_expression().into(), json!(2.0))]
+#[case::integer(Property::number(field_key!("value")).integer().no_expression().into(), json!(2))]
 #[case::boolean(Property::boolean(field_key!("value")).into(), json!(false))]
 #[case::file(Property::file(field_key!("value")).no_expression().into(), json!("https://example.com/file.txt"))]
 fn scalar_shapes_match(#[case] field: Property, #[case] value: Value) {
@@ -220,6 +220,28 @@ fn scalar_shapes_match(#[case] field: Property, #[case] value: Value) {
         assert_parity(&schema, json!({"value": wrong}), false);
     }
     assert_parity(&schema, json!({}), true);
+}
+
+/// JSON Schema and the runtime both take `2.0` as an integer; the runtime hands
+/// it on as `2`, because an integer type does not read the other spelling.
+#[test]
+fn an_integral_float_is_an_integer() {
+    let schema = Schema::builder()
+        .property(
+            Property::number(field_key!("value"))
+                .integer()
+                .no_expression(),
+        )
+        .build()
+        .unwrap();
+    let input = json!({"value": 2.0});
+    assert!(exported_validator(&schema).is_valid(&input));
+    let resolved = schema
+        .validate(AuthoredValue::from_data(input).unwrap())
+        .unwrap()
+        .resolve_data()
+        .unwrap();
+    assert_eq!(resolved.values().to_json(), json!({"value": 2}));
 }
 
 #[rstest]

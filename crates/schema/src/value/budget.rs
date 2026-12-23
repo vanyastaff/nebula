@@ -62,33 +62,6 @@ impl ValueBudget {
         )
     }
 
-    /// Charge the data nodes and text of `value` before it is materialized.
-    ///
-    /// The walk stops at the first exceeded limit, so its cost is bounded by
-    /// the remaining budget rather than by the size of `value`.
-    pub(crate) fn charge_json(
-        &self,
-        value: &serde_json::Value,
-        path: &ValuePath,
-    ) -> Result<(), ValidationError> {
-        let mut pending = vec![value];
-        while let Some(value) = pending.pop() {
-            self.charge_data_node(path)?;
-            match value {
-                serde_json::Value::String(text) => self.charge_data_text(text.len(), path)?,
-                serde_json::Value::Array(values) => pending.extend(values),
-                serde_json::Value::Object(values) => {
-                    for (key, value) in values {
-                        self.charge_data_text(key.len(), path)?;
-                        pending.push(value);
-                    }
-                },
-                _ => {},
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn charge_expression(
         &self,
         path: &ValuePath,

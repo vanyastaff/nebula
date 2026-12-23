@@ -32,8 +32,8 @@ This rule is enforced by schema policy v2. Fresh definitions serialize
 bytes remain readable and unchanged. Historical definitions cannot validate
 new values, produce current exports, or regain factory/compiler authority by
 being decoded. Policy versions participate in complete schema equality.
-The writer version, plugin schema envelope version, graph version and value
-canonical version are independent protocols.
+The writer version, plugin schema envelope version and value canonical version
+are independent protocols.
 
 ## One tree, separate proofs
 
@@ -295,15 +295,14 @@ execution stays centralized at `validate_rules_with_ctx` and
 
 - [PHASE5_PROPERTY.md](PHASE5_PROPERTY.md): revised target design. The
   `#[property(display(...), input(...), validate(...))]` value primitive is
-  implemented for `#[derive(Schema)]`; `schema_type`, directional codec
-  evidence, validator Condition v2, slots, options providers and trigger output
-  gates remain target contracts until their owners ship code and tests.
+  implemented for `#[derive(Schema)]`; slots and trigger output gates remain
+  target contracts until their owners ship code and tests.
   Value-only `#[property(display(...), input(...), validate(...), options(...))]`
   describes explicit `Input` / `Output` / `Properties` / `Config` data types.
-  `schema_type(input)`, `schema_type(output)` or `schema_type(input, output)` owns
-  real Serde derives plus Schema and recursive InputCodec/OutputCodec evidence;
-  raw Schema remains descriptive without codec evidence. Custom codecs use reviewed
-  adapters; defaults additionally require their field's encoding direction.
+  A second model, a definition graph with separate input and output codecs
+  (`schema_type`, `PropertyType`, `InputContract`), was built and removed: no
+  action, credential or resource used it, and each rule had to be written twice.
+  What it checked about serde options and defaults is now in `#[derive(Schema)]`.
   Separate `#[slot(...)]` dependencies stay outside `HasSchema` and persisted values.
   Current `#[field(...)]` / `#[validate(...)]` helpers remain accepted for
   existing declarations. Presentation must not affect value requiredness or
