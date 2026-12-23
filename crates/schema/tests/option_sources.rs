@@ -364,13 +364,16 @@ fn a_value_outside_the_options_still_has_the_type_of_the_field() {
     assert_eq!(input(0)["value_type"], "string");
     assert_eq!(input(1)["value_type"], "integer");
 
-    let exported = schema.json_schema().unwrap();
-    let ids = &exported.as_value()["properties"]["ids"];
-    assert_eq!(
-        ids["anyOf"][0]["items"],
-        json!({"type": "integer"}),
-        "{ids}"
-    );
+    #[cfg(feature = "schemars")]
+    {
+        let exported = schema.json_schema().unwrap();
+        let ids = &exported.as_value()["properties"]["ids"];
+        assert_eq!(
+            ids["anyOf"][0]["items"],
+            json!({"type": "integer"}),
+            "{ids}"
+        );
+    }
 }
 
 #[test]
@@ -408,8 +411,8 @@ fn a_declared_option_stays_valid_beside_custom_values_of_another_type() {
         )
         .build()
         .unwrap();
-    let exported = schema.json_schema().unwrap().to_value();
-    let documented = jsonschema::validator_for(&exported).unwrap();
+    #[cfg(feature = "schemars")]
+    let documented = jsonschema::validator_for(&schema.json_schema().unwrap().to_value()).unwrap();
     for (data, mistake) in [
         (json!({"size": "auto", "sizes": ["auto", 4]}), None),
         (json!({"size": {"unit": "rem"}}), None),
@@ -432,6 +435,7 @@ fn a_declared_option_stays_valid_beside_custom_values_of_another_type() {
             .into_iter()
             .collect();
         assert_eq!(paths, expected, "{data}");
+        #[cfg(feature = "schemars")]
         assert_eq!(documented.is_valid(&data), mistake.is_none(), "{data}");
     }
 }
