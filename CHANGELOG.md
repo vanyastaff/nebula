@@ -496,6 +496,11 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **A pooled resource can hold credentials.** `Pooled` asked its resource to be
+  `Clone`, and a `#[credential]` slot is not, so a pool of database connections
+  that log in could not be written with `#[derive(Resource)]`. The bound is gone,
+  also from sessions, `Manager::warmup_pool` and `Manager::pool_stats`.
+
 - **Ordinary chains of nodes can be activated.** A node with parameters follows
   a node with any output. Activation used to compare the whole output of the
   previous node with the input schema of the next one and refused the edge with

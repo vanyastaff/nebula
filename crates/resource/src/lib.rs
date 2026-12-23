@@ -32,7 +32,7 @@
 //!     RegistrationSpec, Resource, ResourceContext, SlotIdentity, kind,
 //! };
 //!
-//! #[derive(Resource, Clone)]
+//! #[derive(Resource)]
 //! struct HttpClient;
 //!
 //! impl Component for HttpClient {
