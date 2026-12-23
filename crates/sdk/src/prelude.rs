@@ -170,13 +170,13 @@ pub use nebula_resource::{
 // Property is the canonical authoring carrier; Property remains available through action
 // compatibility exports.
 pub use nebula_schema::{
-    AuthoredValue, BooleanField, CodeField, ComputedField, DynamicField, EnumSelect, Expression,
-    ExpressionMode, FieldKey, FieldPath, FieldSource, File, FileField, HasSchema, HasSelectOptions,
-    InputHint, JsonField, ListField, LoaderContext, LoaderRegistry, LoaderResult, ModeField,
-    NoticeField, NumberField, ObjectField, OptionSource, Predicate, ProgramSyntax, Property,
-    RecordShape, RequiredMode, RootShape, Rule, ScalarKind, ScalarSchema, ScalarValue,
-    SchemaBuilder, SchemaKind, SecretField, SelectField, SelectOption, SerdeTagging, Severity,
-    SourceField, StringField, Transformer, UnionShape, UnknownField, ValidSchema, ValidationError,
+    AuthoredValue, BooleanField, CodeField, DynamicField, EnumSelect, Expression, ExpressionMode,
+    FieldKey, FieldPath, FieldSource, File, FileField, HasSchema, HasSelectOptions, InputHint,
+    JsonField, ListField, LoaderContext, LoaderRegistry, LoaderResult, ModeField, NoticeField,
+    NumberField, ObjectField, OptionSource, Predicate, ProgramSyntax, Property, RecordShape,
+    RequiredMode, RootShape, Rule, ScalarKind, ScalarSchema, ScalarValue, SchemaBuilder,
+    SchemaKind, SecretField, SelectField, SelectOption, SerdeTagging, Severity, SourceField,
+    StringField, Transformer, UnionShape, UnknownField, ValidSchema, ValidationError,
     ValidationReport, ValuePath, VisibilityMode, schema_of,
 };
 pub use nebula_validator::Validator;

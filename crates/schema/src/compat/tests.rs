@@ -988,7 +988,7 @@ fn unknown_reason_display_is_human_readable() {
     );
     assert_eq!(
         UnknownReason::DynamicLoaderBacked { key: fk("tok") }.to_string(),
-        "field `tok` is dynamic/computed (resolved at runtime)"
+        "field `tok` is dynamic (resolved at runtime)"
     );
     // Nested reasons render their path prefix.
     assert_eq!(

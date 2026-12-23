@@ -293,8 +293,7 @@ impl Checks {
                     return;
                 }
             },
-            Property::Computed(_)
-            | Property::Json(_)
+            Property::Json(_)
             | Property::Dynamic(_)
             | Property::Notice(_)
             | Property::Unknown(_) => {},

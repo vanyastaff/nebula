@@ -7,10 +7,10 @@
 //! Covers:
 //! - The property authoring surface (`Property`, `PropertyRef`) plus the legacy
 //!   `Property` carrier during migration.
-//! - All 14 property variants (`StringField`, `SecretField`, `NumberField`, `BooleanField`,
-//!   `SelectField`, `ObjectField`, `ListField`, `ModeField`, `CodeField`, `FileField`,
-//!   `ComputedField`, `JsonField`, `DynamicField`, `NoticeField`) and their associated enums (`ComputedReturn`,
-//!   `ModeVariant`, `NoticeSeverity`).
+//! - The property variants an author declares (`StringField`, `SecretField`, `NumberField`,
+//!   `BooleanField`, `SelectField`, `ObjectField`, `ListField`, `ModeField`, `CodeField`,
+//!   `FileField` with its value `File`, `JsonField`, `DynamicField`, `NoticeField`) and their
+//!   companions (`ModeVariant`, `NoticeSeverity`).
 //! - The closure-style DSL trait (`PropertyCollector`) so `.string()/.select()/…` are discoverable on
 //!   `SchemaBuilder` without a separate import.
 //! - The derive family: `HasSchema` / `HasSelectOptions` traits, the `EnumSelect` derive macro, and
@@ -24,16 +24,15 @@ pub use nebula_schema_macros::EnumSelect;
 pub use nebula_validator::{Predicate, Rule};
 
 pub use crate::{
-    AuthoredValue, BooleanField, CodeField, CompiledProgram, CompiledValue, ComputedField,
-    ComputedReturn, DynamicField, EvalFuture, Expression, ExpressionContext, ExpressionMode,
-    FieldKey, FieldPath, File, FileField, HasSchema, HasSelectOptions, InputHint, JsonField,
-    ListField, LoaderContext, LoaderRegistry, ModeField, ModeVariant, NoticeField, NoticeSeverity,
-    NumberField, ObjectField, PendingValidation, ProgramSyntax, Property, PropertyRef,
-    RedactedLoaderContext, RequiredMode, ResolvedValue, ResolvedValues, RootShape, ScalarKind,
-    ScalarSchema, ScalarValue, Schema, SchemaBuilder, SecretField, SecretInput, SecretValue,
-    SecretWire, SelectField, SelectOption, Severity, StringField, Transformer, ValidSchema,
-    ValidValues, ValidationError, ValidationReport, ValuePath, ValueTree, VisibilityMode,
-    builder::PropertyCollector, field_key,
+    AuthoredValue, BooleanField, CodeField, CompiledProgram, CompiledValue, DynamicField,
+    EvalFuture, Expression, ExpressionContext, ExpressionMode, FieldKey, FieldPath, File,
+    FileField, HasSchema, HasSelectOptions, InputHint, JsonField, ListField, LoaderContext,
+    LoaderRegistry, ModeField, ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField,
+    PendingValidation, ProgramSyntax, Property, PropertyRef, RedactedLoaderContext, RequiredMode,
+    ResolvedValue, ResolvedValues, RootShape, ScalarKind, ScalarSchema, ScalarValue, Schema,
+    SchemaBuilder, SecretField, SecretInput, SecretValue, SecretWire, SelectField, SelectOption,
+    Severity, StringField, Transformer, ValidSchema, ValidValues, ValidationError,
+    ValidationReport, ValuePath, ValueTree, VisibilityMode, builder::PropertyCollector, field_key,
 };
 
 #[cfg(test)]
@@ -53,13 +52,12 @@ mod coverage_smoke {
         // Property variants.
         fn _f(_: &StringField, _: &SecretField, _: &NumberField, _: &BooleanField) {}
         fn _g(_: &SelectField, _: &ObjectField, _: &ListField, _: &ModeField) {}
-        fn _h(_: &CodeField, _: &FileField, _: &ComputedField, _: &DynamicField) {}
+        fn _h(_: &CodeField, _: &FileField, _: &File, _: &DynamicField) {}
         fn _i(_: &JsonField, _: &NoticeField) {}
         let _: Option<Property> = None;
         let _: Option<PropertyRef> = None;
         // Property-variant companions.
         let _: Option<NoticeSeverity> = None;
-        let _: Option<ComputedReturn> = None;
         let _: Option<ModeVariant> = None;
         // Derive family (traits + `EnumSelect` macro is only touched at use sites).
         // Rule-building.

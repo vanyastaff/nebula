@@ -169,7 +169,6 @@ fn unsupported_legacy_domains_and_conditions_fail_closed() {
             .into_property(),
         Property::file(field_key!("file")).into_property(),
         Property::select(field_key!("select")).into_property(),
-        Property::computed(field_key!("computed")).into_property(),
         Property::dynamic(field_key!("dynamic"))
             .loader("dynamic_loader")
             .into_property(),

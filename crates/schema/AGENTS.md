@@ -23,7 +23,7 @@ an internal technical boundary, not a separately supported downstream API.
 - `src/schema.rs` — `Schema` / `SchemaBuilder` (draft model + `build()` proof-token entry)
 - `src/validated/mod.rs` - schema snapshots and checked `ValidSchema`; `validated/preparation.rs`, `validation.rs`, and `values.rs` own consuming preparation, validator integration, and `ValidValues`/`ResolvedValues` custody
 - `src/value/mod.rs` - `ValueTree<E>`, phase aliases, `ScalarValue`, and RFC6901 `ValuePath`; helpers `value/tree.rs`, `wire.rs`, `tree_canonical.rs`, and `canonical.rs` separate representation, authored serde, tree identity, and durable raw-JSON v1 bytes
-- `src/field.rs` — unified `Property` enum + all property kinds (string/number/secret/select/object/list/mode/computed...)
+- `src/field.rs` — unified `Property` enum + all property kinds (string/number/secret/select/object/list/mode/json/dynamic...)
 - `src/lint/mod.rs` — structural lint passes (duplicate keys, cross-field invariants the builder type can't express)
 - `src/has_schema.rs` - checked `HasSchema` / `schema_of` returning `Result<ValidSchema, ValidationReport>`; the sole type-driven Action/Credential/Resource schema path (ADR-0052 P3)
 - `src/source_request.rs` — answers a form's request for the options of a select or the fields of a dynamic record: address to declaration, declared dependencies only, checks on returned fields; timeouts and tenant limits belong to `nebula-engine`'s `FormSources`

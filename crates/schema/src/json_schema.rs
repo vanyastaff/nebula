@@ -18,10 +18,7 @@ use export_budget::ExportBudget;
 
 use crate::{
     context::field_subtree_has_secret,
-    field::{
-        ComputedReturn, ListField, ModeField, ModeVariant, NumberField, ObjectField, Property,
-        SelectField,
-    },
+    field::{ListField, ModeField, ModeVariant, NumberField, ObjectField, Property, SelectField},
     mode::{ExpressionMode, RequiredMode, VisibilityMode},
     validated::{RootShape, ScalarSchema, SerdeTagging},
 };
@@ -418,7 +415,6 @@ fn field_schema_value(
         Property::List(f) => list_schema(f, budget)?,
         Property::Mode(f) => mode_schema(f, budget)?,
         Property::File(f) => file_schema(f.multiple),
-        Property::Computed(f) => computed_schema(f.returns),
         Property::Json(_) => Map::new(),
         // The fields are known only at run time, so the record stays open.
         Property::Dynamic(field) if field.loader.is_some() => primitive_schema("object"),
@@ -492,7 +488,6 @@ fn apply_common_keywords(field: &Property, schema: &mut Map<String, Value>) {
         Property::Mode(f) => (&f.label, &f.description, &f.default),
         Property::Code(f) => (&f.label, &f.description, &f.default),
         Property::File(f) => (&f.label, &f.description, &f.default),
-        Property::Computed(f) => (&f.label, &f.description, &f.default),
         Property::Json(f) => (&f.label, &f.description, &f.default),
         Property::Dynamic(f) => (&f.label, &f.description, &f.default),
         Property::Notice(f) => (&f.label, &f.description, &f.default),
@@ -699,14 +694,6 @@ fn file_schema(multiple: bool) -> Map<String, Value> {
         out
     } else {
         file
-    }
-}
-
-fn computed_schema(returns: ComputedReturn) -> Map<String, Value> {
-    match returns {
-        ComputedReturn::String => primitive_schema("string"),
-        ComputedReturn::Number => primitive_schema("number"),
-        ComputedReturn::Boolean => primitive_schema("boolean"),
     }
 }
 

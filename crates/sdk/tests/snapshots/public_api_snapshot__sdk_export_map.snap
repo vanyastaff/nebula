@@ -269,7 +269,6 @@ nebula_sdk::prelude::CatalogValueError => nebula_metadata::CatalogValueError [us
 nebula_sdk::prelude::ClassifyError => nebula_resource::ClassifyError [use]
 nebula_sdk::prelude::CodeField => nebula_schema::CodeField [use]
 nebula_sdk::prelude::Component => nebula_component::Component [use]
-nebula_sdk::prelude::ComputedField => nebula_schema::ComputedField [use]
 nebula_sdk::prelude::Connection => nebula_workflow::connection::Connection [use]
 nebula_sdk::prelude::CoreWorkflowBuilder => nebula_workflow::WorkflowBuilder [use]
 nebula_sdk::prelude::Credential => nebula_credential::Credential [use]
