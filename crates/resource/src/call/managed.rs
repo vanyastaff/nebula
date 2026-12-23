@@ -831,17 +831,17 @@ where
         _ => None,
     };
     let key = host.key.clone();
-    let runtime = tokio::spawn(
-        run_unit::<R, W>(
-            host,
-            Arc::clone(&shared),
-            work,
-            (effect, codec),
-            deadline,
-            span.clone(),
-        )
-        .instrument(span),
-    );
+    // Boxed, because starting and ending a task moves its future about ten
+    // times, and the future of a unit takes 8 KB.
+    let unit = Box::pin(run_unit::<R, W>(
+        host,
+        Arc::clone(&shared),
+        work,
+        (effect, codec),
+        deadline,
+        span.clone(),
+    ));
+    let runtime = tokio::spawn(unit.instrument(span));
     match runtime.await {
         Ok(outcome) => outcome,
         // Only a runtime shutdown aborts the task; the unit never settled,

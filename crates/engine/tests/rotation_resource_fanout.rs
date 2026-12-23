@@ -98,7 +98,11 @@ impl Provider for Ctl {
         Ok(())
     }
 
-    async fn on_credential_refresh(&self, _s: &str, _r: &()) -> Result<(), ResourceError> {
+    async fn on_credential_refresh(
+        &self,
+        _s: &str,
+        _r: &(),
+    ) -> Result<nebula_resource::CredentialRefresh, ResourceError> {
         self.refresh_entered.fetch_add(1, Ordering::SeqCst);
         let b = *self
             .behaviour
@@ -107,7 +111,7 @@ impl Provider for Ctl {
             .get(&self.identity)
             .unwrap_or(&Behaviour::Ok);
         match b {
-            Behaviour::Ok => Ok(()),
+            Behaviour::Ok => Ok(nebula_resource::CredentialRefresh::Applied),
             Behaviour::Hang => {
                 std::future::pending::<()>().await;
                 // guard-justified: `std::future::pending()` never resolves,

@@ -31,7 +31,7 @@ use crate::{
     context::ResourceContext,
     error::Error,
     resource::Provider,
-    runtime::lease_budget::LeaseBudget,
+    runtime::{credential_sync::CredentialSync, lease_budget::LeaseBudget},
     topology::{AdmissionPhase, Load, Ticket, Topology, Unavailable, bounded::BoundedMode},
     topology_tag::TopologyTag,
 };
@@ -60,6 +60,10 @@ pub struct Bounded<R: Provider> {
     /// so it is rebuilt against the new config — symmetric to the pool's
     /// stale-fingerprint eviction and the resident's master rebuild.
     built_fingerprint: AtomicU64,
+    /// How far the reused `Exclusive` instance follows the resource's
+    /// credential slots; like `built_fingerprint`, about the one instance in
+    /// the store, and unused by the modes that build one per lease.
+    credentials: CredentialSync,
     _marker: PhantomData<fn() -> R>,
 }
 
@@ -106,6 +110,7 @@ impl<R: Provider> Bounded<R> {
             seats: cap.map(|cap| arc_swap::ArcSwap::from_pointee(LeaseBudget::new(cap))),
             current_fingerprint: AtomicU64::new(0),
             built_fingerprint: AtomicU64::new(0),
+            credentials: CredentialSync::new(0),
             _marker: PhantomData,
         }
     }
@@ -194,7 +199,11 @@ where
         let fp = ctx
             .admitted_config_fingerprint()
             .unwrap_or_else(|| config.fingerprint());
+        // Read before the create: an instance built while a refresh landed is
+        // stamped older than the slot, so `accept` catches it up.
+        let slot_epoch = resource.credential_slot_epoch();
         let instance = resource.create(config, ctx).await?;
+        self.credentials.restart(slot_epoch);
         // Stamp the config fingerprint this instance was built against. The
         // live one was set at registration; the `compare_exchange` seeds it
         // only for a topology driven without a manager. Relevant only to
@@ -215,28 +224,47 @@ where
         Some(entry)
     }
 
-    /// Evicts the reused `Exclusive` instance when its config has been
-    /// hot-reloaded, so it is rebuilt against the new config on the next
-    /// acquire.
+    /// Decides whether the reused `Exclusive` instance may serve another
+    /// lease; `false` makes the framework destroy it and build the next one.
     ///
-    /// `accept` runs only for a pooling topology — here, `Exclusive`: the
-    /// framework calls it on the checked-out reused instance before handing it
-    /// to a lease, and `false` makes the framework destroy and recreate it via
-    /// `create_entry`. The check compares the built-against vs live config
-    /// fingerprint; `Manager::reload_config` bumps the live one through
-    /// [`set_fingerprint`](Self::set_fingerprint), so the stale instance is
-    /// rebuilt. Normal reuse (unchanged config) matches — the live
-    /// fingerprint is set at registration. `Capped`/`Unbounded` never pool, so
-    /// `accept` is not reached for them. This mirrors the pool's stale-fingerprint eviction
-    /// and the resident's master rebuild.
-    async fn accept(
-        &self,
-        _entry: &mut R::Instance,
-        _resource: &R,
-        _ctx: &ResourceContext,
-    ) -> bool {
+    /// An `Exclusive` instance is kept when it was built from the live config
+    /// (a reload changes the live fingerprint through
+    /// [`set_fingerprint`](Self::set_fingerprint)) and works with the live
+    /// credentials, or its refresh hook brings it to them now. The other modes
+    /// reuse none and remember nothing about each: `accept` is only asked
+    /// there when a refresh landed during the create, so the hook decides.
+    async fn accept(&self, entry: &mut R::Instance, resource: &R, _ctx: &ResourceContext) -> bool {
+        if !matches!(self.mode, BoundedMode::Exclusive) {
+            return CredentialSync::unconfirmed(resource.credential_slot_epoch())
+                .catch_up(resource, entry)
+                .await;
+        }
         self.built_fingerprint.load(Ordering::Acquire)
             == self.current_fingerprint.load(Ordering::Acquire)
+            && self.credentials.catch_up(resource, entry).await
+    }
+
+    /// Hooks the reused `Exclusive` instance while it is idle. A leased one is
+    /// caught up at its next checkout, and the other modes build an instance
+    /// per lease from the current credentials.
+    async fn dispatch_credential_hook(
+        &self,
+        resource: &R,
+        store: StoreView<'_, Self::Entry>,
+        _retained: &crate::RetainedStore<Self::Entry>,
+        slot: &str,
+        refresh: bool,
+    ) -> Result<(), crate::topology::HookFault> {
+        if !matches!(self.mode, BoundedMode::Exclusive) {
+            return Ok(());
+        }
+        let idle = store.read_idle().await;
+        for instance in idle.iter() {
+            self.credentials
+                .deliver(resource, instance, slot, refresh)
+                .await?;
+        }
+        Ok(())
     }
 
     fn set_fingerprint(&self, fingerprint: u64) {

@@ -25,6 +25,7 @@ use crate::{
     context::ResourceContext,
     error::{Error, ErrorKind},
     resource::Provider,
+    runtime::credential_sync::CredentialSync,
     topology::{CreatedEntry, Ticket, Topology, Unavailable, resident::config::Config},
     topology_tag::TopologyTag,
 };
@@ -61,7 +62,8 @@ pub(crate) const MAX_LIVE_GENERATIONS: usize = 4;
 
 struct ResidentState {
     master: Option<crate::RetainedId>,
-    built_epoch: u64,
+    /// How far the master follows the resource's credential slots.
+    credentials: CredentialSync,
     built_fingerprint: u64,
     closed: bool,
     last_failure: Option<FailedCreate>,
@@ -111,7 +113,7 @@ impl<R: Provider> Resident<R> {
         Self {
             state: RwLock::new(ResidentState {
                 master: None,
-                built_epoch: 0,
+                credentials: CredentialSync::new(0),
                 built_fingerprint: 0,
                 closed: false,
                 last_failure: None,
@@ -150,52 +152,29 @@ impl<R: Provider> Resident<R> {
 
     #[cfg(test)]
     pub(crate) async fn built_epoch_for_test(&self) -> u64 {
-        self.state.read().await.built_epoch
+        self.state.read().await.credentials.epoch()
     }
 
-    /// Per-slot rotation hook dispatch for the Resident topology, with the
-    /// create-vs-rotate reconcile (per-resource revoke deferral / #680).
+    /// Delivers the fan-out's credential hook for `slot` to the current master:
+    /// `on_credential_refresh`, or `on_credential_revoke` when `refresh` is
+    /// `false`.
     ///
-    /// Takes `create_lock` so it is **mutually excluded** with the
-    /// `create_entry` slow path: a rotation dispatch and a first-acquire create
-    /// can never interleave, which is what makes the reconcile exactly-once.
-    /// Under the lock:
+    /// Holds the state exclusively, so it never overlaps a create or an
+    /// acquire: a master built while the slot changed is there to be hooked,
+    /// and an acquire that waits for the hook sees its outcome. A resident
+    /// without a master has nothing bound to a credential; the next create
+    /// reads the slot itself.
     ///
-    /// - **Instance present, built epoch ≥ slot epoch** — up to date: deliver
-    ///   the hook normally.
-    /// - **Instance present, built epoch < slot epoch** — the instance was
-    ///   bound to a pre-rotation credential (the lost-update): still deliver
-    ///   the hook (the resource's `&self` reaction rebinds against the now
-    ///   current slot) and, on success, advance the recorded epoch.
-    /// - **No instance** — nothing live to refresh. Genuinely a no-op
-    ///   `Ok(())`: a never-created resident has no stale instance to leave
-    ///   behind, and a create *racing* this dispatch is serialised by
-    ///   `create_lock` — it runs strictly before or after.
-    ///
-    /// `refresh = true` selects `on_credential_refresh`, `false`
-    /// `on_credential_revoke`. The revoke direction is symmetric: an instance
-    /// built against an older epoch is still delivered the revoke hook (it
-    /// must stop emitting on the now-revoked credential); a never-created
-    /// resident has nothing emitting, so the no-op is correct there too.
+    /// A failed or dropped refresh hook leaves the master unconfirmed, and one
+    /// answered [`Replace`](crate::CredentialRefresh::Replace) leaves it to be
+    /// replaced; the next acquire settles either
+    /// ([`clone_or_create`](Self::clone_or_create)).
     ///
     /// # Errors
     ///
-    /// Propagates the resource's `on_credential_*` error; on a stale-reconcile
-    /// failure the recorded epoch is deliberately not advanced so the next
-    /// dispatch re-attempts. A hook that hangs or panics is bounded/isolated
-    /// and surfaces as a typed [`Error`] the same way.
-    ///
-    /// # Two-tier hook ceiling
-    ///
-    /// The hook dispatch below is bounded by
-    /// [`DEFAULT_AUTHOR_HOOK_CEILING`](crate::hook_guard::DEFAULT_AUTHOR_HOOK_CEILING)
-    /// *after* `create_lock` is already held — the ceiling times only the
-    /// author's hook body, never the lock-wait. `Manager::refresh_slot` /
-    /// `drain_and_revoke` additionally wrap the *whole* dispatch (lock-wait
-    /// included) in a looser framework-owned outer backstop. Deriving the
-    /// ceiling from author-set `Config::create_timeout` was rejected
-    /// (ADR-0093 Tier-1: the author must never extend the framework's own
-    /// budget) — this fixed constant is independent of it.
+    /// The hook's own error, panic or timeout. The ceiling on the hook starts
+    /// once the state is held; the wait before it counts only against the
+    /// looser bound on the whole dispatch.
     pub(crate) async fn dispatch_resident_hook(
         &self,
         resource: &R,
@@ -203,93 +182,20 @@ impl<R: Provider> Resident<R> {
         slot: &str,
         refresh: bool,
     ) -> Result<(), crate::topology::HookFault> {
-        // Serialise against the create slow path: the reconcile must not
-        // interleave with an instance being built / its epoch being
-        // published, so delivery is exactly-once.
-        let mut state = self.state.write().await;
-
-        let Some(runtime) = state.master.and_then(|id| retained.lease(id)) else {
-            // No live runtime. Not a stale-skip: nothing is bound to a
-            // credential at all, and a concurrent first create is excluded
-            // by `create_lock` (it runs strictly before/after this and
-            // records its own `built_epoch`). A genuinely never-created,
-            // never-bound resident is a legitimate no-op.
+        let state = self.state.write().await;
+        let Some(master) = state.master.and_then(|id| retained.lease(id)) else {
             tracing::debug!(
                 resource = %crate::key_of::<R>(),
                 slot,
                 refresh,
-                "resident slot hook: no live runtime — legitimate no-op \
-                 (never created; not a stale-skip)"
+                "resident has no master; no credential hook to deliver"
             );
             return Ok(());
         };
-
-        let slot_epoch = resource.credential_slot_epoch();
-        let built = state.built_epoch;
-        let stale = built < slot_epoch;
-        if stale {
-            tracing::warn!(
-                resource = %crate::key_of::<R>(),
-                slot,
-                refresh,
-                built_epoch = built,
-                slot_epoch,
-                "resident slot hook: live runtime is stale (built against an \
-                 older credential epoch) — reconciling by delivering the hook"
-            );
-        }
-
-        // Bound + isolate the author hook itself — after `create_lock` is
-        // already held, so the ceiling times only the hook body (see the
-        // two-tier hook ceiling doc section above).
-        //
-        // SAFETY (unwind): `_guard` (the `create_lock` `MutexGuard`) is a
-        // local of this function, not captured by the wrapped future below,
-        // so a caught panic never unwinds past this call — `catch_unwind`
-        // stops at its own boundary and control returns here normally. The
-        // guard therefore still releases via its ordinary `Drop` at this
-        // function's return, never left held or torn.
-        let hook_op = if refresh {
-            "on_credential_refresh"
-        } else {
-            "on_credential_revoke"
-        };
-        let result = match crate::hook_guard::guard_author_hook(
-            crate::hook_guard::DEFAULT_AUTHOR_HOOK_CEILING,
-            async {
-                if refresh {
-                    resource.on_credential_refresh(slot, &runtime).await
-                } else {
-                    resource.on_credential_revoke(slot, &runtime).await
-                }
-            },
-        )
-        .await
-        {
-            Ok(result) => result.map_err(crate::topology::HookFault::Failed),
-            Err(fault) => {
-                fault.observe(&crate::key_of::<R>(), "rotation");
-                Err(match fault {
-                    crate::hook_guard::HookFault::Panicked => {
-                        crate::topology::HookFault::Failed(Error::permanent(format!(
-                            "resident {hook_op} hook panicked — caught and isolated under \
-                         panic=unwind (fan-out not crashed); inert under panic=abort"
-                        )))
-                    },
-                    crate::hook_guard::HookFault::TimedOut => crate::topology::HookFault::TimedOut,
-                })
-            },
-        };
-
-        match result {
-            Ok(()) => {
-                if stale {
-                    state.built_epoch = slot_epoch;
-                }
-                Ok(())
-            },
-            Err(e) => Err(e),
-        }
+        state
+            .credentials
+            .deliver(resource, &master, slot, refresh)
+            .await
     }
 }
 
@@ -297,8 +203,9 @@ impl<R> Resident<R>
 where
     R: crate::topology::resident::ResidentProvider + Send + Sync + 'static,
 {
-    /// Another lease entry on the current master, when it is open, alive and
-    /// built from the config with `config_fingerprint`.
+    /// Another lease entry on the current master, when it is open, alive,
+    /// built from the config with `config_fingerprint` and in step with the
+    /// credential slots.
     ///
     /// Reads `state` only; the caller holds it at least shared. `None` sends
     /// the caller to the exclusive path, which decides everything else.
@@ -308,7 +215,12 @@ where
         config_fingerprint: u64,
         retained: &crate::RetainedStore<Arc<R::Instance>>,
     ) -> Option<CreatedEntry<Arc<R::Instance>>> {
-        if state.closed || state.built_fingerprint != config_fingerprint {
+        if state.closed
+            || state.built_fingerprint != config_fingerprint
+            || !state
+                .credentials
+                .is_current(resource.credential_slot_epoch())
+        {
             return None;
         }
         let master = state.master.and_then(|id| retained.lease(id))?;
@@ -335,7 +247,8 @@ where
         // Before the first wait: a failure counted later happened while this
         // acquire was waiting for it.
         let failures_seen = self.failed_creates.load(Ordering::Acquire);
-        // The steady state: the master is alive and built from this config.
+        // The steady state: the master is alive, built from this config, and
+        // works with the current credentials.
         // Sharing it changes nothing in `state`, so a shared hold is enough,
         // and an exclusive one here would hand the lock from acquire to
         // acquire, parking every caller behind the previous one.
@@ -354,26 +267,60 @@ where
         if state.closed {
             return Err(Error::cancelled().with_resource_key(crate::key_of::<R>()));
         }
+        loop {
+            let entry = self
+                .keep_or_create(
+                    &mut state,
+                    resource,
+                    resource_config,
+                    ctx,
+                    retained,
+                    (config_fingerprint, failures_seen),
+                )
+                .await?;
+            if let Some(entry) = entry {
+                return Ok(entry);
+            }
+        }
+    }
+
+    /// Keeps the master in `state` if it may serve this acquire, or creates
+    /// the next one. `None` when a refresh landed during that create: the new
+    /// master may be on either credential and has to pass the same check.
+    async fn keep_or_create(
+        &self,
+        state: &mut ResidentState,
+        resource: &R,
+        resource_config: &R::Config,
+        ctx: &ResourceContext,
+        retained: &crate::RetainedStore<Arc<R::Instance>>,
+        (config_fingerprint, failures_seen): (u64, u64),
+    ) -> Result<Option<CreatedEntry<Arc<R::Instance>>>, Error> {
         if let Some(existing) = state.master.and_then(|id| retained.lease(id)) {
             let config_unchanged = state.built_fingerprint == config_fingerprint;
-            if resource.is_alive_sync(&existing) && config_unchanged {
-                return Ok(CreatedEntry::new(Arc::clone(&existing)));
-            }
-            if config_unchanged && !self.config.recreate_on_failure {
+            let alive = resource.is_alive_sync(&existing);
+            if config_unchanged && !alive && !self.config.recreate_on_failure {
                 return Err(Error::transient("resident runtime is not alive"));
             }
-            // A successor adds one more live generation next to the ones
-            // leases still hold. Past the bound, a live master keeps serving
-            // its old config; a dead one cannot be replaced yet.
-            if self.live_generations() >= MAX_LIVE_GENERATIONS {
-                if resource.is_alive_sync(&existing) {
+            // Past the bound on live generations a successor cannot be built
+            // yet, so a live master may have to serve its old config.
+            let may_replace = self.live_generations() < MAX_LIVE_GENERATIONS;
+            // Never behind on credentials, though: a master the refresh hook
+            // cannot bring up to date is not handed out again.
+            if alive
+                && (config_unchanged || !may_replace)
+                && state.credentials.catch_up(resource, &existing).await
+            {
+                if !config_unchanged {
                     tracing::warn!(
                         resource.key = %crate::key_of::<R>(),
                         limit = MAX_LIVE_GENERATIONS,
                         "resident: displaced masters are still leased; serving the current master until they are released"
                     );
-                    return Ok(CreatedEntry::new(Arc::clone(&existing)));
                 }
+                return Ok(Some(CreatedEntry::new(Arc::clone(&existing))));
+            }
+            if !may_replace {
                 return Err(Error::backpressure(format!(
                     "resident: {MAX_LIVE_GENERATIONS} masters are still leased; release outstanding leases before a successor is built"
                 ))
@@ -431,9 +378,14 @@ where
                 },
             }
         }
-        state.built_epoch = resource.credential_slot_epoch();
         state.built_fingerprint = config_fingerprint;
-        Ok(CreatedEntry::new(entry))
+        let built_epoch = resource.credential_slot_epoch();
+        if built_epoch != slot_epoch {
+            state.credentials = CredentialSync::unconfirmed(built_epoch);
+            return Ok(None);
+        }
+        state.credentials = CredentialSync::new(built_epoch);
+        Ok(Some(CreatedEntry::new(entry)))
     }
 }
 
@@ -496,8 +448,8 @@ where
         false
     }
 
-    /// Resident tears down its credential-bound master handle on revoke via the
-    /// cell reconcile in [`dispatch_credential_hook`](Self::dispatch_credential_hook)
+    /// Resident tears down its credential-bound master handle on revoke in
+    /// [`dispatch_credential_hook`](Self::dispatch_credential_hook)
     /// (the master handle is never in the framework store, so the store fence
     /// cannot reach it). Declaring this lets the registration footgun-guard
     /// distinguish a correctly-revoke-handling non-pooling topology from an
@@ -514,9 +466,8 @@ where
         slot: &str,
         refresh: bool,
     ) -> Result<(), crate::topology::HookFault> {
-        // The resident's master handle is NOT in the framework store, so the
-        // store-fence cannot reach it: revoke / refresh teardown runs the
-        // create-vs-rotate reconcile against the master cell instead.
+        // The master is not in the framework store, so the store's fence
+        // cannot reach it.
         self.dispatch_resident_hook(resource, retained, slot, refresh)
             .await
     }

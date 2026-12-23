@@ -219,7 +219,10 @@ pub enum SessionBinding {
     /// generation the unit pinned, and an older idle instance is evicted.
     Connection,
     /// Each session authenticates with the pinned slots itself (a token per
-    /// request): any healthy instance may host it.
+    /// request): any healthy instance may host it. Such a provider also
+    /// answers [`Applied`](crate::CredentialRefresh::Applied) from
+    /// [`on_credential_refresh`](Provider::on_credential_refresh); the default
+    /// answer replaces the instance after every refresh.
     Session,
 }
 

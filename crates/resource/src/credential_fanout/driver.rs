@@ -3,8 +3,10 @@
 //! Durable credential projection is authoritative. Bounded background scans
 //! reconcile published bindings at jittered intervals of at most 30 seconds.
 //! Optional credential and lease events accelerate reconciliation; their loss
-//! or closure cannot stop resolver-backed scans. Signal-only technical hosts
-//! may use the hook path without a resolver.
+//! or closure cannot stop resolver-backed scans. So does an admission read that
+//! finds newer material than its row holds: a refresh made by another process
+//! sends no event here. Signal-only technical hosts may use the hook path
+//! without a resolver.
 //!
 //! The host retains and supervises the driver. Cancellation drops all tracked
 //! child futures before its stop callback permits a replacement driver.
@@ -57,7 +59,7 @@ use crate::Manager;
 use crate::credential_fanout::index::{
     AuthoritativeReconciliationLease, ResourceFanoutIndex, RotationOutcome,
 };
-use crate::credential_fanout::orchestrator::ScanHint;
+use crate::credential_fanout::orchestrator::{HookWatch, ScanHint};
 
 /// Time window in which a second revoke for the same `CredentialId` is
 /// treated as a duplicate of the first and skipped.
@@ -494,6 +496,16 @@ impl ResourceFanoutDriver {
                     () = index.material_retry_notified(), if resolver.is_some() => {
                         full_scan_requested = true;
                     },
+                    credentials = index.rescans_requested(), if resolver.is_some() => {
+                        for credential_id in credentials {
+                            Self::request_targeted_scan(
+                                &mut pending_refresh_scans,
+                                &mut full_scan_requested,
+                                credential_id,
+                                ScanHint::Availability,
+                            );
+                        }
+                    },
                     () = &mut reconciliation => {
                         reconciliation.as_mut().reset(tokio::time::Instant::now()
                             + crate::jitter::apply_jitter(Duration::from_secs(30), 0.5));
@@ -587,12 +599,12 @@ impl ResourceFanoutDriver {
                                 material_dispatches.spawn(async move {
                                     let _child_scope = child_scope;
                                     let outcome = index
-                                        .dispatch_material_replacement(
+                                        .replace_material(
                                             credential_id,
-                                            &scope,
-                                            &credential_key,
+                                            (&scope, &credential_key, Some(context_sequence)),
                                             resolver.as_ref(),
                                             &manager,
+                                            HookWatch::Brief,
                                         )
                                         .await;
                                     (credential_id, context_sequence, outcome)
@@ -628,7 +640,7 @@ impl ResourceFanoutDriver {
                     result = material_dispatches.join_next(), if !material_dispatches.is_empty() => {
                         match result {
                             Some(Ok((credential_id, context_sequence, outcome))) => {
-                                if outcome.all_hooks_settled_successfully() {
+                                if outcome.is_settled() {
                                     index.complete_material_context(
                                         &credential_id,
                                         context_sequence,
@@ -942,7 +954,7 @@ mod tests {
             completion: tokio::sync::Notify::new(),
             on_stopped: Arc::new(move || {
                 callback_observation.store(
-                    !callback_index.authoritative_reconciliation_available(),
+                    !callback_index.has_live_reconciliation(),
                     std::sync::atomic::Ordering::SeqCst,
                 );
             }),
@@ -994,7 +1006,7 @@ mod tests {
             rejected,
             Err(ResourceFanoutSpawnError::MissingInputs)
         ));
-        assert!(!index.authoritative_reconciliation_available());
+        assert!(!index.has_live_reconciliation());
     }
 
     #[tokio::test]
@@ -1064,7 +1076,7 @@ mod tests {
             !driver.is_finished(),
             "closing an ephemeral hint bus must not stop durable reconciliation"
         );
-        assert!(index.authoritative_reconciliation_available());
+        assert!(index.has_live_reconciliation());
         driver.abort();
     }
 
@@ -1081,12 +1093,12 @@ mod tests {
             Arc::new(|| {}),
         )
         .expect("valid resolver and manager");
-        assert!(index.authoritative_reconciliation_available());
+        assert!(index.has_live_reconciliation());
 
         driver.abort();
 
         tokio::time::timeout(Duration::from_secs(1), async {
-            while index.authoritative_reconciliation_available() {
+            while index.has_live_reconciliation() {
                 tokio::task::yield_now().await;
             }
         })
@@ -1116,12 +1128,12 @@ mod tests {
         driver.abort();
 
         assert!(
-            index.authoritative_reconciliation_available(),
+            index.has_live_reconciliation(),
             "driver cancellation must not demote rows while a scan can still publish completion"
         );
         drop(in_flight_reconciliation);
         tokio::time::timeout(Duration::from_secs(1), async {
-            while index.authoritative_reconciliation_available() {
+            while index.has_live_reconciliation() {
                 tokio::task::yield_now().await;
             }
         })
@@ -1147,7 +1159,7 @@ mod tests {
             on_stopped: Arc::new(move || {
                 callback_count_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 callback_saw_unavailable_ref.store(
-                    !callback_index.authoritative_reconciliation_available(),
+                    !callback_index.has_live_reconciliation(),
                     std::sync::atomic::Ordering::SeqCst,
                 );
             }),

@@ -501,6 +501,8 @@ mod strict_admission;
 pub(crate) mod strict_fixtures;
 #[cfg(test)]
 mod strict_profile_tests;
+#[cfg(all(test, feature = "rotation"))]
+mod strict_rebinding_tests;
 
 pub(crate) use acquire_link::AcquireLink;
 pub(crate) use admission_link::AdmissionLink;
@@ -514,7 +516,7 @@ pub use options::{
     ShutdownConfig,
 };
 #[cfg(feature = "rotation")]
-pub(crate) use rotation::ResolvedAt;
+pub(crate) use rotation::{CredentialInstall, ResolvedAt};
 pub use rotation::{
     EpochRefreshOutcome, EpochRevokeOutcome, RevokeTail, SlotDeferralReason, SlotDispatchOutcome,
     SlotDrainOutcome, TaintedSlot,
@@ -587,8 +589,7 @@ pub struct ResourceHealthSnapshot {
 pub struct Manager {
     pub(super) registry: Registry,
     #[cfg(feature = "rotation")]
-    rotation_indexes:
-        std::sync::Mutex<Vec<std::sync::Weak<crate::credential_fanout::ResourceFanoutIndex>>>,
+    rotation_indexes: Arc<crate::credential_fanout::AttachedIndexes>,
     /// Serializes registry commits, credential admission/revoke and terminal snapshots.
     /// Never held across await. Shared with [`AdmissionLink`] so a managed
     /// attempt applies its strict reading under the same lock.
@@ -697,6 +698,8 @@ impl Manager {
             cancel.clone(),
             Arc::clone(&event_bus),
         );
+        #[cfg(feature = "rotation")]
+        let rotation_indexes = Arc::new(crate::credential_fanout::AttachedIndexes::default());
         let credential_reads = config.credential_observer.map(|observer| {
             let metrics = config.metrics_registry.as_ref().and_then(|registry| {
                 credential_reads::CredentialAdmissionMetrics::new(registry)
@@ -705,11 +708,10 @@ impl Manager {
                     })
                     .ok()
             });
-            Arc::new(CredentialReads::new(
-                observer.into_observer(),
-                link.clone(),
-                metrics,
-            ))
+            let reads = CredentialReads::new(observer.into_observer(), link.clone(), metrics);
+            #[cfg(feature = "rotation")]
+            let reads = reads.with_fanouts(Arc::clone(&rotation_indexes));
+            Arc::new(reads)
         });
         let drain_tracker = Arc::new((AtomicU64::new(0), Notify::new()));
         let acquire = AcquireLink::new(
@@ -726,7 +728,7 @@ impl Manager {
         Self {
             registry: Registry::new(),
             #[cfg(feature = "rotation")]
-            rotation_indexes: std::sync::Mutex::new(Vec::new()),
+            rotation_indexes,
             admission,
             cancel,
             metrics,
@@ -759,35 +761,14 @@ impl Manager {
         &self,
         index: &Arc<crate::credential_fanout::ResourceFanoutIndex>,
     ) {
-        let mut indexes = self
-            .rotation_indexes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        indexes.retain(|attached| attached.strong_count() != 0);
-        if indexes
-            .iter()
-            .filter_map(std::sync::Weak::upgrade)
-            .any(|attached| Arc::ptr_eq(&attached, index))
-        {
-            return;
-        }
-        indexes.push(Arc::downgrade(index));
+        self.rotation_indexes.attach(index);
     }
 
     #[cfg(feature = "rotation")]
     pub(super) fn attached_rotation_indexes(
         &self,
     ) -> Vec<Arc<crate::credential_fanout::ResourceFanoutIndex>> {
-        let mut indexes = self
-            .rotation_indexes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let live: Vec<_> = indexes
-            .iter()
-            .filter_map(std::sync::Weak::upgrade)
-            .collect();
-        indexes.retain(|attached| attached.strong_count() != 0);
-        live
+        self.rotation_indexes.live()
     }
 
     /// One-time, process-wide honesty check for `panic = "abort"` builds.

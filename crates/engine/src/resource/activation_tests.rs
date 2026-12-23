@@ -318,6 +318,8 @@ struct ScriptedResolver {
     stall: std::sync::atomic::AtomicBool,
     /// Answer the calls before this one, then stall.
     stall_from: AtomicUsize,
+    /// Lets one stalled call answer after all.
+    resume: tokio::sync::Notify,
     /// Also expose the head-only availability observer, answering from the
     /// same script.
     observes: std::sync::atomic::AtomicBool,
@@ -328,6 +330,8 @@ struct ScriptedResolver {
     /// awaiting reauthentication) and guards are projected at; `None` models
     /// an adapter that reports none.
     admission: std::sync::Mutex<Option<u64>>,
+    /// Fails every projection, whatever the observer answers.
+    projection_failure: std::sync::Mutex<Option<CredentialSlotResolveError>>,
 }
 
 impl Default for ScriptedResolver {
@@ -337,10 +341,12 @@ impl Default for ScriptedResolver {
             outcome: std::sync::Mutex::new(Err(CredentialSlotResolveError::NotFound)),
             stall: std::sync::atomic::AtomicBool::new(false),
             stall_from: AtomicUsize::new(usize::MAX),
+            resume: tokio::sync::Notify::new(),
             observes: std::sync::atomic::AtomicBool::new(false),
             observations: AtomicUsize::new(0),
             blocked_material: std::sync::Mutex::new((1, 1)),
             admission: std::sync::Mutex::new(None),
+            projection_failure: std::sync::Mutex::new(None),
         }
     }
 }
@@ -435,7 +441,11 @@ impl CredentialSlotResolver for ScriptedResolver {
     > {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         let admission = *self.admission.lock().unwrap();
-        let outcome = (*self.outcome.lock().unwrap()).map(|(material_epoch, revision)| {
+        let answer = match *self.projection_failure.lock().unwrap() {
+            Some(failure) => Err(failure),
+            None => *self.outcome.lock().unwrap(),
+        };
+        let outcome = answer.map(|(material_epoch, revision)| {
             let metadata = nebula_credential::CredentialGuardMetadata::new(
                 credential_id,
                 expected_key,
@@ -456,7 +466,7 @@ impl CredentialSlotResolver for ScriptedResolver {
             self.stall.load(Ordering::SeqCst) || call >= self.stall_from.load(Ordering::SeqCst);
         Box::pin(async move {
             if stall {
-                std::future::pending::<()>().await;
+                self.resume.notified().await;
             }
             outcome
         })
@@ -650,6 +660,81 @@ impl Fixture {
             )
             .await
     }
+}
+
+/// Stores an `activation.slotted` row whose credential resolves at material 1.
+async fn slotted_row(fixture: &Fixture) -> (ResourceId, ResourceKey) {
+    fixture.resolver.answer(Ok((1, 1)));
+    let credential = CredentialId::new().to_string();
+    fixture
+        .store_row(
+            "activation.slotted",
+            "a",
+            &[(AUTH_SLOT, credential.as_str())],
+        )
+        .await
+}
+
+/// The material epoch the registered row works with.
+fn installed_material(fixture: &Fixture, activated: &ActivatedResource) -> Option<u64> {
+    fixture
+        .manager
+        .get_row(
+            &activated.resource_key,
+            &activated.scope,
+            &activated.slot_identity,
+        )?
+        .installed_credential(AUTH_SLOT)
+        .map(CredentialObservedAt::material_epoch)
+}
+
+/// The first credential the only active row is bound to.
+fn bound_credential(fixture: &Fixture) -> BoundCredential {
+    fixture
+        .activator
+        .rows
+        .iter()
+        .find_map(|entry| {
+            let tracked = entry.value().try_lock().ok()?;
+            Some(tracked.active.as_ref()?.bindings[0].clone())
+        })
+        .expect("the row is active")
+}
+
+/// Installs the credential as it is now, as the rotation fan-out does.
+async fn install_as_fanout(fixture: &Fixture, activated: &ActivatedResource) {
+    let bound = bound_credential(fixture);
+    let ticket = fixture
+        .manager
+        .credential_gate_ticket(
+            &activated.resource_key,
+            &activated.scope,
+            &activated.slot_identity,
+        )
+        .expect("ticket");
+    let guard = fixture
+        .resolver
+        .resolve_slot(
+            &TenantScope::from_scope(&fixture.scope),
+            bound.credential_id,
+            bound.credential_key,
+            Capabilities::empty(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("the credential resolves");
+    let update = fixture
+        .manager
+        .install_credential_row(
+            &activated.resource_key,
+            &activated.scope,
+            &activated.slot_identity,
+            AUTH_SLOT,
+            ticket,
+            guard,
+        )
+        .expect("the row takes the material");
+    assert_eq!(update, nebula_resource::SlotUpdate::Installed);
 }
 
 fn drain(events: &mut nebula_resource::Subscriber<ResourceEvent>) -> (usize, usize) {
@@ -928,6 +1013,53 @@ async fn with_a_live_fanout_a_row_serves_once_its_credentials_are_reread() {
     assert!(fixture.fanout.affected(&second).is_empty());
 }
 
+/// The fan-out takes a row out of service for the moment it rereads a replaced
+/// credential. An activation in that moment waits for the row: registering it
+/// again would end the calls it serves.
+#[cfg(feature = "rotation")]
+#[tokio::test]
+async fn an_activation_waits_out_the_fanouts_reread_of_a_row() {
+    let mut fixture = Fixture::new();
+    fixture.resolver.observes.store(true, Ordering::SeqCst);
+    let _driver = fixture.start_fanout();
+    let (resource_id, key) = slotted_row(&fixture).await;
+    let activated = fixture.activate(resource_id, &key).await.unwrap();
+    let mut events = fixture.manager.subscribe_events();
+
+    let bound = bound_credential(&fixture);
+    let answered = fixture.resolver.calls.load(Ordering::SeqCst);
+    fixture
+        .resolver
+        .stall_from
+        .store(answered, Ordering::SeqCst);
+    fixture
+        .credential_events
+        .emit(nebula_credential::CredentialEvent::MaterialReplaced {
+            credential_id: bound.credential_id,
+            scope: TenantScope::from_scope(&fixture.scope).durable_owner_scope(),
+            credential_key: bound.credential_key,
+        });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.resolver.calls.load(Ordering::SeqCst) == answered {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the fan-out rereads the credential");
+
+    let activation = fixture.activate(resource_id, &key);
+    tokio::pin!(activation);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut activation)
+            .await
+            .is_err(),
+        "the row is out of service"
+    );
+    fixture.resolver.resume.notify_one();
+    assert_eq!(activation.await.unwrap(), activated);
+    assert_eq!(drain(&mut events), (0, 0), "the registration is kept");
+}
+
 /// An activation abandoned while its rotation-bound row waits for the
 /// fan-out retires the registration it made: no row outlives an activation
 /// that never recorded it.
@@ -1172,8 +1304,8 @@ async fn a_pushed_back_retirement_is_retried_by_the_sweep() {
 
 /// Every activation re-checks a credential-bound row's credentials against
 /// the credential store: unchanged, the registration is reused; refreshed,
-/// the row registers again; unreachable for now, it keeps serving; gone, it
-/// is retired and fails.
+/// the registration gets the new material in place; unreachable for now, it
+/// keeps serving; gone, it is retired and fails.
 #[tokio::test]
 async fn activation_follows_credential_changes_without_a_definition_change() {
     let fixture = Fixture::new();
@@ -1204,10 +1336,11 @@ async fn activation_follows_credential_changes_without_a_definition_change() {
         activated
     );
     assert_eq!(
-        drain(&mut events).0,
-        1,
-        "a refreshed credential registers again"
+        drain(&mut events),
+        (0, 0),
+        "a refreshed credential keeps the registration"
     );
+    assert_eq!(installed_material(&fixture, &activated), Some(2));
 
     fixture
         .resolver
@@ -1284,9 +1417,9 @@ async fn a_timed_out_activation_is_recorded_as_failed() {
     );
 }
 
-/// With a live rotation fan-out the durable check behaves the same: a
-/// refreshed credential registers the row again and a revoked one stops it,
-/// whether or not the fan-out saw the change.
+/// With a live rotation fan-out the durable check behaves the same: the row
+/// gets a refreshed credential and stops for a revoked one, whether or not the
+/// fan-out saw the change.
 #[cfg(feature = "rotation")]
 #[tokio::test]
 async fn with_a_live_fanout_the_durable_check_still_follows_credentials() {
@@ -1305,11 +1438,11 @@ async fn with_a_live_fanout_the_durable_check_still_follows_credentials() {
     let activated = fixture.activate(resource_id, &key).await.unwrap();
     fixture.resolver.answer(Ok((2, 1)));
     fixture.activate(resource_id, &key).await.unwrap();
-    fixture.activate(resource_id, &key).await.unwrap();
+    assert_eq!(installed_material(&fixture, &activated), Some(2));
     assert_eq!(
-        drain(&mut events).0,
-        2,
-        "the refreshed credential registered the row again, once"
+        drain(&mut events),
+        (1, 0),
+        "the refreshed credential keeps the registration"
     );
 
     fixture
@@ -1824,9 +1957,140 @@ async fn with_an_observer_unchanged_credentials_are_never_projected() {
     assert_eq!(
         fixture.resolver.calls.load(Ordering::SeqCst),
         projections + 1,
-        "only a changed credential is projected, by the registration"
+        "only a changed credential is projected, once"
     );
+    assert_eq!(drain(&mut events), (0, 0));
+}
+
+/// A turn in progress keeps what it holds while a later turn's activation
+/// brings the refreshed credential in.
+#[tokio::test]
+async fn a_refresh_leaves_the_leases_of_running_turns_open() {
+    let fixture = Fixture::new();
+    let (resource_id, key) = slotted_row(&fixture).await;
+    let activated = fixture.activate(resource_id, &key).await.unwrap();
+    let running = acquire_row(&fixture, &key, &activated)
+        .await
+        .expect("the running turn acquires")
+        .downcast::<nebula_resource::ResourceGuard<Slotted>>()
+        .expect("typed lease");
+
+    fixture.resolver.answer(Ok((2, 1)));
+    fixture.activate(resource_id, &key).await.unwrap();
+
+    assert_eq!(installed_material(&fixture, &activated), Some(2));
+    assert!(!running.is_closing(), "a refresh ends no admitted work");
+    acquire_row(&fixture, &key, &activated)
+        .await
+        .expect("new work is admitted under the new material");
+}
+
+/// The rotation fan-out usually has the new material in before the next turn
+/// starts. Activation compares with the row, so nothing is left to do then.
+#[tokio::test]
+async fn a_change_the_row_already_got_costs_an_activation_nothing() {
+    let fixture = Fixture::new();
+    fixture.resolver.observes.store(true, Ordering::SeqCst);
+    let (resource_id, key) = slotted_row(&fixture).await;
+    let activated = fixture.activate(resource_id, &key).await.unwrap();
+
+    fixture.resolver.answer(Ok((2, 1)));
+    install_as_fanout(&fixture, &activated).await;
+    let projections = fixture.resolver.calls.load(Ordering::SeqCst);
+    let mut events = fixture.manager.subscribe_events();
+    fixture.activate(resource_id, &key).await.unwrap();
+
+    assert_eq!(fixture.resolver.calls.load(Ordering::SeqCst), projections);
+    assert_eq!(drain(&mut events), (0, 0));
+    assert_eq!(installed_material(&fixture, &activated), Some(2));
+}
+
+/// An observation made before the fan-out installed something newer says
+/// nothing about the row.
+#[tokio::test]
+async fn an_observation_older_than_the_row_changes_nothing() {
+    let fixture = Fixture::new();
+    fixture.resolver.observes.store(true, Ordering::SeqCst);
+    let (resource_id, key) = slotted_row(&fixture).await;
+    let activated = fixture.activate(resource_id, &key).await.unwrap();
+    fixture.resolver.answer(Ok((3, 1)));
+    install_as_fanout(&fixture, &activated).await;
+    let mut events = fixture.manager.subscribe_events();
+
+    fixture.resolver.answer(Ok((2, 1)));
+    fixture.activate(resource_id, &key).await.unwrap();
+
+    assert_eq!(installed_material(&fixture, &activated), Some(3));
+    assert_eq!(drain(&mut events), (0, 0));
+}
+
+/// The new material is known to exist, but resolving it fails: the turn fails
+/// with the reason, and the registration follows the same rules as for a
+/// credential that fails its check.
+#[rstest::rstest]
+#[case::for_now(CredentialSlotResolveError::Unavailable, true, false)]
+#[case::denied(CredentialSlotResolveError::ReauthRequired, true, true)]
+#[case::gone(CredentialSlotResolveError::Revoked, false, false)]
+#[tokio::test]
+async fn new_material_that_does_not_resolve_fails_the_turn(
+    #[case] failure: CredentialSlotResolveError,
+    #[case] kept: bool,
+    #[case] suspended: bool,
+) {
+    let fixture = Fixture::new();
+    fixture.resolver.observes.store(true, Ordering::SeqCst);
+    let (resource_id, key) = slotted_row(&fixture).await;
+    let activated = fixture.activate(resource_id, &key).await.unwrap();
+
+    fixture.resolver.answer(Ok((2, 1)));
+    *fixture.resolver.projection_failure.lock().unwrap() = Some(failure);
+    std::assert_matches!(
+        fixture.activate(resource_id, &key).await,
+        Err(StoredResourceActivationError::Credential { source, .. }) if source == failure
+    );
+    let row = fixture.manager.get_row(
+        &activated.resource_key,
+        &activated.scope,
+        &activated.slot_identity,
+    );
+    assert_eq!(row.is_some(), kept);
+    assert_eq!(
+        row.is_some_and(|row| row.credential_suspension().is_some()),
+        suspended
+    );
+
+    *fixture.resolver.projection_failure.lock().unwrap() = None;
+    fixture.activate(resource_id, &key).await.unwrap();
+    assert_eq!(installed_material(&fixture, &activated), Some(2));
+    acquire_row(&fixture, &key, &activated)
+        .await
+        .expect("the row serves once the material resolves");
+}
+
+/// A revoked registration takes no material any more; only a new one serves.
+#[tokio::test]
+async fn new_material_for_a_revoked_registration_registers_the_row_again() {
+    let fixture = Fixture::new();
+    let (resource_id, key) = slotted_row(&fixture).await;
+    let activated = fixture.activate(resource_id, &key).await.unwrap();
+    let _tainted = fixture
+        .manager
+        .taint_slot_for_identity(
+            &activated.resource_key,
+            activated.scope.clone(),
+            AUTH_SLOT,
+            &activated.slot_identity,
+        )
+        .expect("taint");
+    let mut events = fixture.manager.subscribe_events();
+
+    fixture.resolver.answer(Ok((2, 1)));
+    fixture.activate(resource_id, &key).await.unwrap();
+
     assert_eq!(drain(&mut events).0, 1);
+    acquire_row(&fixture, &key, &activated)
+        .await
+        .expect("the new registration serves");
 }
 
 #[tokio::test]

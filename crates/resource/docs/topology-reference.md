@@ -35,7 +35,7 @@ runtime value. The author constructs the concrete topology and hands it to
 **N interchangeable instances managed by a checkout / recycle / destroy lifecycle.**
 
 `max_size` bounds the row identity, not one registration: a replacement of the
-same identity (credential refresh, new stored version, reload) takes over the
+same identity (a new stored version, a second registration) takes over the
 budget, so leases the displaced registration still holds keep counting until
 their instances are destroyed. A smaller `max_size` on replacement converges as
 those leases return.

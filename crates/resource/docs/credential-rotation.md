@@ -37,7 +37,9 @@ binding. A `SlotBinding` without a credential ID therefore remains explicitly op
 of rotation even if its slot contains projection metadata. Direct material dispatch and
 reconciliation share one limit of 32 concurrent
 credential projections; the permit is released after installation and hook admission,
-before hook observation. Together, these paths recover replacement observations lost before
+before hook observation. The driver watches a refresh hook it admitted for one second.
+A slower one is reported as deferred, and wakes the driver when it ends, so one slow
+backend does not hold up the rows of every other credential. Together, these paths recover replacement observations lost before
 subscription, during subscriber lag, or across driver restart. Ordinary refresh hints
 are coalesced by credential ID and scanned independently, while startup, periodic,
 or bounded-queue overflow requests a full scan. At most one material scan runs at a time.
@@ -49,6 +51,8 @@ Every published rotation binding retains its durable owner and credential key.
 Material replacement context is retained in the reverse index until projection
 succeeds. Its key space is bounded by live credential bindings, so queue overflow
 cannot lose the owner and key needed to recover a bound but still-empty slot.
+Every row settles on its own: one that is up to date serves again at once, while the
+context stays for the rows that failed or are still busy.
 Startup and periodic scans enumerate those bindings directly, including generation-zero
 empty slots and metadata-cleared slots. A live reread installs only into an initially
 empty or matching projection; a tombstone can still taint a metadata-cleared bound row.
@@ -91,7 +95,9 @@ Only a newer epoch installs a guard. Hook admission is tracked separately: queue
 leaves that installed epoch and slot generation pending, so a later scan retries
 admission only while the same projection is live. Unqualified writes invalidate
 the pending attempt. Acceptance consumes the pending state before any await, even if the hook later fails or its
-observer is cancelled. Repeated scans are no-ops for unchanged, admitted epochs,
+observer is cancelled: an instance the hook did not bring up to date is caught at its
+next checkout (see [Refresh sequence](#refresh-sequence)), so nothing has to repeat it.
+Repeated scans are no-ops for unchanged, admitted epochs,
 including duplicate refresh events arriving before or after a scan. Unqualified
 `store` and successful `install_at_material_epoch` writes clear
 projection metadata so later scans cannot associate their values with an old
@@ -103,46 +109,94 @@ turn the event bus into durable command authority.
 
 ## Refresh sequence
 
-`nebula-credential` decides *when* and *how* to refresh; this crate only
-delivers the already-completed refresh to every resource row that resolved
-the rotated credential.
+`nebula-credential` decides *when* and *how* to refresh. This crate brings the
+finished refresh to every resource row that uses the credential, and keeps one rule:
+
+> **An instance behind the credential its row holds is never handed out.** The
+> refresh hook brings it up to date, or it is replaced.
+
+The rule holds at checkout, so it does not depend on the delivery below. A row
+may therefore serve as soon as its slot holds the new material.
 
 ```text
-nebula-credential                nebula-resource
-  facade persists                  credential_fanout::driver
-  fresh material          ──▶      ResourceFanoutDriver
-  emits                            subscribes EventBus<CredentialEvent>
-  CredentialEvent::Refreshed
-                                     │
-                                     ▼
-                          ResourceFanoutIndex::dispatch_refresh(cid, mgr, timeout)
-                                     │  (per-row, concurrent, independently
-                                     │   bounded — one slow row never
-                                     │   blocks or fails a sibling)
-                                     ▼
-                          Manager::refresh_slot_for_identity(key, scope, slot, id)
-                                     │
-                                     ▼
-                          engine swaps the rotated CredentialGuard into the
-                          resource's SlotCell (self.<field>_slot() now
-                          returns the fresh guard)
-                                     │
-                                     ▼
-                          Provider::on_credential_refresh(&self, slot_name, instance)
-                          — rebuild / blue-green swap acting on `instance`'s
-                            interior mutability
-                                     │
-                                     ▼
-                          ResourceEvent::SlotRefreshed { key, slot }
-                          (or SlotRefreshFailed { .. } on Err/timeout)
+new material is known             CredentialEvent, the 15-30 s scan, a strict
+(any process may have             read that met newer material, or the
+refreshed it)                     activation of a stored row
+        |
+        v
+resolve it for the row's          outside every lock, 32 at once
+owner
+        |
+        v
+install it into the slot          under Manager.admission: only newer material,
+                                  only the same credential and owner, never a
+                                  tainted or replaced row
+        |
+        |-- the row keeps its registration, handles and leases
+        |-- new work reads the new guard (self.<field>_slot())
+        v
+Provider::on_credential_refresh   on the release queue, for every instance it
+(&self, slot, instance)           can reach
+        |
+        |-- Applied   the instance keeps serving
+        |-- Replace   it is not handed out again
+        |-- Err, panic, timeout: decided at the next checkout
+        v
+ResourceEvent::SlotRefreshed { key, slot }
+(or SlotRefreshFailed { .. })
 ```
 
-On a pooled resource the fan-out hooks only the idle instances, under the
-idle lock. An instance that was leased while it ran (or created while the
-refresh landed, or whose hook failed) is behind the live credential slot
-epoch, so it gets every declared slot's `on_credential_refresh` when it is
-returned and again at checkout before it is handed out. If that hook fails
-the instance is destroyed instead of pooled.
+### What the hook answers
+
+`on_credential_refresh` returns `CredentialRefresh`:
+
+| Answer | Use it when |
+|---|---|
+| `Replace` (the default) | the instance logged in once, such as a database connection |
+| `Applied` | the instance took the new credential in place, or holds none because every call reads the slot |
+
+The framework cannot see inside an instance, so the default is the safe answer. An
+HTTP client that reads the slot for each request should override the hook with
+`Applied`: otherwise each refresh rebuilds the client and drops its connections.
+
+### Which instance is caught when
+
+Each built-in topology that reuses an instance remembers the slot epoch the
+instance is known to work with, and compares it with the live one before it hands
+the instance out:
+
+- **`Pooled`.** The fan-out hooks the idle instances. One that was leased meanwhile
+  or whose hook failed gets the hooks of every declared slot when it is returned or
+  checked out. A failure there, or `Replace`, destroys it.
+- **`Resident`.** The shared instance is hooked in place. When it has to be replaced,
+  the next acquire builds the new one. Leases of the old one keep it until they end.
+- **`Bounded`.** The one instance of an exclusive row is treated like a pooled one.
+  The other modes build an instance for each lease, so the next lease uses the new guard.
+- **An instance being created** while the refresh lands may have read either
+  credential. In every built-in topology it gets the hooks before its first lease, or
+  another one is created in its place.
+- **A custom topology** does this itself, in `Topology::accept` and
+  `Topology::dispatch_credential_hook`. `accept` is also asked about an entry that a
+  refresh overtook while it was being created.
+
+An instance caught up this way is not hooked a second time when the fan-out's own
+delivery of that refresh arrives.
+
+A lease that already holds an instance is not interrupted: a refresh does not make
+the old secret invalid. Revoke does, and closes leases (below).
+
+### Who installs the material
+
+- **The fan-out** (feature `rotation`), on an event or its scan.
+- **Activation of a stored row.** It rereads the row's credentials on every run. New
+  material goes into the running row (`Manager::install_credential_row`). The row is
+  registered again only when it cannot take the guard, for example after a revoke.
+- **A strict read, by asking.** Events do not leave their process, so a refresh made by
+  another worker is first seen by the read of the next acquire or call. The read asks
+  the fan-out for that credential (at most one reread per second for each) and waits up
+  to 2 s, within the caller's deadline, for the row to hold the new material. It then
+  reads once more, so a block recorded during the wait still refuses the unit. A row that
+  is not up to date by then refuses `Rebinding`. Without a live driver it does so at once.
 
 ---
 
@@ -306,7 +360,7 @@ Who suspends and reopens:
   row still suspended after the check (an `Available` read at the denial's own
   revision) fails the turn with the credential error. The gate is asked only
   when the row is suspended or a revision advanced, so a steady row costs no
-  gate call. Only a material advance registers again; only a credential that
+  gate call. A material advance is installed in place; only a credential that
   can no longer be resolved (revoked, missing, refused) retires the row.
 - **The rotation fan-out** (feature `rotation`) re-observes bound rows on its
   30 s scan and on a `CredentialEvent::ReauthRequired` hint (a targeted
@@ -362,7 +416,7 @@ The strict read of one acquire:
 | usable at the installed material, row admitting, revision not newer | — | admitted |
 | usable at the installed material, newer revision | readmit (fresh generation, predecessor open) | admitted |
 | usable at the installed material, row suspended | reopen under the floors above | admitted if the row admits afterwards |
-| usable or refreshing at newer material | — | `Rebinding` (install first) |
+| usable or refreshing at newer material, not installed within the wait of [who installs](#who-installs-the-material) | — | `Rebinding` |
 | usable at older material | — | `CheckUnavailable` |
 | refresh still in flight after the join | — | `RefreshInFlight` |
 | reauthentication required | suspend (witnessed) | `ReauthRequired` |
@@ -479,11 +533,11 @@ A `SessionBinding::Session` provider (a token sent with each request) may
 reuse any healthy instance; it authenticates each session with the pinned
 slots itself.
 
-On a strict manager a rotation reaches a session only once activation
-installs the new material: until then the read sees newer material than
-the row installed and refuses `Rebinding`. After activation the next
-session evicts the connection logged in with the old password and opens a
-new one (the engine's PostgreSQL acceptance, PG5). A reauthentication flag
+On a strict manager a rotation reaches a session once the fan-out or an
+activation has installed the new material. Until then the read sees newer
+material than the row holds, and waits for it or refuses `Rebinding`. The next
+session then evicts the connection logged in with the old password and opens
+a new one (the engine's PostgreSQL acceptance, PG5). A reauthentication flag
 refuses before any connection is made and suspends the row (PG4); a row
 attempt refuses a suspended row without reading, so the row is reopened by
 the next acquire or activation that reads the cleared flag.

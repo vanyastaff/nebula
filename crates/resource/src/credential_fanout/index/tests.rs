@@ -606,18 +606,18 @@ fn terminal_revocation_fence_is_bounded_and_fails_closed_when_saturated() {
 async fn authoritative_reconciliation_lease_tracks_liveness() {
     let index = Arc::new(ResourceFanoutIndex::new());
     let manager = Arc::new(crate::Manager::new());
-    assert!(!index.authoritative_reconciliation_available());
+    assert!(!index.has_live_reconciliation());
     let first = index
         .acquire_authoritative_reconciliation_for(&manager)
         .expect("manager affinity");
     let second = index
         .acquire_authoritative_reconciliation_for(&manager)
         .expect("manager affinity");
-    assert!(index.authoritative_reconciliation_available());
+    assert!(index.has_live_reconciliation());
     drop(first);
-    assert!(index.authoritative_reconciliation_available());
+    assert!(index.has_live_reconciliation());
     drop(second);
-    assert!(!index.authoritative_reconciliation_available());
+    assert!(!index.has_live_reconciliation());
 }
 
 #[tokio::test]
@@ -790,6 +790,7 @@ fn rotation_outcome_dispatched_is_sum() {
         abandoned: 1,
         drain_timed_out: 2,
         observation_timed_out: 1,
+        installed_without_hook: 0,
     };
     assert_eq!(o.dispatched(), 8);
     assert_eq!(o.drain_timed_out(), 2);
@@ -802,8 +803,25 @@ fn deferred_hook_is_not_a_settled_material_success() {
         deferred: 1,
         ..RotationOutcome::default()
     };
-    assert!(!outcome.all_hooks_settled_successfully());
-    assert!(RotationOutcome::default().all_hooks_settled_successfully());
+    assert!(!outcome.is_settled());
+    assert!(RotationOutcome::default().is_settled());
+}
+
+#[test]
+fn a_row_whose_hook_failed_on_installed_material_is_settled() {
+    let hook_failed = RotationOutcome {
+        failed: 1,
+        installed_without_hook: 1,
+        ..RotationOutcome::default()
+    };
+    assert!(hook_failed.is_settled());
+
+    let mut one_row_never_got_the_material = hook_failed;
+    one_row_never_got_the_material.add(RotationOutcome {
+        failed: 1,
+        ..RotationOutcome::default()
+    });
+    assert!(!one_row_never_got_the_material.is_settled());
 }
 
 #[tokio::test]
@@ -974,10 +992,10 @@ mod fanout_dispatch {
             &self,
             _slot: &str,
             _rt: &Runtime,
-        ) -> Result<(), ResourceError> {
+        ) -> Result<crate::CredentialRefresh, ResourceError> {
             self.ledger.refresh_entered.fetch_add(1, Ordering::SeqCst);
             match self.ledger.behaviour_for(&self.identity) {
-                Behaviour::FastOk => Ok(()),
+                Behaviour::FastOk => Ok(crate::CredentialRefresh::Applied),
                 Behaviour::FastErr => Err(HookError("refresh boom".to_owned()).into()),
                 Behaviour::Hang => {
                     // Never completes; the fan-out's per-resource
@@ -995,7 +1013,7 @@ mod fanout_dispatch {
                         .await
                         .expect("test semaphore remains open")
                         .forget();
-                    Ok(())
+                    Ok(crate::CredentialRefresh::Applied)
                 },
             }
         }
@@ -2109,6 +2127,7 @@ mod fanout_dispatch {
                 abandoned: 0,
                 drain_timed_out: 0,
                 observation_timed_out: 0,
+                installed_without_hook: 0,
             },
             "one hung resource must time out in isolation; both siblings still refresh"
         );
@@ -2173,6 +2192,7 @@ mod fanout_dispatch {
                 abandoned: 0,
                 drain_timed_out: 0,
                 observation_timed_out: 0,
+                installed_without_hook: 0,
             },
         );
         assert_eq!(out.dispatched(), 4);
@@ -2222,6 +2242,7 @@ mod fanout_dispatch {
                 abandoned: 0,
                 drain_timed_out: 0,
                 observation_timed_out: 0,
+                installed_without_hook: 0,
             },
             "a hung revoke must time out in isolation; siblings still revoke"
         );
@@ -2487,6 +2508,7 @@ mod fanout_dispatch {
                 abandoned: 0,
                 drain_timed_out: 0,
                 observation_timed_out: 0,
+                installed_without_hook: 0,
             },
             "a hung revoke hook must time out — never success, never retryable failure",
         );
@@ -2665,6 +2687,7 @@ mod fanout_dispatch {
                 abandoned: 0,
                 drain_timed_out: 0,
                 observation_timed_out: 0,
+                installed_without_hook: 0,
             },
         );
     }
