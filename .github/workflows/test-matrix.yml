@@ -171,7 +171,7 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: test-shard-${{ matrix.shard }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'claude/project-thread-fvl67y' }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@481c34c1cf3a84c68b5e46f4eccfc82af798415a # v2.75.23
@@ -304,7 +304,7 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: postgres-conformance
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'claude/project-thread-fvl67y' }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@481c34c1cf3a84c68b5e46f4eccfc82af798415a # v2.75.23

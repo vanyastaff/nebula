@@ -131,7 +131,7 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: ci-check
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'claude/project-thread-fvl67y' }}
       - name: Clippy (workspace, all features, all targets)
         run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       # Feature-matrix clippy (ENGINEERING_2026 C4): an all-features pass cannot
@@ -178,7 +178,7 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: ci-feature-hygiene
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'claude/project-thread-fvl67y' }}
       # `build.warnings = deny` (Cargo 1.97) turns a rustc lint warning into a
       # build error for local packages. The clippy job only covers the
       # workspace-level all / default / no-default configurations, so a
@@ -218,7 +218,7 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: ci-doc
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'claude/project-thread-fvl67y' }}
       - name: Build documentation
         # `--document-private-items` so internal intra-doc links (private fns,
         # pub(crate) types, module docs) are link-checked too — broken internal
@@ -248,7 +248,7 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: ci-bench
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'claude/project-thread-fvl67y' }}
       - name: Run benchmarks
         run: cargo bench -p nebula-log --bench log_hot_path
 
@@ -305,7 +305,7 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: ci-external-types
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'claude/project-thread-fvl67y' }}
       - name: Check sdk public surface
         working-directory: crates/sdk
         run: cargo +nightly-2026-04-20 check-external-types --all-features
@@ -351,7 +351,7 @@ jobs:
         with:
           prefix-key: v1-rust
           shared-key: ci-openapi-runtime
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'claude/project-thread-fvl67y' }}
       - name: Produce openapi-runtime-compatibility
         shell: bash
         run: |
