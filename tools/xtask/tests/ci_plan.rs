@@ -1101,6 +1101,24 @@ fn ci_required_check_depends_on_the_openapi_runtime_compatibility_producer() {
     }
 }
 
+/// Without a condition a failed dependency would skip the aggregator, and a
+/// skipped required check counts as passed. With `always()` it would wait for a
+/// runner even in a cancelled run and keep the next run from starting.
+#[test]
+fn required_aggregators_report_every_outcome_but_do_not_outlive_a_cancelled_run() {
+    for (path, job) in [
+        (".github/workflows/ci.yml", "required"),
+        (".github/workflows/test-matrix.yml", "tests"),
+    ] {
+        let workflow = fs::read_to_string(workspace_root().join(path)).expect("workflow reads");
+        assert_eq!(
+            yaml_mapping_value_at_path(&workflow, &["jobs", job, "if"]),
+            Some("${{ !cancelled() }}"),
+            "{path}: job {job}"
+        );
+    }
+}
+
 /// The workflows name the toolchain in `RUSTUP_TOOLCHAIN`, which overrides
 /// `rust-toolchain.toml`, and no job checks the MSRV on its own because the
 /// pinned toolchain is the MSRV. Both hold only while the three values agree.

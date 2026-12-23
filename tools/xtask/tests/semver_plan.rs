@@ -593,7 +593,9 @@ fn workflow_pins_revisions_tools_matrix_and_fail_closed_aggregation() {
     );
     assert_eq!(
         yaml_mapping_value_at_path(&workflow, &["jobs", "aggregate", "if"]),
-        Some("always()")
+        Some("${{ !cancelled() }}"),
+        "a failed or skipped job must reach the aggregate check, but a cancelled \
+         run must not keep the next one waiting"
     );
     assert_eq!(
         yaml_mapping_value_at_path(&workflow, &["jobs", "aggregate", "timeout-minutes"]),

@@ -54,7 +54,8 @@ concurrency:
 # decide how long a push takes:
 #   * checks that take seconds share one runner (`lint`);
 #   * no job waits for another one, because every `needs` hop goes to the back of
-#     the queue again; only the `required` aggregator depends on the rest;
+#     the queue again; only the `required` aggregator depends on the rest, and
+#     it does not outlive a cancelled run, which would hold back the next one;
 #   * only complete caches from main are saved. `cache-on-failure` would also
 #     store what a cancelled run left behind, and a cache is never overwritten,
 #     so every later run would restore the partial one.
@@ -389,9 +390,13 @@ jobs:
   # ── Required aggregator ───────────────────────────────────────────────────
   # Single required check for branch protection. Treats `skipped` (draft-gated
   # tier 2 jobs) as success, but `failure`/`cancelled` fails the whole suite.
+  # `!cancelled()`, not `always()`: a new push cancels this run, and `always()`
+  # would still queue this job for a runner. The new run cannot start until the
+  # old one ends, so every push to a busy PR waited for that runner first. In a
+  # cancelled run the job ends as `cancelled`, which does not satisfy the check.
   required:
     name: CI
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [lint, check, feature-hygiene, doc, external-types, openapi-runtime-conformance]
     runs-on: ubuntu-latest
     timeout-minutes: 5

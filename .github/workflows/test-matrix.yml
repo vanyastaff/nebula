@@ -567,11 +567,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Branch protection points at this stable required check.
+  # Branch protection points at this stable required check. `!cancelled()`, not
+  # `always()`: see the `required` job in ci.yml.
   tests:
     name: Tests
     needs: [select-matrix, test-crates, postgres-conformance, runtime-authority]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
