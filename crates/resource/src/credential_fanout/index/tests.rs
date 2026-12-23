@@ -552,26 +552,6 @@ fn revoke_observation_before_staging_is_applied_at_publication() {
     );
 }
 
-#[tokio::test]
-async fn lease_revoke_does_not_tombstone_a_later_registration() {
-    let idx = ResourceFanoutIndex::new();
-    let cid = cred();
-    let bind = bound(
-        &rk("pg"),
-        &wf_scope(),
-        "db",
-        SlotIdentity::from_bindings([("db", "new-lease")]),
-    );
-
-    let outcome = idx.prepare_revoke(cid, &crate::Manager::new(), false);
-    assert_eq!(outcome, RotationOutcome::default());
-    idx.stage_bind(cid, bind.clone());
-    assert!(
-        !idx.publish_staged_entry(&cid, &bind),
-        "an independently revoked lease must not tombstone the credential id"
-    );
-}
-
 #[test]
 fn terminal_revocation_fence_is_bounded_and_fails_closed_when_saturated() {
     let idx = ResourceFanoutIndex::new();
@@ -1583,7 +1563,7 @@ mod fanout_dispatch {
         assert!(index.terminal_publication_rejected(&credential_id));
         assert!(!index.terminal_revocation_remembered(&credential_id));
 
-        let outcome = index.prepare_revoke(credential_id, &manager, true);
+        let outcome = index.prepare_revoke(credential_id, &manager);
 
         assert_eq!(outcome.failed(), 0);
         let managed = manager
@@ -1631,7 +1611,6 @@ mod fanout_dispatch {
             Arc::clone(&manager),
             None,
             Some(Arc::clone(&bus)),
-            None,
             Arc::new(|| {}),
         )
         .expect("valid signal-only driver");

@@ -50,7 +50,6 @@ impl CredentialService {
         credential_key: &str,
         props: Value,
     ) -> Result<Acquisition, CredentialServiceError> {
-        self.ensure_local_source()?;
         let registered = self.registered(credential_key)?;
         let intent = AcquisitionIntent::create_for_key(credential_key);
         let ctx = self.owner_context(scope);
@@ -69,7 +68,6 @@ impl CredentialService {
         credential_id: CredentialId,
         props: Value,
     ) -> Result<Acquisition, CredentialServiceError> {
-        self.ensure_local_source()?;
         let existing = self.load_owned_head(scope, credential_id).await?;
         self.ensure_operation_open(&scope.selector(credential_id))
             .await?;
@@ -111,7 +109,6 @@ impl CredentialService {
         pending_token: &str,
         user_input: UserInput,
     ) -> Result<Acquisition, CredentialServiceError> {
-        self.ensure_local_source()?;
         let registered = self.registered(credential_key)?;
         // A continuation is structurally dead without a Plane-A
         // authentication binding: the

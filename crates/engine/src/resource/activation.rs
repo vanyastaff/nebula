@@ -1586,9 +1586,6 @@ async fn observe_binding(
                     CredentialSlotResolveError::WrongCredentialKey
                 },
                 CredentialObserveError::Unavailable => CredentialSlotResolveError::Unavailable,
-                CredentialObserveError::SourceUnavailable => {
-                    CredentialSlotResolveError::SourceUnavailable
-                },
                 CredentialObserveError::Cancelled => CredentialSlotResolveError::Cancelled,
                 _ => CredentialSlotResolveError::InvalidState,
             };
@@ -1643,7 +1640,6 @@ enum CredentialClass {
 const fn classify(error: &CredentialSlotResolveError) -> CredentialClass {
     match error {
         CredentialSlotResolveError::Unavailable
-        | CredentialSlotResolveError::SourceUnavailable
         | CredentialSlotResolveError::RefreshInFlight { .. }
         | CredentialSlotResolveError::Cancelled => CredentialClass::Transient,
         CredentialSlotResolveError::ReauthRequired => {

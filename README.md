@@ -50,7 +50,7 @@ Every first-party deployment composition root in this workspace lives under `app
 
 The binding architecture direction is recorded in private ADR-0116, *Adopt platform planes and profiled execution*. Versioned contracts, a pure transition kernel, the durable runtime control plane, trusted integration adapters, and user-facing surfaces have distinct ownership. The graph workflow runtime is the current flagship. Interactive, agent, and stream execution are future capability-gated profiles, not features claimed by this README.
 
-Durable write authority is aggregate-scoped rather than concentrated in a god service. Runtime control owns the execution aggregate, its journal and queues, execution outbox/inbox, and operation ledger. Credential runtime owns credential/refresh/lease state; resource lifecycle owns resource/binding/fan-out state. Cross-aggregate work crosses durable persisted seams. `EventBus` can wake or inform an owner, but never commits a business fact.
+Durable write authority is aggregate-scoped rather than concentrated in a god service. Runtime control owns the execution aggregate, its journal and queues, execution outbox/inbox, and operation ledger. Credential runtime owns credential and refresh state; resource lifecycle owns resource/binding/fan-out state. Cross-aggregate work crosses durable persisted seams. `EventBus` can wake or inform an owner, but never commits a business fact.
 
 Private ADR-0117, *Support one Rust SDK surface with lockstep dependency packages*, defines one persona-scoped `nebula-sdk`: workflow/authoring, integration, schema, testing, client, and embedded façades. Client and embedded support are curated safe surfaces when their documented features ship; they do not expose raw storage, durable mutation, admission, claim, or tenant-proof capabilities. Transport-contract and implementation crates remain technical lockstep dependencies, not additional supported Rust products.
 
@@ -92,7 +92,7 @@ Source of truth: workspace members in `Cargo.toml`.
 |                   | `workflow`      | `WorkflowDefinition`, DAG structure, activation-time validator                       |
 |                   | `execution`     | Execution state machine + transitions                                                |
 |                   | `storage-port`  | Object-safe storage seam: row-model traits every storage consumer depends on (ADR-0072) |
-|                   | `credential`    | Shared-infra credential subsystem (ADR-0092): typed properties + resolver/acquisition/refresh/lease/rotation runtime + built-in credentials |
+|                   | `credential`    | Shared-infra credential subsystem (ADR-0092): typed properties + acquisition/projection/refresh/rotation runtime + built-in credentials |
 | **Business**      | `resource`           | External service lifecycle, typed credential refs, per-slot rotation fan-out         |
 |                   | `action`             | Action trait family (Stateless / Stateful / Trigger / Resource / Control)            |
 |                   | `plugin`             | In-process plugin trait + registry                                                   |

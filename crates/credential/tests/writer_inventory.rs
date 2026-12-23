@@ -83,8 +83,8 @@ const WRITE_METHODS: [&str; 6] = [
 /// The claim port traits a path-form write call may name (assertion (a)):
 /// `RefreshClaimStore::try_claim(..)`, `RefreshClaimAdjudicator::adjudicate(..)`,
 /// `RefreshClaimReclaimer::reclaim_stuck(..)`, or `Self::<method>` inside
-/// one of these trait impls. The provider contract's
-/// `Dynamic::release` is a path-form `release` and must not count.
+/// one of these trait impls. A path-form call of the same name on any other
+/// type must not count.
 const CLAIM_SURFACE_TYPES: [&str; 3] = [
     "RefreshClaimStore",
     "RefreshClaimReclaimer",
@@ -359,8 +359,8 @@ fn is_controller_new(call: &syn::ExprCall) -> bool {
 /// The write method a path-form call names, when that call is a claim-store
 /// write (assertion (a)). A path-form call counts when its callee is
 /// `RefreshClaimStore::<method>`, `RefreshClaimAdjudicator::<method>`,
-/// `Self::<method>`, or a bare single-segment `<method>`; the provider
-/// contract's `Dynamic::release` is a path-form `release` and must not count.
+/// `Self::<method>`, or a bare single-segment `<method>`; a path-form call of
+/// the same name on any other type must not count.
 fn path_form_write_method(call: &syn::ExprCall) -> Option<String> {
     let syn::Expr::Path(callee) = call.func.as_ref() else {
         return None;

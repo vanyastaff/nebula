@@ -494,7 +494,7 @@ fn macro_private_surface_matches_the_explicit_allowlist() {
             pub mod credential {
                 pub use nebula_credential::{
                     AuthScheme, Component, Credential, CredentialGuard, CredentialGuardMetadata,
-                    CredentialState, Dynamic, ErasedCredentialGuard, Interactive, Metadata,
+                    CredentialState, ErasedCredentialGuard, Interactive, Metadata,
                     RefreshPolicy, Refreshable, Revocable, Testable,
                     key_of, kind, metadata_name, schema_of,
                 };

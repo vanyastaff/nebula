@@ -1,17 +1,10 @@
 //! Credential persistence — durable stores (`SqliteCredentialPersistence`,
 //! `PgCredentialPersistence`), `KeyProvider`, and composable layers.
 //!
-//! Two distinct layer families live here:
-//!
-//! - `CredentialPersistence` wrappers — `EncryptionLayer`, `CacheLayer`,
-//!   `AuditLayer`. They compose around a backing store that persists
-//!   `StoredCredential` rows. Owner scoping is mandatory in the port itself;
-//!   every adapter predicate receives a complete owner-bound selector.
-//! - `ExternalProvider` wrappers — `ProviderCacheLayer`. They compose
-//!   around an `Arc<dyn ExternalProvider>` that resolves secrets from a
-//!   remote system (Vault, AWS SM, env var, …). The `Provider`-prefixed types
-//!   are scoped to that trait and do not interact with the `CredentialPersistence`
-//!   cache.
+//! `EncryptionLayer`, `CacheLayer` and `AuditLayer` wrap a `CredentialPersistence`
+//! around a backing store that persists `StoredCredential` rows. Owner scoping is
+//! mandatory in the port itself; every adapter predicate receives a complete
+//! owner-bound selector.
 //!
 //! The `CredentialPersistence` trait + DTOs live in `nebula-storage-port`; concrete
 //! implementations and layers live here. See `crates/storage/README.md` and
@@ -35,7 +28,6 @@ mod conformance_tests;
 pub mod key_provider;
 pub mod keyring;
 pub mod layer;
-pub mod provider_cache;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 mod startup;
 
@@ -81,7 +73,6 @@ pub use pending::PgPendingStateStore;
 pub use pending::SqlitePendingStateStore;
 #[cfg(feature = "postgres")]
 pub use postgres::{PgCredentialPersistence, PgCredentialRefreshSchedule};
-pub use provider_cache::{ProviderCacheConfig, ProviderCacheLayer, ProviderCacheStats};
 #[cfg(test)]
 pub(crate) use reference::ReferenceCredentialPersistence;
 /// In-process credential persistence for test hosts: the reference adapter,

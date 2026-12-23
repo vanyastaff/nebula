@@ -282,14 +282,6 @@ pub trait SchemeFamily: 'static {
     /// The **wire-intrinsic** renewal strategies this family's material may
     /// legitimately use — the renewals inherent to the scheme's own mechanics.
     ///
-    /// [`RefreshStrategyKind::Lease`] and [`RefreshStrategyKind::Watched`] are
-    /// deliberately **never** members of any family's set: both are *orthogonal*
-    /// lifecycle wrappers around a secret of any wire shape. Leasing (Vault
-    /// dynamic secret, Kubernetes projected token) makes the same
-    /// [`InlineSecret`](EgressShape::InlineSecret) token `Static` when issued as
-    /// a PAT and `Lease` when issued by Vault; its soundness is governed by the
-    /// `Dynamic` capability and the lease staleness ceiling. `Watched` material
-    /// is rotated externally and observed, never engine-driven.
     /// `Static` means "no wire-intrinsic refresh".
     fn refresh_classes() -> &'static [RefreshStrategyKind];
 
@@ -298,9 +290,7 @@ pub trait SchemeFamily: 'static {
     /// the registration-time soundness predicate: a credential that implements
     /// `Refreshable` (its `fn refresh` renews non-interactively or re-acquires)
     /// is unsound on a family that offers no such mechanism — e.g. an opaque
-    /// secret-token family whose only class is `Static`. `Lease` and `Watched`
-    /// are excluded: neither is engine-driven through `Refreshable::refresh`
-    /// (lease renewal is the `Dynamic` path; `Watched` is externally rotated).
+    /// secret-token family whose only class is `Static`.
     fn supports_active_refresh() -> bool {
         Self::refresh_classes().iter().any(|k| {
             matches!(
@@ -330,17 +320,11 @@ pub enum RefreshStrategyKind {
     /// Renewed without user interaction through the protocol's own renewal
     /// grant (an OAuth2 refresh token).
     RefreshToken,
-    /// An external lease renewed at a fraction of its TTL (a Vault dynamic
-    /// secret, a Kubernetes projected token).
-    Lease,
     /// A full acquisition round-trip; there is no incremental renewal.
     ReAcquire,
     /// A pure **local** key-to-token derivation, never a network call (a
     /// self-signed JWT, a fresh SigV4 from a static key).
     ReMintLocal,
-    /// Rotated by an **external** source (a kubelet token file, a SPIFFE
-    /// Workload API push); observed, never initiated here.
-    Watched,
 }
 
 #[cfg(test)]
@@ -425,8 +409,7 @@ mod tests {
 
     #[test]
     fn supports_active_refresh_distinguishes_static_from_active_families() {
-        // `Static`-only (and `Lease`/`Watched`-only) families are not actively
-        // refreshable; a family with RefreshToken/ReAcquire/ReMintLocal is.
+        // `Static`-only families are not actively refreshable; a family with RefreshToken/ReAcquire/ReMintLocal is.
         assert!(!NoAuthFamily::supports_active_refresh());
         assert!(ActiveFamily::supports_active_refresh());
     }

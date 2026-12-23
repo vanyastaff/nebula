@@ -17,7 +17,7 @@ use std::{num::NonZeroU32, str::FromStr, time::Duration};
 
 use nebula_credential::{
     BearerTokenCredential, Component, CredentialProjectionRuntime, CredentialRegistry,
-    CredentialState, SecretString, StateSource, scheme::SecretToken,
+    CredentialState, SecretString, scheme::SecretToken,
 };
 use nebula_resource::call::{
     Cost, Effect, Operation, OperationCx, OperationError, PinSlots, ResourceHandle, SentState,
@@ -557,14 +557,10 @@ impl SqliteFixture {
         registry
             .register(&nebula_credential::BasicAuthCredential)
             .expect("basic auth registration");
-        let runtime = Arc::new(
-            CredentialProjectionRuntime::from_secure_parts(
-                Arc::clone(&store),
-                Arc::new(registry),
-                StateSource::LocalEncrypted,
-            )
-            .expect("projection runtime"),
-        );
+        let runtime = Arc::new(CredentialProjectionRuntime::from_secure_parts(
+            Arc::clone(&store),
+            Arc::new(registry),
+        ));
         let observer = strict.then(|| {
             Arc::new(CountingObserver {
                 inner: Arc::clone(&runtime),

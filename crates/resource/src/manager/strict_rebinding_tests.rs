@@ -118,7 +118,6 @@ impl Worker {
             Arc::clone(&self.manager),
             Some(Arc::clone(&self.credential) as Arc<dyn CredentialSlotResolver>),
             None,
-            None,
             Arc::new(|| {}),
         )
         .expect("fan-out starts");

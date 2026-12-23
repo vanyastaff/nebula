@@ -5,8 +5,8 @@
 //! [`Scheme`](Credential::Scheme). Capability traits such as [`Refreshable`] and
 //! [`Interactive`] declare the operations an integration implements.
 //!
-//! This crate owns resolution, refresh coordination, and lease lifecycle. The
-//! engine consumes credential ports; it does not own credential state or refresh.
+//! This crate owns resolution and refresh coordination. The engine
+//! consumes credential ports; it does not own credential state or refresh.
 //! Persistence contracts live in `nebula-storage-port`, their implementations in
 //! `nebula-storage`, and production composition in `apps/server` and `apps/worker`.
 //!
@@ -16,8 +16,8 @@
 //!   `nebula-sdk` provides the supported authoring surface.
 //! - Execution consumers resolve slots through [`CredentialSlotResolver`] and
 //!   receive an [`ErasedCredentialGuard`] with checked typed extraction.
-//! - Workers compose [`CredentialProjectionRuntime`], which owns no management,
-//!   refresh, or lease authority.
+//! - Workers compose [`CredentialProjectionRuntime`], which owns no management or
+//!   refresh authority.
 //! - Authenticated management enters through [`CredentialController`]. The
 //!   underlying [`CredentialService`] remains a trusted technical API, not an
 //!   independently authorized public management surface.
@@ -67,8 +67,6 @@ pub mod credentials;
 pub(crate) mod lifecycle;
 /// Credential operation metrics — counter names and label helpers.
 pub(crate) mod metrics;
-/// External credential provider abstraction — delegation to external secret managers.
-pub mod provider;
 /// Authentication scheme types — AuthScheme trait, AuthPattern, 12 built-in schemes.
 pub mod scheme;
 /// credential secrecy primitives — guards, zeroizing wrappers, PKCE + serde helpers (AES-256-GCM moved to nebula-crypto).
@@ -113,7 +111,7 @@ pub mod error;
 pub(crate) mod event;
 /// Pending state store trait for interactive credential flows.
 pub mod pending_store;
-/// Credential-owned resolution, projection, refresh coordination, and lease lifecycle.
+/// Credential-owned resolution, projection and refresh coordination.
 pub mod runtime;
 /// Credential semantic service plus the authority-bound management controller
 /// (ADR-0092, relocated from `nebula-credential-runtime`). Supported
@@ -137,9 +135,9 @@ pub use contract::resolve;
 // Credential contract — Credential trait + associated types
 pub use contract::{
     AnyCredential, Capabilities, CompletedDispatch, CompletedResponseProof, Credential,
-    CredentialRegistry, CredentialState, Dynamic, Interactive, NoPendingState, PendingState,
-    PendingToken, RefreshAttempt, RefreshDispatchError, RefreshExecutionMode, RefreshReport,
-    Refreshable, RegisterError, Revocable, StateWireFingerprint, Testable,
+    CredentialRegistry, CredentialState, Interactive, NoPendingState, PendingState, PendingToken,
+    RefreshAttempt, RefreshDispatchError, RefreshExecutionMode, RefreshReport, Refreshable,
+    RegisterError, Revocable, StateWireFingerprint, Testable,
 };
 // Resolve types
 pub use contract::{
@@ -174,17 +172,6 @@ pub use nebula_credential_macros::{AuthScheme, StateWireFingerprint, credential}
 pub use erased::{DynPendingStateStore, ErasedPendingStore};
 // Pending state store
 pub use pending_store::{PendingStateStore, PendingStoreError};
-// External provider abstraction (redesigned per external provider):
-// - Trait & data types (ExternalProvider, ExternalReference, ProviderError, ProviderKind)
-// - Future newtype (ProviderFuture) for dyn-safe + zero-alloc-ready resolve
-// - Envelope (ProviderResolution, LeaseHandle) carrying secret + lease + TTL
-// - Composition (ExternalProviderChain) with error-discriminated fallback
-// - Lease lifecycle (LeasedProvider) — renew / revoke, capability-discovered
-//   via ExternalProvider::lease_renewal (no runtime downcasts).
-pub use provider::{
-    ExternalProvider, ExternalProviderChain, ExternalReference, LeaseEvent, LeaseExpiryReason,
-    LeaseHandle, LeasedProvider, ProviderError, ProviderFuture, ProviderKind, ProviderResolution,
-};
 // Refresh coordination (`RefreshCoordinator`, `RefreshDisposition`, …) lives in the
 // `runtime::refresh` module of this crate (relocated from `nebula-engine` per
 // ADR-0092); reach it via `nebula_credential::runtime::*` rather than a flat
@@ -258,14 +245,13 @@ pub use nebula_storage_port::store::CredentialOperationKind;
 pub use runtime::projection::{
     CredentialAvailability, CredentialAvailabilityObservation, CredentialAvailabilityObserver,
     CredentialBlock, CredentialGuardMetadata, CredentialObserveError, CredentialProjectionRuntime,
-    CredentialProjectionRuntimeBuildError, CredentialSlotResolveError, CredentialSlotResolver,
-    ErasedCredentialGuard, ErasedCredentialGuardTypeError,
+    CredentialSlotResolveError, CredentialSlotResolver, ErasedCredentialGuard,
+    ErasedCredentialGuardTypeError,
 };
 // The bounded refresh join every consumer of availability shares.
 pub use runtime::availability::{
     REFRESH_BUSY_RETRY_AFTER, REFRESH_JOIN_FIRST_PAUSE, REFRESH_JOIN_MAX_PAUSE, REFRESH_JOIN_WAIT,
 };
-pub use runtime::state_source::StateSource;
 pub use scope::{
     CredentialAuthenticationBinding, CredentialAuthenticationBindingError, TenantScope,
 };

@@ -917,8 +917,8 @@ removal: AtVersion(3.0.0)
 ```
 
 **Derived leaf facts.** Extend existing CredentialTypeInfo/TypeCapabilities and
-its registry projection to include INTERACTIVE and DYNAMIC alongside REFRESHABLE,
-TESTABLE and REVOCABLE. These five facts come from capability membership, never
+its registry projection to include INTERACTIVE alongside REFRESHABLE,
+TESTABLE and REVOCABLE. These four facts come from capability membership, never
 draft flags. Derive pattern from C::Scheme; AuthPattern remains cosmetic and cannot
 prove slot compatibility. Export the checked scheme key/version defined by the
 slot contract, never TypeId or a Rust type name. Reuse existing plugin snapshots

@@ -4,7 +4,7 @@
 |-------|-------|
 | **Status** | Partial — durable workflow execution, activation and recovery contracts; remaining integration limits are listed below |
 | **Layer** | Composition root / оркестратор исполнения workflow (L2 control-plane) |
-| **Redesign role** | **Затронут с обеих сторон.** Credential: после ADR-0092 runtime (resolver/refresh/lease/rotation-state) уехал в `nebula-credential`; последний остаток credential-модуля — `default_in_memory_coordinator()` — удалён (sole-management-writer), а credential-сторона bind-population (M12.4) закрыта 2026-09-13: `CredentialSlotResolver` подключён через `with_credential_resolver` и вызывается на execution-пути. Resource: stored activation вызывает typed factories и, с живым reconciliation driver, `register_and_bind`. Durable credential projection остаётся источником истины; driver принадлежит `nebula-resource`. |
+| **Redesign role** | **Затронут с обеих сторон.** Credential: после ADR-0092 runtime (resolver/refresh/rotation-state) уехал в `nebula-credential`; последний остаток credential-модуля — `default_in_memory_coordinator()` — удалён (sole-management-writer), а credential-сторона bind-population (M12.4) закрыта 2026-09-13: `CredentialSlotResolver` подключён через `with_credential_resolver` и вызывается на execution-пути. Resource: stored activation вызывает typed factories и, с живым reconciliation driver, `register_and_bind`. Durable credential projection остаётся источником истины; driver принадлежит `nebula-resource`. |
 | **Related** | ADR-0092, ADR-0088, ADR-0008 (control plane), ADR-0016 (cancellation), ADR-0068 (layered retry), ADR-0050, PRODUCT_CANON §10/§11.1/§11.2/§12.2/§12.5 |
 
 ---
@@ -108,6 +108,12 @@ broadcast через eventbus. Control-plane (`ControlConsumer`) идёт пар
   per-instance cancel-registry (`WorkflowEngine::cancel_execution`; ADR-0016); `Terminate` делит
   cooperative-cancel body до появления отдельного forced-shutdown пути. Handler, который только
   логирует и отбрасывает строки, нарушает инвариант.
+- **Cancel не теряется на границах хода.** Ход держит lease чуть дольше, чем числится в
+  registry, поэтому порядок шагов фиксирован. Consumer сначала записывает запрос в строку
+  execution (`ExecutionStore::request_cancel`), потом ищет ход в registry, потом пробует взять
+  lease. Ход сначала регистрируется, потом читает запрос; в конце снимает регистрацию, отпускает
+  lease и читает запрос ещё раз. Кто опоздал, тот видит запись другого. Каждый шаг закрыт тестом в
+  `tests/cancel_races.rs`.
 - **Идемпотентность control-команд.** Дисптач идемпотентен по паре `(execution_id, command)`
   (ADR-0008 §5); `Cancel`/`Terminate` идемпотентны через лежащий ниже `CancellationToken`.
 - **Deny-by-default credential manifest** (`credential_accessor.rs`). Доступ разрешён только по
@@ -156,14 +162,14 @@ broadcast через eventbus. Control-plane (`ControlConsumer`) идёт пар
 (contract + runtime + `CredentialService` facade + builtin-типы; крейты `credential-runtime` /
 `credential-builtin` / `testutil` / `vault` УДАЛЕНЫ). Это напрямую перекраивает engine с двух сторон.
 
-**Credential (Plane B).** Engine **больше не владеет** резолвером / refresh / lease / rotation-state —
+**Credential (Plane B).** Engine **больше не владеет** резолвером / refresh / rotation-state —
 всё переехало в `nebula_credential::runtime`. В engine остался ровно один мост:
 - `EngineCredentialAccessor` (`credential_accessor.rs`) — deny-by-default мост от node-scoped
   durable binding manifest к opaque credential guard.
 
 `credential/`-модуль с `default_in_memory_coordinator()` удалён (sole-management-writer):
 последний прямой writer-путь вне `CredentialController` закрыт; test/desktop-композиция
-(`crates/api/src/ports/credential_builder.rs`) теперь собирает `InMemoryRefreshClaimRepo` +
+(`crates/api/src/ports/credential_service_factory.rs`) теперь собирает `InMemoryRefreshClaimRepo` +
 `RefreshCoordinator::new_with` сама.
 
 Резолвер generic по конкретному типу `C` и вызывает `C::project(&state)` напрямую — type-erased

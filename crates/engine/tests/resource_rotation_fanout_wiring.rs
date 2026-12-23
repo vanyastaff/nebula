@@ -7,11 +7,10 @@
 //! Unlike `rotation_resource_fanout.rs` (which calls
 //! `ResourceFanoutIndex::dispatch_*` directly), this exercises the REAL
 //! engine path: a [`ResourceFanoutDriver`] spawned over real
-//! `nebula-eventbus` buses, driven by **emitting the exact events the
+//! `nebula-eventbus` bus, driven by **emitting the exact events the
 //! credential-runtime composition root emits in production**
 //! ([`CredentialEvent::Refreshed`] / [`CredentialEvent::Revoked`] on
-//! `EventBus<CredentialEvent>`, [`LeaseEvent::LeaseRevoked`] on
-//! `EventBus<LeaseEvent>` — the `EventMetricObserver` shape, ).
+//! `EventBus<CredentialEvent>`, the `EventMetricObserver` shape).
 //! Nothing here calls `dispatch_refresh` / `dispatch_revoke` itself; the
 //! driver's bus subscription does, exactly as in production.
 //!
@@ -28,7 +27,7 @@ use std::sync::{
 use std::time::Duration;
 
 use nebula_core::{OrgId, ResourceKey, ScopeLevel, scope::Scope};
-use nebula_credential::{CredentialEvent, CredentialId, LeaseEvent};
+use nebula_credential::{CredentialEvent, CredentialId};
 use nebula_engine::{
     ActionRegistry, ActionRuntime, DataPassingPolicy, InProcessRunner,
     ResourceReconciliationStartupError, WorkflowEngine,
@@ -149,7 +148,6 @@ async fn material_replacement_installs_projected_guard_before_refresh_hook() {
         manager,
         Some(resolver),
         Some(Arc::clone(&bus)),
-        None,
         Arc::new(|| {}),
     )
     .expect("fan-out starts");
@@ -249,7 +247,6 @@ async fn lost_material_event_is_recovered_on_startup_and_periodic_scan() {
             epoch: None,
         })),
         Some(Arc::clone(&bus)),
-        None,
         Arc::new(|| {}),
     )
     .expect("fan-out starts");
@@ -290,7 +287,6 @@ async fn rotation_opt_out_is_not_reconciled_from_projection_metadata() {
             epoch: None,
         })),
         Some(Arc::clone(&bus)),
-        None,
         Arc::new(|| {}),
     )
     .expect("fan-out starts");
@@ -401,7 +397,6 @@ async fn refreshed_events_and_scans_install_once_per_epoch_in_either_order() {
                 epoch: Some(Arc::clone(&epoch)),
             })),
             Some(Arc::clone(&bus)),
-            None,
             Arc::new(|| {}),
         )
         .expect("fan-out starts");
@@ -442,108 +437,96 @@ async fn refreshed_events_and_scans_install_once_per_epoch_in_either_order() {
 }
 
 #[tokio::test]
-async fn stalled_refresh_scan_does_not_delay_credential_or_lease_revoke() {
+async fn stalled_refresh_scan_does_not_delay_a_revoke() {
     for material_replaced in [false, true] {
-        for via_lease in [false, true] {
-            let manager = Arc::new(Manager::new());
-            let cid = CredentialId::new();
-            let _resource = register_replacement(&manager, cid);
-            let identity = SlotIdentity::from_bindings([("db", "oauth")]);
-            let index = Arc::new(ResourceFanoutIndex::new());
-            index.bind_test(
-                cid,
-                nebula_resource::key_of::<ReplacementResource>(),
-                ScopeLevel::Global,
-                "db",
-                identity.clone(),
-            );
-            let entered = Arc::new(tokio::sync::Semaphore::new(0));
-            let release = Arc::new(tokio::sync::Semaphore::new(0));
-            let cancelled = Arc::new(std::sync::Mutex::new(None));
-            let resolver = GatedProjection {
-                entered: Arc::clone(&entered),
-                release: Arc::clone(&release),
-                cancelled: Arc::clone(&cancelled),
-            };
-            let bus = Arc::new(EventBus::new(8));
-            let leases = Arc::new(EventBus::new(8));
-            let mut observations = manager.subscribe_events();
-            let driver = ResourceFanoutDriver::try_spawn(
-                index,
-                Arc::clone(&manager),
-                Some(Arc::new(resolver)),
-                Some(Arc::clone(&bus)),
-                Some(Arc::clone(&leases)),
-                Arc::new(|| {}),
-            )
-            .expect("fan-out starts");
-            tokio::time::timeout(Duration::from_secs(1), entered.acquire())
-                .await
-                .expect("scan started")
-                .expect("permit")
-                .forget();
-            release.add_permits(1);
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while !cancelled
-                    .lock()
-                    .expect("lock")
-                    .as_ref()
-                    .is_some_and(CancellationToken::is_cancelled)
-                {
-                    tokio::task::yield_now().await;
-                }
-            })
+        let manager = Arc::new(Manager::new());
+        let cid = CredentialId::new();
+        let _resource = register_replacement(&manager, cid);
+        let identity = SlotIdentity::from_bindings([("db", "oauth")]);
+        let index = Arc::new(ResourceFanoutIndex::new());
+        index.bind_test(
+            cid,
+            nebula_resource::key_of::<ReplacementResource>(),
+            ScopeLevel::Global,
+            "db",
+            identity.clone(),
+        );
+        let entered = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let cancelled = Arc::new(std::sync::Mutex::new(None));
+        let resolver = GatedProjection {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            cancelled: Arc::clone(&cancelled),
+        };
+        let bus = Arc::new(EventBus::new(8));
+        let mut observations = manager.subscribe_events();
+        let driver = ResourceFanoutDriver::try_spawn(
+            index,
+            Arc::clone(&manager),
+            Some(Arc::new(resolver)),
+            Some(Arc::clone(&bus)),
+            Arc::new(|| {}),
+        )
+        .expect("fan-out starts");
+        tokio::time::timeout(Duration::from_secs(1), entered.acquire())
             .await
-            .expect("startup scan completes");
-            if material_replaced {
-                bus.emit(CredentialEvent::MaterialReplaced {
-                    credential_id: cid,
-                    scope: nebula_credential::TenantScope::new("org", "workspace"),
-                    credential_key: "oauth".parse().expect("key"),
-                });
-            } else {
-                bus.emit(CredentialEvent::Refreshed { credential_id: cid });
+            .expect("scan started")
+            .expect("permit")
+            .forget();
+        release.add_permits(1);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !cancelled
+                .lock()
+                .expect("lock")
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                tokio::task::yield_now().await;
             }
-            tokio::time::timeout(Duration::from_secs(1), entered.acquire())
-                .await
-                .expect("event-requested scan started")
-                .expect("permit")
-                .forget();
-            if via_lease {
-                leases.emit(LeaseEvent::LeaseRevoked {
-                    credential_id: Some(cid),
-                    lease_id: "fixture".into(),
-                    provider: "vault".into(),
-                });
-            } else {
-                bus.emit(CredentialEvent::Revoked { credential_id: cid });
-            }
-            tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    if matches!(
-                        observations.recv().await,
-                        Some(nebula_resource::ResourceEvent::SlotRevoked { .. })
-                    ) {
-                        break;
-                    }
-                }
-            })
-            .await
-            .expect("revoke must complete before the 30-second projection deadline");
-            let context = ResourceContext::minimal(Scope::default(), CancellationToken::new());
-            assert!(
-                manager
-                    .acquire_for_identity::<ReplacementResource>(
-                        &context,
-                        &AcquireOptions::default(),
-                        &identity
-                    )
-                    .await
-                    .is_err(),
-                "revoked row must reject acquisition"
-            );
-            driver.abort();
+        })
+        .await
+        .expect("startup scan completes");
+        if material_replaced {
+            bus.emit(CredentialEvent::MaterialReplaced {
+                credential_id: cid,
+                scope: nebula_credential::TenantScope::new("org", "workspace"),
+                credential_key: "oauth".parse().expect("key"),
+            });
+        } else {
+            bus.emit(CredentialEvent::Refreshed { credential_id: cid });
         }
+        tokio::time::timeout(Duration::from_secs(1), entered.acquire())
+            .await
+            .expect("event-requested scan started")
+            .expect("permit")
+            .forget();
+        bus.emit(CredentialEvent::Revoked { credential_id: cid });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if matches!(
+                    observations.recv().await,
+                    Some(nebula_resource::ResourceEvent::SlotRevoked { .. })
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("revoke must complete before the 30-second projection deadline");
+        let context = ResourceContext::minimal(Scope::default(), CancellationToken::new());
+        assert!(
+            manager
+                .acquire_for_identity::<ReplacementResource>(
+                    &context,
+                    &AcquireOptions::default(),
+                    &identity
+                )
+                .await
+                .is_err(),
+            "revoked row must reject acquisition"
+        );
+        driver.abort();
     }
 }
 
@@ -801,7 +784,6 @@ async fn durable_tombstone_reconciliation_terminally_revokes_resource() {
             calls: Arc::clone(&calls),
         })),
         Some(Arc::clone(&bus)),
-        None,
         Arc::new(|| {}),
     )
     .expect("fan-out starts");
@@ -880,7 +862,6 @@ async fn empty_bound_slot_reconciles_a_lost_durable_tombstone() {
             calls: Arc::clone(&calls),
         })),
         Some(Arc::clone(&bus)),
-        None,
         Arc::new(|| {}),
     )
     .expect("fan-out starts");
@@ -941,7 +922,6 @@ async fn authoritative_tombstone_wins_a_concurrent_unqualified_slot_write() {
                 release: Arc::clone(&release),
             })),
             Some(Arc::clone(&bus)),
-            None,
             Arc::new(|| {}),
         )
         .expect("fan-out starts");
@@ -1377,7 +1357,6 @@ async fn revoked_slots_are_not_reprojected_on_startup_or_periodic_scans() {
                 calls: Arc::clone(&calls),
             })),
             Some(Arc::clone(&bus)),
-            None,
             Arc::new(|| {}),
         )
         .expect("fan-out starts");
@@ -1439,7 +1418,6 @@ async fn unqualified_writes_fence_in_flight_scans_and_material_events() {
                         Arc::clone(&manager),
                         Some(resolver),
                         Some(Arc::clone(&bus)),
-                        None,
                         Arc::new(|| {}),
                     )
                     .expect("fan-out starts"),
@@ -1814,7 +1792,6 @@ async fn refreshed_event_scans_only_the_observed_credential() {
             second_calls: Arc::clone(&second_calls),
         })),
         Some(Arc::clone(&bus)),
-        None,
         Arc::new(|| {}),
     )
     .expect("fan-out starts");
@@ -1963,12 +1940,11 @@ impl ResourceConfig for NoCfg {
 
 /// Spin up a real `Manager` + bound resident row under one
 /// `(key, scope)` keyed by `slot_identity == cid.bits`, a real
-/// `EventBus<CredentialEvent>` + `EventBus<LeaseEvent>`, and the
-/// production [`ResourceFanoutDriver`] spawned over them. Returns the
+/// `EventBus<CredentialEvent>`, and the
+/// production [`ResourceFanoutDriver`] spawned over it. Returns the
 /// pieces a test drives the wired path with.
 struct Wired {
     cred_bus: Arc<EventBus<CredentialEvent>>,
-    lease_bus: Arc<EventBus<LeaseEvent>>,
     mgr: Arc<Manager>,
     index: Arc<ResourceFanoutIndex>,
     cid: CredentialId,
@@ -2034,20 +2010,17 @@ async fn wire(behaviour: Behaviour) -> Wired {
     );
 
     let cred_bus = Arc::new(EventBus::<CredentialEvent>::new(16));
-    let lease_bus = Arc::new(EventBus::<LeaseEvent>::new(16));
     let driver = ResourceFanoutDriver::try_spawn(
         Arc::clone(&index),
         Arc::clone(&mgr),
         None,
         Some(Arc::clone(&cred_bus)),
-        Some(Arc::clone(&lease_bus)),
         Arc::new(|| {}),
     )
     .expect("fan-out starts");
 
     Wired {
         cred_bus,
-        lease_bus,
         mgr,
         index,
         cid,
@@ -2096,10 +2069,13 @@ async fn refreshed_event_drives_fanout_to_resource_hook() {
     );
 }
 
-/// A `CredentialEvent::Revoked` (the facade-level revoke signal)
-/// must drive `dispatch_revoke` → taint → drain → `on_credential_revoke`.
+/// A `CredentialEvent::Revoked` (the facade-level revoke signal) must drive
+/// the revoke fan-out: the row is tainted (a subsequent acquire on that exact
+/// resolved row is rejected) and `on_credential_revoke` is delivered.
 #[tokio::test]
-async fn credential_revoked_event_drives_revoke_fanout() {
+async fn a_revoked_event_taints_the_row_and_delivers_the_revoke_hook() {
+    use nebula_error::{Classify, ErrorCategory};
+
     let w = wire(Behaviour::Ok).await;
 
     w.cred_bus.emit(CredentialEvent::Revoked {
@@ -2107,30 +2083,6 @@ async fn credential_revoked_event_drives_revoke_fanout() {
     });
 
     eventually("revoke hook delivered", || {
-        w.rec.revoke.load(Ordering::SeqCst) == 1
-    })
-    .await;
-}
-
-/// A `LeaseEvent::LeaseRevoked` carrying an attributed `credential_id`
-/// (what the lease scheduler emits via `EventBus<LeaseEvent>` after
-/// `LeaseLifecycle::revoke_for_credential`) must drive the revoke
-/// fan-out: the row is tainted (a subsequent acquire on that exact
-/// resolved row is rejected) and `on_credential_revoke` is delivered —
-/// the → path end-to-end.
-#[tokio::test]
-async fn lease_revoked_event_taints_row_and_delivers_revoke_hook() {
-    use nebula_error::{Classify, ErrorCategory};
-
-    let w = wire(Behaviour::Ok).await;
-
-    w.lease_bus.emit(LeaseEvent::LeaseRevoked {
-        credential_id: Some(w.cid),
-        lease_id: "lease-xyz".to_owned(),
-        provider: std::borrow::Cow::Borrowed("vault"),
-    });
-
-    eventually("revoke hook delivered via lease bus", || {
         w.rec.revoke.load(Ordering::SeqCst) == 1
     })
     .await;
@@ -2151,10 +2103,10 @@ async fn lease_revoked_event_taints_row_and_delivers_revoke_hook() {
     let err = match acquired {
         Err(e) => e,
         Ok(_) => unreachable!(
-            // guard-justified: a live guard here means the lease-revoke
+            // guard-justified: a live guard here means the revoke
             // fan-out did not taint the row — the exact wiring
             // regression this test exists to catch; fail loudly.
-            "acquire after a LeaseRevoked-driven revoke must be rejected (row tainted)"
+            "acquire after a revoke must be rejected (row tainted)"
         ),
     };
     assert_eq!(
@@ -2164,21 +2116,19 @@ async fn lease_revoked_event_taints_row_and_delivers_revoke_hook() {
     );
 }
 
-/// #681 end-to-end through the wired path: a `LeaseRevoked` whose
+/// #681 end-to-end through the wired path: a `Revoked` whose
 /// resource revoke hook **hangs** must record `timed_out` inside the
 /// fan-out yet still leave the row tainted (the synchronous
 /// `taint_slot_for` ran outside the per-resource timeout). Proven via
 /// the wired driver, not a direct `dispatch_revoke`.
 #[tokio::test]
-async fn lease_revoked_with_hung_hook_still_taints_row() {
+async fn a_revoke_with_a_hung_hook_still_taints_the_row() {
     use nebula_error::{Classify, ErrorCategory};
 
     let w = wire(Behaviour::Hang).await;
 
-    w.lease_bus.emit(LeaseEvent::LeaseRevoked {
-        credential_id: Some(w.cid),
-        lease_id: "lease-hang".to_owned(),
-        provider: std::borrow::Cow::Borrowed("vault"),
+    w.cred_bus.emit(CredentialEvent::Revoked {
+        credential_id: w.cid,
     });
 
     // The hung hook is entered (phase 2 reached it) — proof the revoke
@@ -2223,36 +2173,6 @@ async fn lease_revoked_with_hung_hook_still_taints_row() {
         err.category(),
         ErrorCategory::Unavailable,
         "hung-revoke acquire must hit the Revoked/Unavailable taint, got: {err}"
-    );
-}
-
-/// Orphan lease (`credential_id == None`) cannot address a reverse-index
-/// row — the driver must treat it as a no-op fan-out, never an error,
-/// and never touch the bound resource.
-#[tokio::test]
-async fn orphan_lease_revoked_is_noop() {
-    let w = wire(Behaviour::Ok).await;
-
-    w.lease_bus.emit(LeaseEvent::LeaseRevoked {
-        credential_id: None,
-        lease_id: "orphan".to_owned(),
-        provider: std::borrow::Cow::Borrowed("vault"),
-    });
-
-    // Drive a real refresh afterwards so we can prove the driver is
-    // alive and processing — and that the orphan revoke did NOT deliver
-    // a revoke hook.
-    w.cred_bus.emit(CredentialEvent::Refreshed {
-        credential_id: w.cid,
-    });
-    eventually("post-orphan refresh delivered", || {
-        w.rec.refresh.load(Ordering::SeqCst) == 1
-    })
-    .await;
-    assert_eq!(
-        w.rec.revoke.load(Ordering::SeqCst),
-        0,
-        "an orphan LeaseRevoked (no credential id) must not deliver any revoke hook"
     );
 }
 
@@ -2301,29 +2221,18 @@ async fn rotation_after_resource_removed_fans_to_zero_rows() {
     );
 }
 
-/// #690 review (P1, comment 3255603311 / 3255606374) — one logical
-/// credential revoke double-emits across the two buses
-/// (`LeaseEvent::LeaseRevoked` then the facade `CredentialEvent::Revoked`,
-/// back-to-back inside one `CredentialService::revoke`). The driver's
-/// per-credential dedupe window must collapse them so
-/// `on_credential_revoke` fans out **exactly once** per logical revoke
-/// (non-idempotent hooks must not double-fire).
+/// The event bus is a hint, not a ledger: one revoke may be announced more
+/// than once. `on_credential_revoke` must still run **exactly once**, because
+/// a hook need not be idempotent.
 #[tokio::test]
-async fn duplicate_revoke_across_both_buses_fans_out_once() {
+async fn a_repeated_revoke_event_fans_out_once() {
     let w = wire(Behaviour::Ok).await;
 
-    // Lease bus first (the lease scheduler emits LeaseRevoked for the
-    // released lease) ...
-    w.lease_bus.emit(LeaseEvent::LeaseRevoked {
-        credential_id: Some(w.cid),
-        lease_id: "lease-dup".to_owned(),
-        provider: std::borrow::Cow::Borrowed("vault"),
-    });
-    // ... then the facade emits CredentialEvent::Revoked for the SAME
-    // credential — the second surfacing of one logical revoke.
-    w.cred_bus.emit(CredentialEvent::Revoked {
-        credential_id: w.cid,
-    });
+    for _ in 0..2 {
+        w.cred_bus.emit(CredentialEvent::Revoked {
+            credential_id: w.cid,
+        });
+    }
 
     // The first revoke is delivered.
     eventually("first revoke hook delivered", || {
@@ -2352,30 +2261,20 @@ async fn duplicate_revoke_across_both_buses_fans_out_once() {
     assert_eq!(
         w.rec.revoke.load(Ordering::SeqCst),
         1,
-        "the lease-bus + credential-bus double-emission of ONE logical \
-         revoke must fan out the revoke hook exactly once (deduped)"
+        "a revoke announced twice must run the revoke hook exactly once"
     );
 }
 
-/// #690 review (CodeRabbit nitpick, fix J) — a `LeaseRevoked` carrying a
-/// `credential_id` that was **never bound** (a real credential id, but no
-/// reverse-index row for it) exercises the "lookup succeeds, zero binds"
-/// branch — distinct from the "no credential id" orphan branch
-/// ([`orphan_lease_revoked_is_noop`]). Processing must continue and the
-/// revoke hook count must stay 0 (nothing bound that credential).
+/// A revoke of a credential no resource row binds fans to zero rows. The driver
+/// keeps processing and no revoke hook runs.
 #[tokio::test]
-async fn lease_revoked_for_never_bound_credential_is_zero_binds_noop() {
+async fn a_revoke_of_a_never_bound_credential_reaches_no_row() {
     let w = wire(Behaviour::Ok).await;
 
-    // A real, attributed credential id — but one that no resource row
-    // ever bound (distinct from `w.cid`, which is the bound one). The
-    // reverse-index lookup succeeds yet yields zero rows.
     let never_bound = CredentialId::new();
     assert_ne!(never_bound, w.cid, "must be a different credential id");
-    w.lease_bus.emit(LeaseEvent::LeaseRevoked {
-        credential_id: Some(never_bound),
-        lease_id: "lease-unbound".to_owned(),
-        provider: std::borrow::Cow::Borrowed("vault"),
+    w.cred_bus.emit(CredentialEvent::Revoked {
+        credential_id: never_bound,
     });
 
     // Prove the driver is still alive and processing after the
@@ -2391,8 +2290,7 @@ async fn lease_revoked_for_never_bound_credential_is_zero_binds_noop() {
     assert_eq!(
         w.rec.revoke.load(Ordering::SeqCst),
         0,
-        "a LeaseRevoked for a never-bound credential must fan to zero rows \
-         — no revoke hook delivered (lookup-succeeds-zero-binds branch)"
+        "a revoke of a never-bound credential must deliver no revoke hook"
     );
 }
 
@@ -2424,7 +2322,7 @@ fn noop_engine() -> WorkflowEngine {
 async fn pure_action_engine_has_no_resource_reconciliation_driver() {
     assert!(
         noop_engine()
-            .spawn_resource_rotation_fanout(None, None)
+            .spawn_resource_rotation_fanout(None)
             .expect("pure action engine has no resource subsystem")
             .is_none()
     );
@@ -2437,7 +2335,7 @@ async fn stored_resource_source_requires_a_manager_for_reconciliation() {
     ));
     let engine = noop_engine().with_stored_resources(activator);
     assert!(matches!(
-        engine.spawn_resource_rotation_fanout(None, None),
+        engine.spawn_resource_rotation_fanout(None),
         Err(ResourceReconciliationStartupError::MissingManager)
     ));
 }
@@ -2446,14 +2344,14 @@ async fn stored_resource_source_requires_a_manager_for_reconciliation() {
 async fn resource_reconciliation_rejects_missing_inputs_without_consuming_generation() {
     let engine = noop_engine_with_manager(Arc::new(Manager::new()));
     assert!(matches!(
-        engine.spawn_resource_rotation_fanout(None, None),
+        engine.spawn_resource_rotation_fanout(None),
         Err(ResourceReconciliationStartupError::Driver(
             nebula_resource::ResourceFanoutSpawnError::MissingInputs
         ))
     ));
     let bus = Arc::new(EventBus::<CredentialEvent>::new(8));
     let mut driver = engine
-        .spawn_resource_rotation_fanout(Some(bus), None)
+        .spawn_resource_rotation_fanout(Some(bus))
         .expect("failed startup rolled back generation")
         .expect("manager has resource reconciliation");
     driver.abort();
@@ -2466,17 +2364,17 @@ async fn resource_reconciliation_starts_without_hint_buses_when_resolver_is_avai
     let engine = noop_engine_with_manager(Arc::new(Manager::new()))
         .with_credential_resolver(Arc::new(ReplacementResolver { calls, epoch: None }));
     let mut driver = engine
-        .spawn_resource_rotation_fanout(None, None)
+        .spawn_resource_rotation_fanout(None)
         .expect("durable resolver is sufficient")
         .expect("resource subsystem starts reconciliation");
     assert!(matches!(
-        engine.spawn_resource_rotation_fanout(None, None),
+        engine.spawn_resource_rotation_fanout(None),
         Err(ResourceReconciliationStartupError::AlreadyRunning)
     ));
     driver.abort();
     let _ = driver.wait().await;
     let mut replacement = engine
-        .spawn_resource_rotation_fanout(None, None)
+        .spawn_resource_rotation_fanout(None)
         .expect("joined shutdown releases generation")
         .expect("replacement driver starts");
     replacement.abort();
@@ -2489,7 +2387,7 @@ async fn resource_reconciliation_surfaces_affinity_failure_and_rolls_back_genera
     let engine = noop_engine_with_manager(Arc::clone(&manager));
     let bus = Arc::new(EventBus::<CredentialEvent>::new(8));
     let mut first = engine
-        .spawn_resource_rotation_fanout(Some(Arc::clone(&bus)), None)
+        .spawn_resource_rotation_fanout(Some(Arc::clone(&bus)))
         .expect("first manager claims affinity")
         .expect("resource driver starts");
     first.abort();
@@ -2497,14 +2395,14 @@ async fn resource_reconciliation_surfaces_affinity_failure_and_rolls_back_genera
 
     let engine = engine.with_resource_manager(Arc::new(Manager::new()));
     assert!(matches!(
-        engine.spawn_resource_rotation_fanout(Some(Arc::clone(&bus)), None),
+        engine.spawn_resource_rotation_fanout(Some(Arc::clone(&bus))),
         Err(ResourceReconciliationStartupError::Driver(
             nebula_resource::ResourceFanoutSpawnError::ManagerAffinity
         ))
     ));
     let engine = engine.with_resource_manager(manager);
     let mut replacement = engine
-        .spawn_resource_rotation_fanout(Some(bus), None)
+        .spawn_resource_rotation_fanout(Some(bus))
         .expect("affinity failure rolled back only its generation")
         .expect("original manager can restart");
     replacement.abort();
@@ -2565,17 +2463,15 @@ async fn engine_spawn_resource_rotation_fanout_rejects_duplicate_driver() {
     );
 
     let cred_bus = Arc::new(EventBus::<CredentialEvent>::new(16));
-    let lease_bus = Arc::new(EventBus::<LeaseEvent>::new(16));
 
     // First spawn: succeeds.
     let _driver = engine
-        .spawn_resource_rotation_fanout(Some(Arc::clone(&cred_bus)), Some(Arc::clone(&lease_bus)))
+        .spawn_resource_rotation_fanout(Some(Arc::clone(&cred_bus)))
         .expect("first spawn succeeds")
         .expect("first spawn must return a driver");
 
     // Second spawn: idempotent — must NOT spawn a second subscriber.
-    let second = engine
-        .spawn_resource_rotation_fanout(Some(Arc::clone(&cred_bus)), Some(Arc::clone(&lease_bus)));
+    let second = engine.spawn_resource_rotation_fanout(Some(Arc::clone(&cred_bus)));
     assert!(
         matches!(
             second,
@@ -2616,20 +2512,16 @@ async fn engine_spawn_resource_rotation_fanout_rejects_duplicate_driver() {
 async fn engine_can_replace_stopped_resource_rotation_fanout() {
     let engine = noop_engine_with_manager(Arc::new(Manager::new()));
     let cred_bus = Arc::new(EventBus::<CredentialEvent>::new(16));
-    let lease_bus = Arc::new(EventBus::<LeaseEvent>::new(16));
 
     let first = engine
-        .spawn_resource_rotation_fanout(Some(Arc::clone(&cred_bus)), Some(Arc::clone(&lease_bus)))
+        .spawn_resource_rotation_fanout(Some(Arc::clone(&cred_bus)))
         .expect("first spawn succeeds")
         .expect("first spawn must return a driver");
     first.abort();
 
     let replacement = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            match engine.spawn_resource_rotation_fanout(
-                Some(Arc::clone(&cred_bus)),
-                Some(Arc::clone(&lease_bus)),
-            ) {
+            match engine.spawn_resource_rotation_fanout(Some(Arc::clone(&cred_bus))) {
                 Ok(Some(driver)) => break driver,
                 Err(ResourceReconciliationStartupError::AlreadyRunning) => {},
                 other => panic!("unexpected replacement startup: {other:?}"),
@@ -2645,10 +2537,7 @@ async fn engine_can_replace_stopped_resource_rotation_fanout() {
     drop(first);
     assert!(
         matches!(
-            engine.spawn_resource_rotation_fanout(
-                Some(Arc::clone(&cred_bus)),
-                Some(Arc::clone(&lease_bus))
-            ),
+            engine.spawn_resource_rotation_fanout(Some(Arc::clone(&cred_bus))),
             Err(ResourceReconciliationStartupError::AlreadyRunning)
         ),
         "a late drop of the old handle must not release the live replacement"
@@ -2657,10 +2546,7 @@ async fn engine_can_replace_stopped_resource_rotation_fanout() {
     drop(replacement);
     let _third = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            match engine.spawn_resource_rotation_fanout(
-                Some(Arc::clone(&cred_bus)),
-                Some(Arc::clone(&lease_bus)),
-            ) {
+            match engine.spawn_resource_rotation_fanout(Some(Arc::clone(&cred_bus))) {
                 Ok(Some(driver)) => break driver,
                 Err(ResourceReconciliationStartupError::AlreadyRunning) => {},
                 other => panic!("unexpected replacement startup: {other:?}"),
@@ -2677,7 +2563,7 @@ async fn engine_can_replace_resource_rotation_fanout_after_credential_bus_closes
     let engine = noop_engine_with_manager(Arc::new(Manager::new()));
     let closing_bus = Arc::new(EventBus::<CredentialEvent>::new(16));
     let old_driver = engine
-        .spawn_resource_rotation_fanout(Some(Arc::clone(&closing_bus)), None)
+        .spawn_resource_rotation_fanout(Some(Arc::clone(&closing_bus)))
         .expect("first spawn succeeds")
         .expect("first spawn must return a driver");
 
@@ -2688,7 +2574,7 @@ async fn engine_can_replace_resource_rotation_fanout_after_credential_bus_closes
     let replacement_bus = Arc::new(EventBus::<CredentialEvent>::new(16));
     let replacement = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            match engine.spawn_resource_rotation_fanout(Some(Arc::clone(&replacement_bus)), None) {
+            match engine.spawn_resource_rotation_fanout(Some(Arc::clone(&replacement_bus))) {
                 Ok(Some(driver)) => break driver,
                 Err(ResourceReconciliationStartupError::AlreadyRunning) => {},
                 other => panic!("unexpected replacement startup: {other:?}"),
@@ -2704,7 +2590,7 @@ async fn engine_can_replace_resource_rotation_fanout_after_credential_bus_closes
     drop(old_driver);
     assert!(
         matches!(
-            engine.spawn_resource_rotation_fanout(Some(Arc::clone(&replacement_bus)), None),
+            engine.spawn_resource_rotation_fanout(Some(Arc::clone(&replacement_bus))),
             Err(ResourceReconciliationStartupError::AlreadyRunning)
         ),
         "dropping a naturally completed old handle must preserve the replacement claim"
@@ -2876,7 +2762,6 @@ async fn reauth_required_denies_until_reauthentication_then_serves() {
         Arc::clone(&manager),
         Some(Arc::clone(&resolver) as Arc<dyn nebula_credential::CredentialSlotResolver>),
         Some(Arc::clone(&bus)),
-        None,
         Arc::new(|| {}),
     )
     .expect("fan-out starts");
@@ -2959,7 +2844,6 @@ async fn an_abandoned_revoke_between_scans_readmits_without_closing() {
         Arc::clone(&manager),
         Some(Arc::clone(&resolver) as Arc<dyn nebula_credential::CredentialSlotResolver>),
         Some(Arc::clone(&bus)),
-        None,
         Arc::new(|| {}),
     )
     .expect("fan-out starts");

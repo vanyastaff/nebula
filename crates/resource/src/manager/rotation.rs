@@ -396,8 +396,6 @@ impl Manager {
         &self,
         index: &crate::ResourceFanoutIndex,
         credential_id: nebula_credential::CredentialId,
-        terminal: bool,
-        clear_material: bool,
     ) -> Option<(Vec<(crate::Bind, TaintedSlot)>, usize)> {
         let _admission = self
             .admission
@@ -407,7 +405,7 @@ impl Manager {
         // this particular revoke was already applied to rows that are live
         // now. Only an exactly retained credential id can deduplicate the
         // O(N) sweep.
-        if terminal && index.terminal_revocation_remembered(&credential_id) {
+        if index.terminal_revocation_remembered(&credential_id) {
             return None;
         }
         let mut tainted = Vec::new();
@@ -423,10 +421,9 @@ impl Manager {
                     &binding.slot_identity,
                 )
                 .and_then(|managed| {
-                    if clear_material
-                        && managed
-                            .credential_slot_projection(&binding.slot_name)
-                            .is_some()
+                    if managed
+                        .credential_slot_projection(&binding.slot_name)
+                        .is_some()
                     {
                         self.revoke_terminal_under_admission(
                             &binding.resource_key,
@@ -446,9 +443,7 @@ impl Manager {
                 Err(_) => failed += 1,
             }
         }
-        if terminal {
-            let _ = index.remember_revocation(credential_id);
-        }
+        let _ = index.remember_revocation(credential_id);
         Some((tainted, failed))
     }
 

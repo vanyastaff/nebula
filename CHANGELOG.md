@@ -50,6 +50,23 @@ changes are expected between minor releases — call them out here.
   stored credential whose type is not registered answers `TypeUnknown` to
   refresh, test and revoke, where it answered `CapabilityUnsupported`.
 
+- **Leased credentials and external secret providers are removed.** Neither could
+  run: every operation refused an external source as not wired, and nothing ever
+  registered a lease. Credential material comes from the encrypted local store.
+
+  | Before | After |
+  |---|---|
+  | `Dynamic`, `fn release` and `LEASE_TTL` in `#[credential]`, `Capabilities::DYNAMIC`, `TypeCapabilities::dynamic`, `CredentialCapability::Dynamic` | delete |
+  | `LeaseLifecycle` and its config, `LeaseEvent`, `CredentialObserver::lease_bus` | delete; a revoke is announced once, as `CredentialEvent::Revoked` |
+  | `ExternalProvider`, `ExternalProviderChain`, `LeasedProvider`, `StateSource`, `ProviderCacheLayer` | delete |
+  | `CredentialServiceError::ExternalSourceNotWired`, `CredentialSlotResolveError::SourceUnavailable`, `CredentialObserveError::SourceUnavailable` | none; they cannot happen |
+  | `CredentialProjectionRuntime::from_secure_parts(store, registry, source)?` | `CredentialProjectionRuntime::from_secure_parts(store, registry)` |
+  | `CredentialService::from_secure_parts(.., lease, .., source)` | the same without `lease` and `source` |
+  | `CredentialLifecycleRuntime::compose_with_refresh_schedule(schedule, config, sweep, lease_config, lease_bus, metrics, build_service)` | `CredentialLifecycleRuntime::compose(service, schedule, config, sweep)`; the variant without a scheduler had no caller |
+  | `WorkflowEngine::spawn_resource_rotation_fanout(credential_bus, lease_bus)`, `ResourceFanoutDriver::try_spawn(.., lease_bus, ..)` | the same without `lease_bus` |
+  | `RefreshStrategyKind::Lease`, `RefreshStrategyKind::Watched` | delete; no scheme family could declare them |
+  | metrics `nebula.credential.dynamic_lease_*` | none; nothing counted them |
+
 - **`Provider::on_credential_refresh` says what it did with the instance.** It
   returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
   `Applied` when the instance works with the new credential, `Replace` when it
@@ -675,6 +692,22 @@ changes are expected between minor releases — call them out here.
   instant, and commits keep it due until the execution is terminal, on
   SQLite, PostgreSQL and the in-memory adapter. The durable-timer sweep
   cancels such an execution once its lease is free. No migration is needed.
+
+- **A cancel that arrives while a run starts or stops to wait takes effect.**
+  A worker acknowledged a `Cancel` as soon as it found the run in its own
+  process, and that was not always enough:
+  - A run that was just starting noticed the cancel only at the next lease
+    heartbeat, up to 10 seconds later.
+  - A run that was just stopping to wait for a signal lost it: the execution
+    stayed `Paused`, without a timer that would ever wake it. When the cancel
+    came right after the waiting node was stored, the node was cancelled and
+    the execution still read `Paused`, so not even the signal could end it.
+
+  The request is now always recorded on the execution row before the worker
+  looks for the run, and a run looks for it when it becomes visible to the
+  worker and again after it has released its lease. A `Cancel` that could not
+  be recorded stays in the queue. Because it is recorded, a cancel is also
+  applied when the worker stops right after it acknowledged the command.
 
 - **Metric label sets no longer grow without bound.** Every distinct label set
   used to create a new series that lived until `retain_recent`, and nothing

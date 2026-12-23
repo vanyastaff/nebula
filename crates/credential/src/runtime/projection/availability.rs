@@ -25,7 +25,6 @@ use nebula_storage_port::store::{CredentialOperationKind, CredentialOperationSta
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime::availability::{CredentialUseAvailability, CredentialUseDenial, classify_use};
-use crate::runtime::state_source::StateSource;
 use crate::{CredentialId, CredentialKey, CredentialPersistenceError, TenantScope};
 
 /// Whether a new use of the credential may be admitted now.
@@ -137,9 +136,6 @@ pub enum CredentialObserveError {
     /// Credential persistence is temporarily unavailable.
     #[error("credential persistence is temporarily unavailable")]
     Unavailable,
-    /// The configured external credential source is not available.
-    #[error("credential source is unavailable")]
-    SourceUnavailable,
     /// Stored state is inconsistent.
     #[error("credential state is invalid")]
     InvalidState,
@@ -172,15 +168,11 @@ pub trait CredentialAvailabilityObserver: Send + Sync {
 /// checks of slot projection, stopping before any material read.
 pub(crate) async fn observe_availability_with(
     store: &dyn crate::CredentialPersistence,
-    source: &StateSource,
     scope: &TenantScope,
     credential_id: CredentialId,
     expected_key: CredentialKey,
     cancel: CancellationToken,
 ) -> Result<CredentialAvailabilityObservation, CredentialObserveError> {
-    if !matches!(source, StateSource::LocalEncrypted) {
-        return Err(CredentialObserveError::SourceUnavailable);
-    }
     let selector = scope.selector(credential_id);
     let operational_head = cancel
         .run_until_cancelled(store.get_operational_head(&selector))

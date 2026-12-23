@@ -9,7 +9,6 @@ use nebula_core::accessor::MetricsEmitter;
 use nebula_eventbus::EventBus;
 
 use crate::metrics::CredentialMetrics;
-use crate::provider::LeaseEvent;
 use crate::{CredentialEvent, CredentialId};
 
 /// Observability hooks the facade calls on every lifecycle transition.
@@ -18,10 +17,8 @@ pub trait CredentialObserver: Send + Sync {
     /// Bus carrying [`CredentialEvent`]s from this service and its reclaim
     /// sweep. Non-optional, so an unwired bus is unrepresentable.
     fn event_bus(&self) -> Arc<EventBus<CredentialEvent>>;
-    /// Optional lease event bus handed to `LeaseLifecycle::spawn`.
-    fn lease_bus(&self) -> Option<Arc<EventBus<LeaseEvent>>>;
-    /// Optional metrics emitter handed to `LeaseLifecycle::spawn` and
-    /// used by the facade for resolve/refresh/test counters.
+    /// Optional metrics emitter the facade counts resolves, refreshes and
+    /// tests with.
     fn metrics(&self) -> Option<Arc<dyn MetricsEmitter>>;
     /// Called after a successful resolve.
     fn on_resolve(&self, credential_id: &CredentialId);
@@ -76,9 +73,6 @@ impl CredentialObserver for NoopObserver {
     fn event_bus(&self) -> Arc<EventBus<CredentialEvent>> {
         Arc::clone(&self.bus)
     }
-    fn lease_bus(&self) -> Option<Arc<EventBus<LeaseEvent>>> {
-        None
-    }
     fn metrics(&self) -> Option<Arc<dyn MetricsEmitter>> {
         None
     }
@@ -98,17 +92,15 @@ impl CredentialObserver for NoopObserver {
 /// increments `CredentialMetrics` counters via the supplied emitter.
 pub struct EventMetricObserver {
     events: Arc<EventBus<CredentialEvent>>,
-    leases: Arc<EventBus<LeaseEvent>>,
     metrics: Option<Arc<dyn MetricsEmitter>>,
 }
 
 impl EventMetricObserver {
-    /// `buffer` is the per-bus capacity.
+    /// `buffer` is the capacity of the event bus.
     #[must_use]
     pub fn new(buffer: usize) -> Self {
         Self {
             events: Arc::new(EventBus::new(buffer)),
-            leases: Arc::new(EventBus::new(buffer)),
             metrics: None,
         }
     }
@@ -130,9 +122,6 @@ impl EventMetricObserver {
 impl CredentialObserver for EventMetricObserver {
     fn event_bus(&self) -> Arc<EventBus<CredentialEvent>> {
         Arc::clone(&self.events)
-    }
-    fn lease_bus(&self) -> Option<Arc<EventBus<LeaseEvent>>> {
-        Some(Arc::clone(&self.leases))
     }
     fn metrics(&self) -> Option<Arc<dyn MetricsEmitter>> {
         self.metrics.clone()
@@ -178,7 +167,6 @@ mod tests {
     fn noop_observer_is_object_safe_and_silent() {
         let obs: Arc<dyn CredentialObserver> = Arc::new(NoopObserver::new());
         obs.on_revoke(&CredentialId::new());
-        assert!(obs.lease_bus().is_none());
         assert!(obs.metrics().is_none());
         // `event_bus()` is idempotent — same cached bus every call.
         assert!(Arc::ptr_eq(&obs.event_bus(), &obs.event_bus()));

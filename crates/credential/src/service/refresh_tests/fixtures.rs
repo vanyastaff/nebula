@@ -21,23 +21,22 @@ use nebula_storage_port::{
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::credentials::{RevocableCredential, TestState};
 use super::store::ScriptedStore;
-use crate::provider::LeaseEvent;
 use crate::runtime::refresh::{RefreshCoordConfig, RefreshCoordinator};
 use crate::runtime::{
-    AcquisitionTransport, AcquisitionTransportError, LeaseLifecycle, LeaseLifecycleConfig,
-    RefreshTransport, RefreshTransportError, TokenPostRequest, TokenPostResponse,
+    AcquisitionTransport, AcquisitionTransportError, RefreshTransport, RefreshTransportError,
+    TokenPostRequest, TokenPostResponse,
 };
 use crate::{
     AnyCredential, AuthStyle, Capabilities, Component, Credential, CredentialEvent, CredentialId,
     CredentialObserver, CredentialRegistry, CredentialService, CredentialServiceError,
     CredentialSlotResolveError, CredentialSlotResolver, CredentialState, DynPendingStateStore,
     ErasedCredentialGuard, ErasedPendingStore, ManagementRefreshReport, NoopObserver,
-    OAuth2Credential, OAuth2State, PendingStoreError, PendingToken, SecretString, StateSource,
+    OAuth2Credential, OAuth2State, PendingStoreError, PendingToken, SecretString,
     StateWireFingerprint, TenantScope, key_of,
 };
 
@@ -49,7 +48,6 @@ pub(super) struct Replica {
     pub(super) service: Arc<CredentialService>,
     coordinator: Arc<RefreshCoordinator>,
     announcements: Arc<Announcements>,
-    _shutdown: DropGuard,
 }
 
 impl Replica {
@@ -104,37 +102,20 @@ impl Replica {
         );
         let store = Arc::clone(store) as Arc<dyn CredentialPersistence>;
         let announcements = Arc::new(Announcements::default());
-        let shutdown = CancellationToken::new();
         let service = CredentialService::from_secure_parts(
             store,
             Arc::clone(&coordinator),
             refresh_transport,
-            LeaseLifecycle::spawn(
-                LeaseLifecycleConfig::default(),
-                None,
-                None,
-                shutdown.clone(),
-            ),
             ErasedPendingStore::new(Arc::new(UnusedPendingStore)),
             Arc::new(registry),
             Arc::clone(&announcements) as Arc<dyn CredentialObserver>,
             acquisition_transport,
-            StateSource::LocalEncrypted,
         );
         Self {
             service: Arc::new(service),
             coordinator,
             announcements,
-            _shutdown: shutdown.drop_guard(),
         }
-    }
-
-    /// The same service configured to read its material from `source`.
-    pub(super) fn with_source(mut self, source: StateSource) -> Self {
-        Arc::get_mut(&mut self.service)
-            .expect("a service under construction is not shared")
-            .source = source;
-        self
     }
 
     pub(super) async fn refresh(&self) -> Result<ManagementRefreshReport, CredentialServiceError> {
@@ -222,10 +203,6 @@ struct Announcements {
 impl CredentialObserver for Announcements {
     fn event_bus(&self) -> Arc<EventBus<CredentialEvent>> {
         self.silent.event_bus()
-    }
-
-    fn lease_bus(&self) -> Option<Arc<EventBus<LeaseEvent>>> {
-        None
     }
 
     fn metrics(&self) -> Option<Arc<dyn MetricsEmitter>> {

@@ -19,7 +19,7 @@ Nebula credentials are typed lifecycle objects, not JSON blobs handed to action 
   composition; and
 - `Scheme` — the projected authentication capability a consumer receives.
 
-The crate also owns credential resolution, refresh/lease coordination, cached handles, and the
+The crate also owns credential resolution, refresh coordination, and the
 management service/controller. It links neither SQL drivers nor general provider HTTP clients.
 Integration authors consume its curated contracts through `nebula-sdk`; this crate is an
 implementation boundary, not a second branded Rust product.
@@ -68,16 +68,15 @@ describe ownership, not separate supported APIs:
 | `contract/`, `scheme/`, `credentials/` | Authoring contracts, projected auth types, and built-in implementations |
 | `scope.rs` | Shared tenant identity and interactive authentication binding; neither grants authority |
 | `runtime/projection/` | Read-only slot contract, guarded projection, and worker runtime construction |
-| `runtime/resolver/`, `runtime/refresh/`, `runtime/lease/` | Typed resolution and credential-owned lifecycle orchestration |
-| `runtime/lifecycle.rs` | Process-lifetime owner for the service, backend-clock refresh scheduling, lease shutdown, and reclaim maintenance |
-| `runtime/state_source.rs` | Material-source selection shared by service and projection |
+| `runtime/refresh/` | Refresh coordination: single flight, the durable claim, reclaim and scheduling |
+| `runtime/lifecycle.rs` | Process-lifetime owner for the service, backend-clock refresh scheduling, and reclaim maintenance |
 | `service/` | Management commands, authorization, semantic mutations, catalog dispatch, and service adapters |
-| `provider/`, `secrets/`, `state_envelope.rs` | External-provider contracts, secret handling, and persisted-state encoding |
+| `secrets/`, `state_envelope.rs` | Secret handling and persisted-state encoding |
 
 Management and worker consumers share one head-check/load/project implementation.
 `service/slot.rs` adapts that boundary to the service API and owns binding validation;
 it does not own a second projection implementation. Worker construction does not
-acquire a management service or refresh/lease collaborators.
+acquire a management service or refresh collaborators.
 
 ## Main public contracts
 
@@ -85,7 +84,7 @@ acquire a management service or refresh/lease collaborators.
 
 - `Credential` with `Properties`, `State`, and `Scheme` associated types.
 - `CredentialState`, `AuthScheme`, and the sensitive/public/external scheme classifications.
-- Capability sub-traits: `Interactive`, `Refreshable`, `Revocable`, `Testable`, and `Dynamic`.
+- Capability sub-traits: `Interactive`, `Refreshable`, `Revocable`, and `Testable`.
 - `CredentialRegistry`: the one table of credential types a process runs. An entry is the admitted
   definition together with the operations of the type, so a listed type can always be acquired,
   read, refreshed, tested and revoked as it declares. `nebula-plugin` fills it from the frozen
@@ -127,7 +126,7 @@ runtime proof and must not be used as a properties declaration.
 - `RefreshCoordinator` for the one path that contacts a provider to refresh or revoke:
   single-flight in the process, a durable claim across replicas, and a durable retry gate.
 - `CredentialGuard` for redacted, zeroizing access to projected material.
-- Pending-state, refresh, lease, revocation, and provider contracts.
+- Pending-state, refresh, and revocation contracts.
 - `ValidatedCredentialBinding` for slot binding without caller-created tenant authority.
 - `CredentialSlotResolver` for object-safe, tenant-scoped action/resource projection. It reads a
   secret-free owner-qualified head first, validates the expected credential key and capabilities,
@@ -148,9 +147,8 @@ runtime proof and must not be used as a properties declaration.
   (`REFRESH_JOIN_WAIT`, `REFRESH_JOIN_FIRST_PAUSE`, `REFRESH_JOIN_MAX_PAUSE`,
   `REFRESH_BUSY_RETRY_AFTER`) is public.
 - `CredentialProjectionRuntime` for worker-side read/project composition from an already-secured
-  persistence stack, registry, and state source. Construction refuses a registry with a leased
-  type; the runtime owns no refresh coordinator, lease lifecycle, reclaim sweep, pending
-  acquisition state, or management authority.
+  persistence stack and a registry. The runtime owns no refresh coordinator, reclaim sweep,
+  pending acquisition state, or management authority.
 
 ### Management
 
@@ -330,7 +328,9 @@ material-update acknowledgements remain separate work.
 - First-party OAuth acquisition uses the universal authenticated resolve/continue flow;
   reauthorization preserves the existing credential identity through a durable fenced intent.
 - Proactive pre-expiry refresh and some rotation behavior remain evolving.
-- Production management composition (key policy, catalog, refresh transport, lease lifecycle, and
+- Material always comes from the encrypted local store. Reading it from an external secret
+  manager (Vault and the like) and issuing short-lived leased secrets are not supported.
+- Production management composition (key policy, catalog, refresh transport, and
   authority) lives in `apps/server`; workers may compose only the read/project runtime over the
   same secured persistence backend. API fixtures inject a deterministic no-network refresh adapter; they do
   not carry a second HTTP implementation. The first-party refresh transport enforces

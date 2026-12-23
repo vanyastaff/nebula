@@ -82,7 +82,7 @@ impl nebula_credential::CredentialSlotResolver for RuntimeRepairCredentialResolv
                 + 'a,
         >,
     > {
-        Box::pin(async { Err(nebula_credential::CredentialSlotResolveError::SourceUnavailable) })
+        Box::pin(async { Err(nebula_credential::CredentialSlotResolveError::Unavailable) })
     }
 
     fn as_availability_observer(

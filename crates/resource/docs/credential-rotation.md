@@ -18,7 +18,7 @@ activate lazily through the linked plugins' factories and bind their resolved
 credential slots before becoming discoverable. The linked `http` plugin contributes
 one kind, `http.api`.
 
-The driver can run without hint buses. Closing a hint bus leaves resolver-backed
+The driver can run without the hint bus. Closing it leaves resolver-backed
 durable scans running. Startup input or manager-affinity errors are typed failures;
 unexpected driver completion or panic stops the worker. Shutdown cancels and joins
 the driver, including its tracked children and lifecycle callback, before tearing
@@ -28,8 +28,8 @@ becomes a second credential writer.
 
 ## Material replacement recovery
 
-`ResourceFanoutDriver::try_spawn` accepts a credential resolver and optional credential
-and lease hint buses. With a resolver, `MaterialReplaced` queues an owner-qualified durable
+`ResourceFanoutDriver::try_spawn` accepts a credential resolver and an optional
+credential hint bus. With a resolver, `MaterialReplaced` queues an owner-qualified durable
 projection outside the event receive loop, while `Refreshed` requests a coalesced
 durable scan. On startup and then at jittered intervals of 15–30 seconds, the driver reconciles live slot metadata
 only when the same credential, slot and exact resource row has a published reverse-index
@@ -45,7 +45,7 @@ are coalesced by credential ID and scanned independently, while startup, periodi
 or bounded-queue overflow requests a full scan. At most one material scan runs at a time.
 Queue-rejected revoke admissions run in a separate periodic task, so a batch of drain or
 hook-observation budgets cannot delay unrelated material projection. Slow projections do
-not block credential or lease revoke reception.
+not block revoke reception.
 
 Every published rotation binding retains its durable owner and credential key.
 Material replacement context is retained in the reverse index until projection
@@ -208,11 +208,10 @@ timed-out future can never leave a revoked credential silently servable.
 
 ```text
 nebula-credential                nebula-resource
-  LeaseLifecycle::revoke_for_credential  or  CredentialService::revoke
-  emits LeaseEvent::LeaseRevoked
-  and/or CredentialEvent::Revoked  ──▶  ResourceFanoutDriver
-                                        (dedupes: one logical revoke can
-                                         surface on both buses)
+  CredentialService::revoke
+  emits CredentialEvent::Revoked  ──▶  ResourceFanoutDriver
+                                        (a repeated event for one credential
+                                         runs no hook twice)
                                      │
                                      ▼
                           ResourceFanoutIndex::dispatch_revoke(cid, mgr, timeout)

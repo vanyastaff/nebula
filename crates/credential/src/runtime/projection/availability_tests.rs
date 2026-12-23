@@ -251,15 +251,7 @@ async fn observe(
     id: CredentialId,
     key: CredentialKey,
 ) -> Result<CredentialAvailabilityObservation, CredentialObserveError> {
-    observe_availability_with(
-        store,
-        &StateSource::LocalEncrypted,
-        scope,
-        id,
-        key,
-        CancellationToken::new(),
-    )
-    .await
+    observe_availability_with(store, scope, id, key, CancellationToken::new()).await
 }
 
 #[tokio::test]
@@ -428,57 +420,12 @@ async fn an_unavailable_store_is_unavailable() {
     );
 }
 
-/// An external provider the observer must never reach.
-#[derive(Debug)]
-struct UnreachedProvider;
-
-impl crate::provider::ExternalProvider for UnreachedProvider {
-    fn resolve<'a>(
-        &'a self,
-        _reference: &'a crate::provider::ExternalReference,
-    ) -> crate::provider::ProviderFuture<'a> {
-        crate::provider::ProviderFuture::ready(Ok(
-            crate::provider::ProviderResolution::from_secret(crate::SecretString::new(
-                SECRET_CANARY,
-            )),
-        ))
-    }
-
-    fn provider_name(&self) -> &'static str {
-        "unreached"
-    }
-}
-
-#[tokio::test]
-async fn an_external_source_is_refused_before_any_read() {
-    let (store, scope, id, key) = fixture();
-    let result = observe_availability_with(
-        &store,
-        &StateSource::External(std::sync::Arc::new(UnreachedProvider)),
-        &scope,
-        id,
-        key,
-        CancellationToken::new(),
-    )
-    .await;
-    assert_eq!(result, Err(CredentialObserveError::SourceUnavailable));
-    assert_eq!(store.head_reads.load(Ordering::SeqCst), 0);
-}
-
 #[tokio::test]
 async fn a_cancelled_observation_reports_cancelled() {
     let (store, scope, id, key) = fixture();
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let result = observe_availability_with(
-        &store,
-        &StateSource::LocalEncrypted,
-        &scope,
-        id,
-        key,
-        cancel,
-    )
-    .await;
+    let result = observe_availability_with(&store, &scope, id, key, cancel).await;
     assert_eq!(result, Err(CredentialObserveError::Cancelled));
     assert_eq!(store.material_reads.load(Ordering::SeqCst), 0);
 }
@@ -494,9 +441,7 @@ async fn the_projection_runtime_observes_through_its_resolver_upcast() {
     let runtime = crate::CredentialProjectionRuntime::from_secure_parts(
         std::sync::Arc::clone(&store) as std::sync::Arc<dyn CredentialPersistence>,
         std::sync::Arc::new(registry),
-        StateSource::LocalEncrypted,
-    )
-    .expect("projection runtime");
+    );
     let resolver: &dyn CredentialSlotResolver = &runtime;
     let observer = resolver
         .as_availability_observer()
@@ -523,9 +468,7 @@ async fn the_projection_runtime_hands_out_an_owned_observer() {
     let runtime = crate::CredentialProjectionRuntime::from_secure_parts(
         std::sync::Arc::clone(&store) as std::sync::Arc<dyn CredentialPersistence>,
         std::sync::Arc::new(registry),
-        StateSource::LocalEncrypted,
-    )
-    .expect("projection runtime");
+    );
     // Erased first, as a composition root holds it.
     let resolver: std::sync::Arc<dyn CredentialSlotResolver> = std::sync::Arc::new(runtime);
     let observer = std::sync::Arc::clone(&resolver)

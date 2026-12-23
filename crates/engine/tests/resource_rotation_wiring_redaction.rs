@@ -6,7 +6,7 @@
 //! `resource_rotation_redaction.rs` proves the fan-out *port*
 //! (`dispatch_*` called directly) leaks no credential material. This
 //! mirrors that gate one layer up: the secret travels the full
-//! production wiring — a `CredentialEvent` / `LeaseEvent` emitted on a
+//! production wiring — a `CredentialEvent` emitted on a
 //! real `nebula-eventbus` bus → the spawned [`ResourceFanoutDriver`]
 //! subscriber → `dispatch_{refresh,revoke}` → the secret-bearing
 //! resource hook. The driver adds its own credential-data-free
@@ -30,7 +30,7 @@ use std::sync::{
 use std::time::Duration;
 
 use nebula_core::{OrgId, ScopeLevel, scope::Scope};
-use nebula_credential::{CredentialEvent, CredentialGuard, CredentialId, LeaseEvent};
+use nebula_credential::{CredentialEvent, CredentialGuard, CredentialId};
 use nebula_eventbus::EventBus;
 use nebula_resource::Resident;
 use nebula_resource::{
@@ -312,19 +312,16 @@ async fn wired_rotation_fanout_observability_is_redaction_clean() {
     );
 
     let cred_bus = Arc::new(EventBus::<CredentialEvent>::new(16));
-    let lease_bus = Arc::new(EventBus::<LeaseEvent>::new(16));
     let _driver = ResourceFanoutDriver::try_spawn(
         Arc::clone(&index),
         Arc::clone(&mgr),
         None,
         Some(Arc::clone(&cred_bus)),
-        Some(Arc::clone(&lease_bus)),
         Arc::new(|| {}),
     )
     .expect("fan-out starts");
 
-    // The buses have no cross-bus ordering guarantee. Observe the refresh
-    // hook before emitting revoke: once revoke fences the row, a later
+    // Hooks run on background tasks. Observe the refresh hook before emitting revoke: once revoke fences the row, a later
     // refresh is correctly rejected by lifecycle admission. This gate must
     // actually handle the secret-bearing runtime in both hook directions.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
@@ -335,12 +332,7 @@ async fn wired_rotation_fanout_observability_is_redaction_clean() {
             .expect("wired refresh hook must run within the observation budget"),
         Some(HookDirection::Refresh)
     );
-    // Revoke via the lease bus (the → path).
-    lease_bus.emit(LeaseEvent::LeaseRevoked {
-        credential_id: Some(cid),
-        lease_id: "lease-redaction".to_owned(),
-        provider: std::borrow::Cow::Borrowed("vault"),
-    });
+    cred_bus.emit(CredentialEvent::Revoked { credential_id: cid });
 
     assert_eq!(
         tokio::time::timeout_at(deadline, hooks.recv())
