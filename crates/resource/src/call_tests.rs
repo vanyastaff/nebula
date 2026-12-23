@@ -1381,6 +1381,12 @@ async fn units_beyond_a_bounded_cap_wait_at_the_row_gate() {
         !second.is_finished(),
         "a unit past the cap waits for the seat, it is not refused"
     );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), second_gate.entered.notified())
+            .await
+            .is_err(),
+        "the second unit runs only once the seat is free"
+    );
 
     first_gate.release.notify_one();
     first.await.expect("task").expect("first");
@@ -1410,6 +1416,12 @@ async fn units_of_a_replacement_wait_for_the_displaced_rows_checkouts() {
     assert!(
         !second.is_finished(),
         "the only seat is still taken by the displaced row"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), second_gate.entered.notified())
+            .await
+            .is_err(),
+        "the second unit runs only once the seat is free"
     );
 
     first_gate.release.notify_one();
