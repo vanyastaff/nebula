@@ -546,9 +546,9 @@ fn macro_private_surface_matches_the_explicit_allowlist() {
             pub mod schema {
                 pub use nebula_schema::PropertyTypeContract as PropertyType;
                 pub use nebula_schema::{
-                    AdmittedSchemaGraph, AuthoredValue, BooleanWidget, ExpressionMode, FieldKey,
-                    HasSchema, HasSelectOptions, InputCodec, InputHint, ListWidget, NumberWidget,
-                    ObjectWidget, OutputCodec, Property, RootShape, Rule, ScalarSchema, Schema,
+                    AdmittedSchemaGraph, AuthoredValue, BooleanWidget, ExpressionMode, FieldKey, FieldPath,
+                    HasSchema, HasSelectOptions, InputCodec, InputHint, ListWidget, LoaderRegistry,
+                    NumberWidget, ObjectWidget, OutputCodec, Property, RootShape, Rule, ScalarSchema, Schema,
                     SchemaDirection, SchemaTypeBuilder, SchemaTypeUse, SecretInput, SecretWidget,
                     SelectOption, SelectWidget, SerdeTagging, StringWidget, ValidSchema,
                     ValidationError, ValidationReport, VisibilityMode,

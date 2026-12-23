@@ -26,6 +26,7 @@ an internal technical boundary, not a separately supported downstream API.
 - `src/field.rs` — unified `Property` enum + all property kinds (string/number/secret/select/object/list/mode/computed...)
 - `src/lint/mod.rs` — structural lint passes (duplicate keys, cross-field invariants the builder type can't express)
 - `src/has_schema.rs` - checked `HasSchema` / `schema_of` returning `Result<ValidSchema, ValidationReport>`; the sole type-driven Action/Credential/Resource schema path (ADR-0052 P3)
+- `src/field_options.rs` — answers a form's request for the options of one field: address to declaration, declared dependencies only; timeouts and tenant limits belong to `nebula-engine`'s `FormOptions`
 - `src/expression.rs` - safe authored sources and `ExpressionContext` over retained `CompiledProgram`s
 - `src/context.rs` / `src/loader.rs` - prepared predicate context and bounded, schema-aware redacted loader snapshots
 - `src/transformer.rs` - checked regex/capture configuration; infallible string-only application

@@ -1,0 +1,366 @@
+//! `options(source = ..)`: the declaration, its registration with the type, and
+//! loading by the address a form knows.
+
+use nebula_schema::{
+    AuthoredValue, ExpressionMode, FieldOptionsRequest, FieldPath, HasSchema, LoaderContext,
+    LoaderRegistry, LoaderResult, OptionSource, Property, PropertyTypeContract, Schema,
+    SchemaDirection, SecretInput, SelectOption, ValidSchema, ValidationError, field_key,
+};
+use pretty_assertions::assert_eq;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// Answers with what it was given, so a test can see what reached a loader.
+struct Echo;
+
+impl OptionSource for Echo {
+    const KEY: &'static str = "test.echo";
+    const SEARCHABLE: bool = true;
+
+    async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        let seen = json!({
+            "values": context.values.to_json(),
+            "filter": context.filter,
+            "cursor": context.cursor,
+        });
+        Ok(LoaderResult::page(
+            vec![SelectOption::new(seen, "Seen")],
+            "next",
+        ))
+    }
+}
+
+struct Regions;
+
+impl OptionSource for Regions {
+    const KEY: &'static str = "test.regions";
+
+    async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        Ok(vec![SelectOption::new("eu", "Europe")].into())
+    }
+}
+
+#[derive(Schema, Deserialize)]
+#[expect(dead_code, reason = "only the schema is read")]
+struct Target {
+    workspace: String,
+    #[property(
+        display(label = "Channel"),
+        options(source = Echo, depends_on(workspace))
+    )]
+    channel: String,
+}
+
+#[derive(Schema, Deserialize)]
+#[serde(tag = "mode", content = "value", rename_all = "snake_case")]
+#[expect(dead_code, reason = "only the schema is read")]
+enum Audience {
+    Everyone,
+    Group {
+        region: String,
+        #[property(options(source = Echo, depends_on(region)))]
+        group: i64,
+    },
+    Direct(Target),
+}
+
+#[derive(Schema, Deserialize)]
+#[expect(dead_code, reason = "only the schema is read")]
+struct Row {
+    #[property(options(source = Regions))]
+    region: String,
+}
+
+#[derive(Deserialize, zeroize::ZeroizeOnDrop)]
+struct ApiToken(String);
+
+impl SecretInput for ApiToken {}
+
+#[derive(Schema)]
+#[expect(dead_code, reason = "only the schema is read")]
+struct Message {
+    channel: Target,
+    audience: Audience,
+    rows: Vec<Row>,
+    #[property(options(source = Regions))]
+    regions: Option<Vec<String>>,
+    #[property(input(secret))]
+    token: Option<ApiToken>,
+}
+
+fn loaders<T: HasSchema>() -> LoaderRegistry {
+    let mut registry = LoaderRegistry::new();
+    T::register_loaders(&mut registry);
+    registry
+}
+
+async fn seen<T: HasSchema>(field: &str, values: Value) -> Result<Value, ValidationError> {
+    let request = FieldOptionsRequest::new(field, values);
+    T::schema()
+        .unwrap()
+        .load_field_options(&loaders::<T>(), request)
+        .await
+        .map(|page| page.items[0].value["values"].clone())
+}
+
+fn select<'s>(schema: &'s ValidSchema, path: &str) -> &'s nebula_schema::field::SelectField {
+    let property = schema.find_property_by_path(&FieldPath::parse(path).unwrap());
+    let Some(Property::Select(select)) = property else {
+        panic!("`{path}` is not a select: {property:?}");
+    };
+    select
+}
+
+#[test]
+fn the_derive_describes_a_suggestion_list_for_a_plain_value() {
+    let schema = Message::schema().unwrap();
+    let channel = select(&schema, "channel.channel");
+    assert_eq!(channel.loader.as_deref(), Some("test.echo"));
+    assert!(channel.searchable, "the source filters");
+    assert!(!channel.multiple);
+    assert_eq!(channel.expression, ExpressionMode::Allowed);
+
+    let regions = select(&schema, "regions");
+    assert!(regions.multiple, "a Vec takes several options");
+    assert!(!regions.searchable);
+}
+
+#[test]
+fn dependencies_follow_the_record_wherever_it_is_embedded() {
+    let schema = Message::schema().unwrap();
+    let form = serde_json::to_value(schema.form().unwrap()).unwrap();
+    let fields = &form["root"]["fields"];
+    assert_eq!(
+        fields[0]["input"]["fields"][1]["input"]["source"],
+        json!({"loader": "test.echo", "depends_on": ["/channel/workspace"]})
+    );
+    let variants = &fields[1]["input"]["variants"];
+    assert_eq!(
+        variants[1]["payload"]["input"]["fields"][1]["input"]["source"]["depends_on"],
+        json!(["/audience/value/region"])
+    );
+    assert_eq!(
+        variants[2]["payload"]["input"]["fields"][1]["input"]["source"]["depends_on"],
+        json!(["/audience/value/workspace"])
+    );
+
+    let form = serde_json::to_value(Audience::schema().unwrap().form().unwrap()).unwrap();
+    assert_eq!(
+        form["root"]["variants"][1]["payload"]["input"]["fields"][1]["input"]["source"]["depends_on"],
+        json!(["/value/region"])
+    );
+}
+
+#[test]
+fn the_type_registers_every_source_it_names() {
+    let schema = Message::schema().unwrap();
+    schema.check_loaders(&loaders::<Message>()).unwrap();
+
+    let report = schema.check_loaders(&loaders::<Row>()).unwrap_err();
+    assert!(
+        report
+            .errors()
+            .all(|error| error.code() == "loader.not_registered")
+    );
+    assert_eq!(report.errors().count(), 3, "one per field that names echo");
+}
+
+#[test]
+fn two_sources_cannot_share_a_key() {
+    struct Impostor;
+    impl OptionSource for Impostor {
+        const KEY: &'static str = Regions::KEY;
+        async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+            Ok(Vec::new().into())
+        }
+    }
+
+    let mut registry = loaders::<Row>();
+    registry.add_option_source::<Regions>();
+    let schema = Row::schema().unwrap();
+    schema.check_loaders(&registry).unwrap();
+    registry.add_option_source::<Impostor>();
+    let report = schema.check_loaders(&registry).unwrap_err();
+    assert_eq!(
+        report.errors().next().unwrap().code(),
+        "loader.duplicate_key"
+    );
+}
+
+#[tokio::test]
+async fn a_loader_reads_its_neighbours_by_name() {
+    let values = json!({
+        "channel": {"workspace": "acme", "channel": "C1"},
+        "audience": {"mode": "group", "value": {"region": "eu"}},
+        "token": "hunter2"
+    });
+    assert_eq!(
+        seen::<Message>("/channel/channel", values.clone())
+            .await
+            .unwrap(),
+        json!({"workspace": "acme"}),
+        "nothing but the declared dependency"
+    );
+    assert_eq!(
+        seen::<Message>("/audience/value/group", values)
+            .await
+            .unwrap(),
+        json!({"region": "eu"})
+    );
+    let direct = json!({"mode": "direct", "value": {"workspace": "acme"}});
+    assert_eq!(
+        seen::<Audience>("/value/channel", direct).await.unwrap(),
+        json!({"workspace": "acme"}),
+        "a root enum is addressed in the shape it submits"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_value_is_left_out() {
+    for workspace in [
+        json!({}),
+        json!({"workspace": {"$expr": "$input.team"}}),
+        json!({"workspace": "{{ $input.team }}"}),
+    ] {
+        assert_eq!(
+            seen::<Message>("/channel/channel", json!({"channel": workspace}))
+                .await
+                .unwrap(),
+            json!({}),
+        );
+    }
+
+    let literal = FieldOptionsRequest::new(
+        "/channel",
+        json!({"workspace": "{{ kept }}", "channel": null}),
+    )
+    .literal_only();
+    let page = Target::schema()
+        .unwrap()
+        .load_field_options(&loaders::<Target>(), literal)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.items[0].value["values"],
+        json!({"workspace": "{{ kept }}"})
+    );
+}
+
+#[tokio::test]
+async fn filter_and_cursor_reach_the_loader() {
+    let request = FieldOptionsRequest::new("/channel", json!({}))
+        .with_filter(Some("gen".to_owned()))
+        .with_cursor(Some("page-2".to_owned()));
+    let page = Target::schema()
+        .unwrap()
+        .load_field_options(&loaders::<Target>(), request)
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].value["filter"], json!("gen"));
+    assert_eq!(page.items[0].value["cursor"], json!("page-2"));
+    assert_eq!(page.next_cursor.as_deref(), Some("next"));
+}
+
+#[tokio::test]
+async fn a_new_list_row_can_load_options_before_it_has_a_value() {
+    let page = Message::schema()
+        .unwrap()
+        .load_field_options(
+            &loaders::<Message>(),
+            FieldOptionsRequest::new("/rows/3/region", json!({})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.items, vec![SelectOption::new("eu", "Europe")]);
+}
+
+#[rstest::rstest]
+#[case::not_a_pointer("channel", "field.not_found")]
+#[case::root("", "field.not_found")]
+#[case::unknown_field("/nope", "field.not_found")]
+#[case::below_a_leaf("/channel/channel/x", "field.not_found")]
+#[case::row_without_index("/rows/region", "field.not_found")]
+#[case::variant_not_chosen("/audience/value/group", "field.not_found")]
+#[case::not_a_select("/channel/workspace", "field.type_mismatch")]
+#[tokio::test]
+async fn a_wrong_address_is_refused(#[case] field: &str, #[case] code: &str) {
+    let error = seen::<Message>(field, json!({})).await.unwrap_err();
+    assert_eq!(error.code(), code);
+}
+
+#[tokio::test]
+async fn dependencies_with_one_name_are_told_apart_by_path() {
+    let schema = Schema::builder()
+        .property(Property::object(field_key!("a")).property(Property::string(field_key!("id"))))
+        .property(Property::object(field_key!("b")).property(Property::string(field_key!("id"))))
+        .property(
+            Property::select(field_key!("pick"))
+                .source::<Echo>()
+                .depends_on(FieldPath::parse("a.id").unwrap())
+                .depends_on(FieldPath::parse("b.id").unwrap()),
+        )
+        .build()
+        .unwrap();
+    let mut registry = LoaderRegistry::new();
+    registry.add_option_source::<Echo>();
+    let request = FieldOptionsRequest::new("/pick", json!({"a": {"id": 1}, "b": {"id": 2}}));
+    let page = schema.load_field_options(&registry, request).await.unwrap();
+    assert_eq!(page.items[0].value["values"], json!({"a.id": 1, "b.id": 2}));
+}
+
+#[test]
+fn a_loaded_option_list_does_not_decide_what_is_valid() {
+    let schema = Schema::builder()
+        .property(
+            Property::select(field_key!("channel"))
+                .source::<Echo>()
+                .option("general", "General"),
+        )
+        .property(Property::select(field_key!("fixed")).option("a", "A"))
+        .build()
+        .unwrap();
+    let check = |values: Value| schema.validate(AuthoredValue::from_data(values).unwrap());
+    drop(check(json!({"channel": "C-from-page-7", "fixed": "a"})).unwrap());
+    let report = check(json!({"channel": "general", "fixed": "b"})).unwrap_err();
+    assert_eq!(report.errors().next().unwrap().code(), "option.invalid");
+    let report = check(json!({"channel": ["general"]})).unwrap_err();
+    assert_eq!(report.errors().next().unwrap().code(), "type_mismatch");
+}
+
+#[test]
+fn the_definition_graph_keeps_the_plain_value_as_the_domain() {
+    let graph = <Target as PropertyTypeContract>::definition(SchemaDirection::Input).unwrap();
+    let graph = serde_json::to_value(graph.to_document()).unwrap();
+    assert!(!graph.to_string().contains("closed\":["), "{graph}");
+}
+
+#[test]
+fn a_loader_cannot_depend_on_a_secret() {
+    let report = Schema::builder()
+        .property(Property::secret(field_key!("token")))
+        .property(
+            Property::select(field_key!("pick"))
+                .source::<Echo>()
+                .depends_on(FieldPath::parse("token").unwrap()),
+        )
+        .build()
+        .unwrap_err();
+    assert_eq!(
+        report.errors().next().unwrap().code(),
+        "secret.loader_dependency"
+    );
+}
+
+#[test]
+fn a_list_row_cannot_declare_a_dependency() {
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "only the schema is read")]
+    struct Rows {
+        rows: Vec<Target>,
+    }
+    let report = Rows::schema().unwrap_err();
+    assert_eq!(
+        report.errors().next().unwrap().code(),
+        "schema.condition.list_item"
+    );
+}

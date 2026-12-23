@@ -15,6 +15,7 @@ use serde_json::Number;
 
 use crate::{
     error::{ValidationError, ValidationReport},
+    loader::LoaderRegistry,
     option::SelectOption,
     validated::{ScalarSchema, ValidSchema},
 };
@@ -32,6 +33,16 @@ pub trait HasSchema {
     /// # Errors
     /// Returns the construction or lint report if the type's schema is invalid.
     fn schema() -> Result<ValidSchema, ValidationReport>;
+
+    /// Register the loaders that [`Self::schema`] names.
+    ///
+    /// `#[derive(Schema)]` implements this for `options(source = ..)` on the
+    /// type's own fields and on the types they embed. A schema built by hand
+    /// registers its sources with [`LoaderRegistry::add_option_source`]; the
+    /// default suits a type without any.
+    fn register_loaders(registry: &mut LoaderRegistry) {
+        let _ = registry;
+    }
 }
 
 /// Return the canonical [`ValidSchema`] for `T` without restating the
@@ -59,6 +70,19 @@ pub trait HasSchema {
 /// ```
 pub fn schema_of<T: HasSchema>() -> Result<ValidSchema, ValidationReport> {
     T::schema()
+}
+
+/// The loaders behind `T`'s form: the companion of [`schema_of`] for whoever
+/// serves the form.
+///
+/// Admission passes them to [`ValidSchema::check_loaders`], so a source that
+/// nobody registered fails there and not in front of a user; serving passes them
+/// to [`ValidSchema::load_field_options`].
+#[must_use]
+pub fn loaders_of<T: HasSchema>() -> LoaderRegistry {
+    let mut registry = LoaderRegistry::new();
+    T::register_loaders(&mut registry);
+    registry
 }
 
 /// Types that expose an ordered list of [`SelectOption`] values.

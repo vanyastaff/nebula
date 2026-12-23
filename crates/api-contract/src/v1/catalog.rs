@@ -1,8 +1,21 @@
 //! Catalog DTOs: action, plugin and resource type catalog response types.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
+
+#[cfg(feature = "openapi")]
+fn form_values_schema() -> utoipa::openapi::schema::Object {
+    utoipa::openapi::schema::ObjectBuilder::new()
+        .schema_type(utoipa::openapi::schema::Type::Object)
+        .write_only(true)
+        .description(Some(
+            "Current data of the form, in the shape it submits. Only the values that the field depends on are used; leave out what the user typed into secret fields.",
+        ))
+        .build()
+}
 
 /// Summary entry in the action list.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +89,68 @@ pub struct ComponentFormResponse {
     /// Absent for other components and when the type publishes no settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology_form: Option<serde_json::Value>,
+}
+
+/// Request for `POST .../actions/{key}/options` and
+/// `POST .../resource-types/{key}/options` of a workspace.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FormOptionsRequest {
+    /// JSON Pointer to the field's value in `values`, for example `/channel` or
+    /// `/recipients/0/channel`. The value itself may still be missing.
+    pub field: String,
+    /// Current data of the form, in the shape it submits. Only the values that
+    /// the field depends on are used, and never the value of a secret field.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(schema_with = form_values_schema))]
+    pub values: serde_json::Map<String, serde_json::Value>,
+    /// Text the user typed to narrow the options of a searchable field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// `next_cursor` of the previous page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+impl fmt::Debug for FormOptionsRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FormOptionsRequest")
+            .field("field", &self.field)
+            .field("values", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+/// One page of options for a form field.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct FormOptionsResponse {
+    /// Options in the order to show them
+    pub options: Vec<FormOption>,
+    /// Send it as `cursor` to get the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// How many options there are on all pages, when the source knows
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+}
+
+/// One option of a form field.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct FormOption {
+    /// Value the form submits
+    pub value: serde_json::Value,
+    /// Text to show
+    pub label: String,
+    /// Longer text to show next to the label
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Shown but not selectable
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 /// Summary entry in the plugin list.

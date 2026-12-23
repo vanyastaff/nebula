@@ -889,6 +889,17 @@ async fn selected_operations_publish_expected_permissions() {
             "/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status",
             "resources:read",
         ),
+        // Options of form fields
+        (
+            "post",
+            "/api/v1/orgs/{org}/workspaces/{ws}/actions/{key}/options",
+            "workflows:write",
+        ),
+        (
+            "post",
+            "/api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/options",
+            "resources:write",
+        ),
         // Credentials
         (
             "get",
@@ -1147,6 +1158,9 @@ async fn drift_smoke_known_paths_are_present() {
         // if a mutating `{res}` sub-route is ever added, the contract
         // change is visible against this list.
         "/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status",
+        // Options of form fields.
+        "/api/v1/orgs/{org}/workspaces/{ws}/actions/{key}/options",
+        "/api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/options",
         // Webhooks: `POST /api/v1/hooks/{org}/{ws}/{trigger_slug}` is
         // mounted directly by `WebhookTransport::router()` (a plain
         // axum Router, not an OpenApiRouter) so it does not appear in

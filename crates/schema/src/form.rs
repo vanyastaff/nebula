@@ -24,12 +24,13 @@ use serde_json::{Number, Value};
 
 use crate::{
     BooleanWidget, CodeWidget, ComputedReturn, ExpressionMode, FieldPath, InputHint, ListWidget,
-    NoticeSeverity, NumberWidget, ObjectWidget, PathSegment, Property, RequiredMode, RootShape,
-    Rule, ScalarKind, SecretWidget, SelectOption, SelectWidget, SerdeTagging, StringWidget,
-    ValidSchema, ValidationReport, VisibilityMode,
+    NoticeSeverity, NumberWidget, ObjectWidget, Property, RequiredMode, RootShape, Rule,
+    ScalarKind, SecretWidget, SelectOption, SelectWidget, SerdeTagging, StringWidget, ValidSchema,
+    ValidationReport, VisibilityMode,
     context::field_subtree_has_secret,
     embed::{MODE_PAYLOAD_KEY, MODE_SELECTOR_KEY},
     field::{ModeField, ModeVariant},
+    field_tree::declared_value_path,
 };
 
 /// Version of the serialized [`FormSchema`] contract.
@@ -649,7 +650,7 @@ impl Addresses<'_> {
                     .then(|| self.source(property, field.loader.as_ref(), &field.depends_on))
                     .transpose()?,
                 multiple: field.multiple,
-                allow_custom: field.allow_custom,
+                allow_custom: !field.is_closed(),
                 searchable: field.searchable,
                 widget: field.widget,
             },
@@ -872,45 +873,9 @@ impl Addresses<'_> {
         Some(pointer.as_str().to_owned())
     }
 
-    /// Pointer for a declaration path, which names a mode variant where the
-    /// value has the payload key.
+    /// Pointer over the submitted value for a declaration path.
     fn declaration(&self, path: &FieldPath) -> Option<String> {
-        let mut scope: Vec<&Property> = self.properties.iter().collect();
-        let mut variants: &[ModeVariant] = &[];
-        let mut pointer = DataPath::root();
-        for segment in path.segments() {
-            let segment = match segment {
-                PathSegment::Key(key) => key.as_str(),
-                PathSegment::Index(index) => {
-                    pointer = pointer.push(index.to_string());
-                    continue;
-                },
-            };
-            let property = if variants.is_empty() {
-                pointer = pointer.push(segment);
-                *scope
-                    .iter()
-                    .find(|property| property.key().as_str() == segment)?
-            } else {
-                pointer = pointer.push(MODE_PAYLOAD_KEY);
-                &variants
-                    .iter()
-                    .find(|variant| variant.key == segment)?
-                    .field
-            };
-            // The next key names a member of the innermost item, however many
-            // lists surround it.
-            let mut container = Some(property);
-            while let Some(Property::List(list)) = container {
-                container = list.item.as_deref();
-            }
-            (scope, variants) = match container {
-                Some(Property::Object(object)) => (object.fields.iter().collect(), [].as_slice()),
-                Some(Property::Mode(mode)) => (Vec::new(), mode.variants.as_slice()),
-                _ => (Vec::new(), [].as_slice()),
-            };
-        }
-        self.pointer(&pointer)
+        self.pointer(&declared_value_path(self.properties, path)?)
     }
 }
 

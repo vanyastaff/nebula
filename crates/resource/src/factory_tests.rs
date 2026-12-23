@@ -305,6 +305,10 @@ impl ResourceFactory for DivergentIdentityFactory {
         self.inner.definition()
     }
 
+    fn loaders(&self) -> nebula_schema::LoaderRegistry {
+        self.inner.loaders()
+    }
+
     fn validate(&self, config_json: serde_json::Value) -> Result<(), ResourceError> {
         self.inner.validate(config_json)
     }
@@ -1498,6 +1502,39 @@ fn topology_schema_is_published_only_for_configurable_kinds() {
             .topology_schema("fixed")
             .expect("no schema is not an error")
             .is_none()
+    );
+}
+
+#[test]
+fn topology_settings_cannot_take_options_from_a_source() {
+    struct Hosts;
+
+    impl nebula_schema::OptionSource for Hosts {
+        const KEY: &'static str = "test.hosts";
+
+        async fn load(
+            _: nebula_schema::LoaderContext,
+        ) -> Result<
+            nebula_schema::LoaderResult<nebula_schema::SelectOption>,
+            nebula_schema::ValidationError,
+        > {
+            unreachable!("topology settings never load options")
+        }
+    }
+
+    #[derive(nebula_schema::Schema)]
+    #[expect(dead_code, reason = "only the schema is admitted")]
+    struct Settings {
+        #[property(options(source = Hosts))]
+        host: String,
+    }
+
+    let report = settings_schema::<Settings>().expect_err("no request loads these options");
+
+    assert!(
+        report
+            .errors()
+            .any(|error| error.code() == "loader.not_registered")
     );
 }
 

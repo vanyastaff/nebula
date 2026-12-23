@@ -2,9 +2,16 @@
 //! Serde consumes the normalized, explicitly exposed resolved data, not the
 //! original request or its redacted diagnostic projection.
 
-use nebula_credential::{Component, CredentialRegistry, credentials::ApiKeyCredential};
+use std::assert_matches;
+
+use nebula_credential::{
+    Component, CredentialAdmissionError, CredentialContext, CredentialRegistry, RegisterError,
+    credentials::ApiKeyCredential, error::CredentialError, resolve::StaticResolveResult,
+    scheme::SecretToken,
+};
 use nebula_schema::{
-    AuthoredValue, HasSchema, ResolvedValues, SecretValue, ValidationReport, field_key, schema_of,
+    AuthoredValue, HasSchema, LoaderContext, LoaderResult, OptionSource, ResolvedValues, Schema,
+    SecretValue, SelectOption, ValidationError, ValidationReport, field_key, schema_of,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -235,10 +242,62 @@ fn union_properties_pipeline_refuses_expression_payload() {
     assert_eq!(
         error
             .errors()
-            .map(nebula_schema::ValidationError::code)
+            .map(ValidationError::code)
             .collect::<Vec<_>>(),
         ["type_mismatch"]
     );
     assert!(serde_json::from_value::<AuthMethod>(wire).is_err());
     assert!(!format!("{error:?} {error}").contains("$secret"));
+}
+
+struct Regions;
+
+impl OptionSource for Regions {
+    const KEY: &'static str = "test.regions";
+
+    async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        unreachable!("a setup form never loads options")
+    }
+}
+
+#[derive(Deserialize, Schema)]
+#[expect(dead_code, reason = "only the schema is admitted")]
+struct LoadedProperties {
+    #[property(options(source = Regions))]
+    region: String,
+}
+
+struct LoadedOptionsCredential;
+
+#[nebula_credential::credential(key = "test.loaded-options", name = "Loaded options")]
+impl LoadedOptionsCredential {
+    type Config = LoadedProperties;
+    type Scheme = SecretToken;
+    type State = SecretToken;
+
+    fn project(state: &SecretToken) -> SecretToken {
+        state.clone()
+    }
+
+    async fn resolve(
+        _: &LoadedProperties,
+        _: &CredentialContext,
+    ) -> Result<StaticResolveResult<SecretToken>, CredentialError> {
+        unreachable!("catalog admission must not execute credential resolution")
+    }
+}
+
+#[test]
+fn a_setup_form_cannot_take_options_from_a_source() {
+    let mut registry = CredentialRegistry::new();
+
+    let error = registry
+        .register(LoadedOptionsCredential, "properties-pipeline-test")
+        .expect_err("no request loads the options of a setup form");
+
+    assert_matches!(
+        error,
+        RegisterError::Metadata(CredentialAdmissionError::ConfigSchema)
+    );
+    assert!(registry.is_empty());
 }

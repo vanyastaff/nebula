@@ -27,6 +27,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tagging fails with `derive.unsupported_nested_tagging`. Before, every such
   field failed with `derive.unsupported_nested_root`.
 
+### Added: Options from a Source
+
+- `#[property(options(source = S, depends_on(field, ..)))]` on string and integer
+  fields, and on `Option` and `Vec` of one. `S` implements the new `OptionSource`;
+  the derive registers it in the new `HasSchema::register_loaders`, and
+  `loaders_of::<T>()` collects the loaders of a type.
+- `ValidSchema::load_field_options` answers a form's `FieldOptionsRequest`. The
+  loader receives only the declared dependencies of the field.
+- `ValidSchema::check_loaders` reports `loader.not_registered` and the new
+  `loader.duplicate_key`.
+- Schema construction reports `secret.loader_dependency` for a dependency on a
+  secret, and `schema.condition.list_item` for one inside a list row.
+
+### Changed: Selects with a Loader
+
+- A `SelectField` with a loader accepts values outside its declared options.
+  Before, the options that the loader returned were rejected too, because
+  validation knew only the declared ones.
+- The loader dependencies of an embedded record move with it, as its conditions
+  do.
+
 ### Fixed: Secret Values in the JSON Schema Export
 
 - `ValidSchema::json_schema()` no longer writes the `one_of` values of a property

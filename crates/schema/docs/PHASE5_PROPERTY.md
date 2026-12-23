@@ -21,8 +21,10 @@ This is the proposed implementation contract for revising design-only PR1027.
 The user authorizes a breaking architectural redesign, superseding issue 992's
 earlier ratify-only restriction. The structured
 `#[property(display(...), input(...), validate(...))]` value primitive has
-landed in `#[derive(Schema)]`; the codec, slot, condition, options and trigger
-contracts below remain target designs until their owners ship code and tests.
+landed in `#[derive(Schema)]`, and so has `options(source = ..., depends_on(...))`
+without `mode`, bindings, caching and selected-label lookup. The codec, slot,
+condition and trigger contracts below remain target designs until their owners
+ship code and tests.
 Current schema policy v2 separates visibility from validation but retains legacy
 required-value null/empty checks. The presence-only policy proposed below is a
 different, unshipped contract and must receive a newer policy and wire version.

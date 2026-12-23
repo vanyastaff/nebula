@@ -55,6 +55,16 @@ pub(crate) struct FieldAttrs {
     /// projection output (`to_wire_json`). Read-aliases come from `#[serde(alias)]`
     /// instead (so serde and the schema stay in sync on accepted input keys).
     pub emit_as: Option<String>,
+    pub options: Option<PropertyOptions>,
+}
+
+/// `#[property(options(source = Type, depends_on(field, ..)))]`.
+#[derive(Debug)]
+pub(crate) struct PropertyOptions {
+    /// The type that implements `OptionSource`.
+    pub source: syn::Path,
+    /// Fields of the same record whose values the source reads.
+    pub depends_on: Vec<syn::Ident>,
 }
 
 /// Widget tokens accepted by `#[property(display(widget = ...))]`.
@@ -274,6 +284,7 @@ impl FieldAttrs {
             || field.group.is_some()
             || field.skip
             || field.emit_as.is_some()
+            || field.options.is_some()
         {
             reject_field_attributes(
                 attrs,
@@ -291,7 +302,7 @@ struct PropertyAttrs {
     display: Option<PropertyDisplay>,
     input: Option<PropertyInput>,
     validate: Option<PropertyValidate>,
-    options: Option<Span>,
+    options: Option<PropertyOptions>,
 }
 
 #[derive(Default, Debug)]
@@ -389,13 +400,7 @@ impl PropertyAttrs {
             }
             out.expressions = input.expressions;
         }
-        if let Some(span) = self.options {
-            return Err(syn::Error::new(
-                span,
-                "`#[property(options(...))]` requires the checked loader/option-provider \
-                 contract and is not implemented by this derive yet",
-            ));
-        }
+        out.options = self.options;
         Ok(())
     }
 
@@ -479,7 +484,7 @@ enum PropertySection {
     Display(PropertyDisplay),
     Input(PropertyInput),
     Validate(PropertyValidate),
-    Options(Span),
+    Options(PropertyOptions),
 }
 
 impl PropertySection {
@@ -488,15 +493,7 @@ impl PropertySection {
             Self::Display(section) => set_section(&mut out.display, section, "display"),
             Self::Input(section) => set_section(&mut out.input, section, "input"),
             Self::Validate(section) => set_section(&mut out.validate, section, "validate"),
-            Self::Options(span) => {
-                if out.options.replace(span).is_some() {
-                    return Err(syn::Error::new(
-                        span,
-                        "duplicate `options(...)` section in `#[property]`",
-                    ));
-                }
-                Ok(())
-            },
+            Self::Options(section) => set_section(&mut out.options, section, "options"),
         }
     }
 }
@@ -520,10 +517,10 @@ impl Parse for PropertySection {
             "display" => Ok(Self::Display(content.parse()?)),
             "input" => Ok(Self::Input(content.parse()?)),
             "validate" => Ok(Self::Validate(content.parse()?)),
-            "options" => {
-                let _ = content.parse::<proc_macro2::TokenStream>()?;
-                Ok(Self::Options(name.span()))
-            },
+            "options" => Ok(Self::Options(PropertyOptions::parse_section(
+                &content,
+                name.span(),
+            )?)),
             other => Err(syn::Error::new(
                 name.span(),
                 format!(
@@ -531,6 +528,49 @@ impl Parse for PropertySection {
                 ),
             )),
         }
+    }
+}
+
+impl PropertyOptions {
+    fn parse_section(input: ParseStream, section: Span) -> syn::Result<Self> {
+        let mut source = None;
+        let mut depends_on = Vec::new();
+        let mut seen = HashSet::new();
+        while !input.is_empty() {
+            let name: syn::Ident = input.parse()?;
+            record_setting(&mut seen, &name.to_string(), name.span())?;
+            match name.to_string().as_str() {
+                "source" => {
+                    input.parse::<Token![=]>()?;
+                    source = Some(input.parse()?);
+                },
+                "depends_on" => {
+                    let fields;
+                    syn::parenthesized!(fields in input);
+                    depends_on = Punctuated::<syn::Ident, Token![,]>::parse_terminated(&fields)?
+                        .into_iter()
+                        .collect();
+                },
+                other => {
+                    return Err(syn::Error::new(
+                        name.span(),
+                        format!(
+                            "unknown #[property(options(..))] key `{other}`; expected `source = Type` or `depends_on(field, ..)`"
+                        ),
+                    ));
+                },
+            }
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        let source = source.ok_or_else(|| {
+            syn::Error::new(
+                section,
+                "`options(..)` requires `source = Type`, a type that implements `OptionSource`",
+            )
+        })?;
+        Ok(Self { source, depends_on })
     }
 }
 

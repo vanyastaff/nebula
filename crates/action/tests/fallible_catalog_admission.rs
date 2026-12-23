@@ -4,10 +4,13 @@ use std::assert_matches;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nebula_action::{
-    Action, ActionAdmissionError, ActionContext, ActionError, ActionResult,
+    Action, ActionAdmissionError, ActionContext, ActionError, ActionFactory, ActionResult,
     GenericStatelessFactory, MetadataBuildError, StatelessAction,
 };
-use nebula_schema::{HasSchema, ValidSchema, ValidationError, ValidationReport};
+use nebula_schema::{
+    HasSchema, LoaderContext, LoaderResult, OptionSource, Schema, SelectOption, ValidSchema,
+    ValidationError, ValidationReport,
+};
 use serde::Deserialize;
 
 static SCHEMA_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -145,4 +148,93 @@ fn historical_output_schema_cannot_acquire_factory_authority() {
     };
     assert_matches!(&error, ActionAdmissionError::Schema(MetadataBuildError::Schema(report))
         if report.errors().any(|error| error.code() == "schema.unsupported_policy"));
+}
+
+/// Two sources that claim one key: the form could ask the wrong one.
+struct Channels;
+struct Users;
+
+impl OptionSource for Channels {
+    const KEY: &'static str = "chat.lookup";
+
+    async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        Ok(vec![].into())
+    }
+}
+
+impl OptionSource for Users {
+    const KEY: &'static str = "chat.lookup";
+
+    async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        Ok(vec![].into())
+    }
+}
+
+#[derive(Deserialize, Schema)]
+#[expect(dead_code, reason = "only the schema is admitted")]
+struct Clashing {
+    #[property(options(source = Channels))]
+    channel: String,
+    #[property(options(source = Users))]
+    user: String,
+}
+
+#[derive(Deserialize, Schema)]
+#[expect(dead_code, reason = "only the schema is admitted")]
+struct Loaded {
+    #[property(options(source = Channels))]
+    channel: String,
+}
+
+#[derive(Action)]
+#[action(key = "test.clashing_sources", name = "Clashing sources", description = "Option source admission probe", input = Clashing, output = ())]
+struct ClashingAction;
+
+#[derive(Action)]
+#[action(key = "test.loaded_options", name = "Loaded options", description = "Option source probe", input = Loaded, output = ())]
+struct LoadedAction;
+
+impl StatelessAction for ClashingAction {
+    async fn execute(
+        &self,
+        _: Clashing,
+        _: &(impl ActionContext + ?Sized),
+    ) -> Result<ActionResult<()>, ActionError> {
+        Ok(ActionResult::success(()))
+    }
+}
+
+impl StatelessAction for LoadedAction {
+    async fn execute(
+        &self,
+        _: Loaded,
+        _: &(impl ActionContext + ?Sized),
+    ) -> Result<ActionResult<()>, ActionError> {
+        Ok(ActionResult::success(()))
+    }
+}
+
+#[test]
+fn a_factory_hands_out_the_loaders_of_an_admitted_form() {
+    let factory = GenericStatelessFactory::<LoadedAction>::new().expect("the source is registered");
+
+    factory
+        .definition()
+        .base()
+        .schema()
+        .check_loaders(&factory.loaders())
+        .expect("the loaders cover the schema");
+}
+
+#[test]
+fn option_sources_that_share_a_key_prevent_factory_construction() {
+    let Err(error) = GenericStatelessFactory::<ClashingAction>::new() else {
+        panic!("an ambiguous source cannot produce a factory");
+    };
+
+    assert_matches!(
+        &error,
+        ActionAdmissionError::Schema(MetadataBuildError::Schema(report))
+            if report.errors().next().unwrap().code() == "loader.duplicate_key"
+    );
 }

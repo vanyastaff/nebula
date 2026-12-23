@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use smallvec::SmallVec;
 
 use crate::{
-    FieldPath, Property, ValidationError, ValuePath, key::FieldKey, schema::MAX_SCHEMA_DEPTH,
+    FieldPath, ModeVariant, PathSegment, Property, ValidationError, ValuePath,
+    embed::MODE_PAYLOAD_KEY, key::FieldKey, schema::MAX_SCHEMA_DEPTH,
 };
 
 pub(crate) type FieldCursor = SmallVec<[u16; 4]>;
@@ -100,6 +101,60 @@ fn unsupported_property_at(property: &Property, path: ValuePath) -> Option<Value
         | Property::Dynamic(_)
         | Property::Notice(_) => None,
     }
+}
+
+/// Queue the declarations directly below `property`, including anonymous items
+/// and inactive variants.
+pub(crate) fn push_children<'a>(property: &'a Property, pending: &mut Vec<&'a Property>) {
+    match property {
+        Property::Object(object) => pending.extend(&object.fields),
+        Property::List(list) => pending.extend(list.item.as_deref()),
+        Property::Mode(mode) => {
+            pending.extend(mode.variants.iter().map(|variant| variant.field.as_ref()));
+        },
+        _ => {},
+    }
+}
+
+/// Where the evaluated value keeps what `path` declares: a declaration names a
+/// mode variant where the value has the payload key.
+pub(crate) fn declared_value_path(properties: &[Property], path: &FieldPath) -> Option<ValuePath> {
+    let mut scope: Vec<&Property> = properties.iter().collect();
+    let mut variants: &[ModeVariant] = &[];
+    let mut value_path = ValuePath::root();
+    for segment in path.segments() {
+        let segment = match segment {
+            PathSegment::Key(key) => key.as_str(),
+            PathSegment::Index(index) => {
+                value_path = value_path.push(index.to_string());
+                continue;
+            },
+        };
+        let property = if variants.is_empty() {
+            value_path = value_path.push(segment);
+            *scope
+                .iter()
+                .find(|property| property.key().as_str() == segment)?
+        } else {
+            value_path = value_path.push(MODE_PAYLOAD_KEY);
+            &variants
+                .iter()
+                .find(|variant| variant.key == segment)?
+                .field
+        };
+        // The next key names a member of the innermost item, however many
+        // lists surround it.
+        let mut container = Some(property);
+        while let Some(Property::List(list)) = container {
+            container = list.item.as_deref();
+        }
+        (scope, variants) = match container {
+            Some(Property::Object(object)) => (object.fields.iter().collect(), [].as_slice()),
+            Some(Property::Mode(mode)) => (Vec::new(), mode.variants.as_slice()),
+            _ => (Vec::new(), [].as_slice()),
+        };
+    }
+    Some(value_path)
 }
 
 /// A property-like schema node with its canonical schema path and lookup cursor.

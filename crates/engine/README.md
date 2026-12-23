@@ -87,6 +87,9 @@ configuration, and process lifecycle.
   Caller keys and trigger event identities occupy separate durable namespaces.
   Replays read the original acceptance before consulting the current workflow;
   an unknown commit permits one retry of the identical original envelope.
+- `FormOptions` — loads the options of action and resource form fields through the
+  loaders their factories declare, with a time limit per load and a limit per
+  workspace.
 - `DurableExecutionEmitter` — delegates trigger fan-out to `WorkflowStartService`.
   It creates one Control Start command.
   Unkeyed uncertain acceptance is non-retryable at the action boundary because

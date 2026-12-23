@@ -592,6 +592,17 @@ impl ValidSchema {
         }
     }
 
+    /// [`Self::values_from_wire`] for a document whose strings may be expressions.
+    pub(crate) fn authored_from_wire(
+        &self,
+        wire: serde_json::Value,
+    ) -> Result<AuthoredValue, ValidationError> {
+        AuthoredValue::from_template_json(match self.kind() {
+            SchemaKind::Record | SchemaKind::Any | SchemaKind::Scalar => wire,
+            SchemaKind::Union => self.rewrite_union_wire(wire)?,
+        })
+    }
+
     /// Rewrite a serde-tagged union wire value into the `{<root>: {mode, value?}}`
     /// envelope. Driven entirely by the stored [`SerdeTagging`] + the root mode's
     /// declared variants, so the schema's `serde_tagging` is the single source of

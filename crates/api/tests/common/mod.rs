@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 mod exact_runtime;
+pub(crate) mod form_fixture;
 
 use std::sync::Arc;
 

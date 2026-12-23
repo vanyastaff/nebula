@@ -272,6 +272,13 @@ changes are expected between minor releases — call them out here.
   `GET /resource-types` lists what can be created.
 - `#[property(display(visible_when(..)), input(required_when(..)))]` declares
   conditional fields in `#[derive(Schema)]`.
+- **Form fields load their options from the server.**
+  `#[property(options(source = S, depends_on(..)))]` names an `OptionSource`,
+  whose options a form asks for at
+  `POST /orgs/{org}/workspaces/{ws}/actions/{key}/options` or
+  `.../resource-types/{key}/options`. A load may take 10 seconds, and a workspace
+  runs at most 8 at once. An action, resource or credential whose form names a
+  source that is not available to it fails admission.
 
 - **The worker backs off when idle and wakes on enqueue.** An idle control
   consumer doubles its poll delay after each empty claim, up to a ceiling

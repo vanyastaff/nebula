@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::{
     ValidationError,
     field::{ModeField, Property},
-    field_tree::ensure_supported_properties,
+    field_tree::{ensure_supported_properties, push_children},
     key::FieldKey,
     secret::SECRET_REDACTED,
     value::{ValuePath, ValueTree},
@@ -67,6 +67,18 @@ pub(crate) fn prepared_predicate_context<E>(
     PredicateContext::from_json(project_root(fields, values, Projection::Predicates))
 }
 
+/// Secret-free data for a loader, with read aliases folded and expressions and
+/// secrets left out rather than replaced by a marker a loader could mistake for
+/// a value.
+pub(crate) fn projected_values<E>(
+    fields: &[Property],
+    values: &ValueTree<E>,
+) -> Result<Value, ValidationError> {
+    values.check_depth(&ValuePath::root(), 0)?;
+    ensure_supported_properties(fields)?;
+    Ok(project_root(fields, values, Projection::Predicates))
+}
+
 /// Materialize a bounded loader snapshot without exposing expression sources.
 pub(crate) fn redacted_loader_json<E>(
     fields: &[Property],
@@ -110,15 +122,10 @@ fn project_root<E>(fields: &[Property], values: &ValueTree<E>, projection: Proje
 pub(crate) fn field_subtree_has_secret(field: &Property) -> bool {
     let mut pending = vec![field];
     while let Some(field) = pending.pop() {
-        match field {
-            Property::Secret(_) => return true,
-            Property::Object(object) => pending.extend(&object.fields),
-            Property::List(list) => pending.extend(list.item.as_deref()),
-            Property::Mode(mode) => {
-                pending.extend(mode.variants.iter().map(|variant| variant.field.as_ref()));
-            },
-            _ => {},
+        if matches!(field, Property::Secret(_)) {
+            return true;
         }
+        push_children(field, &mut pending);
     }
     false
 }

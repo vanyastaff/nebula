@@ -76,6 +76,48 @@ struct Request {
   `Vec` item cannot declare conditions, as above.
 - An enum that is the whole input may keep any external or adjacent tagging.
 
+Options that are known only at run time come from a source:
+
+```rust
+struct Channels;
+
+impl OptionSource for Channels {
+    const KEY: &'static str = "chat.channels";
+    const SEARCHABLE: bool = true;
+
+    async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        let workspace = context.values.get("workspace").and_then(AuthoredValue::as_str);
+        list_channels(workspace, context.filter, context.cursor).await
+    }
+}
+
+#[derive(Schema, Deserialize)]
+struct Message {
+    workspace: String,
+    #[property(options(source = Channels, depends_on(workspace)))]
+    channel: String,
+}
+```
+
+- It applies to a string or integer field and to `Option` or `Vec` of one. The
+  options have values of that same type.
+- The options are suggestions. The server accepts a value that is not among
+  them, because the list may span pages or change after the choice was made. A
+  fixed list of values is `#[field(enum_select)]`.
+- `depends_on` names fields of the same record. The source receives those values
+  and no others, under their field names, also when the record is embedded in
+  another one. A value that is missing or is an expression is left out.
+- A secret can neither have options nor be depended on, and a record with
+  `depends_on` cannot be a `Vec<T>` item, for the reason conditions cannot.
+- The derive registers the source. A type with a schema built by hand registers
+  it in `HasSchema::register_loaders`; admission of an action or resource fails
+  when a source is missing or two of them share a `KEY`.
+- A source works in action inputs and resource configurations. The admission of a
+  credential, whose form is filled in before there is anything to load with, and
+  of topology settings refuses it.
+- A source does not receive credentials yet, so it can list only what is
+  reachable without them.
+
 ## Document
 
 ```json
@@ -107,6 +149,38 @@ struct Request {
 | `{"adjacent": {"tag": t, "content": c}}` | `{t: "<key>", c: payload}` | `{t: "<key>"}` |
 
 A field of `input.type` `mode` always submits `{"mode": "<key>", "value": payload}`.
+
+## Loading options
+
+A `select` with `input.source` gets its options from the server:
+
+```json
+{"type": "select", "options": [], "searchable": true, "allow_custom": true,
+ "source": {"loader": "chat.channels", "depends_on": ["/workspace"]}}
+```
+
+`POST /orgs/{org}/workspaces/{ws}/actions/{key}/options` loads them for an
+action and `.../resource-types/{key}/options` for a resource configuration:
+
+```json
+{"field": "/channel", "values": {"workspace": "acme"}, "filter": "gen", "cursor": null}
+```
+
+```json
+{"options": [{"value": "C1", "label": "general", "disabled": false}], "next_cursor": "2"}
+```
+
+- `field` is the JSON Pointer of the value being edited, `/recipients/0/channel`
+  in a list row. `values` is the form's current data in the shape it submits.
+  Only the values at `depends_on` are used, so sending just those is enough.
+- Ask when the user opens the field, and again when a value at `depends_on`
+  changes. Keep the chosen value then, and let the user decide.
+- Send `filter` only when `searchable` is true. Without it, filter the loaded
+  options in the client.
+- `next_cursor` is present while there are more options.
+- Show a value that is not among the options as it is. It is valid.
+- On `429` and `502` offer to try again. The user can still type a value:
+  `allow_custom` is always true for a field with a source.
 
 ## Client rules
 

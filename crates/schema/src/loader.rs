@@ -6,6 +6,7 @@
 //! | Code | When |
 //! |------|------|
 //! | `loader.not_registered` | Named loader key not found in registry |
+//! | `loader.duplicate_key` | Two different option sources use one key |
 //! | `loader.failed` | Loader invocation returned an error |
 //! | `loader.result_too_large` | A loader page exceeded an item resource limit |
 //! | `recursion_limit` | A context exceeded the value depth limit before dispatch |
@@ -32,7 +33,14 @@
 //! such as `(loader_key, filter, cursor)` alone would leak one context's page to
 //! another.
 
-use std::{future::Future, io::Write, pin::Pin, sync::Arc};
+use std::{
+    any::TypeId,
+    collections::{BTreeSet, HashMap},
+    future::Future,
+    io::Write,
+    pin::Pin,
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -55,6 +63,10 @@ pub struct LoaderContext {
     /// Key or schema path of the field currently requesting dynamic data.
     pub field_key: String,
     /// Input values, or the data-only snapshot after schema-bound redaction.
+    ///
+    /// For a field of a form
+    /// ([`ValidSchema::load_field_options`](crate::ValidSchema::load_field_options))
+    /// it holds the values the field depends on, keyed by field name.
     pub values: AuthoredValue,
     /// Optional free-text query from searchable UI controls.
     pub filter: Option<String>,
@@ -112,6 +124,12 @@ impl LoaderContext {
         Ok(RedactedLoaderContext(self))
     }
 
+    /// Marks a context whose values were already projected without secrets and
+    /// expressions.
+    pub(crate) const fn projected(self) -> RedactedLoaderContext {
+        RedactedLoaderContext(self)
+    }
+
     /// Attach text filter.
     #[must_use]
     pub fn with_filter(mut self, filter: impl Into<String>) -> Self {
@@ -154,6 +172,62 @@ impl std::fmt::Debug for RedactedLoaderContext {
             .debug_struct("RedactedLoaderContext")
             .finish_non_exhaustive()
     }
+}
+
+/// Where a select field gets options that are known only at run time.
+///
+/// A field names its source as
+/// `#[property(options(source = Channels, depends_on(workspace)))]`, and the
+/// derive registers it with the type, so a field cannot name a source that
+/// nobody provides.
+///
+/// ```
+/// use nebula_schema::{
+///     AuthoredValue, HasSchema, LoaderContext, LoaderRegistry, LoaderResult, OptionSource,
+///     Schema, SelectOption, ValidationError,
+/// };
+///
+/// struct Channels;
+///
+/// impl OptionSource for Channels {
+///     const KEY: &'static str = "chat.channels";
+///
+///     async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+///         let workspace = context.values.get("workspace").and_then(AuthoredValue::as_str);
+///         Ok(match workspace {
+///             Some("acme") => vec![SelectOption::new("C1", "general")].into(),
+///             _ => vec![].into(),
+///         })
+///     }
+/// }
+///
+/// #[derive(Schema)]
+/// struct Message {
+///     workspace: String,
+///     #[property(options(source = Channels, depends_on(workspace)))]
+///     channel: String,
+/// }
+///
+/// let mut loaders = LoaderRegistry::new();
+/// Message::register_loaders(&mut loaders);
+/// Message::schema()?.check_loaders(&loaders)?;
+/// # Ok::<(), nebula_schema::ValidationReport>(())
+/// ```
+pub trait OptionSource: 'static {
+    /// Key that names the source in the schema; unique within one input type.
+    const KEY: &'static str;
+
+    /// Whether [`LoaderContext::filter`] narrows the result, so that the form
+    /// offers a search box.
+    const SEARCHABLE: bool = false;
+
+    /// Load one page of options.
+    ///
+    /// The form learns only that loading failed and the log only the code of the
+    /// error, because its text could quote what a provider answered.
+    fn load(
+        context: LoaderContext,
+    ) -> impl Future<Output = Result<LoaderResult<SelectOption>, ValidationError>> + Send;
 }
 
 /// Generic async loader wrapper.
@@ -435,8 +509,10 @@ impl Write for LoaderPageByteCounter {
 /// Runtime registry for named loader functions.
 #[derive(Debug, Clone, Default)]
 pub struct LoaderRegistry {
-    option_loaders: std::collections::HashMap<String, OptionLoader>,
-    record_loaders: std::collections::HashMap<String, RecordLoader>,
+    option_loaders: HashMap<String, OptionLoader>,
+    record_loaders: HashMap<String, RecordLoader>,
+    option_sources: HashMap<&'static str, TypeId>,
+    conflicts: BTreeSet<&'static str>,
 }
 
 impl LoaderRegistry {
@@ -444,6 +520,38 @@ impl LoaderRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Register an [`OptionSource`] under its key.
+    ///
+    /// Registering the same source again is harmless, because several fields
+    /// may use it. A different loader under the same key is kept out and
+    /// reported by [`ValidSchema::check_loaders`](crate::ValidSchema::check_loaders).
+    pub fn add_option_source<S: OptionSource>(&mut self) {
+        let source = TypeId::of::<S>();
+        match self.option_sources.get(S::KEY) {
+            Some(known) if *known == source => {},
+            None if !self.option_loaders.contains_key(S::KEY) => {
+                self.option_sources.insert(S::KEY, source);
+                self.option_loaders
+                    .insert(S::KEY.to_owned(), OptionLoader::new(S::load));
+            },
+            _ => {
+                self.conflicts.insert(S::KEY);
+            },
+        }
+    }
+
+    pub(crate) fn conflicts(&self) -> impl Iterator<Item = &'static str> {
+        self.conflicts.iter().copied()
+    }
+
+    pub(crate) fn has_option_loader(&self, key: &str) -> bool {
+        self.option_loaders.contains_key(key)
+    }
+
+    pub(crate) fn has_record_loader(&self, key: &str) -> bool {
+        self.record_loaders.contains_key(key)
     }
 
     /// Register option loader using builder style.

@@ -1,3 +1,11 @@
+error[E0046]: not all trait items implemented, missing: `loaders`
+  --> tests/probes/action_factory_direct_impl.rs:11:1
+   |
+11 | impl ActionFactory for ForgedFactory {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `loaders` in implementation
+   |
+   = help: implement the missing item: `fn loaders(&self) -> nebula_schema::loader::LoaderRegistry { todo!() }`
+
 error[E0277]: the trait bound `ForgedFactory: nebula_action::factory::sealed::Sealed` is not satisfied
   --> tests/probes/action_factory_direct_impl.rs:11:24
    |

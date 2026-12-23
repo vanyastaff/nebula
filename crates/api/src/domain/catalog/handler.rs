@@ -3,18 +3,24 @@
 use std::sync::Arc;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
 };
-use nebula_action::ActionDefinition;
+use nebula_action::{ActionDefinition, ActionFactory};
+use nebula_core::TenantContext;
+use nebula_engine::{
+    FieldOptionsRequest, FormOptionsError, LoaderResult, ResourceFactory, SelectOption,
+};
 
 use crate::{
     domain::catalog::dto::{
-        ActionDetailResponse, ActionSummary, ComponentFormResponse, ListActionsResponse,
-        ListPluginsResponse, ListResourceTypesResponse, PluginDetailResponse, PluginSummary,
-        ResourceTypeSummary,
+        ActionDetailResponse, ActionSummary, ComponentFormResponse, FormOption, FormOptionsRequest,
+        FormOptionsResponse, ListActionsResponse, ListPluginsResponse, ListResourceTypesResponse,
+        PluginDetailResponse, PluginSummary, ResourceTypeSummary,
     },
-    error::{ApiError, ApiResult, ProblemDetails},
+    error::{ApiError, ApiResult, ProblemDetails, ValidationFieldError},
+    extractors::ApiJson,
+    middleware::tenancy::request_scope,
     state::AppState,
 };
 
@@ -99,7 +105,7 @@ pub async fn get_action(
     State(state): State<AppState>,
     Path(key): Path<String>,
 ) -> ApiResult<Json<ActionDetailResponse>> {
-    let meta = action_definition(&state, &key)?;
+    let (meta, _) = registered_action(&state, &key)?;
 
     Ok(Json(ActionDetailResponse {
         key: meta.base().key().as_str().to_string(),
@@ -138,15 +144,18 @@ pub async fn get_action_form(
     State(state): State<AppState>,
     Path(key): Path<String>,
 ) -> ApiResult<Json<ComponentFormResponse>> {
-    let meta = action_definition(&state, &key)?;
+    let (meta, _) = registered_action(&state, &key)?;
     Ok(Json(ComponentFormResponse {
         form: form_document(&key, meta.base().schema().form()),
         topology_form: None,
     }))
 }
 
-/// The latest registered definition of one action.
-fn action_definition(state: &AppState, key: &str) -> ApiResult<Arc<ActionDefinition>> {
+/// The latest registered version of one action.
+fn registered_action(
+    state: &AppState,
+    key: &str,
+) -> ApiResult<(Arc<ActionDefinition>, Arc<dyn ActionFactory>)> {
     let registry = state
         .action_registry
         .as_ref()
@@ -157,7 +166,6 @@ fn action_definition(state: &AppState, key: &str) -> ApiResult<Arc<ActionDefinit
 
     registry
         .get_factory(&action_key)
-        .map(|(definition, _)| definition)
         .ok_or_else(|| ApiError::NotFound(format!("Action '{key}' not found")))
 }
 
@@ -257,12 +265,7 @@ pub async fn get_resource_type_form(
     State(state): State<AppState>,
     Path(key): Path<String>,
 ) -> ApiResult<Json<ComponentFormResponse>> {
-    let factory = state
-        .resource_registrars
-        .as_ref()
-        .ok_or_else(|| ApiError::ServiceUnavailable(NO_RESOURCE_TYPES.into()))?
-        .factory(&key)
-        .ok_or_else(|| ApiError::NotFound(format!("Resource type '{key}' not found")))?;
+    let factory = registered_resource_type(&state, &key)?;
     let base = factory
         .definition()
         .map_err(|error| undefined_resource_type(&key, &error))?
@@ -276,6 +279,161 @@ pub async fn get_resource_type_form(
         topology_form: topology
             .and_then(|schema| form_document(&key, schema.form().map(|form| form.literal_only()))),
     }))
+}
+
+/// Load options for a field of an action's input form.
+///
+/// For a field whose form description names a `source`. The options are
+/// suggestions: a value that is not among them is accepted when the action is
+/// saved, because the list may be long, stale or filtered.
+///
+/// # Errors
+///
+/// - [`ApiError::NotFound`] if the action key is not registered.
+/// - [`ApiError::Validation`] if the request does not fit the form.
+/// - [`ApiError::UpstreamError`] if the source failed or did not answer in time.
+/// - [`ApiError::RateLimitExceeded`] if the workspace is loading too much.
+#[utoipa::path(
+    post,
+    path = "/orgs/{org}/workspaces/{ws}/actions/{key}/options",
+    tag = "workspaces.forms",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("key" = String, Path, description = "Action key (e.g. `http.request`)."),
+    ),
+    request_body = FormOptionsRequest,
+    responses(
+        (status = 200, description = "One page of options.", body = FormOptionsResponse),
+        (status = 400, description = "Invalid action key, no field with a source at this address, or values of another shape.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller cannot edit workflows in this workspace.", body = ProblemDetails),
+        (status = 404, description = "Action key is not registered.", body = ProblemDetails),
+        (status = 429, description = "The workspace is already loading too many options.", body = ProblemDetails),
+        (status = 502, description = "The option source failed or did not answer in time.", body = ProblemDetails),
+        (status = 503, description = "Action registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+pub async fn load_action_options(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, key)): Path<(String, String, String)>,
+    ApiJson(body): ApiJson<FormOptionsRequest>,
+) -> ApiResult<Json<FormOptionsResponse>> {
+    let scope = request_scope(&tenant)?;
+    let (_, factory) = registered_action(&state, &key)?;
+    let page = state
+        .form_options
+        .load_for_action(&scope, &*factory, options_request(body))
+        .await
+        .map_err(options_error)?;
+    Ok(Json(options_response(page)))
+}
+
+/// Load options for a field of a resource's `config` form.
+///
+/// Works as the options of an action's form do. The `topology` form has no
+/// fields with a source.
+///
+/// # Errors
+///
+/// As [`load_action_options`], for the resource type registry.
+#[utoipa::path(
+    post,
+    path = "/orgs/{org}/workspaces/{ws}/resource-types/{key}/options",
+    tag = "workspaces.forms",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("key" = String, Path, description = "Resource type key (e.g. `postgres.pool`)."),
+    ),
+    request_body = FormOptionsRequest,
+    responses(
+        (status = 200, description = "One page of options.", body = FormOptionsResponse),
+        (status = 400, description = "No field with a source at this address, or values of another shape.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller cannot edit resources in this workspace.", body = ProblemDetails),
+        (status = 404, description = "Resource type is not registered.", body = ProblemDetails),
+        (status = 429, description = "The workspace is already loading too many options.", body = ProblemDetails),
+        (status = 502, description = "The option source failed or did not answer in time.", body = ProblemDetails),
+        (status = 503, description = "Resource registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+pub async fn load_resource_type_options(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, key)): Path<(String, String, String)>,
+    ApiJson(body): ApiJson<FormOptionsRequest>,
+) -> ApiResult<Json<FormOptionsResponse>> {
+    let scope = request_scope(&tenant)?;
+    let factory = registered_resource_type(&state, &key)?;
+    let page = state
+        .form_options
+        .load_for_resource(&scope, &**factory, options_request(body))
+        .await
+        .map_err(options_error)?;
+    Ok(Json(options_response(page)))
+}
+
+fn options_request(body: FormOptionsRequest) -> FieldOptionsRequest {
+    FieldOptionsRequest::new(body.field, body.values.into())
+        .with_filter(body.filter)
+        .with_cursor(body.cursor)
+}
+
+fn options_response(page: LoaderResult<SelectOption>) -> FormOptionsResponse {
+    FormOptionsResponse {
+        options: page
+            .items
+            .into_iter()
+            .map(|option| FormOption {
+                value: option.value,
+                label: option.label,
+                description: option.description,
+                disabled: option.disabled,
+            })
+            .collect(),
+        next_cursor: page.next_cursor,
+        total: page.total,
+    }
+}
+
+fn options_error(error: FormOptionsError) -> ApiError {
+    match error {
+        FormOptionsError::Request(cause) => {
+            let at_field =
+                cause.code().starts_with("field.") || cause.code().starts_with("loader.");
+            let pointer = if at_field {
+                "/field".to_owned()
+            } else {
+                format!("/values{}", cause.path())
+            };
+            ApiError::Validation {
+                detail: "The request does not fit the form".to_owned(),
+                errors: vec![ValidationFieldError::field(
+                    cause.code(),
+                    cause.message(),
+                    pointer,
+                )],
+            }
+        },
+        FormOptionsError::Busy => ApiError::RateLimitExceeded,
+        other => ApiError::UpstreamError(other.to_string()),
+    }
+}
+
+fn registered_resource_type<'s>(
+    state: &'s AppState,
+    key: &str,
+) -> ApiResult<&'s Arc<dyn ResourceFactory>> {
+    state
+        .resource_registrars
+        .as_ref()
+        .ok_or_else(|| ApiError::ServiceUnavailable(NO_RESOURCE_TYPES.into()))?
+        .factory(key)
+        .ok_or_else(|| ApiError::NotFound(format!("Resource type '{key}' not found")))
 }
 
 /// Registration already admitted the definition, so this is a server fault.

@@ -13,14 +13,24 @@ use axum::{
     http::{Request, StatusCode},
 };
 use nebula_api::{
-    ApiConfig, AppState, app, ports::credential_schema_registry::try_default_registry_port,
+    ApiConfig, AppState, app,
+    error::ApiError,
+    ports::credential_schema_registry::try_default_registry_port,
+    state::{OrgResolver, WorkspaceResolver},
 };
+use nebula_core::{OrgId, WorkspaceId};
 use nebula_engine::{
     ActionRegistry,
     resource::{KindActivator, ResourceActivatorRegistry},
 };
 use nebula_resource::{prelude::*, topology::pooled::PoolProvider};
-use nebula_sdk::{prelude::Schema, simple_action};
+use nebula_sdk::{
+    prelude::{
+        AuthoredValue, LoaderContext, LoaderResult, OptionSource, Schema, SelectOption,
+        ValidationError,
+    },
+    simple_action,
+};
 use nebula_storage::inmem::{
     InMemoryControlQueue, InMemoryExecutionStore, InMemoryJournalReader, InMemoryNodeResultStore,
     InMemoryStartAcceptanceStore, InMemoryTurnHandoff, InMemoryWorkflowStore,
@@ -42,10 +52,27 @@ pub struct Retry {
     delay_ms: Option<u32>,
 }
 
+/// Lists what exists behind the address that the form holds.
+struct Known;
+
+impl OptionSource for Known {
+    const KEY: &'static str = "example.known";
+
+    async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        let place = ["endpoint", "message"]
+            .into_iter()
+            .find_map(|name| context.values.get(name).and_then(AuthoredValue::as_str))
+            .unwrap_or("nowhere");
+        Ok(vec![SelectOption::new("main", format!("main of {place}"))].into())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Schema)]
 struct SearchConfig {
     #[property(display(label = "Endpoint", group = "Connection"), validate(url))]
     endpoint: String,
+    #[property(options(source = Known, depends_on(endpoint)))]
+    index: String,
     #[property(display(label = "Retry"))]
     retry: Retry,
 }
@@ -54,6 +81,7 @@ impl ResourceConfig for SearchConfig {
     fn fingerprint(&self) -> u64 {
         nebula_resource::ConfigFingerprint::new()
             .field("endpoint", &self.endpoint)
+            .field("index", &self.index)
             .field("strategy", &self.retry.strategy)
             .finish()
     }
@@ -111,6 +139,8 @@ pub struct NotifyInput {
     message: String,
     #[property(display(label = "Recipient"))]
     recipient: Recipient,
+    #[property(options(source = Known, depends_on(message)))]
+    template: Option<String>,
     retry: Retry,
 }
 
@@ -121,6 +151,30 @@ simple_action! {
     output: Value,
     async fn execute(&self, input, _ctx) {
         Ok(nebula_action::ActionResult::success(json!({"sent": input.message})))
+    }
+}
+
+const ORG: &str = "org_00000000000000000000000001";
+const WORKSPACE: &str = "ws_00000000000000000000000001";
+
+/// One tenant with one workspace.
+struct Tenant;
+
+#[async_trait::async_trait]
+impl OrgResolver for Tenant {
+    async fn resolve_by_slug(&self, _slug: &str) -> Result<OrgId, ApiError> {
+        Ok(ORG.parse().unwrap())
+    }
+}
+
+#[async_trait::async_trait]
+impl WorkspaceResolver for Tenant {
+    async fn resolve_by_slug(&self, _org: OrgId, _slug: &str) -> Result<WorkspaceId, ApiError> {
+        Ok(WORKSPACE.parse().unwrap())
+    }
+
+    async fn resolve_by_id(&self, _org: OrgId, id: WorkspaceId) -> Result<WorkspaceId, ApiError> {
+        Ok(id)
     }
 }
 
@@ -153,6 +207,9 @@ fn router(config: &ApiConfig) -> Router {
         Arc::new(InMemoryStartAcceptanceStore::new(&executions)),
         config.jwt_secret.clone(),
     )
+    .with_org_resolver(Arc::new(Tenant))
+    .with_workspace_resolver(Arc::new(Tenant))
+    .with_insecure_tenant_rbac_bypass_for_tests()
     .with_resource_registrars(Arc::new(resources))
     .with_action_registry(Arc::new(actions))
     .with_credential_schema(try_default_registry_port().expect("first-party credential catalog"));
@@ -160,6 +217,22 @@ fn router(config: &ApiConfig) -> Router {
 }
 
 async fn get(path: &str) -> Value {
+    call(Request::get(format!("/api/v1{path}")), Body::empty()).await
+}
+
+/// Ask for the options of a form field, as an editor does.
+async fn options(component: &str, field: &str, values: Value) -> Value {
+    let request = Request::post(format!(
+        "/api/v1/orgs/{ORG}/workspaces/{WORKSPACE}/{component}/options"
+    ))
+    .header("content-type", "application/json")
+    .header("x-csrf-token", "token")
+    .header("cookie", "__Host-nebula-csrf=token");
+    let body = json!({"field": field, "values": values});
+    call(request, Body::from(body.to_string())).await["options"].take()
+}
+
+async fn call(request: axum::http::request::Builder, body: Body) -> Value {
     let config = ApiConfig::for_test();
     let now = chrono::Utc::now().timestamp().unsigned_abs();
     let token = jsonwebtoken::encode(
@@ -174,14 +247,14 @@ async fn get(path: &str) -> Value {
     .unwrap();
     let response = router(&config)
         .oneshot(
-            Request::get(format!("/api/v1{path}"))
+            request
                 .header("authorization", format!("Bearer {token}"))
-                .body(Body::empty())
+                .body(body)
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     serde_json::from_slice(&body).unwrap()
 }
@@ -221,6 +294,12 @@ async fn a_resource_type_serves_its_config_and_topology_forms() {
         "configs are literal data"
     );
     assert_retry_condition(field(fields, "retry"));
+    let index = &field(fields, "index")["input"];
+    assert_eq!(
+        index["source"],
+        json!({"loader": "example.known", "depends_on": ["/endpoint"]})
+    );
+    assert_eq!(index["allow_custom"], true, "the options are suggestions");
     assert_eq!(detail["topology_form"]["root"]["kind"], "fields");
 }
 
@@ -248,6 +327,28 @@ async fn an_action_serves_its_input_form() {
     assert_eq!(channel["label"], "One channel");
     let name = field(&channel["payload"]["input"]["fields"], "name");
     assert_eq!(name["required"], "always");
+}
+
+#[tokio::test]
+async fn a_form_loads_the_options_of_its_fields() {
+    let indexes = options(
+        "resource-types/example.search",
+        "/index",
+        json!({"endpoint": "https://search.example"}),
+    )
+    .await;
+    assert_eq!(
+        indexes,
+        json!([{"value": "main", "label": "main of https://search.example", "disabled": false}])
+    );
+
+    let templates = options(
+        "actions/example.notify",
+        "/template",
+        json!({"message": "hi"}),
+    )
+    .await;
+    assert_eq!(templates[0]["label"], "main of hi");
 }
 
 #[tokio::test]

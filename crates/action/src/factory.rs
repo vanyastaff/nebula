@@ -19,6 +19,7 @@ use std::{any::Any, future::Future, marker::PhantomData, pin::Pin, sync::Arc};
 
 use async_trait::async_trait;
 use nebula_core::Dependencies;
+use nebula_schema::LoaderRegistry;
 use nebula_workflow::NodeDefinition;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -103,6 +104,11 @@ pub trait ActionFactory: sealed::Sealed + Send + Sync + 'static {
     /// Declared resource and credential dependencies for the produced action.
     fn dependencies(&self) -> &Dependencies;
 
+    /// Loaders of the options that the action's input form offers.
+    ///
+    /// Admission checked that they cover every source the input schema names.
+    fn loaders(&self) -> LoaderRegistry;
+
     /// Separate preparation capability for an explicitly declared remote effect.
     ///
     /// Its descriptor must exactly match metadata before any instantiation.
@@ -154,6 +160,10 @@ where
 {
     fn dependencies(&self) -> &Dependencies {
         <A as Action>::dependencies()
+    }
+
+    fn loaders(&self) -> LoaderRegistry {
+        nebula_schema::loaders_of::<A::Input>()
     }
 
     fn definition(&self) -> &Arc<ActionDefinition> {
@@ -279,6 +289,10 @@ where
         <A as Action>::dependencies()
     }
 
+    fn loaders(&self) -> LoaderRegistry {
+        nebula_schema::loaders_of::<A::Input>()
+    }
+
     fn definition(&self) -> &Arc<ActionDefinition> {
         &self.meta
     }
@@ -351,6 +365,10 @@ where
 
     fn dependencies(&self) -> &Dependencies {
         A::dependencies()
+    }
+
+    fn loaders(&self) -> LoaderRegistry {
+        nebula_schema::loaders_of::<A::Input>()
     }
 
     fn remote_effect_factory(&self) -> Option<&dyn RemoteEffectFactory> {
@@ -473,6 +491,10 @@ where
         <A as Action>::dependencies()
     }
 
+    fn loaders(&self) -> LoaderRegistry {
+        nebula_schema::loaders_of::<A::Input>()
+    }
+
     fn definition(&self) -> &Arc<ActionDefinition> {
         &self.meta
     }
@@ -523,6 +545,10 @@ where
 {
     fn dependencies(&self) -> &Dependencies {
         <A as Action>::dependencies()
+    }
+
+    fn loaders(&self) -> LoaderRegistry {
+        nebula_schema::loaders_of::<A::Input>()
     }
 
     fn definition(&self) -> &Arc<ActionDefinition> {
@@ -633,6 +659,10 @@ where
         <A as Action>::dependencies()
     }
 
+    fn loaders(&self) -> LoaderRegistry {
+        nebula_schema::loaders_of::<A::Input>()
+    }
+
     fn definition(&self) -> &Arc<ActionDefinition> {
         &self.meta
     }
@@ -729,6 +759,10 @@ where
 {
     fn dependencies(&self) -> &Dependencies {
         <A as Action>::dependencies()
+    }
+
+    fn loaders(&self) -> LoaderRegistry {
+        nebula_schema::loaders_of::<A::Input>()
     }
 
     fn definition(&self) -> &Arc<ActionDefinition> {
@@ -833,6 +867,10 @@ where
 {
     fn dependencies(&self) -> &Dependencies {
         <A as Action>::dependencies()
+    }
+
+    fn loaders(&self) -> LoaderRegistry {
+        nebula_schema::loaders_of::<A::Input>()
     }
 
     fn definition(&self) -> &Arc<ActionDefinition> {
@@ -958,6 +996,10 @@ where
 {
     fn dependencies(&self) -> &Dependencies {
         <A as Action>::dependencies()
+    }
+
+    fn loaders(&self) -> LoaderRegistry {
+        nebula_schema::loaders_of::<A::Input>()
     }
 
     fn definition(&self) -> &Arc<ActionDefinition> {

@@ -99,6 +99,16 @@ impl<'a> FieldConditionScope<'a> {
         self.keys.insert(field.unraw().to_string(), key.to_owned());
     }
 
+    /// The wire key of the record's own field `name`.
+    pub(crate) fn key(&self, name: &syn::Ident) -> syn::Result<&str> {
+        self.keys
+            .get(&name.unraw().to_string())
+            .map(String::as_str)
+            .ok_or_else(|| {
+                syn::Error::new_spanned(name, "the record has no inbound field with this name")
+            })
+    }
+
     /// Lower a condition to a `Rule` expression relative to the record.
     ///
     /// `root("..")` is refused, also through a named condition: the record can be

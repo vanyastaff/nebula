@@ -20,6 +20,24 @@ struct NestedPayload {
     child: SchemaPayload,
 }
 
+struct Channels;
+
+impl OptionSource for Channels {
+    const KEY: &'static str = "contract.channels";
+
+    async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        Ok(vec![SelectOption::new("C1", "general")].into())
+    }
+}
+
+#[derive(Schema)]
+#[allow(dead_code)]
+struct OptionsPayload {
+    workspace: String,
+    #[property(options(source = Channels, depends_on(workspace)))]
+    channel: String,
+}
+
 #[derive(Debug, Deserialize, Schema, PartialEq)]
 #[serde(crate = "nebula::serde")]
 struct UnitPayload;
@@ -129,6 +147,12 @@ fn main() {
         name: "valid".to_owned(),
     };
     payload.validate_fields().expect("payload is valid");
+    let mut loaders = LoaderRegistry::new();
+    OptionsPayload::register_loaders(&mut loaders);
+    schema_of::<OptionsPayload>()
+        .unwrap()
+        .check_loaders(&loaders)
+        .expect("the derive registers the source it names");
     let schema = schema_of::<SchemaPayload>().expect("valid test catalog definition");
     let authored = nebula::params! { data; "name" => "{{ literal }}" }.unwrap();
     assert_eq!(

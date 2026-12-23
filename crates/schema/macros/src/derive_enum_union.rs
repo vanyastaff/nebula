@@ -36,7 +36,7 @@ use crate::{
     attrs::{FieldAttrs, RenameRule, SerdeAttrs, ValidateAttrs},
     derive_schema::{
         FieldContext, build_field_expr, cached_schema_impl, declare_condition_fields,
-        resolve_field_key,
+        loader_registration, resolve_field_key,
     },
     named_conditions::FieldConditionScope,
     type_infer::{FieldKind, classify},
@@ -80,6 +80,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
     let enum_name = ty_name.to_string();
     let mut variant_calls = Vec::with_capacity(variants.len());
+    let mut loaders = Vec::new();
     let mut seen_keys: HashMap<String, Ident> = HashMap::with_capacity(variants.len());
     for variant in variants {
         let variant_serde = SerdeAttrs::from_attrs(&variant.attrs)?;
@@ -151,6 +152,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             &label,
             &variant_serde,
             &enum_name,
+            &mut loaders,
             &crate_path,
         )?);
     }
@@ -170,6 +172,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             #( __mode = __mode #variant_calls; )*
             #crate_path::ValidSchema::union(__mode, #tagging)
         },
+        &loaders,
     ))
 }
 
@@ -231,6 +234,7 @@ fn build_variant_call(
     label: &str,
     variant_serde: &SerdeAttrs,
     enum_name: &str,
+    loaders: &mut Vec<TokenStream2>,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     match &variant.fields {
@@ -257,6 +261,9 @@ fn build_variant_call(
             match classify(&only.ty) {
                 FieldKind::UserDefined(ty) => {
                     let payload_ty = &*ty;
+                    loaders.push(quote! {
+                        <#payload_ty as #crate_path::HasSchema>::register_loaders(__registry);
+                    });
                     let payload = quote! {{
                         let __nebula_payload_schema = <#payload_ty as #crate_path::HasSchema>::schema()?;
                         __nebula_payload_schema.ensure_current_semantics()?;
@@ -300,6 +307,7 @@ fn build_variant_call(
                 }
                 let validate = ValidateAttrs::from_attrs(&field.attrs)?;
                 let kind = classify(&field.ty);
+                loaders.extend(loader_registration(&kind, &field_attr, crate_path));
                 // Struct-variant field keys follow the VARIANT's own rename_all
                 // (serde does not cascade the container rule to them).
                 let key_str =
@@ -336,6 +344,7 @@ fn build_variant_call(
                 )
                 .properties(#crate_path::__private::union_payload_fields(
                     &__union_root,
+                    &#crate_path::FieldKey::new(#wire_key)?,
                     ::std::vec![#(#field_exprs),*],
                 )?)
             };

@@ -198,6 +198,7 @@ pub mod expression;
 /// Typed property definitions and wrappers.
 pub mod field;
 /// Internal schema tree traversal helpers.
+mod field_options;
 pub(crate) mod field_tree;
 /// Renderable form descriptions projected from admitted schemas.
 pub mod form;
@@ -313,6 +314,7 @@ pub use field::{
     ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField, Property, SecretField,
     SelectField, StringField, UnknownField,
 };
+pub use field_options::FieldOptionsRequest;
 pub use form::{
     FORM_SCHEMA_VERSION, FormCondition, FormConstraints, FormExportError, FormField, FormFormat,
     FormInput, FormOptionSource, FormPolicy, FormRoot, FormSchema, FormVariant,
@@ -325,14 +327,15 @@ pub use type_schema::{
 ///
 /// This is a schema-declaration address, not a runtime JSON value path.
 pub type PropertyRef = FieldPath;
-pub use has_schema::{HasSchema, HasSelectOptions, schema_of};
+pub use has_schema::{HasSchema, HasSelectOptions, loaders_of, schema_of};
 pub use input_hint::InputHint;
 #[cfg(feature = "schemars")]
 pub use json_schema::JsonSchemaExportError;
 pub use key::FieldKey;
 pub use loader::{
     Loader, LoaderContext, LoaderFuture, LoaderRegistry, LoaderResult, MAX_LOADER_ITEM_DEPTH,
-    MAX_LOADER_ITEMS, MAX_LOADER_PAGE_BYTES, OptionLoader, RecordLoader, RedactedLoaderContext,
+    MAX_LOADER_ITEMS, MAX_LOADER_PAGE_BYTES, OptionLoader, OptionSource, RecordLoader,
+    RedactedLoaderContext,
 };
 pub use mode::{ExpressionMode, RequiredMode, VisibilityMode};
 pub use nebula_schema_macros::{EnumSelect, PropertyType, Schema, field_key, schema_type};
@@ -445,13 +448,7 @@ pub mod __private {
                 .message("union newtype payload root rules cannot be embedded without preserving their context")
                 .build().into());
         }
-        ::core::result::Result::Ok(
-            crate::Property::object(wire_key)
-                .properties(union_payload_fields(
-                    union_root,
-                    payload.properties().to_vec(),
-                )?)
-                .into(),
-        )
+        let fields = union_payload_fields(union_root, &wire_key, payload.properties().to_vec())?;
+        ::core::result::Result::Ok(crate::Property::object(wire_key).properties(fields).into())
     }
 }

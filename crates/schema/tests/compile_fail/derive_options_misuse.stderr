@@ -1,0 +1,41 @@
+error: `options(..)` requires `source = Type`, a type that implements `OptionSource`
+  --> tests/compile_fail/derive_options_misuse.rs:15:16
+   |
+15 |     #[property(options(depends_on(workspace)))]
+   |                ^^^^^^^
+
+error: the record has no inbound field with this name
+  --> tests/compile_fail/derive_options_misuse.rs:21:54
+   |
+21 |     #[property(options(source = Channels, depends_on(team)))]
+   |                                                      ^^^^
+
+error: the options of a field cannot depend on the field itself
+  --> tests/compile_fail/derive_options_misuse.rs:27:54
+   |
+27 |     #[property(options(source = Channels, depends_on(channel)))]
+   |                                                      ^^^^^^^
+
+error: `options(..)` cannot be combined with `input(secret)`: an option list is public
+  --> tests/compile_fail/derive_options_misuse.rs:34:5
+   |
+34 |     token: String,
+   |     ^^^^^
+
+error: a field with `options(..)` supports only `input(required)`; other rules describe a value the user types
+  --> tests/compile_fail/derive_options_misuse.rs:40:5
+   |
+40 |     channel: String,
+   |     ^^^^^^^
+
+error: `options(..)` applies to string and integer fields, and to `Option` or `Vec` of one
+  --> tests/compile_fail/derive_options_misuse.rs:46:5
+   |
+46 |     enabled: bool,
+   |     ^^^^^^^
+
+error: unknown #[property(options(..))] key `mode`; expected `source = Type` or `depends_on(field, ..)`
+  --> tests/compile_fail/derive_options_misuse.rs:51:43
+   |
+51 |     #[property(options(source = Channels, mode = closed))]
+   |                                           ^^^^

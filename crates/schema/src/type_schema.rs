@@ -146,15 +146,15 @@ impl SchemaTypeUse {
             }
         }
         if let Property::Select(select) = &property {
-            if select.dynamic || select.loader.is_some() || select.multiple {
+            // Options from a loader are suggestions: the graph's own type stays
+            // the domain.
+            if select.multiple {
                 return Err(ValidationError::builder("schema.type.unsupported_facet")
-                    .message(
-                        "dynamic and multi-select facets require an exact typed graph declaration",
-                    )
+                    .message("multi-select facets require an exact typed graph declaration")
                     .build()
                     .into());
             }
-            if !select.allow_custom {
+            if select.is_closed() {
                 let mut domain: Vec<_> = select
                     .options
                     .iter()
