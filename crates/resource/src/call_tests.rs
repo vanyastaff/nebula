@@ -1460,6 +1460,56 @@ async fn a_row_gate_full_until_the_deadline_is_backpressure() {
     second.await.expect("task").expect("second");
 }
 
+/// A row that stays full is visible: a unit that gave up on it reports the
+/// pressure, and one that got a lease reports how long it queued.
+#[tokio::test(start_paused = true)]
+async fn a_full_row_reports_pressure_and_how_long_units_queued() {
+    let manager = Manager::with_config(
+        ManagerConfig::default().with_metrics_registry(Arc::new(MetricsRegistry::new())),
+    );
+    register(
+        &manager,
+        SeatApi::new(),
+        Bounded::capped(1).expect("cap >= 1"),
+        None,
+    );
+    let mut events = manager.subscribe_events();
+    let facade = handle::<SeatApi>(&manager);
+    let (first, gate) = gated();
+    let first = tokio::spawn(facade.submit(first));
+    gate.entered.notified().await;
+    let _refused = facade
+        .submit(Once::sent(Cost::FREE))
+        .with_deadline(in_one(Duration::from_millis(20)))
+        .await
+        .expect_err("the seat stays taken");
+    let mut pressure = 0;
+    while let Some(event) = events.try_recv() {
+        pressure += usize::from(matches!(event, ResourceEvent::BackpressureDetected { .. }));
+    }
+    assert_eq!(pressure, 1);
+
+    // The wait metrics read the real clock, which paused time does not move.
+    let queued = tokio::spawn(facade.submit(Once::sent(Cost::FREE)));
+    settle_tasks().await;
+    std::thread::sleep(Duration::from_millis(30));
+    gate.release.notify_one();
+    first.await.expect("task").expect("first");
+    queued.await.expect("task").expect("queued");
+    let waits = manager
+        .metrics()
+        .expect("metrics")
+        .snapshot()
+        .acquire_wait
+        .bucket_counts()
+        .to_vec();
+    assert!(
+        waits[3..].iter().sum::<u64>() >= 1,
+        "the queued unit waited longer than 10 ms: {waits:?}"
+    );
+    assert_eq!(waits.iter().sum::<u64>(), 2);
+}
+
 #[tokio::test]
 async fn clones_share_the_row_and_the_drain_waits_for_running_units() {
     let manager = Arc::new(Manager::new());

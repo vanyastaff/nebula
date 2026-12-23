@@ -470,7 +470,7 @@ impl ResourceOpsMetrics {
         self.acquire_total.inc();
     }
 
-    /// Records a failed acquire attempt.
+    /// Records an acquire that failed or was refused.
     pub fn record_acquire_error(&self) {
         self.acquire_errors.inc();
     }
@@ -492,12 +492,12 @@ impl ResourceOpsMetrics {
         self.release_errors.inc();
     }
 
-    /// Records a new resource instance creation.
+    /// Records a registered resource row.
     pub fn record_create(&self) {
         self.create_total.inc();
     }
 
-    /// Records a resource instance destruction.
+    /// Records a retired resource row.
     pub fn record_destroy(&self) {
         self.destroy_total.inc();
     }
@@ -759,16 +759,18 @@ impl AcquireWaitSnapshot {
 pub struct ResourceOpsSnapshot {
     /// Total successful acquires.
     pub acquire_total: u64,
-    /// Total failed acquire attempts.
+    /// Acquires that failed or were refused before their checkout started.
     pub acquire_errors: u64,
     /// Total releases (handle drops).
     pub release_total: u64,
     /// Total release-hook failures (`release_one` / reset / close /
     /// post-failed-reset destroy returned `Err`). Observed, not swallowed.
     pub release_errors: u64,
-    /// Total resource instances created.
+    /// Resource rows registered, replacements included. Not the instances
+    /// the rows created.
     pub create_total: u64,
-    /// Total resource instances destroyed.
+    /// Resource rows retired by replacement, removal, shutdown or manager
+    /// drop.
     pub destroy_total: u64,
     /// Per-`outcome` split of refresh dispatches (`Manager::refresh_slot`),
     /// one increment per dispatch. The refresh attempts total is

@@ -596,10 +596,11 @@ impl Manager {
         // graceful shutdown. The post-count checks below still reject it if
         // either began while it waited. Local state, so it runs before the
         // recovery gate and a denial never reads as backend ill health.
-        tokio::select! {
-            ready = managed.rate_limiter.ready_to_acquire(options.deadline) => ready?,
-            () = self.cancel.cancelled() => return Err(Error::cancelled()),
-        }
+        let ready = tokio::select! {
+            ready = managed.rate_limiter.ready_to_acquire(options.deadline) => ready,
+            () = self.cancel.cancelled() => Err(Error::cancelled()),
+        };
+        ready.inspect_err(|refusal| self.acquire.record_refusal::<R>(refusal))?;
         // Strict credential admission, phase 1: read every bound credential's
         // availability now, outside every lock (zero reads for a slot-less or
         // interim row). Phase 2 applies it under `Manager.admission` below.

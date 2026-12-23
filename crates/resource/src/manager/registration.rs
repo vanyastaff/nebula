@@ -1239,9 +1239,6 @@ impl Manager {
             .collect();
         retirement_permit.commit_batch(retirements);
 
-        if let Some(m) = &self.metrics {
-            m.record_destroy();
-        }
         self.emit(ResourceEvent::Removed { key: key.clone() });
         tracing::debug!(%key, "resource removed");
         Ok(())
@@ -1296,9 +1293,6 @@ impl Manager {
         }
         self.retire_resource(removed, retirement_permit, RetirementOrigin::Removal);
 
-        if let Some(m) = &self.metrics {
-            m.record_destroy();
-        }
         self.emit(ResourceEvent::Removed { key: key.clone() });
         tracing::debug!(%key, ?scope, "resource removed (single resolved row)");
         Ok(())
@@ -1312,6 +1306,11 @@ impl Manager {
         origin: RetirementOrigin,
     ) -> super::retirement::PendingRetirement {
         managed.begin_close();
+        // The one funnel of replacement, removal, shutdown and manager drop,
+        // reached once per row: retired rows balance registered ones.
+        if let Some(metrics) = &self.metrics {
+            metrics.record_destroy();
+        }
         // Removal, shutdown and manager drop close every lease's admission
         // generation before returning. A same-identity replacement does not:
         // the displaced row's leases stay valid until released (canon §13.2).

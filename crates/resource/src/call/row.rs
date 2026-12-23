@@ -401,6 +401,7 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
         cost: &Cost,
         fit: Option<CheckoutFit<R>>,
     ) -> Result<(Checkout<R>, &UnitPin<R::Pinned>), OperationError> {
+        let started = std::time::Instant::now();
         // An owned effect's previous attempt is over: its call is explained
         // before this attempt waits for anything.
         if let Some(effect) = self.shared.effect() {
@@ -426,6 +427,7 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                     OperationError::new(ErrorKind::Cancelled, "row gate closed; attempt refused")
                 })?,
                 () = tokio::time::sleep_until(self.deadline) => {
+                    row.link.record_full_row::<R>();
                     return Err(OperationError::new(
                         ErrorKind::Backpressure,
                         "the row gate stayed full until the unit deadline",
@@ -492,7 +494,7 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                 ctx,
                 options_ref,
                 first.as_ref(),
-                std::time::Instant::now(),
+                started,
                 dispatch,
             ) => admitted.map_err(checkout_refusal),
         };

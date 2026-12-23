@@ -78,7 +78,7 @@ fn counter_help(name: &str) -> &'static str {
         NEBULA_ACTION_DISPATCH_REJECTED_TOTAL => {
             "Total action dispatches rejected before reaching a handler."
         },
-        NEBULA_RESOURCE_CREATE_TOTAL => "Total resource instances created.",
+        NEBULA_RESOURCE_CREATE_TOTAL => "Total resource rows registered, replacements included.",
         NEBULA_RESOURCE_ACQUIRE_TOTAL => "Total resource acquisitions.",
         NEBULA_RESOURCE_RELEASE_TOTAL => "Total resource releases.",
         NEBULA_RESOURCE_RELEASE_ERROR_TOTAL => {
@@ -97,7 +97,7 @@ fn counter_help(name: &str) -> &'static str {
         NEBULA_RESOURCE_CREDENTIAL_REVOKE_ATTEMPTS_TOTAL => {
             "Per-resource credential revoke dispatch attempts (labeled by outcome)."
         },
-        NEBULA_RESOURCE_DESTROY_TOTAL => "Total resource instances destroyed.",
+        NEBULA_RESOURCE_DESTROY_TOTAL => "Total resource rows retired.",
         NEBULA_RESOURCE_ACQUIRE_ERROR_TOTAL => "Total resource acquire errors.",
         NEBULA_RESOURCE_ACQUIRE_WAITED_TOTAL => {
             "Total acquires whose wait exceeded the \"did not complete \
