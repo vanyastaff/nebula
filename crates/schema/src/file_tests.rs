@@ -57,6 +57,24 @@ fn link_without_a_file_name_gets_a_plain_one(#[case] url: &str) {
 }
 
 #[rstest]
+#[case::port("http://localhost:8080/a.txt")]
+#[case::highest_port("http://localhost:65535/a.txt")]
+#[case::empty_port("http://localhost:/a.txt")]
+#[case::ipv6("http://[::1]:8080/a.txt")]
+#[case::user("https://user:secret@example.com/files/a.txt")]
+#[case::upper_case("HTTPS://EXAMPLE.COM/a.txt")]
+#[case::unicode("https://пример.рф/a.txt?q=я#top")]
+fn the_name_is_the_last_part_of_the_path(#[case] url: &str) {
+    assert_eq!(File::from_url(url).unwrap().name(), "a.txt");
+}
+
+#[test]
+fn a_long_name_counts_characters() {
+    let name = "а".repeat(255);
+    assert_eq!(File::inline(&*name, Vec::new()).unwrap().name(), name);
+}
+
+#[rstest]
 #[case::path("/etc/passwd")]
 #[case::relative("report.pdf")]
 #[case::local("file:///etc/passwd")]
@@ -65,6 +83,10 @@ fn link_without_a_file_name_gets_a_plain_one(#[case] url: &str) {
 #[case::only_port("https://:80/report.pdf")]
 #[case::only_user("https://user@/report.pdf")]
 #[case::space("https://example.com/a b")]
+#[case::port_with_letters("https://example.com:bad/report.pdf")]
+#[case::port_out_of_range("https://example.com:65536/report.pdf")]
+#[case::two_ports("https://example.com:80:80/report.pdf")]
+#[case::open_bracket("https://[::1/report.pdf")]
 #[case::empty("")]
 fn only_absolute_http_links_are_files(#[case] url: &str) {
     assert_eq!(File::from_url(url), Err(FileError::InvalidUrl));
@@ -78,7 +100,7 @@ fn only_absolute_http_links_are_files(#[case] url: &str) {
 #[case::windows(r"..\boot.ini")]
 #[case::control("a\nb")]
 #[case::nul("a\0.txt")]
-#[case::long(&"a".repeat(256))]
+#[case::long(&"а".repeat(256))]
 fn a_name_never_carries_a_path(#[case] name: &str) {
     assert_eq!(File::inline(name, Vec::new()), Err(FileError::InvalidName));
     assert!(read(json!({"$type": "file", "name": name, "data": ""})).is_err());

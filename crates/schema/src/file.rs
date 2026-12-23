@@ -9,9 +9,14 @@
 //! {"$type": "file", "name": "logo.png", "url": "https://example.com/logo.png"}
 //! ```
 
-use std::{borrow::Cow, fmt, sync::Arc};
+use std::{
+    borrow::Cow,
+    fmt,
+    sync::{Arc, LazyLock},
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use regex::Regex;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer},
@@ -19,8 +24,8 @@ use serde::{
 use serde_json::{Value, json};
 
 use crate::{
-    HasSchema, InputCodec, OutputCodec, Property, PropertyType, Schema, SchemaTypeBuilder,
-    SchemaTypeUse, ValidSchema, ValidationError, ValidationReport, key::FieldKey,
+    HasSchema, InputCodec, OutputCodec, PropertyType, SchemaTypeBuilder, SchemaTypeUse,
+    ValidSchema, ValidationError, ValidationReport,
 };
 
 /// Key that marks a JSON object as a value with its own type.
@@ -35,8 +40,18 @@ pub const FILE_TYPE: &str = "file";
 /// in a value of [`MAX_VALUE_TEXT_BYTES`](crate::MAX_VALUE_TEXT_BYTES).
 pub const MAX_INLINE_FILE_BYTES: usize = 512 * 1024;
 
-/// Longest file name, the limit of common file systems.
-const MAX_FILE_NAME_BYTES: usize = 255;
+/// Longest file name in characters.
+pub(crate) const MAX_FILE_NAME_CHARS: usize = 255;
+
+/// An absolute `http` or `https` URL whose first group is the path. The JSON
+/// Schema export has it too.
+pub(crate) const FILE_URL: &str = concat!(
+    r"^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\s\x00-\x1f\x7f-\x9f/?#@]*@)?",
+    r"(?:\[[0-9A-Fa-f:.]+\]|[^\s\x00-\x1f\x7f-\x9f/?#@:<>\[\]\\^|]+)",
+    // A port up to 65535, which may be empty.
+    r"(?::(?:[0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?",
+    r"(/[^\s\x00-\x1f\x7f-\x9f?#]*)?(?:[?#][^\s\x00-\x1f\x7f-\x9f]*)?$",
+);
 
 const DEFAULT_FILE_NAME: &str = "file";
 
@@ -53,7 +68,7 @@ pub enum FileError {
         limit: usize,
     },
     /// The name is empty, too long, or names a place and not a file.
-    #[error("file name must be 1 to 255 bytes without path separators or control characters")]
+    #[error("file name must be 1 to 255 characters without path separators or control characters")]
     InvalidName,
     /// The link is not an absolute `http` or `https` URL.
     #[error("file URL must be an absolute http or https URL")]
@@ -247,7 +262,7 @@ impl File {
 
 fn checked_name(name: String) -> Result<String, FileError> {
     let acceptable = !name.is_empty()
-        && name.len() <= MAX_FILE_NAME_BYTES
+        && name.chars().count() <= MAX_FILE_NAME_CHARS
         && name != "."
         && name != ".."
         && !name
@@ -262,20 +277,9 @@ fn checked_name(name: String) -> Result<String, FileError> {
 
 /// The path of an absolute `http` or `https` URL, without query and fragment.
 fn url_path(url: &str) -> Option<&str> {
-    if url
-        .chars()
-        .any(|char| char.is_whitespace() || char.is_control())
-    {
-        return None;
-    }
-    let (scheme, rest) = url.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        return None;
-    }
-    let rest = rest.split(['?', '#']).next()?;
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = authority.rsplit('@').next()?;
-    (!host.is_empty() && !host.starts_with(':')).then_some(path)
+    static URL: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| Regex::new(FILE_URL));
+    let found = URL.as_ref().ok()?.captures(url)?;
+    Some(found.get(1).map_or("", |path| path.as_str()))
 }
 
 /// The JSON object of a file. Unknown keys are ignored.
@@ -377,20 +381,14 @@ impl<'de> Deserialize<'de> for File {
     }
 }
 
-/// The keys an expression can read from a file. A member of a record is a file
-/// field and not an object with these keys.
+/// A whole value of this type is an object or a bare URL, which no closed root
+/// describes; reading it as a [`File`] checks it. A member of a record is a file
+/// field.
 impl HasSchema for File {
     const IS_FILE: bool = true;
 
     fn schema() -> Result<ValidSchema, ValidationReport> {
-        let key = |name: &str| FieldKey::new(name).map_err(ValidationReport::from);
-        Schema::builder()
-            .property(Property::string(key("name")?))
-            .property(Property::string(key("mime_type")?))
-            .property(Property::integer(key("size")?))
-            .property(Property::string(key("data")?))
-            .property(Property::string(key("url")?))
-            .build()
+        <Value as HasSchema>::schema()
     }
 }
 

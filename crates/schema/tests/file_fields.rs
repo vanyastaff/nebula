@@ -117,6 +117,8 @@ fn a_file_can_be_the_whole_input_and_output() {
         typed::<File>(serde_json::to_value(&report).unwrap()),
         report
     );
+    let link = "https://example.com/a.txt";
+    assert_eq!(typed::<File>(json!(link)), File::from_url(link).unwrap());
 }
 
 #[rstest]

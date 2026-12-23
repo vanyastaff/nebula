@@ -575,48 +575,7 @@ fn check_ast_depth(root: &Expr) -> ExpressionResult<()> {
     let mut pending = vec![(root, 1)];
     while let Some((expression, depth)) = pending.pop() {
         crate::limits::check_limit("AST depth", depth, crate::limits::MAX_AST_DEPTH)?;
-        let child_depth = depth + 1;
-        match expression {
-            Expr::Literal(_) | Expr::Variable(_) | Expr::Identifier(_) => {},
-            Expr::Negate(child)
-            | Expr::Not(child)
-            | Expr::PropertyAccess { object: child, .. }
-            | Expr::Lambda { body: child, .. } => pending.push((child, child_depth)),
-            Expr::Binary { left, right, .. }
-            | Expr::IndexAccess {
-                object: left,
-                index: right,
-                ..
-            } => {
-                pending.push((left, child_depth));
-                pending.push((right, child_depth));
-            },
-            Expr::MethodCall { object, args, .. } => {
-                pending.push((object, child_depth));
-                pending.extend(args.iter().map(|child| (child, child_depth)));
-            },
-            Expr::FunctionCall { args, .. } | Expr::Array(args) => {
-                pending.extend(args.iter().map(|child| (child, child_depth)));
-            },
-            Expr::Pipeline { value, args, .. } => {
-                pending.push((value, child_depth));
-                pending.extend(args.iter().map(|child| (child, child_depth)));
-            },
-            Expr::Conditional {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                pending.extend([
-                    (condition.as_ref(), child_depth),
-                    (then_expr.as_ref(), child_depth),
-                    (else_expr.as_ref(), child_depth),
-                ]);
-            },
-            Expr::Object(properties) => {
-                pending.extend(properties.iter().map(|(_, child)| (child, child_depth)));
-            },
-        }
+        expression.for_each_child(|child| pending.push((child, depth + 1)));
     }
     Ok(())
 }

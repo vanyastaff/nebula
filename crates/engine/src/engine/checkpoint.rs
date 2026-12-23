@@ -137,7 +137,7 @@ pub(super) fn checkpoint_output(
     Ok(match checkpoint_routing(checkpoint)? {
         CheckpointRouting::Action(result) => handoff(&result).ok().flatten(),
         CheckpointRouting::Main => match checkpoint {
-            NodeCheckpoint::TimerCompleted { partial_output } => partial_output.clone(),
+            NodeCheckpoint::TimerCompleted { partial_output, .. } => partial_output.clone(),
             NodeCheckpoint::Recovered {} => Some(serde_json::Value::Null),
             _ => return Err(EngineError::InvalidRecordedCheckpoint),
         },

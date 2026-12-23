@@ -864,3 +864,68 @@ fn context_time_budget_tightens_the_engine_budget() {
         ExpressionError::TimeLimitExceeded { .. }
     );
 }
+
+#[test]
+fn a_program_tells_which_nodes_it_may_read() {
+    for (source, reads) in [
+        ("$node.source.name", true),
+        ("$node?.source", true),
+        (r#"$node["source"].name"#, true),
+        ("$node['source']", true),
+        ("$node.other + $node.source", true),
+        ("map([1], x => $node.source)", true),
+        ("if false then $node.source else 1", true),
+        ("$node.source.list | join(',')", true),
+        ("$node[$input.key] ?? 'none'", true),
+        ("$node", true),
+        ("$node.source_2 + $node.sources", false),
+        (r#"$node["source_2"]"#, false),
+        ("$node.other + 'source'", false),
+        ("'$node.source'", false),
+        ("$node.other.source", false),
+        ("$input.source", false),
+    ] {
+        for program in [
+            CompiledProgram::compile(source).unwrap(),
+            CompiledProgram::compile_template(&format!("{{{{ {source} }}}}")).unwrap(),
+        ] {
+            assert_eq!(program.may_read_node("source"), reads, "{source}");
+        }
+    }
+}
+
+#[test]
+fn a_program_tells_whether_it_may_read_the_input() {
+    for (source, reads) in [
+        ("$input.name", true),
+        ("$json.name", true),
+        ("$node[$input.key]", true),
+        ("'$input'", false),
+        ("$node.input", false),
+        ("$execution.id", false),
+    ] {
+        assert_eq!(
+            CompiledProgram::compile(source).unwrap().may_read_input(),
+            reads,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_template_reads_what_its_blocks_read() {
+    for source in [
+        "{% if $node.source %}a{% endif %}",
+        "{% if false %}a{% elif true %}{{ $node.source }}{% endif %}",
+        "{% if false %}a{% else %}{{ $node.source }}{% endif %}",
+        "{% for item in $node.source %}a{% endfor %}",
+        "{% for item in [1] %}{{ $node.source }}{% endfor %}",
+        "{% for item in [] %}a{% else %}{{ $node.source }}{% endfor %}",
+    ] {
+        let program = CompiledProgram::compile_template(source).unwrap();
+        assert!(program.may_read_node("source"), "{source}");
+        assert!(!program.may_read_node("other"), "{source}");
+    }
+    let text = CompiledProgram::compile_template("$node.source and $input").unwrap();
+    assert!(!text.may_read_node("source") && !text.may_read_input());
+}

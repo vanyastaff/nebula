@@ -2,32 +2,8 @@
 
 use nebula_action::ActionError;
 use nebula_core::{NodeKey, PortKey, id::ExecutionId};
+use nebula_execution::OutputWithheld;
 use nebula_workflow::NodeState;
-
-/// Why the nodes after a finished node cannot read its output.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum OutputWithheld {
-    /// The output is a promise, such as an image a model is still drawing.
-    #[error("it is not ready yet, and the engine does not wait for it")]
-    NotReady,
-    /// The output is a reference into storage the engine cannot read.
-    #[error("it is in external storage that the engine cannot read")]
-    External,
-    /// The file does not fit in a value.
-    #[error(
-        "its file is {actual} bytes, and without file storage at most {limit} can be handed on"
-    )]
-    TooLarge {
-        /// File size in bytes.
-        actual: usize,
-        /// Most bytes a value carries.
-        limit: usize,
-    },
-    /// The output is of a kind this engine does not know.
-    #[error("it is of a kind this engine does not support")]
-    Unsupported,
-}
 
 /// Errors from the engine layer.
 #[derive(Debug, thiserror::Error)]

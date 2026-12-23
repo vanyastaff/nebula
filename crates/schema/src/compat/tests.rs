@@ -1333,6 +1333,31 @@ fn scalar_root_uses_concrete_scalar_kind() {
     ));
 }
 
+/// Nothing shows statically that a text is a link, and nothing refutes it.
+#[test]
+fn a_file_takes_a_whole_file_and_perhaps_a_text() {
+    let one: Property = Property::file(fk("logo")).into();
+    let several: Property = Property::file(fk("logo")).multiple().into();
+    let text: Property = Property::string(fk("link")).into();
+    let text_root = OutputSchema::new(ValidSchema::scalar(ScalarSchema::string()).unwrap());
+    let file_root = OutputSchema::new(<crate::File as crate::HasSchema>::schema().unwrap());
+
+    for verdict in [
+        explain_field_assignable(&text, &one),
+        explain_root_field_assignable(&text_root, &one),
+        explain_root_field_assignable(&file_root, &one),
+    ] {
+        assert!(matches!(verdict, Assignability::Unknown(_)), "{verdict:?}");
+    }
+    for verdict in [
+        explain_field_assignable(&text, &several),
+        explain_root_field_assignable(&text_root, &several),
+        explain_field_assignable(&Property::number(fk("size")).into(), &one),
+    ] {
+        assert!(matches!(verdict, Assignability::No(_)), "{verdict:?}");
+    }
+}
+
 /// A provable type mismatch between the two leaves is `No`, carrying a
 /// `FieldTypeMismatch` under the consumer's own key.
 #[test]

@@ -123,7 +123,7 @@ pub use engine::{
     DEFAULT_EVENT_CHANNEL_CAPACITY, DEFAULT_TIMER_SCAN_INTERVAL, RecoveryTurnOutcome,
     RecoveryTurnRequest, WorkflowEngine, execution_listing,
 };
-pub use error::{EngineError, OutputWithheld};
+pub use error::EngineError;
 pub use event::{ExecutionEvent, NodeFailedDetails};
 pub use form_sources::{FormSourceError, FormSources};
 // What `FormSources` takes and returns, for callers without a schema dependency.

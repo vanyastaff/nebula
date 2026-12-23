@@ -131,6 +131,54 @@ pub enum Expr {
     Object(Vec<(Arc<str>, Expr)>),
 }
 
+impl Expr {
+    /// Visit the direct operands of this node, in source order.
+    pub(crate) fn for_each_child<'a>(&'a self, mut visit: impl FnMut(&'a Self)) {
+        match self {
+            Self::Literal(_) | Self::Variable(_) | Self::Identifier(_) => {},
+            Self::Negate(child)
+            | Self::Not(child)
+            | Self::PropertyAccess { object: child, .. }
+            | Self::Lambda { body: child, .. } => visit(child),
+            Self::Binary { left, right, .. }
+            | Self::IndexAccess {
+                object: left,
+                index: right,
+                ..
+            } => {
+                visit(left);
+                visit(right);
+            },
+            Self::MethodCall {
+                object: first,
+                args,
+                ..
+            }
+            | Self::Pipeline {
+                value: first, args, ..
+            } => {
+                visit(first);
+                args.iter().for_each(visit);
+            },
+            Self::FunctionCall { args, .. } | Self::Array(args) => args.iter().for_each(visit),
+            Self::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                visit(condition);
+                visit(then_expr);
+                visit(else_expr);
+            },
+            Self::Object(properties) => {
+                for (_, child) in properties {
+                    visit(child);
+                }
+            },
+        }
+    }
+}
+
 /// Binary operators
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOp {

@@ -130,6 +130,14 @@ fn a_resumed_execution_still_knows_what_it_withholds() {
         let evidence = checkpoint::action_checkpoint(&ActionResult::Success { output }).unwrap();
         checkpoint.insert(node.clone(), evidence);
     }
+    let timed = node_key!("timed");
+    checkpoint.insert(
+        timed.clone(),
+        NodeCheckpoint::TimerCompleted {
+            partial_output: None,
+            withheld: Some(OutputWithheld::External),
+        },
+    );
     let evidence = checkpoint.nodes().clone();
     let mut state = ExecutionState::new(
         nebula_core::id::ExecutionId::new(),
@@ -141,7 +149,10 @@ fn a_resumed_execution_still_knows_what_it_withholds() {
 
     assert_eq!(
         withheld_outputs(&state).unwrap(),
-        Withheld::from([(held.clone(), OutputWithheld::NotReady)])
+        Withheld::from([
+            (held.clone(), OutputWithheld::NotReady),
+            (timed, OutputWithheld::External)
+        ])
     );
     let file = checkpoint::checkpoint_output(&evidence[&kept])
         .unwrap()
@@ -159,6 +170,7 @@ fn a_resumed_execution_still_knows_what_it_withholds() {
 #[case::input(Some(ParamValue::expression("$input.name")), true)]
 #[case::json(Some(ParamValue::template("Hi {{ $json.name }}")), true)]
 #[case::other_node(Some(ParamValue::expression("$node.a.name")), false)]
+#[case::only_text(Some(ParamValue::expression("'$input'")), false)]
 fn the_flow_input_is_read_whole_or_by_an_expression(
     #[case] parameter: Option<ParamValue>,
     #[case] reads: bool,
@@ -176,9 +188,12 @@ fn the_flow_input_is_read_whole_or_by_an_expression(
 #[case::index(r#"$node["source"].name"#, true)]
 #[case::single_quotes("$node['source']", true)]
 #[case::second_mention("$node.other + $node.source", true)]
+#[case::chosen_at_run_time("$node[$input.key]", true)]
+#[case::every_node("$node", true)]
 #[case::longer_name("$node.source_2 + $node.sources", false)]
 #[case::longer_index(r#"$node["source_2"]"#, false)]
-#[case::only_text("$node.other + 'source'", false)]
+#[case::only_text("$node.other + '$node.source'", false)]
+#[case::does_not_compile("$node.source +", false)]
 fn an_expression_names_the_node_it_reads(#[case] expression: &str, #[case] reads: bool) {
     for parameter in [
         ParamValue::expression(expression),

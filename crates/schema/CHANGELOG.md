@@ -73,14 +73,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or the same with `url` in place of `size` and `data`. A plain URL string is read
   as a file too.
 - `#[derive(Schema)]` turns a `File` member into a `file` field, also inside
-  `Option` and `Vec` and as the payload of an enum variant.
+  `Option` and `Vec` and as the payload of an enum variant. As the whole input or
+  output, `File` has an open root.
+- Text is `Assignability::Unknown` for a `file` field, because it may be a link.
 
 ### Changed: File Fields
 
 - A `file` field refuses a string that is not an `http(s)` URL, such as a path,
   with `type_mismatch` and the reason. Before, it took any string and nothing read
   it. A list of files reports each wrong item at its own path.
-- The JSON Schema export describes the file object instead of a string.
+- The JSON Schema export describes the file object instead of a string, and
+  states the type that a rule on the field needs: a pattern refuses the object
+  form in the export too, as it does on the server.
 
 ### Added: JSON Fields
 

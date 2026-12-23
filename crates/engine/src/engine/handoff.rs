@@ -8,13 +8,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nebula_action::{ActionOutput, ActionResult, BinaryData, BinaryStorage};
 use nebula_core::NodeKey;
-use nebula_execution::{ExecutionCheckpoint, NodeCheckpoint, state::ExecutionState};
+use nebula_execution::{
+    ExecutionCheckpoint, NodeCheckpoint, OutputWithheld, state::ExecutionState,
+};
+use nebula_expression::CompiledProgram;
 use nebula_schema::{File, FileError};
 use nebula_workflow::{DependencyGraph, NodeDefinition, ParamValue};
 use serde_json::Value;
 
 use super::{checkpoint, primary_output};
-use crate::error::{EngineError, OutputWithheld};
+use crate::error::EngineError;
 
 /// Finished nodes whose output nobody after them can read.
 pub(super) type Withheld = BTreeMap<NodeKey, OutputWithheld>;
@@ -35,13 +38,17 @@ pub(super) fn handoff(result: &ActionResult<Value>) -> Result<Option<Value>, Out
 pub(super) fn withheld_outputs(state: &ExecutionState) -> Result<Withheld, EngineError> {
     let mut withheld = Withheld::new();
     for (node, evidence) in state.checkpoint.iter().flat_map(ExecutionCheckpoint::nodes) {
-        if matches!(evidence, NodeCheckpoint::ActionResult { .. })
-            && let checkpoint::CheckpointRouting::Action(result) =
-                checkpoint::checkpoint_routing(evidence)?
-            && let Err(reason) = handoff(&result)
-        {
-            withheld.insert(node.clone(), reason);
-        }
+        let reason = match evidence {
+            NodeCheckpoint::ActionResult { .. } => {
+                match checkpoint::checkpoint_routing(evidence)? {
+                    checkpoint::CheckpointRouting::Action(result) => handoff(&result).err(),
+                    _ => None,
+                }
+            },
+            NodeCheckpoint::TimerCompleted { withheld, .. } => withheld.clone(),
+            _ => None,
+        };
+        withheld.extend(reason.map(|reason| (node.clone(), reason)));
     }
     Ok(withheld)
 }
@@ -86,40 +93,29 @@ pub(super) fn refuse_withheld(
 /// only an expression reads it.
 fn reads_flow_input(parameters: &HashMap<String, ParamValue>) -> bool {
     parameters.is_empty()
-        || programs(parameters).any(|source| source.contains("$input") || source.contains("$json"))
+        || parameters
+            .values()
+            .any(|parameter| program(parameter).is_some_and(|program| program.may_read_input()))
 }
 
-/// Whether a parameter reads the output of `node` as a reference, `$node.key`
-/// or `$node["key"]`.
+/// Whether a parameter may read the output of `node`, by a reference or in an
+/// expression.
 fn names_node(parameters: &HashMap<String, ParamValue>, node: &NodeKey) -> bool {
-    let after_name = |rest: &'_ str| -> Option<char> {
-        rest.strip_prefix(node.as_str())
-            .map(|after| after.chars().next().unwrap_or(' '))
-    };
-    let named = |source: &str| {
-        source.split("$node").skip(1).any(|rest| {
-            if let Some(member) = rest.strip_prefix('.') {
-                after_name(member).is_some_and(|next| !next.is_alphanumeric() && next != '_')
-            } else if let Some(index) = rest.strip_prefix("[\"").or_else(|| rest.strip_prefix("['"))
-            {
-                after_name(index).is_some_and(|next| matches!(next, '"' | '\''))
-            } else {
-                false
-            }
-        })
-    };
-    programs(parameters).any(named)
-        || parameters.values().any(
-            |parameter| matches!(parameter, ParamValue::Reference { node_key, .. } if node_key == node),
-        )
+    parameters.values().any(|parameter| match parameter {
+        ParamValue::Reference { node_key, .. } => node_key == node,
+        _ => program(parameter).is_some_and(|program| program.may_read_node(node.as_str())),
+    })
 }
 
-fn programs(parameters: &HashMap<String, ParamValue>) -> impl Iterator<Item = &str> {
-    parameters.values().filter_map(|parameter| match parameter {
-        ParamValue::Expression { expr } => Some(expr.as_str()),
-        ParamValue::Template { template } => Some(template.as_str()),
-        _ => None,
-    })
+/// The program of a parameter. One that does not compile reads nothing: resolving
+/// the parameter reports the mistake.
+fn program(parameter: &ParamValue) -> Option<CompiledProgram> {
+    match parameter {
+        ParamValue::Expression { expr } => CompiledProgram::compile(expr),
+        ParamValue::Template { template } => CompiledProgram::compile_template(template),
+        _ => return None,
+    }
+    .ok()
 }
 
 fn value_of(output: &ActionOutput<Value>) -> Result<Option<Value>, OutputWithheld> {

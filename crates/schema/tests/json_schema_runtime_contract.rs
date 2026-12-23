@@ -335,7 +335,15 @@ fn static_required_checks_presence_and_nonempty_values(
 #[case::no_source(json!({"$type": "file", "name": "a.txt"}), false)]
 #[case::two_sources(json!({"$type": "file", "data": "", "url": "https://example.com/a.txt"}), false)]
 #[case::name_with_a_path(json!({"$type": "file", "name": "../a.txt", "data": ""}), false)]
+#[case::name_is_a_folder(json!({"$type": "file", "name": "..", "data": ""}), false)]
+#[case::name_is_empty(json!({"$type": "file", "name": "", "data": ""}), false)]
+#[case::name_with_a_line_break(json!({"$type": "file", "name": "a\nb", "data": ""}), false)]
+#[case::longest_name(json!({"$type": "file", "name": "а".repeat(255), "data": ""}), true)]
+#[case::name_too_long(json!({"$type": "file", "name": "а".repeat(256), "data": ""}), false)]
 #[case::local_link(json!({"$type": "file", "url": "file:///a.txt"}), false)]
+#[case::link_with_a_bad_port(json!("https://example.com:bad/a.txt"), false)]
+#[case::link_with_a_port(json!("http://[::1]:65535/a.txt?q#top"), true)]
+#[case::link_with_a_space(json!("https://example.com/a b.txt"), false)]
 fn file_objects_match(#[case] value: Value, #[case] accepted: bool) {
     let single = Schema::builder()
         .property(Property::file(field_key!("value")).no_expression())
@@ -353,6 +361,26 @@ fn file_objects_match(#[case] value: Value, #[case] accepted: bool) {
         .unwrap();
     assert_parity(&many, json!({"value": [value]}), accepted);
     assert_parity(&many, json!({"value": value}), false);
+}
+
+#[rstest]
+#[case::pattern(Rule::pattern("txt$").unwrap(), true)]
+#[case::length(Rule::max_length(100), true)]
+#[case::number(Rule::greater_than(5), false)]
+#[case::items(Rule::min_items(1), false)]
+fn a_rule_on_a_file_reads_only_the_bare_link(#[case] rule: Rule, #[case] link_accepted: bool) {
+    let schema = Schema::builder()
+        .property(
+            Property::file(field_key!("value"))
+                .no_expression()
+                .with_rule(rule),
+        )
+        .build()
+        .unwrap();
+    let link = json!("https://example.com/a.txt");
+    assert_parity(&schema, json!({"value": link}), link_accepted);
+    let object = json!({"$type": "file", "name": "a.txt", "url": link});
+    assert_parity(&schema, json!({"value": object}), false);
 }
 
 #[test]
