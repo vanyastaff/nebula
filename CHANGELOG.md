@@ -561,6 +561,16 @@ changes are expected between minor releases — call them out here.
   longer repeats the scopes, because a provider need not accept the names it
   reports.
 
+- **A provider that refuses a token renewal no longer blocks the credential.** One
+  answer 429 "too many requests", or any 4xx with a reason Nebula does not know,
+  counted as "the outcome is unknown", and the credential stayed unusable until an
+  administrator reconciled it. A 4xx says that the request was not fulfilled, so
+  the renewal is tried again a minute later, or stops with its reason. The same
+  goes for a renewal without a provider whose result could not be stored: it told
+  the caller to try again and then refused every attempt. A 5xx and a lost answer
+  still need an administrator, because the provider may have used up the refresh
+  token.
+
 - **A refused OAuth2 login says what to change.** A wrong client secret, a
   redirect URI that is not registered or a user who declined all answered 503
   "temporarily unavailable" or "invalid input". Each is now a 422 with its own

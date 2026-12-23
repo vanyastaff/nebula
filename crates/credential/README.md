@@ -263,8 +263,8 @@ What a token endpoint answers is read in one of three ways:
 | Answer | A login | A renewal |
 |---|---|---|
 | Tokens. Scopes may be separated by spaces or commas or be a list, and may differ from the requested ones; `token_type` may be missing | stored | stored |
-| A known error code with status 2xx, 400, 401 or 403 | fails with a code that names what to change, such as `oauth.redirect_uri_mismatch` | `invalid_grant` needs a new login; any other code is reported and nothing is lost |
-| Anything else | fails; a success that cannot be read is an unknown outcome | the outcome is unknown and the claim is kept, so the refresh token is not sent twice |
+| A refusal: any 4xx, or a known error code with status 2xx | fails with a code that names what to change, such as `oauth.redirect_uri_mismatch` | `invalid_grant` needs a new login. After 408, 425, 429, `temporarily_unavailable`, `server_error` or a 4xx without a reason it is tried again a minute later; any other reason stops the renewals until the credential is changed |
+| Anything else, such as a 5xx or no answer | fails; a success that cannot be read is an unknown outcome | the outcome is unknown and the claim is kept, so the refresh token is not sent twice |
 
 ## Invariants
 

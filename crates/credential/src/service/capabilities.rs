@@ -368,8 +368,10 @@ impl CredentialService {
                             ));
                         },
                         RefreshExecutionResult::LocalFinalizationFailed => {
-                            return RefreshDisposition::retry_unsafe(Err(
-                                CredentialServiceError::RefreshReconciliationRequired,
+                            return RefreshDisposition::no_state_change(Err(
+                                CredentialServiceError::Internal(
+                                    "refreshed state could not be encoded".to_owned(),
+                                ),
                             ));
                         },
                         RefreshExecutionResult::NotApplied(context) => {
@@ -489,18 +491,16 @@ impl CredentialService {
                                 CredentialServiceError::RefreshPostProviderPersistence,
                             ));
                         },
-                        Err(CredentialPersistenceError::OutcomeUnknown) => {
-                            return RefreshDisposition::outcome_unknown(Err(
-                                CredentialServiceError::OutcomeUnknown,
-                            ));
-                        },
+                        // No provider took part, so there is nothing to
+                        // reconcile: the next attempt starts from the row that
+                        // is there, whichever of the two it is.
                         Err(error) => {
                             tracing::warn!(
                                 credential.id = %id_owned,
                                 ?error,
-                                "locally refreshed material was not durable; retaining claim"
+                                "locally refreshed material was not durable"
                             );
-                            return RefreshDisposition::retry_unsafe(Err(
+                            return RefreshDisposition::no_state_change(Err(
                                 Self::map_store_err_for(&id_owned, error),
                             ));
                         },

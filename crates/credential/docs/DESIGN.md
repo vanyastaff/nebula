@@ -182,8 +182,9 @@ post-provider encoding/persistence failure, stops heartbeat but retains the sent
 The credential implementation receives one move-only `RefreshAttempt`: consuming it through
 `dispatch` destroys the pre-dispatch witness, a failed dispatch yields only outcome-unknown
 evidence, and only a complete-response proof can classify a provider rejection or prove no effect.
-Providerless local completion is explicit. Coalescing, persistence, and claim disposition are
-framework-owned and cannot be synthesized by an integration.
+Providerless local completion is explicit, and a local result that cannot be encoded or stored
+releases the claim: there is no provider effect to reconcile. Coalescing, persistence, and claim
+disposition are framework-owned and cannot be synthesized by an integration.
 After TTL, storage keeps an expired `RefreshInFlight` row as durable fail-closed poison:
 `try_claim` returns `OutcomeUnknown`, provider dispatch remains forbidden, and the reclaim sweep
 atomically records evidence without deleting the row. The owner-qualified reclaimer evaluates the

@@ -520,6 +520,7 @@ async fn a_refused_exchange_names_what_to_change() {
         (400, r#"{"error":"code-canary"}"#, "oauth.refused"),
         (401, "body-canary", "oauth.refused"),
         (404, "body-canary", "oauth.refused"),
+        (302, "body-canary", "oauth.refused"),
     ] {
         let error = acquire(status, body)
             .await
@@ -536,18 +537,18 @@ async fn an_exchange_without_a_clear_answer_is_not_a_refusal() {
         let error = acquire(200, body).await.expect_err("no token can be read");
         assert!(matches!(error, CredentialError::OutcomeUnknown));
     }
-    for (status, kind) in [
-        (429, ProviderErrorKind::RateLimit),
-        (500, ProviderErrorKind::ServerError),
-        (503, ProviderErrorKind::ServerError),
-    ] {
+    for status in [429, 500, 503] {
         let error = acquire(status, r#"{"error":"invalid_client"}"#)
             .await
-            .expect_err("the provider failed");
+            .expect_err("the provider cannot answer now");
         let CredentialError::Provider(context) = &error else {
             panic!("{status} is an error of the provider, got {error:?}");
         };
-        assert_eq!((context.kind(), context.code()), (kind, None), "{status}");
+        assert_eq!(
+            (context.kind(), context.code()),
+            (ProviderErrorKind::ServerError, None),
+            "{status}"
+        );
     }
 }
 
@@ -683,11 +684,44 @@ async fn a_wrong_client_ends_only_client_credentials() {
     );
 }
 
+/// The claim is released and the next renewal waits or stops, but nobody has to
+/// find out what the provider did.
+#[tokio::test]
+async fn a_refusal_without_a_known_reason_changed_nothing() {
+    for (status, body, code, waits) in [
+        (429, "", "temporarily_unavailable", true),
+        (
+            400,
+            r#"{"error":"server_error"}"#,
+            "temporarily_unavailable",
+            true,
+        ),
+        (403, "<html>a gateway</html>", "no_reason", true),
+        (400, r#"{"error":"code-canary"}"#, "unknown_reason", false),
+    ] {
+        let mut state = stored(Some("refresh-1"));
+        let RefreshReportKind::NotApplied(failure) =
+            refresh_with(&mut state, TokenEndpoint::answers(status, body)).await
+        else {
+            panic!("{status} {body} is a refusal");
+        };
+        assert_eq!(
+            failure.phase(),
+            RefreshNotAppliedPhase::ProviderConfirmedNotApplied
+        );
+        assert_eq!(
+            failure.diagnostic_code().map(RefreshDiagnosticCode::as_str),
+            Some(code)
+        );
+        assert_eq!(matches!(failure.retry(), RetryAdvice::After(_)), waits);
+        assert_eq!(state.access_token.expose_secret(), "old-access");
+    }
+}
+
 #[tokio::test]
 async fn an_unclear_answer_leaves_the_outcome_unknown() {
     for (status, body) in [
-        (400, r#"{"error":"temporarily_unavailable"}"#),
-        (400, "a gateway answered"),
+        (302, ""),
         (500, r#"{"error":"invalid_grant"}"#),
         (200, r#"{"access_token":"renewed","token_type":"mac"}"#),
     ] {

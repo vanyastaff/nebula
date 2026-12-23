@@ -70,7 +70,7 @@ async fn refreshed_state_that_cannot_be_encoded_keeps_the_claim_and_leaks_nothin
 }
 
 #[tokio::test]
-async fn local_state_that_cannot_be_encoded_keeps_the_claim() {
+async fn local_state_that_cannot_be_encoded_releases_the_claim() {
     let store = Arc::new(ScriptedStore::new(unencodable_row(
         UnencodableLocalCredential::KEY,
     )));
@@ -84,13 +84,13 @@ async fn local_state_that_cannot_be_encoded_keeps_the_claim() {
 
     assert_classified(
         &error,
-        "CREDENTIAL_SERVICE:REFRESH_RECONCILIATION_REQUIRED",
+        "CREDENTIAL_SERVICE:INTERNAL",
         ErrorCategory::Internal,
         false,
     );
     assert_eq!(provider.call_count(), 0);
     assert_eq!(store.replacement_count(), 0);
-    claims.assert_retained().await;
+    claims.assert_released().await;
 }
 
 /// The provider issued new material that could not be stored. The old grant
@@ -135,9 +135,10 @@ async fn a_provider_result_that_is_not_stored_is_never_retried() {
 }
 
 /// Without a provider the store's own error reaches the caller, even while the
-/// old material is still usable, and the claim is kept all the same.
+/// old material is still usable. Nothing outside needs to be reconciled, so the
+/// next attempt is not held up.
 #[tokio::test]
-async fn a_local_result_that_is_not_stored_reports_the_store_error_and_keeps_the_claim() {
+async fn a_local_result_that_is_not_stored_reports_the_store_error_and_releases_the_claim() {
     for (attempt, (store_error, code, category, retryable)) in [
         (
             CredentialPersistenceError::Unavailable,
@@ -172,7 +173,7 @@ async fn a_local_result_that_is_not_stored_reports_the_store_error_and_keeps_the
         assert_eq!(LOCAL_REFRESH_CALLS.load(Ordering::SeqCst), attempt + 1);
         assert_eq!(provider.call_count(), 0);
         assert_eq!(store.replacement_count(), 1);
-        claims.assert_retained().await;
+        claims.assert_released().await;
     }
 }
 

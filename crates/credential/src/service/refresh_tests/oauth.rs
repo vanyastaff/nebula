@@ -51,13 +51,12 @@ async fn a_lost_response_keeps_the_claim_against_an_immediate_repeat() {
     claims.assert_retained().await;
 }
 
-/// A throttled, failed or unusable answer does not say whether the provider
-/// already rotated the grant.
+/// A failed or unusable answer does not say whether the provider already rotated
+/// the grant.
 #[tokio::test]
 async fn an_inconclusive_answer_is_outcome_unknown_and_keeps_the_claim() {
     for answer in [
         ProviderAnswer::ServerError,
-        ProviderAnswer::Throttled,
         ProviderAnswer::MalformedSuccess,
     ] {
         let store = Arc::new(ScriptedStore::new(oauth2_row()));
@@ -81,6 +80,51 @@ async fn an_inconclusive_answer_is_outcome_unknown_and_keeps_the_claim() {
         assert_eq!(store.replacement_count(), 0, "{answer:?}");
         claims.assert_retained().await;
     }
+}
+
+/// A provider that is asked too often refuses before it looks at the grant. The
+/// credential waits and is renewed later, without anybody's help.
+#[tokio::test]
+async fn a_throttled_refresh_waits_and_binds_every_replica() {
+    let store = Arc::new(ScriptedStore::new(oauth2_row()));
+    let claims = Arc::new(ScriptedClaims::default());
+    let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Throttled));
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
+
+    let error = replica
+        .refresh()
+        .await
+        .expect_err("a throttled refresh got no token");
+
+    assert_classified(
+        &error,
+        "CREDENTIAL_SERVICE:REFRESH_NOT_APPLIED",
+        ErrorCategory::External,
+        true,
+    );
+    let CredentialServiceError::RefreshNotApplied(context) = error else {
+        unreachable!("the code above names this variant");
+    };
+    assert_eq!(context.kind(), RefreshErrorKind::ProviderUnavailable);
+    assert!(matches!(context.retry(), RetryAdvice::After(_)));
+    assert_eq!(
+        context.diagnostic_code().map(RefreshDiagnosticCode::as_str),
+        Some("temporarily_unavailable")
+    );
+    assert_eq!(replica.result_counts(), [0, 0, 1, 0, 0]);
+    assert!(!store.live_snapshot().reauth_required());
+    claims.assert_released().await;
+
+    let second = Replica::new(&OAuth2Credential, &store, &claims, &provider);
+    assert!(matches!(
+        second.refresh().await,
+        Err(CredentialServiceError::RefreshNotApplied(_))
+    ));
+    assert_eq!(
+        provider.call_count(),
+        1,
+        "nobody asks before the wait is over"
+    );
 }
 
 #[tokio::test]
@@ -267,6 +311,11 @@ async fn scheduled_refresh_records_one_terminal_result() {
             ProviderAnswer::InvalidGrant,
             ScheduledRefreshDisposition::ReauthRequired,
             [0, 1, 0, 0, 0],
+        ),
+        (
+            ProviderAnswer::Throttled,
+            ScheduledRefreshDisposition::Deferred,
+            [0, 0, 1, 0, 0],
         ),
         (
             ProviderAnswer::ResponseLost,
