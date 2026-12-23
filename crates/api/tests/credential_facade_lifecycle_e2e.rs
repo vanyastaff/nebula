@@ -2,9 +2,9 @@
 //! commands and service binding-validation against a credential type the default API set
 //! lacks — one that is **non-interactive *and* Revocable *and* Refreshable**.
 //!
-//! The default static credentials (`api_key`, `basic_auth`, `signing_key`) are
-//! not Revocable or Refreshable. First-party `oauth2` is Interactive and
-//! Refreshable, but not Revocable. The harness therefore
+//! The default static credentials (`api_key`, `basic_auth`, `bearer_token`,
+//! `signing_key`) are not Revocable or Refreshable. First-party `oauth2` is
+//! Interactive and Refreshable, but not Revocable. The harness therefore
 //! registers a local `TestLifecycleCred` via the custom-registry factory
 //! variant ([`with_memory_store_parts`]) over the real
 //! `Audit(Encryption(SQLite))` stack.

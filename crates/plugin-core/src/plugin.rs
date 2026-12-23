@@ -4,6 +4,10 @@ use std::sync::Arc;
 
 use nebula_action::ActionFactory;
 use nebula_action::factory::{GenericControlFactory, GenericStatelessFactory};
+use nebula_credential::{
+    AnyCredential, ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, OAuth2Credential,
+    SigningKeyCredential,
+};
 use nebula_metadata::PluginManifest;
 use nebula_plugin::{Plugin, PluginError};
 
@@ -14,9 +18,12 @@ use crate::actions::{
 
 /// First-party core plugin.
 ///
-/// Provides foundational utility actions under the `core` plugin key. Resolve
-/// it once, then wrap the resolved plugin in an `Arc` and hand it to the engine
-/// via `WorkflowEngine::with_plugin` at the composition root.
+/// Provides foundational utility actions under the `core` plugin key, and the
+/// built-in credential types a deployment can store: another plugin's component
+/// uses them once its manifest depends on `core`.
+///
+/// Resolve it once, then wrap the resolved plugin in an `Arc` and hand it to the
+/// engine via `WorkflowEngine::with_plugin` at the composition root.
 ///
 /// ```rust
 /// use std::sync::Arc;
@@ -56,7 +63,7 @@ impl CorePlugin {
     /// validates and normalizes the key at construction time.
     pub fn try_new() -> Result<Self, PluginError> {
         let manifest = PluginManifest::builder("core", "Core")
-            .version(semver::Version::new(2, 0, 0))
+            .version(semver::Version::new(2, 1, 0))
             .description("Built-in utility actions available in every Nebula deployment")
             .build()?;
         let actions: Box<[Arc<dyn ActionFactory>]> = Box::new([
@@ -84,6 +91,18 @@ impl Plugin for CorePlugin {
 
     fn actions(&self) -> Vec<Arc<dyn ActionFactory>> {
         self.actions.to_vec()
+    }
+
+    /// The set the server and the worker register, so that a plan never names
+    /// a type they cannot resolve.
+    fn credentials(&self) -> Vec<Arc<dyn AnyCredential>> {
+        vec![
+            Arc::new(ApiKeyCredential),
+            Arc::new(BasicAuthCredential),
+            Arc::new(BearerTokenCredential),
+            Arc::new(OAuth2Credential),
+            Arc::new(SigningKeyCredential),
+        ]
     }
 }
 

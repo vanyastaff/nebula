@@ -130,6 +130,8 @@ where
 /// tables.
 pub struct Authorize<'a> {
     headers: &'a mut HeaderMap,
+    /// The header [`api_key`](Self::api_key) fills.
+    api_key_header: &'a HeaderName,
 }
 
 impl std::fmt::Debug for Authorize<'_> {
@@ -175,8 +177,11 @@ fn sensitive(value: &str) -> Result<HeaderValue, OperationError> {
 }
 
 impl<'a> Authorize<'a> {
-    pub(super) fn new(headers: &'a mut HeaderMap) -> Self {
-        Self { headers }
+    pub(super) fn new(headers: &'a mut HeaderMap, api_key_header: &'a HeaderName) -> Self {
+        Self {
+            headers,
+            api_key_header,
+        }
     }
 
     /// `Authorization: Bearer <token>`.
@@ -235,6 +240,29 @@ impl<'a> Authorize<'a> {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
             OperationError::new(ErrorKind::Permanent, "invalid api key header name")
         })?;
+        self.insert_api_key(name, guard)
+    }
+
+    /// The token as the value of the header the transport names
+    /// ([`HttpTransport::with_api_key_header`]), `X-API-Key` by default: for a
+    /// resource whose configuration, not its code, knows the provider.
+    ///
+    /// # Errors
+    ///
+    /// `CredentialUnavailable` (`Absent`) for an unbound slot; `Permanent`
+    /// for a token that is not a valid header value.
+    pub fn api_key(
+        &mut self,
+        guard: Option<&CredentialGuard<SecretToken>>,
+    ) -> Result<(), OperationError> {
+        self.insert_api_key(self.api_key_header.clone(), guard)
+    }
+
+    fn insert_api_key(
+        &mut self,
+        name: HeaderName,
+        guard: Option<&CredentialGuard<SecretToken>>,
+    ) -> Result<(), OperationError> {
         let material: &SecretToken = guard.ok_or_else(absent)?;
         let value = sensitive(material.token().expose_secret())?;
         self.headers.insert(name, value);
@@ -261,7 +289,8 @@ mod tests {
         fill: impl FnOnce(&mut Authorize<'_>) -> Result<(), OperationError>,
     ) -> Result<HeaderMap, OperationError> {
         let mut headers = HeaderMap::new();
-        fill(&mut Authorize::new(&mut headers))?;
+        let api_key_header = HeaderName::from_static("x-configured-key");
+        fill(&mut Authorize::new(&mut headers, &api_key_header))?;
         Ok(headers)
     }
 
@@ -280,6 +309,7 @@ mod tests {
         );
         assert!(apply(|auth| auth.basic(None)).is_err());
         assert!(apply(|auth| auth.api_key_header("x-api-key", None)).is_err());
+        assert!(apply(|auth| auth.api_key(None)).is_err());
     }
 
     #[test]
@@ -321,5 +351,10 @@ mod tests {
         assert!(value.is_sensitive());
         assert_eq!(value.as_bytes(), b"key-secret");
         assert!(apply(|auth| auth.api_key_header("bad name", Some(&key))).is_err());
+
+        let headers = apply(|auth| auth.api_key(Some(&key))).expect("key");
+        let value = headers.get("x-configured-key").expect("header");
+        assert!(value.is_sensitive());
+        assert_eq!(value.as_bytes(), b"key-secret");
     }
 }

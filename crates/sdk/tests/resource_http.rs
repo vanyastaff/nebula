@@ -37,7 +37,8 @@ use nebula_sdk::integration::resource::{
     HasCredentialSlots, Metadata, OperationError, PinSlots, Provider, Rate, Resident,
     ResidentProvider, ResourceConfig, ResourceContext, ResourceHandle, SentState, SlotCell,
     http::{
-        Authorize, HttpApi, HttpConfig, HttpTransport, Request, open_stream, open_stream_until,
+        AddressPolicy, Authorize, HttpApi, HttpConfig, HttpTransport, Request, open_stream,
+        open_stream_until,
     },
 };
 use nebula_sdk::prelude::{IdentityPassword, SecretString, SecretToken};
@@ -60,6 +61,7 @@ enum Auth {
 #[derive(Clone)]
 struct Api {
     auth: Auth,
+    addresses: AddressPolicy,
     token: Arc<SlotCell<CredentialGuard<SecretToken>>>,
     login: Arc<SlotCell<CredentialGuard<IdentityPassword>>>,
     creates: Arc<AtomicUsize>,
@@ -120,7 +122,7 @@ impl Provider for Api {
         _: &ResourceContext,
     ) -> Result<HttpTransport, Error> {
         self.creates.fetch_add(1, Ordering::SeqCst);
-        HttpTransport::new(config)
+        HttpTransport::with_address_policy(config, self.addresses)
     }
 
     /// The transport holds no secret: every request reads the slot.
@@ -163,8 +165,18 @@ struct Harness {
 
 impl Harness {
     fn new(auth: Auth, config: HttpConfig, limit: Option<RowLimit>) -> Self {
+        Self::connecting_to(AddressPolicy::Any, auth, config, limit)
+    }
+
+    fn connecting_to(
+        addresses: AddressPolicy,
+        auth: Auth,
+        config: HttpConfig,
+        limit: Option<RowLimit>,
+    ) -> Self {
         let api = Api {
             auth,
+            addresses,
             token: Arc::new(SlotCell::empty()),
             login: Arc::new(SlotCell::empty()),
             creates: Arc::default(),
@@ -461,6 +473,62 @@ async fn a_refused_connection_is_not_sent_and_retryable_even_for_a_write() {
         requests: 0,
     })
     .await;
+}
+
+/// The name passes every check on the configuration; what it resolves to is
+/// known at the connection only.
+#[tokio::test]
+async fn a_name_of_the_deployments_own_network_is_never_connected_to() {
+    let server = Server::start(vec![ok("{}")]).await;
+    let config = HttpConfig::new(server.base.replace("127.0.0.1", "localhost"));
+    let harness = Harness::connecting_to(
+        AddressPolicy::PublicOnly,
+        Auth::Anonymous,
+        config.clone(),
+        None,
+    );
+    let error = harness
+        .managed()
+        .submit(
+            Request::get("/latest/meta-data")
+                .expect("path")
+                .max_attempts(NonZeroU32::new(3).expect("three")),
+        )
+        .await
+        .expect_err("refused");
+    assert_unit_error(&error, &ErrorKind::Permanent, SentState::NotSent);
+    assert_eq!(server.accepts(), 0);
+
+    Harness::new(Auth::Anonymous, config, None)
+        .managed()
+        .submit(Request::get("/ok").expect("path"))
+        .await
+        .expect("the same name under the default policy");
+}
+
+#[tokio::test]
+async fn an_accepted_rejection_carries_the_providers_answer() {
+    let refusal = || {
+        Reply::Bytes("HTTP/1.1 422 Test\r\nContent-Length: 14\r\n\r\n{\"title\":\"no\"}".to_owned())
+    };
+    let server = Server::start(vec![refusal(), refusal()]).await;
+    let harness = Harness::bearer(&server);
+    let request = || Request::post("/issues").expect("path").body("{}");
+
+    let answer = harness
+        .managed()
+        .submit(request().accept_rejections())
+        .await
+        .expect("a rejection is an answer");
+    assert_eq!(answer.status().as_u16(), 422);
+    assert_eq!(answer.body().as_ref(), br#"{"title":"no"}"#);
+
+    let error = harness
+        .managed()
+        .submit(request())
+        .await
+        .expect_err("a rejection fails the unit otherwise");
+    assert_unit_error(&error, &ErrorKind::Permanent, SentState::Sent);
 }
 
 #[tokio::test]
@@ -1168,6 +1236,7 @@ async fn an_unusable_configuration_is_refused_at_registration_without_its_url() 
         let refused = Manager::new()
             .register(RegistrationSpec {
                 resource: Api {
+                    addresses: AddressPolicy::Any,
                     auth: Auth::Anonymous,
                     token: Arc::new(SlotCell::empty()),
                     login: Arc::new(SlotCell::empty()),

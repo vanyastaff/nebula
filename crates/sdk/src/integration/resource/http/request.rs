@@ -181,7 +181,7 @@ pub(super) const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempote
 ///
 /// A request is its own journaled intent: it serializes as
 /// `{path, query, headers: [[name, value]], body?: base64, accept,
-/// max_bytes, idempotency_key?}`, its headers sorted by name (a repeated
+/// accept_rejections?, max_bytes, idempotency_key?}`, its headers sorted by name (a repeated
 /// name's values in order) — the cost and the attempt budget are policy,
 /// not intent, and are not serialized (a deserialized request has the
 /// defaults).
@@ -205,6 +205,7 @@ pub struct Request<M: Method> {
     cost: Cost,
     max_attempts: NonZeroU32,
     accept: Vec<StatusCode>,
+    accept_rejections: bool,
     max_bytes: Option<u64>,
     /// The developer part of the provider idempotency key of a
     /// [`Keyed`] request.
@@ -221,6 +222,8 @@ struct RequestWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body: Option<String>,
     accept: Vec<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    accept_rejections: bool,
     max_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     idempotency_key: Option<String>,
@@ -264,6 +267,7 @@ impl<M: Method> Serialize for Request<M> {
             headers,
             body: self.body.as_ref().map(|body| STANDARD.encode(body)),
             accept: self.accept.iter().map(StatusCode::as_u16).collect(),
+            accept_rejections: self.accept_rejections,
             max_bytes: self.max_bytes,
             idempotency_key: self.key_part.clone(),
         }
@@ -303,6 +307,7 @@ impl<'de, M: Method> Deserialize<'de> for Request<M> {
             cost: Cost::ONE,
             max_attempts: NonZeroU32::MIN,
             accept,
+            accept_rejections: wire.accept_rejections,
             max_bytes: wire.max_bytes,
             key_part: wire.idempotency_key.filter(|_| M::KEYED),
             method: PhantomData,
@@ -341,6 +346,7 @@ impl<M: Method> Request<M> {
             cost: Cost::ONE,
             max_attempts: NonZeroU32::MIN,
             accept: Vec::new(),
+            accept_rejections: false,
             max_bytes: None,
             key_part: None,
             method: PhantomData,
@@ -366,11 +372,7 @@ impl<M: Method> Request<M> {
     /// `Authorization`, `Proxy-Authorization` and `Cookie`: credentials come
     /// from the resource's slots through
     /// [`HttpApi::authorize`](super::HttpApi::authorize).
-    pub fn header(
-        mut self,
-        name: &'static str,
-        value: impl Into<String>,
-    ) -> Result<Self, OperationError> {
+    pub fn header(mut self, name: &str, value: impl Into<String>) -> Result<Self, OperationError> {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| invalid("invalid request header name"))?;
         if FORBIDDEN_HEADERS.contains(&name) {
@@ -429,6 +431,17 @@ impl<M: Method> Request<M> {
         self
     }
 
+    /// Accepts every rejection as an answer: the [`Response`](super::Response)
+    /// then carries the provider's own status and body, which the unit's error
+    /// never does. A rejection is a `4xx` that another attempt would only
+    /// repeat, so not `408`, `425` and `429`: those still pause the quota or
+    /// lead to another attempt, as a `5xx` does.
+    #[must_use]
+    pub fn accept_rejections(mut self) -> Self {
+        self.accept_rejections = true;
+        self
+    }
+
     /// Caps the buffered response body at `bytes`; never above the
     /// transport's budget.
     #[must_use]
@@ -447,6 +460,9 @@ impl<M: Method> Request<M> {
 
     pub(super) fn accepts(&self, status: StatusCode) -> bool {
         self.accept.contains(&status)
+            || (self.accept_rejections
+                && status.is_client_error()
+                && !matches!(status.as_u16(), 408 | 425 | 429))
     }
 
     /// The response budget: the request's cap within the transport's.
@@ -500,6 +516,7 @@ impl<M: Method> Request<M> {
             cost: self.cost,
             max_attempts: self.max_attempts,
             accept: self.accept,
+            accept_rejections: self.accept_rejections,
             max_bytes: self.max_bytes,
             key_part: self.key_part,
             method: PhantomData,
@@ -781,6 +798,15 @@ mod tests {
         assert!(back.accepts(StatusCode::CONFLICT));
         assert_eq!(back.cost_value(), &Cost::ONE, "the default policy");
         assert_eq!(back.attempts(), NonZeroU32::MIN);
+    }
+
+    #[test]
+    fn accepting_rejections_is_intent_and_round_trips() {
+        let request = Request::get("/user").expect("path").accept_rejections();
+        let json = serde_json::to_value(&request).expect("serializes");
+        assert_eq!(json["accept_rejections"], true);
+        let back: Request<Get> = serde_json::from_value(json).expect("deserializes");
+        assert!(back.accepts(StatusCode::NOT_FOUND));
     }
 
     #[test]

@@ -14,6 +14,7 @@ readme = "README.md"
 [dependencies]
 nebula-action = { path = "../action" }
 nebula-core = { path = "../core" }
+nebula-credential = { path = "../credential" }
 nebula-plugin = { path = "../plugin" }
 nebula-schema = { path = "../schema" }
 nebula-metadata = { path = "../metadata" }

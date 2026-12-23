@@ -1,17 +1,21 @@
 //! Operator configuration of an HTTP resource and the auth-neutral transport
 //! built from it.
 
-use std::{fmt, net::IpAddr, sync::Arc, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
+use http::HeaderName;
 use nebula_resource::{ConfigFingerprint, Error, ResourceConfig};
 use reqwest::{Url, header::HeaderValue};
 use serde::Deserialize;
+
+use super::address::{AddressPolicy, PublicResolver, literal_address};
 
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 const DEFAULT_READ_IDLE_TIMEOUT_MS: u64 = 30_000;
 const DEFAULT_MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const DEFAULT_MAX_STREAM_BYTES: u64 = 64 * 1024 * 1024;
+const DEFAULT_API_KEY_HEADER: HeaderName = HeaderName::from_static("x-api-key");
 
 /// Operator configuration of an HTTP resource: where the API lives and the
 /// transport's bounds. It carries no credential; those come from the
@@ -298,16 +302,9 @@ fn millis(duration: Duration) -> u64 {
 }
 
 fn is_loopback(url: &Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    host.trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse::<IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
+    url.host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("localhost"))
+        || literal_address(url).is_some_and(|address| address.is_loopback())
 }
 
 /// The bounds a transport applies to every exchange.
@@ -337,24 +334,42 @@ struct TransportInner {
 /// the client, no proxy, no `Referer`, no cookie store, no default
 /// credentials. TLS verifies against the platform's roots plus the
 /// configured extra roots; there is no switch to skip verification. An
-/// `https` base allows `https` only.
+/// `https` base allows `https` only. Which addresses it may connect to is an
+/// [`AddressPolicy`].
 ///
 /// Cloning shares the pool. `Debug` shows no URL.
 #[derive(Clone)]
 pub struct HttpTransport {
     inner: Arc<TransportInner>,
+    api_key_header: HeaderName,
 }
 
 impl HttpTransport {
-    /// Builds the transport for `config`.
+    /// Builds the transport for `config`, free to connect to any address.
     ///
     /// # Errors
     ///
     /// A permanent [`Error`] when `config` does not validate or the client
     /// cannot be built; its text never echoes the URL.
     pub fn new(config: &HttpConfig) -> Result<Self, Error> {
+        Self::with_address_policy(config, AddressPolicy::Any)
+    }
+
+    /// Builds the transport for `config`, connecting only where `policy`
+    /// allows. A request to a refused host fails before anything is sent.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new), and a permanent [`Error`] when the base URL
+    /// names an address `policy` refuses.
+    pub fn with_address_policy(config: &HttpConfig, policy: AddressPolicy) -> Result<Self, Error> {
         config.validate()?;
         let base = config.base()?;
+        if literal_address(&base).is_some_and(|address| !policy.allows(address)) {
+            return Err(Error::permanent(
+                "http base_url names an address this deployment may not connect to",
+            ));
+        }
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -366,6 +381,9 @@ impl HttpTransport {
             .tls_certs_merge(config.extra_roots()?);
         if let Some(agent) = config.user_agent_header()? {
             builder = builder.user_agent(agent);
+        }
+        if policy == AddressPolicy::PublicOnly {
+            builder = builder.dns_resolver(PublicResolver);
         }
         let client = builder
             .build()
@@ -380,7 +398,25 @@ impl HttpTransport {
                     max_stream_bytes: config.max_stream_bytes,
                 },
             }),
+            api_key_header: DEFAULT_API_KEY_HEADER,
         })
+    }
+
+    /// Names the header [`Authorize::api_key`](super::Authorize::api_key)
+    /// fills, for a resource whose configuration says where its provider reads
+    /// the key. `X-API-Key` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// A permanent [`Error`] when `name` is no header name.
+    pub fn with_api_key_header(mut self, name: &str) -> Result<Self, Error> {
+        self.api_key_header = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| Error::permanent("the api key header is not a valid header name"))?;
+        Ok(self)
+    }
+
+    pub(super) fn api_key_header(&self) -> &HeaderName {
+        &self.api_key_header
     }
 
     pub(super) fn client(&self) -> &reqwest::Client {
@@ -446,6 +482,34 @@ mod tests {
     fn https_or_loopback_http_validates(#[case] base: &str) {
         HttpConfig::new(base).validate().expect("valid");
         HttpTransport::new(&HttpConfig::new(base)).expect("transport builds");
+    }
+
+    #[rstest]
+    #[case::private("https://10.0.0.5/v1")]
+    #[case::loopback("http://127.0.0.1:8080")]
+    #[case::decimal_loopback("http://2130706433:8080")]
+    #[case::unique_local("https://[fd00::1]")]
+    fn public_only_refuses_a_literal_address_of_the_deployment(#[case] base: &str) {
+        let config = HttpConfig::new(base);
+        HttpTransport::with_address_policy(&config, AddressPolicy::Any).expect("any address");
+        let error = HttpTransport::with_address_policy(&config, AddressPolicy::PublicOnly)
+            .expect_err("refused");
+        std::assert_matches!(error.kind(), nebula_resource::ErrorKind::Permanent);
+        let shown = error.to_string();
+        assert!(
+            !shown.contains("10.0.0.5") && !shown.contains("127.0.0.1"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn an_invalid_api_key_header_is_permanent() {
+        let transport = HttpTransport::new(&HttpConfig::new("https://api.example.com"));
+        let error = transport
+            .expect("transport")
+            .with_api_key_header("bad name")
+            .expect_err("refused");
+        std::assert_matches!(error.kind(), nebula_resource::ErrorKind::Permanent);
     }
 
     #[test]

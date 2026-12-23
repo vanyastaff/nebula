@@ -13,7 +13,7 @@
 
 - `src/lib.rs` — crate facade + public re-exports; module map.
 - `src/plugin.rs` — the `Plugin` base trait (`actions()`/`credentials()`/`resources()`/`on_load`/`on_unload`).
-- `src/resolved_plugin.rs` — `ResolvedPlugin`: eager component caches; enforces `{plugin.key()}.` namespace invariant + within-plugin dup rejection at construction (ADR-0027).
+- `src/resolved_plugin.rs` — `ResolvedPlugin`: eager component caches; enforces `{plugin.key()}.` namespace invariant (built-in credential types aside, by concrete type) + within-plugin dup rejection at construction (ADR-0027).
 - `src/registry.rs` — `PluginRegistry`: `PluginKey → Arc<ResolvedPlugin>`; `all_*` / `resolve_*` accessors.
 - `src/flavor.rs` — default-public canonical `PluginSet` and `WorkerFlavorRevision` derivation.
 - `src/flavor_context.rs` — canonically ordered execution-facing view of a frozen registry.

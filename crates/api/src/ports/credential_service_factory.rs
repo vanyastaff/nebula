@@ -15,8 +15,8 @@ use nebula_credential::runtime::{
     RefreshTransportError, TokenPostRequest, TokenPostResponse,
 };
 use nebula_credential::{
-    ApiKeyCredential, BasicAuthCredential, ErasedPendingStore, OAuth2Credential,
-    SigningKeyCredential,
+    ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, ErasedPendingStore,
+    OAuth2Credential, SigningKeyCredential,
 };
 use nebula_credential::{
     CredentialRegistry, CredentialService, CredentialServiceError, DispatchError, DispatchOps,
@@ -401,6 +401,7 @@ pub fn with_store(
     let mut ops = DispatchOps::<ErasedPendingStore>::new();
     register_runtime_ops::<ApiKeyCredential, ErasedPendingStore>(&mut ops)?;
     register_runtime_ops::<BasicAuthCredential, ErasedPendingStore>(&mut ops)?;
+    register_runtime_ops::<BearerTokenCredential, ErasedPendingStore>(&mut ops)?;
     register_runtime_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
     register_interactive_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
     register_refreshable_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;

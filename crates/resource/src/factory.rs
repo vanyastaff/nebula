@@ -545,9 +545,16 @@ pub trait ResourceFactory: private::Sealed + Send + Sync + 'static {
             .map_err(|error| error.with_resource_key(self.key()))
     }
 
+    /// Whether a row binds at most one of the credential slots (see
+    /// [`KindActivator::with_one_credential`]).
+    fn takes_one_credential(&self) -> bool {
+        false
+    }
+
     /// Validate a stored row's credential bindings for this kind **without
     /// registering anything**: every bound slot is one this kind declares,
-    /// every required slot is bound, and every selector parses as a
+    /// every required slot is bound, no second slot of a kind that
+    /// [takes one](Self::takes_one_credential) is, and every selector parses as a
     /// [`CredentialId`]. Whether the credential exists and the row's tenant
     /// may use it is decided at activation, where it is resolved.
     ///
@@ -578,6 +585,9 @@ pub trait ResourceFactory: private::Sealed + Send + Sync + 'static {
             return refuse(format!(
                 "credential_bindings: slot `{slot}` is not declared by this kind"
             ));
+        }
+        if self.takes_one_credential() && bindings.len() > 1 {
+            return refuse(format!("credential_bindings: {ONE_CREDENTIAL}"));
         }
         for (slot, required) in declared {
             match bindings.get(slot) {
@@ -651,6 +661,8 @@ pub trait ResourceFactory: private::Sealed + Send + Sync + 'static {
     }
 }
 
+const ONE_CREDENTIAL: &str = "this kind takes one credential, and several slots are bound";
+
 /// Per-`R` [`ResourceFactory`] that closes over the pieces the erased
 /// boundary cannot synthesize generically: a factory that produces the
 /// `resource: R` value and a factory that produces `R::Topology`.
@@ -675,6 +687,7 @@ where
     resource_factory: FRes,
     topology_factory: FTopo,
     topology_schema: Option<TopologySchemaFn>,
+    one_credential: bool,
     dependencies: Dependencies,
     definition: OnceLock<Result<ResourceDefinition, crate::ResourceAdmissionError>>,
     // Zero-sized marker — `R` is not stored but bounds the `impl`.
@@ -719,10 +732,21 @@ where
             resource_factory,
             topology_factory,
             topology_schema: None,
+            one_credential: false,
             dependencies: R::dependencies(),
             definition: OnceLock::new(),
             _marker: std::marker::PhantomData,
         }
+    }
+
+    /// Makes the credential slots alternatives, such as a token or a login: a
+    /// row binds one of them at most, and which one says how it signs in. A
+    /// row that binds more is refused when it is saved and when it is
+    /// registered.
+    #[must_use]
+    pub fn with_one_credential(mut self) -> Self {
+        self.one_credential = true;
+        self
     }
 
     fn admit_definition(&self) -> Result<ResourceDefinition, crate::ResourceAdmissionError> {
@@ -801,6 +825,10 @@ where
 
     fn dependencies(&self) -> &Dependencies {
         &self.dependencies
+    }
+
+    fn takes_one_credential(&self) -> bool {
+        self.one_credential
     }
 
     fn resource_type_id(&self) -> TypeId {
@@ -884,6 +912,11 @@ where
                 crate::Error::permanent("resource factory definition admission failed")
                     .with_source(source)
             })?;
+            if self.one_credential && request.slot_bindings.len() > 1 {
+                return Err(
+                    crate::Error::permanent(ONE_CREDENTIAL).with_resource_key(crate::key_of::<R>())
+                );
+            }
             let topology = (self.topology_factory)(request.topology.as_ref())
                 .map_err(|error| error.with_resource_key(crate::key_of::<R>()))?;
             // The manager bounds the requested rate by `R`'s policy on

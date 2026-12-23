@@ -4696,6 +4696,7 @@ dependencies = [
  "chrono",
  "nebula-action",
  "nebula-core",
+ "nebula-credential",
  "nebula-engine",
  "nebula-eventbus",
  "nebula-execution",

@@ -18,7 +18,9 @@ per-integration регистрации. Плагин — это единица *
 размера: полноценная интеграционная крейта и микро-плагин используют один контракт.
 
 **Владеет:** трейтом `Plugin` (object-safe контейнер runnable trait-объектов);
-`ResolvedPlugin` (eager-кэш компонентов с инвариантом неймспейса `{plugin.key()}.`);
+`ResolvedPlugin` (eager-кэш компонентов с инвариантом неймспейса `{plugin.key()}.`;
+исключение: встроенные типы credential вроде `api_key` не имеют неймспейса, их вносит
+один плагин на registry, остальные объявляют зависимость от него);
 in-memory `PluginRegistry` (`PluginKey -> Arc<ResolvedPlugin>`); таксономией
 `PluginError` / `ComponentKind`; immutable `FrozenPluginRegistry`, `PluginSet` и
 `WorkerFlavorRevision`; derive-макросом `#[derive(Plugin)]`
@@ -245,6 +247,9 @@ Already proven by tests in this crate:
   key-surface agreement (`tests/resolved_plugin.rs`).
 - `all_*` / `resolve_*` ownership across several registered plugins, on both the mutable and the
   frozen registry (`tests/resolved_plugin.rs`).
+- A plan over a built-in credential type compiles through a declared dependency on the
+  plugin that contributes it, and is refused without one
+  (`tests/builtin_credentials.rs`).
 - Freeze refusal of a component key exposed by plugins with overlapping namespaces, with a
   positive control for distinct keys (`tests/frozen_registry.rs`).
 

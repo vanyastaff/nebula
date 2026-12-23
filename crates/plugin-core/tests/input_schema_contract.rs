@@ -161,7 +161,8 @@ macro_rules! input_contract {
 fn core_bundle_announces_the_changed_action_contracts() {
     let plugin = ResolvedPlugin::from(CorePlugin::try_new().unwrap()).unwrap();
     assert_eq!(plugin.version().major, 2);
-    assert_eq!(plugin.version().minor, 0);
+    // 2.1 contributes the built-in credential types; the actions are those of 2.0.
+    assert_eq!(plugin.version().minor, 1);
 }
 
 input_contract!(aggregate_input, aggregate::AggregateInput, "core.aggregate",
