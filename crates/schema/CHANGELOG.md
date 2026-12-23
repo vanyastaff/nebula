@@ -61,7 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ListWidget::KeyValue`. The item must have two fields, the key and the value;
   schema construction reports `widget.key_value_item` otherwise.
 - `#[property(validate(unique_by(key)))]` adds `Rule::unique_by`, and the form
-  shows it as `constraints.unique_by`. A key that the item does not declare is a
+  shows it as `constraints.unique_by`. A key that the item does not declare, or
+  any key of an item that is text, a number, a boolean, code or a file, is a
   `dangling_reference`.
 
 ### Added: JSON Fields

@@ -693,10 +693,17 @@ fn a_key_value_list_needs_pairs_and_a_unique_key_that_exists() {
         #[property(validate(unique_by(title)))]
         headers: Vec<Header>,
     }
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "only the schema is read")]
+    struct NotRecords {
+        #[property(validate(unique_by(title)))]
+        headers: Vec<String>,
+    }
 
     for (report, code) in [
         (Words::schema().unwrap_err(), "widget.key_value_item"),
         (NoSuchKey::schema().unwrap_err(), "dangling_reference"),
+        (NotRecords::schema().unwrap_err(), "dangling_reference"),
     ] {
         assert_eq!(report.errors().next().unwrap().code(), code);
     }
