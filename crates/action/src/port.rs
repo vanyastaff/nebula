@@ -95,18 +95,23 @@ pub struct SupportPort {
 
 /// A config-driven output port template (e.g. Switch node outputs).
 ///
-/// At resolve time, the engine reads an array from the node's config at
-/// `source_field` and generates one concrete output port per element.
+/// The node has one output port for each element of the array its parameters
+/// hold at `source_field`. The port is named by `label_field` of the element, or
+/// `{key}_{index}` without a `label_field`.
+///
+/// A connection from such a port is checked when the workflow is activated, so
+/// the array must be a literal parameter by then. The fallback port needs no
+/// array.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DynamicPort {
-    /// Base key prefix for generated ports (e.g. `"rule"` → `"rule_0"`, `"rule_1"`).
+    /// Name prefix of the ports without a `label_field` (`"rule"` gives `"rule_0"`, `"rule_1"`).
     pub key: PortKey,
     /// Config path to the array that drives port generation (e.g. `"rules"`).
     pub source_field: String,
-    /// Optional field name within each array element to use as the port label.
+    /// Field of an array element whose text is the port name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_field: Option<String>,
-    /// Whether to append a fallback port after the generated ports.
+    /// Whether the node also has a `default` port, for when no element applies.
     #[serde(default)]
     pub include_fallback: bool,
 }

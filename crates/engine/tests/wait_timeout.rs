@@ -47,6 +47,7 @@ mod exact_fixture;
 use nebula_action::{
     ActionError,
     action::Action,
+    output::{ActionOutput, DataReference},
     result::{ActionResult, WaitCondition},
     stateless::StatelessAction,
 };
@@ -107,6 +108,7 @@ macro_rules! static_action_impl {
 /// the timeout timer on `wait_heap`.
 struct WebhookWaitWithTimeout {
     timeout: Duration,
+    partial_output: Option<ActionOutput<serde_json::Value>>,
 }
 
 static_action_impl!(
@@ -130,7 +132,7 @@ impl StatelessAction for WebhookWaitWithTimeout {
                 callback_id: WEBHOOK_CALLBACK.to_owned(),
             },
             timeout: Some(self.timeout),
-            partial_output: None,
+            partial_output: self.partial_output.clone(),
         })
     }
 }
@@ -362,9 +364,21 @@ fn build_registry(
     main_count: &Arc<AtomicU32>,
     error_count: &Arc<AtomicU32>,
 ) -> Arc<ActionRegistry> {
+    build_registry_with(timeout, None, main_count, error_count)
+}
+
+fn build_registry_with(
+    timeout: Duration,
+    partial_output: Option<ActionOutput<serde_json::Value>>,
+    main_count: &Arc<AtomicU32>,
+    error_count: &Arc<AtomicU32>,
+) -> Arc<ActionRegistry> {
     let registry = Arc::new(ActionRegistry::new());
     registry
-        .register_stateless_instance(WebhookWaitWithTimeout { timeout })
+        .register_stateless_instance(WebhookWaitWithTimeout {
+            timeout,
+            partial_output,
+        })
         .expect("valid test catalog definition");
     registry
         .register_stateless_instance(CountingEcho {
@@ -955,12 +969,25 @@ async fn signal_wait_with_timeout_fires_error_port_on_timeout() {
 /// rather than a hand-built string of the same bytes); no assertion available at
 /// this site does, which is why the unit-level provenance gate lives in
 /// `crates/engine/src/engine/tests.rs`.
+///
+/// What the node had when it started to wait does not matter to the handler, a
+/// file in an outside storage included, which the engine cannot hand on.
+#[rstest::rstest]
+#[case::no_partial_output(None)]
+#[case::partial_output_out_of_reach(Some(ActionOutput::Reference(DataReference {
+    storage_type: "s3".to_owned(),
+    path: "bucket/file".to_owned(),
+    size: None,
+    content_type: None,
+})))]
 #[tokio::test]
-async fn wait_timeout_on_error_payload_carries_the_durable_envelope_display() {
+async fn wait_timeout_on_error_payload_carries_the_durable_envelope_display(
+    #[case] partial_output: Option<ActionOutput<serde_json::Value>>,
+) {
     let main_count = Arc::new(AtomicU32::new(0));
     let error_count = Arc::new(AtomicU32::new(0));
     let timeout = Duration::from_millis(120);
-    let registry = build_registry(timeout, &main_count, &error_count);
+    let registry = build_registry_with(timeout, partial_output, &main_count, &error_count);
     let engine = Arc::new(make_engine(registry));
     let wf = Arc::new(make_workflow(/* with_error_port */ true, timeout));
 

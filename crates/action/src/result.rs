@@ -122,10 +122,18 @@ pub enum ActionResult<T> {
     /// [`Branch`](Self::Branch) or [`Route`](Self::Route) instead;
     /// `MultiOutput` expresses "multiple ports fired with data in the same
     /// dispatch."
+    ///
+    /// # What the next nodes read
+    ///
+    /// The engine hands on one value of a node, whichever port an edge leaves:
+    /// `main_output`, else the output of the `out` port, else the output that all
+    /// ports carry. A node that reads this one after a named port with another
+    /// output fails with `ENGINE:OUTPUT_WITHHELD`.
     MultiOutput {
-        /// Per-port output data.
+        /// Output of each port that fires.
         outputs: HashMap<PortKey, ActionOutput<T>>,
-        /// Optional primary output sent to the default port.
+        /// The output handed to the next nodes, in place of what `outputs` has for
+        /// the `out` port. It fires no port by itself.
         main_output: Option<ActionOutput<T>>,
     },
 

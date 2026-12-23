@@ -27,7 +27,7 @@ impl WorkflowEngine {
         outputs: &Arc<DashMap<NodeKey, serde_json::Value>>,
         exec_state: &mut ExecutionState,
         graph: &DependencyGraph,
-        activated_edges: &mut HashMap<NodeKey, HashSet<NodeKey>>,
+        activated_edges: &mut ActivatedEdges,
         resolved_edges: &mut HashMap<NodeKey, usize>,
         required_count: &HashMap<NodeKey, usize>,
         ready_queue: &mut VecDeque<NodeKey>,

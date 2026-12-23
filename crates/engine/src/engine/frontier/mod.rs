@@ -52,7 +52,7 @@ struct FrontierCtx<'a> {
     /// permanently disabled (avoids a busy-spin on `Ready(None)`).
     resume_rx_closed: bool,
     /// Edges activated per source node (resume-pre-populated).
-    activated_edges: HashMap<NodeKey, HashSet<NodeKey>>,
+    activated_edges: ActivatedEdges,
     /// Resolved-incoming-edge count per target node (resume-pre-populated).
     resolved_edges: HashMap<NodeKey, usize>,
     /// Incoming-edge count that gates each node's readiness.
@@ -96,7 +96,7 @@ impl<'a> FrontierCtx<'a> {
         Self {
             exec_state,
             outputs,
-            withheld: Withheld::new(),
+            withheld: Withheld::default(),
             repo_version,
             resume_rx,
             resume_rx_closed: false,
@@ -155,7 +155,7 @@ impl WorkflowEngine {
         error_strategy: nebula_workflow::ErrorStrategy,
         workflow_retry_policy: Option<nebula_workflow::RetryConfig>,
         seed_nodes: Vec<NodeKey>,
-        initial_activated: HashMap<NodeKey, HashSet<NodeKey>>,
+        initial_activated: ActivatedEdges,
         initial_resolved: HashMap<NodeKey, usize>,
     ) -> Result<Option<(NodeKey, String)>, EngineError> {
         let withheld = withheld_outputs(exec_state)?;

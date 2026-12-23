@@ -189,6 +189,93 @@ fn checkpoint_limit_counts_unselected_and_non_primary_payloads() {
     ));
 }
 
+/// The operator sees what the next nodes got. A snapshot from before the
+/// checkpoint kept the only copy of an output has a copy in the attempt too, with
+/// what the engine handed on then: null without a main output.
+#[rstest::rstest]
+#[case::default_port(&[("a", 1), ("out", 2)], None, None, Some(2))]
+#[case::same_on_all(&[("a", 1), ("b", 1)], None, None, Some(1))]
+#[case::ports_differ(&[("a", 1), ("b", 2)], None, None, None)]
+#[case::main_output(&[("a", 1), ("b", 2)], Some(3), Some(3), Some(3))]
+fn a_node_with_many_ports_resumes_and_shows_what_it_handed_on(
+    #[case] ports: &[(&str, i32)],
+    #[case] main_output: Option<i32>,
+    #[case] copy: Option<i32>,
+    #[case] handed: Option<i32>,
+) {
+    let value = |value: i32| nebula_action::ActionOutput::Value(serde_json::json!(value));
+    let result = ActionResult::MultiOutput {
+        outputs: ports
+            .iter()
+            .map(|(port, output)| (PortKey::new(*port).unwrap(), value(*output)))
+            .collect(),
+        main_output: main_output.map(value),
+    };
+    let node = node_key!("node");
+    let nodes = HashSet::from([node.clone()]);
+    for old_snapshot in [false, true] {
+        let mut state = ExecutionState::new(
+            ExecutionId::new(),
+            WorkflowId::new(),
+            std::slice::from_ref(&node),
+        );
+        completed(&mut state, &node, &result);
+        if old_snapshot {
+            let copy = nebula_execution::state::AttemptOutcome::Success {
+                output: nebula_execution::ExecutionOutput::inline(serde_json::json!(copy)),
+                output_bytes: 0,
+            };
+            state.record_node_attempt(node.clone(), copy).unwrap();
+        }
+        let outputs = checkpoint::validated_checkpoint_outputs(&state, &nodes, &HashSet::new());
+        assert_eq!(
+            outputs.unwrap(),
+            Vec::from_iter(handed.map(|value| (node.clone(), serde_json::json!(value))))
+        );
+        let shown = inspect_execution_outputs(&state).unwrap();
+        assert_eq!(shown.get(&node), handed.map(value).as_ref());
+    }
+}
+
+/// `source` has two edges to `target`, and only the one from `true` fired.
+#[test]
+fn an_edge_that_did_not_fire_delivers_nothing() {
+    let (source, target) = (node_key!("source"), node_key!("target"));
+    let edge = |port: PortKey| Connection::new(source.clone(), target.clone()).with_from_port(port);
+    let graph = DependencyGraph::from_parts(
+        &[
+            NodeDefinition::new(source.clone(), "A", "core", "echo").unwrap(),
+            NodeDefinition::new(target.clone(), "B", "core", "echo").unwrap(),
+        ],
+        &[
+            edge(port_key!("true")),
+            edge(port_key!("false")).with_to_port(port_key!("tools")),
+        ],
+    )
+    .unwrap();
+    let outputs = DashMap::from_iter([(source.clone(), serde_json::json!(1))]);
+    let resolve = |fired: PortKey| {
+        resolve_node_input_with_support(
+            target.clone(),
+            &graph,
+            &outputs,
+            &serde_json::json!("workflow input"),
+            &HashMap::from([(target.clone(), HashSet::from([(source.clone(), fired)]))]),
+        )
+    };
+    assert_eq!(
+        resolve(port_key!("true")),
+        (serde_json::json!(1), HashMap::new())
+    );
+    assert_eq!(
+        resolve(port_key!("false")),
+        (
+            serde_json::Value::Null,
+            HashMap::from([(port_key!("tools"), vec![serde_json::json!(1)])])
+        )
+    );
+}
+
 #[test]
 fn default_budget_still_enforces_the_durable_checkpoint_ceiling() {
     let node = node_key!("node");

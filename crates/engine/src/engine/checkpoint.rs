@@ -1,6 +1,9 @@
 //! Checked projections of execution-owned per-node replay evidence.
 
-use super::{handoff::handoff, *};
+use super::{
+    handoff::{handed_output, handoff},
+    *,
+};
 use nebula_action::ActionOutput;
 use nebula_execution::NodeCheckpoint;
 use std::io::{self, Write};
@@ -179,7 +182,7 @@ pub fn inspect_execution_outputs(
             return Err(EngineError::InvalidRecordedCheckpoint);
         }
         let output = match checkpoint_routing(evidence)? {
-            CheckpointRouting::Action(result) => primary_output(&result).cloned(),
+            CheckpointRouting::Action(result) => handed_output(&result).ok().flatten().cloned(),
             _ => checkpoint_output(evidence)?.map(ActionOutput::Value),
         };
         if let Some(output) = output.filter(|output| !output.is_empty()) {
@@ -323,12 +326,20 @@ pub(super) fn validated_checkpoint_outputs(
         {
             return Err(EngineError::InvalidRecordedCheckpoint);
         }
-        if matches!(routing, CheckpointRouting::Action(ref result) if !matches!(result.as_ref(), ActionResult::Wait { .. }))
+        // Only a snapshot from before the checkpoint kept the one copy of an output
+        // has a copy in the attempt. It holds what the engine handed on then: the
+        // plain value of the main output, or null.
+        if let CheckpointRouting::Action(result) = &routing
+            && !matches!(result.as_ref(), ActionResult::Wait { .. })
             && let Some(attempt_output) = node_state
                 .latest_attempt()
                 .and_then(|attempt| attempt.output.as_ref())
             && attempt_output.as_inline()
-                != Some(output.as_ref().unwrap_or(&serde_json::Value::Null))
+                != Some(
+                    primary_output(result)
+                        .and_then(ActionOutput::as_value)
+                        .unwrap_or(&serde_json::Value::Null),
+                )
         {
             return Err(EngineError::InvalidRecordedCheckpoint);
         }

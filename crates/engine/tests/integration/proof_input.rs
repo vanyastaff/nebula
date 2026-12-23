@@ -314,3 +314,48 @@ async fn stateful_iterations_reuse_the_resolved_proof() {
     );
     assert_eq!(ITERATION_INPUT_DECODES.load(Ordering::SeqCst), 1);
 }
+
+#[derive(Serialize, Deserialize)]
+struct RuledInput {
+    data: Option<Value>,
+    limit: Option<i64>,
+}
+
+impl HasSchema for RuledInput {
+    fn schema() -> Result<ValidSchema, ValidationReport> {
+        let present = Rule::predicate(nebula_schema::Predicate::Set(
+            nebula_schema::ValuePath::root().push("data"),
+        ));
+        Schema::builder()
+            .property(Property::json(field_key!("data")))
+            .property(Property::number(field_key!("limit")).integer())
+            .root_rule(present.expect("bounded fixture rule must admit"))
+            .build()
+    }
+}
+
+/// Activation leaves a root rule that reads an expression to the engine.
+#[tokio::test]
+async fn a_root_rule_is_checked_on_what_the_expression_gave() {
+    let parameters = [
+        ("data", ParamValue::expression("$input.rows")),
+        ("limit", ParamValue::literal(json!(3))),
+    ];
+    let (result, calls) = execute_parameters::<RuledInput>(json!({"rows": [1]}), &parameters).await;
+    assert!(result.is_success(), "{result:?}");
+    assert_eq!(calls, 1);
+
+    for rows in [json!(null), json!([])] {
+        let (result, calls) =
+            execute_parameters::<RuledInput>(json!({"rows": rows}), &parameters).await;
+        assert!(!result.is_success(), "{result:?}");
+        assert!(
+            result.node_errors[&node_key!("proof")].starts_with("ENGINE:PARAM_RESOLUTION"),
+            "{result:?}"
+        );
+        assert_eq!(
+            calls, 0,
+            "the action must not run on an input that breaks its rule"
+        );
+    }
+}

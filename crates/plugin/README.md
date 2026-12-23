@@ -182,14 +182,30 @@ the output of the previous node is that node's whole input. A node with paramete
 as its input and reads the output only as `$input`, so its edge accepts any output schema.
 Compilation, recorded-plan checking and `nebula-workflow` validation follow the same rule.
 
+An edge leaves the `error` port or a main port that the source node has. Those are the main
+flow ports its action declares, such as `true` and `false` of `core.if`. A dynamic output adds
+one port for each item of the list at its `source_field`, and `default` when it has a fallback.
+The list must be a literal parameter, such as `cases` of `core.switch`: nobody can name the
+ports of a list that an expression makes during the run. The names are the labels the action
+gets, after the transformers of its schema. When the source has a main port of its own named
+`error`, compilation refuses an edge from it, because the edge would fire for that port and
+for a failure of the node.
+
 Whole-output references into named scalar fields remain unsupported without a
 schema-to-field assignability proof. New trigger plans
 validate and retain the actual JSON root; only legacy plan checking retains null-to-object
-normalization. Current node compilation and recorded-plan checking admit root rules only
-when schema's static pass proves them against the complete parameter object. Pending root
-checks, reference-bearing parameter objects, and passthrough root rules are rejected;
-compiler epochs 1 and 3 retain their blanket node root-rule rejection. Compilation never
-completes deferred root rules or grants runtime proofs.
+normalization. Node compilation and recorded-plan checking refuse parameters that already
+break a root rule. A root rule that waits for an expression, such as "`data` is a list" with
+`data: {{ $input }}`, is left to the engine: it validates the complete input before the action
+runs and fails the node when the rule does not hold. A rule that reads only literal values is
+decided here, whatever the other parameters are. Refused are root rules together with a
+reference or without any parameters, a root rule that reads a secret supplied by an expression
+(rules see a secret as absent), and a root rule over the whole object that is still open, such
+as `unique_by`. Compiler
+epochs 1 and 3 retain their blanket node root-rule rejection. Compilation never completes deferred root rules or grants runtime proofs.
+
+A literal parameter may hold only keys the schema declares, so that a misspelled key is
+refused. An object property that declares no fields takes any key: a condition, a row of data.
 
 ## Maturity
 

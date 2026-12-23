@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nebula_action::{ActionOutput, ActionResult, BinaryData, BinaryStorage};
-use nebula_core::NodeKey;
+use nebula_core::{NodeKey, PortKey};
 use nebula_execution::{
     ExecutionCheckpoint, NodeCheckpoint, OutputWithheld, state::ExecutionState,
 };
@@ -16,12 +16,57 @@ use nebula_schema::{File, FileError};
 use nebula_workflow::{DependencyGraph, NodeDefinition, ParamValue};
 use serde_json::Value;
 
-use super::{checkpoint, primary_output};
+use super::{ActivatedEdges, checkpoint, primary_output};
 use crate::error::EngineError;
 
-/// Finished nodes whose output nobody after them can read.
-pub(super) type Withheld = BTreeMap<NodeKey, OutputWithheld>;
+/// What the nodes after a finished node cannot read.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Withheld {
+    /// Nodes that hand on nothing, and why.
+    nodes: BTreeMap<NodeKey, OutputWithheld>,
+    /// Ports that carry something else than what their node hands on.
+    ports: BTreeMap<NodeKey, HashSet<PortKey>>,
+}
 
+impl Withheld {
+    /// Replace what is known about `node` by its new result, and return what the
+    /// node hands on.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the output cannot be handed on.
+    pub(super) fn record(
+        &mut self,
+        node: &NodeKey,
+        result: &ActionResult<Value>,
+    ) -> Result<Option<Value>, OutputWithheld> {
+        self.forget(node);
+        let ports = differing_ports(result);
+        if !ports.is_empty() {
+            self.ports.insert(node.clone(), ports);
+        }
+        handoff(result).inspect_err(|reason| {
+            self.nodes.insert(node.clone(), reason.clone());
+        })
+    }
+
+    pub(super) fn forget(&mut self, node: &NodeKey) {
+        self.nodes.remove(node);
+        self.ports.remove(node);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.ports.is_empty()
+    }
+
+    /// Why `node` hands on nothing.
+    pub(super) fn reason(&self, node: &NodeKey) -> Option<&OutputWithheld> {
+        self.nodes.get(node)
+    }
+}
+
+/// The port of a node that has one output.
+const MAIN_PORT: &str = "out";
 const UNNAMED_FILE: &str = "file";
 
 /// The primary output as the next node reads it, `None` without an output.
@@ -30,25 +75,71 @@ const UNNAMED_FILE: &str = "file";
 ///
 /// Returns why the output cannot be handed on.
 pub(super) fn handoff(result: &ActionResult<Value>) -> Result<Option<Value>, OutputWithheld> {
-    primary_output(result).map_or(Ok(None), value_of)
+    handed_output(result)?.map_or(Ok(None), value_of)
+}
+
+/// A node hands on one output, whichever of its ports an edge leaves: its main
+/// output, else what its `out` port or all of its ports carry.
+pub(super) fn handed_output(
+    result: &ActionResult<Value>,
+) -> Result<Option<&ActionOutput<Value>>, OutputWithheld> {
+    let ActionResult::MultiOutput {
+        outputs,
+        main_output,
+    } = result
+    else {
+        return Ok(primary_output(result));
+    };
+    if let Some(main) = main_output.as_ref().or_else(|| outputs.get(MAIN_PORT)) {
+        return Ok(Some(main));
+    }
+    let mut ports = outputs.values();
+    let first = ports.next();
+    if ports.any(|output| Some(output) != first) {
+        return Err(OutputWithheld::PortsDiffer);
+    }
+    Ok(first)
+}
+
+/// The ports whose output is not the one their node hands on. The node after such
+/// a port would run on the data of another port. The main output of an action
+/// stands for its `out` port, so that port never differs.
+fn differing_ports(result: &ActionResult<Value>) -> HashSet<PortKey> {
+    let (ActionResult::MultiOutput { outputs, .. }, Ok(Some(handed))) =
+        (result, handed_output(result))
+    else {
+        return HashSet::new();
+    };
+    outputs
+        .iter()
+        .filter(|(port, output)| port.as_str() != MAIN_PORT && *output != handed)
+        .map(|(port, _)| port.clone())
+        .collect()
 }
 
 /// The outputs a resumed execution withholds: those its checkpoint holds and
 /// cannot hand on.
 pub(super) fn withheld_outputs(state: &ExecutionState) -> Result<Withheld, EngineError> {
-    let mut withheld = Withheld::new();
+    let mut withheld = Withheld::default();
     for (node, evidence) in state.checkpoint.iter().flat_map(ExecutionCheckpoint::nodes) {
-        let reason = match evidence {
+        match evidence {
             NodeCheckpoint::ActionResult { .. } => {
-                match checkpoint::checkpoint_routing(evidence)? {
-                    checkpoint::CheckpointRouting::Action(result) => handoff(&result).err(),
-                    _ => None,
+                if let checkpoint::CheckpointRouting::Action(result) =
+                    checkpoint::checkpoint_routing(evidence)?
+                {
+                    // Only what cannot be handed on matters here; the outputs
+                    // themselves are restored from the same checkpoint.
+                    let _ = withheld.record(node, &result);
                 }
             },
-            NodeCheckpoint::TimerCompleted { withheld, .. } => withheld.clone(),
-            _ => None,
-        };
-        withheld.extend(reason.map(|reason| (node.clone(), reason)));
+            NodeCheckpoint::TimerCompleted {
+                withheld: Some(reason),
+                ..
+            } => {
+                withheld.nodes.insert(node.clone(), reason.clone());
+            },
+            _ => {},
+        }
     }
     Ok(withheld)
 }
@@ -62,24 +153,45 @@ pub(super) fn withheld_outputs(state: &ExecutionState) -> Result<Withheld, Engin
 pub(super) fn refuse_withheld(
     node: &NodeDefinition,
     graph: &DependencyGraph,
-    activated_edges: &HashMap<NodeKey, HashSet<NodeKey>>,
+    activated_edges: &ActivatedEdges,
     withheld: &Withheld,
 ) -> Result<(), EngineError> {
     if withheld.is_empty() {
         return Ok(());
     }
     let reads_flow = reads_flow_input(&node.parameters);
-    let incoming = graph.incoming_connections(node.id.clone());
     let activated = activated_edges.get(&node.id);
+    let incoming: Vec<_> = graph
+        .incoming_connections(node.id.clone())
+        .into_iter()
+        .filter(|connection| {
+            let edge = (
+                connection.from_node.clone(),
+                connection.effective_from_port().clone(),
+            );
+            activated.is_some_and(|edges| edges.contains(&edge))
+                && (connection.to_port.is_some()
+                    || reads_flow
+                    || names_node(&node.parameters, &connection.from_node))
+        })
+        .collect();
     let connected = |source: &NodeKey| {
-        activated.is_some_and(|sources| sources.contains(source))
-            && incoming.iter().any(|connection| {
-                connection.from_node == *source && (connection.to_port.is_some() || reads_flow)
-            })
+        incoming
+            .iter()
+            .any(|connection| connection.from_node == *source)
     };
     let read = withheld
+        .nodes
         .iter()
-        .find(|&(source, _)| connected(source) || names_node(&node.parameters, source));
+        .find(|&(source, _)| connected(source) || names_node(&node.parameters, source))
+        .or_else(|| {
+            incoming.iter().find_map(|connection| {
+                let (source, ports) = withheld.ports.get_key_value(&connection.from_node)?;
+                ports
+                    .contains(connection.effective_from_port())
+                    .then_some((source, &OutputWithheld::PortsDiffer))
+            })
+        });
     read.map_or(Ok(()), |(source, reason)| {
         Err(EngineError::OutputWithheld {
             node_key: node.id.clone(),
