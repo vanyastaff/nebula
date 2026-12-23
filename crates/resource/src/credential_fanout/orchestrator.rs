@@ -94,6 +94,28 @@ impl ResourceFanoutIndex {
         resolver: &dyn CredentialSlotResolver,
         mgr: &crate::Manager,
     ) -> RotationOutcome {
+        self.replace_material(
+            cid,
+            (scope, credential_key, None),
+            resolver,
+            mgr,
+            HookWatch::UntilItEnds,
+        )
+        .await
+    }
+
+    /// [`dispatch_material_replacement`](Self::dispatch_material_replacement)
+    /// with a choice of how long each row's hook is watched. Under the
+    /// `sequence` of a retained context, a row serves again as soon as its own
+    /// part is done.
+    pub(crate) async fn replace_material(
+        &self,
+        cid: CredentialId,
+        (scope, credential_key, sequence): (&TenantScope, &CredentialKey, Option<u64>),
+        resolver: &dyn CredentialSlotResolver,
+        mgr: &crate::Manager,
+        watch: HookWatch,
+    ) -> RotationOutcome {
         let affected = self.affected(&cid);
         let has_published_binding = !affected.is_empty();
         let has_staged_binding = self.has_staged_binding(&cid);
@@ -165,7 +187,8 @@ impl ResourceFanoutIndex {
                     drain_timed_out: false,
                 };
             }
-            project_and_refresh(
+            let receiver = std::sync::Arc::clone(&managed);
+            let outcome = project_and_refresh(
                 self,
                 mgr,
                 managed,
@@ -177,11 +200,18 @@ impl ResourceFanoutIndex {
                     credential_id: cid,
                     credential_key: credential_key.clone(),
                     install_live: true,
+                    watch,
                 },
                 resolver,
                 projection_permit,
             )
-            .await
+            .await;
+            if let Some(sequence) = sequence
+                && outcome.is_settled()
+            {
+                mgr.settle_credential_binding(self, &cid, sequence, &binding, &receiver);
+            }
+            outcome
         });
         let outcomes = futures::future::join_all(dispatches).await;
         let mut summary = summarize_row_outcomes(outcomes);
@@ -300,6 +330,7 @@ impl ResourceFanoutIndex {
                                 credential_id: bound_credential_id,
                                 credential_key,
                                 install_live: true,
+                                watch: HookWatch::Brief,
                             },
                             installed_epoch,
                             (resolver, observer),
@@ -345,6 +376,7 @@ impl ResourceFanoutIndex {
                             credential_id: bound_credential_id,
                             credential_key,
                             install_live,
+                            watch: HookWatch::Brief,
                         },
                         resolver,
                         projection_permit,
@@ -360,9 +392,15 @@ impl ResourceFanoutIndex {
             let retries = self.pending_material_contexts().into_iter().map(
                 |(cid, scope, credential_key, context_sequence)| async move {
                     let outcome = self
-                        .dispatch_material_replacement(cid, &scope, &credential_key, resolver, mgr)
+                        .replace_material(
+                            cid,
+                            (&scope, &credential_key, Some(context_sequence)),
+                            resolver,
+                            mgr,
+                            HookWatch::Brief,
+                        )
                         .await;
-                    if outcome.all_hooks_settled_successfully() {
+                    if outcome.is_settled() {
                         self.complete_material_context(&cid, context_sequence, mgr);
                     }
                     outcome
@@ -735,6 +773,22 @@ struct ProjectionTarget<'a> {
     credential_id: CredentialId,
     credential_key: CredentialKey,
     install_live: bool,
+    watch: HookWatch,
+}
+
+/// How long the driver watches a refresh hook it admitted. One scan or
+/// dispatch runs at a time, so a hook watched to its end would hold up the
+/// rows of every other credential for as long as its author's backend takes.
+const BRIEF_HOOK_WATCH: Duration = Duration::from_secs(1);
+
+/// How long a dispatch watches the refresh hooks it admitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HookWatch {
+    /// Until each hook ends.
+    UntilItEnds,
+    /// For [`BRIEF_HOOK_WATCH`]. A slower hook is reported as deferred and
+    /// wakes the driver when it ends, which then settles the row.
+    Brief,
 }
 
 pub(super) struct DeferredHookWake {
@@ -772,6 +826,39 @@ impl DeferredHookWake {
     }
 }
 
+/// Whether an install failed because the slot changed after its projection was
+/// observed.
+fn is_projection_changed(error: &crate::Error) -> bool {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<crate::SlotInstallError>())
+        .is_some_and(|source| matches!(source, crate::SlotInstallError::ProjectionChanged))
+}
+
+/// Whether `slot` holds material `epoch` of credential `cid`, or a newer one.
+fn holds_material(
+    managed: &dyn crate::registry::ManagedHandle,
+    slot: &str,
+    cid: CredentialId,
+    epoch: u64,
+) -> bool {
+    managed
+        .credential_slot_projection(slot)
+        .and_then(|(_generation, installed)| installed)
+        .is_some_and(|installed| {
+            installed.credential_id() == cid && installed.material_epoch() >= epoch
+        })
+}
+
+/// Whether the release queue still owns a refresh hook of `slot`.
+fn hook_is_running(managed: &dyn crate::registry::ManagedHandle, slot: &str) -> bool {
+    managed
+        .pending_projection_hooks()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(slot)
+        .is_some_and(|hook| matches!(hook, crate::registry::ProjectionHookState::Admitted { .. }))
+}
+
 async fn project_and_refresh(
     index: &ResourceFanoutIndex,
     mgr: &crate::Manager,
@@ -788,6 +875,7 @@ async fn project_and_refresh(
         credential_id: cid,
         credential_key,
         install_live,
+        watch,
     } = target;
     // Captured before the credential is read: a successful resolve proves it
     // usable and may reopen a suspension, unless one landed after this point.
@@ -881,78 +969,116 @@ async fn project_and_refresh(
         };
     }
     let key = managed.resource_key();
+    let material_epoch = guard.metadata().material_epoch();
+    let row = std::sync::Arc::clone(&managed);
     let publication_binding = binding.clone();
-    let hook_completion_wake =
+    let hook_end_wake =
         std::sync::Arc::new(DeferredHookWake::new(index.material_hook_completion_wake()));
-    let terminal_wake = std::sync::Arc::clone(&hook_completion_wake);
-    let mut arm_deferred = false;
-    let outcome = match mgr
-        .install_and_refresh_resolved(
-            &key,
-            slot,
-            managed,
-            guard,
-            crate::manager::ResolvedAt {
-                slot_generation: Some(generation),
-                gate_ticket: Some(reopen),
+    let terminal_wake = std::sync::Arc::clone(&hook_end_wake);
+    let installed = mgr.install_resolved(
+        &key,
+        slot,
+        managed,
+        guard,
+        crate::manager::ResolvedAt {
+            slot_generation: Some(generation),
+            gate_ticket: Some(reopen),
+        },
+        (
+            || {
+                if !index.contains_published_binding(&cid, &publication_binding)
+                    || index.terminal_publication_rejected(&cid)
+                {
+                    return Err(crate::Error::not_found(&publication_binding.resource_key));
+                }
+                Ok(())
             },
-            (
-                || {
-                    if !index.contains_published_binding(&cid, &publication_binding)
-                        || index.terminal_publication_rejected(&cid)
-                    {
-                        return Err(crate::Error::not_found(&publication_binding.resource_key));
-                    }
-                    Ok(())
-                },
-                move || {
-                    drop(projection_permit);
-                },
-                move || terminal_wake.completed(),
-            ),
-        )
-        .await
-    {
-        Ok(crate::manager::EpochRefreshOutcome::Applied(outcome)) => match outcome {
-            crate::SlotDispatchOutcome::Completed { .. } => RowOutcome::Success {
+            move || {
+                drop(projection_permit);
+            },
+            move || terminal_wake.completed(),
+        ),
+    );
+    let hook = match installed {
+        Ok(crate::manager::CredentialInstall::Admitted(hook)) => hook,
+        Ok(crate::manager::CredentialInstall::Unchanged(
+            crate::manager::EpochRefreshOutcome::Pending { .. },
+        )) => {
+            return RowOutcome::Deferred {
                 drain_timed_out: false,
-            },
-            crate::SlotDispatchOutcome::TimedOut { .. } => RowOutcome::TimedOut {
+                observation_timed_out: false,
+            };
+        },
+        // The row already holds this material or a newer one.
+        Ok(crate::manager::CredentialInstall::Unchanged(_)) => {
+            return RowOutcome::Success {
                 drain_timed_out: false,
-            },
-            crate::SlotDispatchOutcome::Deferred { reason, .. } => {
-                arm_deferred = true;
+            };
+        },
+        // The activation of a stored row installs too, and may have done so
+        // while this projection was being resolved.
+        Err(error)
+            if is_projection_changed(&error)
+                && holds_material(&*row, slot, cid, material_epoch) =>
+        {
+            return if hook_is_running(&*row, slot) {
                 RowOutcome::Deferred {
                     drain_timed_out: false,
-                    observation_timed_out: matches!(
-                        reason,
-                        crate::SlotDeferralReason::ObservationTimedOut
-                    ),
+                    observation_timed_out: false,
                 }
-            },
-            crate::SlotDispatchOutcome::Abandoned { .. } => RowOutcome::Abandoned {
-                drain_timed_out: false,
-            },
-        },
-        Ok(crate::manager::EpochRefreshOutcome::Stale { .. }) => RowOutcome::Success {
-            drain_timed_out: false,
-        },
-        Ok(crate::manager::EpochRefreshOutcome::Pending { .. }) => RowOutcome::Deferred {
-            drain_timed_out: false,
-            observation_timed_out: false,
+            } else {
+                RowOutcome::Success {
+                    drain_timed_out: false,
+                }
+            };
         },
         Err(error) => {
-            tracing::warn!(credential_id = %cid, error = %error,
-                "material replacement installation or hook failed");
-            RowOutcome::Failed {
+            tracing::warn!(credential_id = %cid, resource_key = %key, slot, error = %error,
+                "material replacement installation failed");
+            return RowOutcome::Failed {
                 drain_timed_out: false,
-            }
+            };
         },
     };
-    if arm_deferred {
-        hook_completion_wake.arm_deferred();
+    let observed = match watch {
+        HookWatch::UntilItEnds => Some(mgr.observe_admitted(hook).await),
+        HookWatch::Brief => mgr.observe_admitted_for(hook, BRIEF_HOOK_WATCH).await,
+    };
+    match observed {
+        Some(Ok(crate::SlotDispatchOutcome::Completed { .. })) => RowOutcome::Success {
+            drain_timed_out: false,
+        },
+        Some(Ok(crate::SlotDispatchOutcome::TimedOut { .. })) => {
+            RowOutcome::InstalledWithoutHook(HookFailure::TimedOut)
+        },
+        Some(Ok(crate::SlotDispatchOutcome::Abandoned { .. })) => {
+            RowOutcome::InstalledWithoutHook(HookFailure::Abandoned)
+        },
+        Some(Ok(crate::SlotDispatchOutcome::Deferred { reason, .. })) => {
+            hook_end_wake.arm_deferred();
+            RowOutcome::Deferred {
+                drain_timed_out: false,
+                observation_timed_out: matches!(
+                    reason,
+                    crate::SlotDeferralReason::ObservationTimedOut
+                ),
+            }
+        },
+        Some(Err(error)) => {
+            tracing::warn!(credential_id = %cid, resource_key = %key, slot, error = %error,
+                "credential refresh hook failed; the row holds the new material and its instances are brought up to date at their next checkout");
+            RowOutcome::InstalledWithoutHook(HookFailure::Failed)
+        },
+        None => {
+            hook_end_wake.arm_deferred();
+            tracing::debug!(credential_id = %cid, resource_key = %key, slot,
+                "credential refresh hook still runs; the fan-out goes on and settles the row when it ends");
+            RowOutcome::Deferred {
+                drain_timed_out: false,
+                observation_timed_out: false,
+            }
+        },
     }
-    outcome
 }
 
 /// Why a targeted reconciliation scan runs.
@@ -1249,6 +1375,24 @@ enum RowOutcome {
     Abandoned {
         drain_timed_out: bool,
     },
+    /// The new material is installed, but its hook ended this way. Counted
+    /// under the failure it names; the row needs no further dispatch.
+    InstalledWithoutHook(HookFailure),
+}
+
+/// How a refresh hook that did not succeed ended.
+#[derive(Debug, Clone, Copy)]
+enum HookFailure {
+    Failed,
+    TimedOut,
+    Abandoned,
+}
+
+impl RowOutcome {
+    /// Whether the row holds the new material and saw its hook end.
+    const fn is_settled(self) -> bool {
+        matches!(self, Self::Success { .. } | Self::InstalledWithoutHook(_))
+    }
 }
 
 fn summarize_row_outcomes(outcomes: impl IntoIterator<Item = RowOutcome>) -> RotationOutcome {
@@ -1279,6 +1423,14 @@ fn summarize_row_outcomes(outcomes: impl IntoIterator<Item = RowOutcome>) -> Rot
                 summary.abandoned += 1;
                 summary.drain_timed_out += usize::from(drain_timed_out);
             },
+            RowOutcome::InstalledWithoutHook(failure) => {
+                summary.installed_without_hook += 1;
+                match failure {
+                    HookFailure::Failed => summary.failed += 1,
+                    HookFailure::TimedOut => summary.timed_out += 1,
+                    HookFailure::Abandoned => summary.abandoned += 1,
+                }
+            },
         }
     }
     summary
@@ -1286,7 +1438,30 @@ fn summarize_row_outcomes(outcomes: impl IntoIterator<Item = RowOutcome>) -> Rot
 
 #[cfg(test)]
 mod tests {
-    use super::{RowOutcome, summarize_row_outcomes};
+    use super::{HookFailure, RowOutcome, summarize_row_outcomes};
+
+    #[test]
+    fn a_bad_hook_end_is_counted_and_leaves_the_row_settled() {
+        let bad_ends = [
+            HookFailure::Failed,
+            HookFailure::TimedOut,
+            HookFailure::Abandoned,
+        ]
+        .map(RowOutcome::InstalledWithoutHook);
+        let outcome = summarize_row_outcomes(bad_ends);
+
+        assert_eq!(outcome.failed, 1);
+        assert_eq!(outcome.timed_out, 1);
+        assert_eq!(outcome.abandoned, 1);
+        assert_eq!(outcome.dispatched(), 3);
+        assert!(outcome.is_settled());
+
+        let undelivered = RowOutcome::Failed {
+            drain_timed_out: false,
+        };
+        let outcome = summarize_row_outcomes(bad_ends.into_iter().chain([undelivered]));
+        assert!(!outcome.is_settled());
+    }
 
     #[test]
     fn mixed_completed_and_deferred_rows_are_counted_separately() {

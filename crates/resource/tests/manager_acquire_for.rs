@@ -257,10 +257,14 @@ impl Provider for ResRes {
         Ok(())
     }
 
-    async fn on_credential_refresh(&self, _slot: &str, _runtime: &u64) -> Result<(), Error> {
+    async fn on_credential_refresh(
+        &self,
+        _slot: &str,
+        _runtime: &u64,
+    ) -> Result<nebula_resource::CredentialRefresh, Error> {
         self.refresh_total.fetch_add(1, Ordering::SeqCst);
         self.refresh_saw.store(self.id_tag, Ordering::SeqCst);
-        Ok(())
+        Ok(nebula_resource::CredentialRefresh::Applied)
     }
 
     async fn on_credential_revoke(&self, _slot: &str, _runtime: &u64) -> Result<(), Error> {

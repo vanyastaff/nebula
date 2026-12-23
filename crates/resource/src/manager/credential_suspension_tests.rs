@@ -1378,3 +1378,128 @@ async fn a_readmit_on_a_tainted_row_is_tainted() {
         CredentialReopenOutcome::Tainted
     );
 }
+
+// ---------------------------------------------------------------------------
+// Installing a refreshed credential into a registered row in place.
+// ---------------------------------------------------------------------------
+
+/// Installs `guard` as the activation of a stored row does.
+fn install_in_place<R: Provider>(
+    manager: &Manager,
+    ticket: CredentialGateTicket,
+    guard: ErasedCredentialGuard,
+) -> Result<SlotUpdate, Error> {
+    manager.install_credential_row(
+        &crate::key_of::<R>(),
+        &ScopeLevel::Global,
+        &tenant(),
+        "db",
+        ticket,
+        guard,
+    )
+}
+
+fn installed<R: Provider>(manager: &Manager) -> Option<CredentialObservedAt> {
+    manager
+        .get_row(&crate::key_of::<R>(), &ScopeLevel::Global, &tenant())
+        .expect("row")
+        .installed_credential("db")
+}
+
+#[tokio::test]
+async fn an_install_in_place_keeps_the_row_and_its_leases() {
+    let manager = Manager::new();
+    resident(&manager);
+    assert_eq!(installed::<ResidentRow>(&manager), None, "nothing is bound");
+    seed::<ResidentRow>(&manager, material_at(1, 5)).await;
+    let registered = row::<ResidentRow>(&manager);
+    let held = acquire::<ResidentRow>(&manager).await.expect("acquire");
+
+    let ticket = ticket::<ResidentRow>(&manager);
+    let update = install_in_place::<ResidentRow>(&manager, ticket, material_at(2, 6));
+    assert_eq!(update.expect("install"), SlotUpdate::Installed);
+    assert_eq!(installed::<ResidentRow>(&manager), Some(at(2, 6)));
+    assert!(Arc::ptr_eq(&registered, &row::<ResidentRow>(&manager)));
+    assert!(!held.is_closing(), "a refresh ends no admitted work");
+    drop(
+        acquire::<ResidentRow>(&manager)
+            .await
+            .expect("new work is admitted"),
+    );
+
+    // Whoever comes second, or late, changes nothing.
+    for late in [2, 1] {
+        let update = install_in_place::<ResidentRow>(&manager, ticket, material(late));
+        assert_eq!(
+            update.expect("install"),
+            SlotUpdate::Stale {
+                current_material_epoch: 2
+            }
+        );
+    }
+    assert_eq!(installed::<ResidentRow>(&manager), Some(at(2, 6)));
+}
+
+#[tokio::test]
+async fn an_install_in_place_reopens_only_what_its_ticket_saw() {
+    let manager = Manager::new();
+    resident(&manager);
+    seed::<ResidentRow>(&manager, material(1)).await;
+    suspend::<ResidentRow>(&manager, REAUTH);
+    let current = ticket::<ResidentRow>(&manager);
+    let _ = install_in_place::<ResidentRow>(&manager, current, material(2)).expect("install");
+    assert!(!is_suspended::<ResidentRow>(&manager));
+
+    let superseded = ticket::<ResidentRow>(&manager);
+    suspend::<ResidentRow>(&manager, BLOCKED);
+    let _ = install_in_place::<ResidentRow>(&manager, superseded, material(3)).expect("install");
+    assert!(
+        is_suspended::<ResidentRow>(&manager),
+        "a denial recorded after the ticket stands"
+    );
+}
+
+#[tokio::test]
+async fn a_row_that_takes_no_material_says_so() {
+    let manager = Manager::new();
+    let elsewhere = {
+        let other = Manager::new();
+        resident(&other);
+        ticket::<ResidentRow>(&other)
+    };
+    let missing =
+        install_in_place::<ResidentRow>(&manager, elsewhere, material(1)).expect_err("no such row");
+    assert_eq!(missing.kind(), &ErrorKind::NotFound);
+
+    resident(&manager);
+    seed::<ResidentRow>(&manager, material(1)).await;
+    let ticket = ticket::<ResidentRow>(&manager);
+    let _tainted = manager
+        .taint_slot_for_identity(
+            &crate::key_of::<ResidentRow>(),
+            ScopeLevel::Global,
+            "db",
+            &tenant(),
+        )
+        .expect("taint");
+    install_in_place::<ResidentRow>(&manager, ticket, material(2))
+        .expect_err("a revoked row takes no material");
+    assert_eq!(installed::<ResidentRow>(&manager), Some(at(1, 1)));
+}
+
+/// The hook only spares an instance its replacement; the material counts.
+#[tokio::test]
+async fn material_is_in_even_when_the_queue_refuses_the_refresh_hook() {
+    let manager = Manager::new();
+    resident(&manager);
+    seed::<ResidentRow>(&manager, material(1)).await;
+    let ticket = ticket::<ResidentRow>(&manager);
+    row::<ResidentRow>(&manager).release_queue.close();
+
+    let update = install_in_place::<ResidentRow>(&manager, ticket, material(2));
+    assert_eq!(update.expect("install"), SlotUpdate::Installed);
+    assert_eq!(
+        installed::<ResidentRow>(&manager).map(CredentialObservedAt::material_epoch),
+        Some(2)
+    );
+}

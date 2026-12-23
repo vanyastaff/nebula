@@ -53,11 +53,17 @@ impl BearerMaterial for OAuth2Token {}
 /// [`HttpTransport`], and which says how its pinned credential slots
 /// authenticate a request.
 ///
+/// The transport holds no credential: [`authorize`](Self::authorize) adds it to
+/// each request. So such a resource answers a credential refresh with
+/// [`CredentialRefresh::Applied`](nebula_resource::CredentialRefresh::Applied),
+/// as below. Without that override the framework replaces the transport on
+/// each refresh, and its open connections with it.
+///
 /// ```
 /// use nebula_sdk::integration::credential::BearerTokenCredential;
 /// use nebula_sdk::integration::resource::{
-///     Component, CredentialSlot, Error, Metadata, OperationError, Provider, Resident,
-///     ResidentProvider, Resource, ResourceContext,
+///     Component, CredentialRefresh, CredentialSlot, Error, Metadata, OperationError, Provider,
+///     Resident, ResidentProvider, Resource, ResourceContext,
 ///     http::{Authorize, HttpApi, HttpConfig, HttpTransport},
 ///     kind,
 /// };
@@ -86,6 +92,10 @@ impl BearerMaterial for OAuth2Token {}
 ///
 ///     async fn create(&self, config: &HttpConfig, _: &ResourceContext) -> Result<HttpTransport, Error> {
 ///         HttpTransport::new(config)
+///     }
+///
+///     async fn on_credential_refresh(&self, _: &str, _: &HttpTransport) -> Result<CredentialRefresh, Error> {
+///         Ok(CredentialRefresh::Applied)
 ///     }
 /// }
 ///

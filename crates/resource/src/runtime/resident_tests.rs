@@ -426,6 +426,46 @@ async fn built_epoch_records_post_create_slot_epoch_not_presample() {
     );
 }
 
+/// The create read one of two credentials and nobody can tell which, so the
+/// master is asked before a second caller gets it.
+#[tokio::test]
+async fn a_master_created_while_the_slot_changed_is_not_shared_unasked() {
+    let slot: SlotCell<FakeCred> = SlotCell::empty();
+    slot.store(StdArc::new(FakeCred(CRED_OLD)));
+    let resource = SlotReadResident {
+        slot: StdArc::new(slot),
+        entered_before_read: StdArc::new(Notify::new()),
+        release_read: StdArc::new(Notify::new()),
+        park_before_read: StdArc::new(AtomicBool::new(true)),
+    };
+    let rt = Resident::<SlotReadResident>::new(Config::default());
+    let ctx = test_ctx();
+    let retained = crate::RetainedStore::for_test();
+
+    let (first, ()) = tokio::join!(
+        rt.clone_or_create(&resource, &true, &ctx, &retained),
+        async {
+            resource.entered_before_read.notified().await;
+            resource.slot.store(StdArc::new(FakeCred(CRED_NEW)));
+            resource.release_read.notify_one();
+        }
+    );
+    let first = first.expect("create");
+    resource.park_before_read.store(false, Ordering::SeqCst);
+
+    // Its hook is the default one, so asking means replacing.
+    let second = rt
+        .clone_or_create(&resource, &true, &ctx, &retained)
+        .await
+        .expect("create again");
+    assert!(!Arc::ptr_eq(first.entry(), second.entry()));
+    let third = rt
+        .clone_or_create(&resource, &true, &ctx, &retained)
+        .await
+        .expect("share");
+    assert!(Arc::ptr_eq(second.entry(), third.entry()));
+}
+
 #[tokio::test]
 async fn built_epoch_matches_slot_epoch_with_no_race() {
     let slot: SlotCell<FakeCred> = SlotCell::empty();
@@ -535,10 +575,14 @@ impl Provider for MeetingResident {
         Ok(1)
     }
 
-    async fn on_credential_refresh(&self, _slot: &str, _instance: &u32) -> Result<(), Error> {
+    async fn on_credential_refresh(
+        &self,
+        _slot: &str,
+        _instance: &u32,
+    ) -> Result<crate::CredentialRefresh, Error> {
         self.hook_entered.notify_one();
         self.hook_release.notified().await;
-        Ok(())
+        Ok(crate::CredentialRefresh::Applied)
     }
 }
 

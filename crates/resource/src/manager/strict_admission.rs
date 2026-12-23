@@ -18,7 +18,10 @@
 //!    is joined for a bounded wait (the credential crate's
 //!    `REFRESH_JOIN_*` bounds), each pause jittered over the upper half of
 //!    its step so a fleet that met the same refresh does not re-read in
-//!    lockstep.
+//!    lockstep. With a live rotation fan-out, a read that found newer material
+//!    than the row holds is joined too: the fan-out is asked to install it now
+//!    and the unit waits for that, at most [`REBIND_JOIN_WAIT`]. A refresh made
+//!    by another process then costs the unit a moment instead of a refusal.
 //! 2. **Decide and apply, under `Manager.admission`**
 //!    ([`AdmissionLink::apply_strict_reading_under_admission`](super::AdmissionLink::apply_strict_reading_under_admission),
 //!    which [`Manager::apply_strict_reading_under_admission`] delegates to):
@@ -31,7 +34,7 @@
 //! | Slot read | Gate change | Unit |
 //! |---|---|---|
 //! | available at the installed material | reopen/readmit if suspended or newer use revision | admitted (if the row admits afterwards) |
-//! | available or refreshing at newer material | none | `Rebinding` |
+//! | available or refreshing at newer material, still not installed after the join | none | `Rebinding` |
 //! | available at older material | none | `CheckUnavailable` |
 //! | refresh still in flight after the join | none | `RefreshInFlight` |
 //! | blocked: reauthentication | suspend (witnessed) | `ReauthRequired` |
@@ -70,6 +73,12 @@ use crate::{
     resource::Provider,
     runtime::{admission::UseMark, managed::ManagedResource},
 };
+
+/// How long one unit waits for the rotation fan-out to install material it
+/// read before the row held it. As long as the retry hint of the refusal it
+/// avoids, twice over: the fan-out resolves one credential in far less.
+#[cfg(feature = "rotation")]
+pub(crate) const REBIND_JOIN_WAIT: Duration = Duration::from_secs(2);
 
 /// One bound slot to read: whose credential, and what the row installed.
 #[derive(Debug, Clone)]
@@ -305,7 +314,89 @@ impl<R: Provider> ManagedResource<R> {
             }
             slots
         };
+        #[cfg(feature = "rotation")]
+        self.join_rebinding(reads, &slots, deadline).await;
         Some(StrictReading { ticket, slots })
+    }
+
+    /// Waits while the rotation fan-out brings the row to the material `slots`
+    /// read, asking for it first. Returns at once when nothing is to be waited
+    /// for: the row holds the material, a slot denies for another reason, or no
+    /// driver runs that would install it. The caller decides afterwards against
+    /// what the row holds then.
+    ///
+    /// Also waits out a row the fan-out took out of service to reread its
+    /// credential, which would refuse the unit just as briefly.
+    ///
+    /// Cancel safe: the wait holds nothing.
+    #[cfg(feature = "rotation")]
+    async fn join_rebinding(
+        &self,
+        reads: &CredentialReads,
+        slots: &[(&'static str, SlotOutcome)],
+        deadline: Option<tokio::time::Instant>,
+    ) {
+        let started = tokio::time::Instant::now();
+        let bound = started + REBIND_JOIN_WAIT;
+        let limit = deadline.map_or(bound, |deadline| deadline.min(bound));
+        let mut waited = false;
+        loop {
+            // Armed before the state is read, so an install in between wakes it.
+            let changed = self.phase_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let deny = decide(slots, |slot| installed_mark(self, slot)).deny;
+            let expected = !self.is_tainted()
+                && match deny {
+                    // Also on a suspended row: newer material reopens it.
+                    Some(CredentialUnavailableReason::Rebinding) => {
+                        self.request_newer_material(reads, slots)
+                    },
+                    None => {
+                        self.phase() == crate::state::ResourcePhase::Initializing
+                            && reads.fanouts().has_live_driver()
+                    },
+                    Some(_) => false,
+                };
+            if !expected || tokio::time::Instant::now() >= limit {
+                if waited {
+                    tracing::debug!(
+                        resource.key = %crate::key_of::<R>(),
+                        waited_ms = started.elapsed().as_millis() as u64,
+                        ?deny,
+                        "strict credential read: waited for the row to be brought up to date"
+                    );
+                }
+                return;
+            }
+            waited = true;
+            // A scan that ran before the material was readable, or failed, is
+            // asked for again.
+            let ask_again = tokio::time::Instant::now() + crate::credential_fanout::RESCAN_INTERVAL;
+            let _woken = tokio::time::timeout_at(limit.min(ask_again), changed).await;
+        }
+    }
+
+    /// Asks the fan-out for every credential `slots` read at newer material
+    /// than the row holds; `false` when nobody would install one of them.
+    #[cfg(feature = "rotation")]
+    fn request_newer_material(
+        &self,
+        reads: &CredentialReads,
+        slots: &[(&'static str, SlotOutcome)],
+    ) -> bool {
+        slots
+            .iter()
+            .filter_map(|&(slot, outcome)| {
+                let SlotOutcome::Observed(observation) = outcome else {
+                    return None;
+                };
+                let (_generation, installed) = self.resource.credential_slot_projection(slot)?;
+                installed
+                    .filter(|installed| observation.material_epoch() > installed.material_epoch())
+                    .map(|installed| installed.credential_id())
+            })
+            .all(|credential_id| reads.fanouts().request_rescan(credential_id))
     }
 
     /// Whether a background create (the registration warmup, the

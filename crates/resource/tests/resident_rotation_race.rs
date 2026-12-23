@@ -161,7 +161,7 @@ impl Provider for RaceResource {
         &self,
         _slot_name: &str,
         runtime: &RaceRuntime,
-    ) -> Result<(), Error> {
+    ) -> Result<nebula_resource::CredentialRefresh, Error> {
         // Two-tier-ceiling regression fixture: park before doing any work when armed
         // (see `RaceGate::park_in_refresh`); every other test leaves this
         // false and the hook proceeds immediately.
@@ -174,7 +174,7 @@ impl Provider for RaceResource {
             runtime.bound_cred.store(g.0, Ordering::SeqCst);
         }
         runtime.refresh_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(nebula_resource::CredentialRefresh::Applied)
     }
 
     async fn on_credential_revoke(

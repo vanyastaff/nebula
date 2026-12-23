@@ -220,10 +220,10 @@ pub struct ManagedResource<R: Provider> {
     pub(crate) generation: AtomicU64,
     /// Current lifecycle status (phase + last error).
     pub(crate) status: ArcSwap<ResourceStatus>,
-    /// Woken whenever the phase or the taint flag changes, so a caller
-    /// waiting for the row to accept acquires
-    /// ([`Manager::until_accepting`](crate::Manager::until_accepting)) is
-    /// told rather than polling.
+    /// Woken whenever the phase, the taint flag, a suspension or the
+    /// installed credential changes, so a caller waiting for the row to accept
+    /// acquires ([`Manager::until_accepting`](crate::Manager::until_accepting))
+    /// or to hold newer material is told rather than polling.
     pub(crate) phase_changed: Notify,
     /// Optional recovery gate for thundering-herd prevention.
     ///

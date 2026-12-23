@@ -1582,7 +1582,11 @@ impl Provider for ReplacementResource {
         Ok(())
     }
 
-    async fn on_credential_refresh(&self, _slot: &str, _runtime: &()) -> Result<(), ResourceError> {
+    async fn on_credential_refresh(
+        &self,
+        _slot: &str,
+        _runtime: &(),
+    ) -> Result<nebula_resource::CredentialRefresh, ResourceError> {
         if self.stall_hook {
             std::future::pending::<()>().await;
         }
@@ -1592,7 +1596,7 @@ impl Provider for ReplacementResource {
             .expect("replacement guard installed before hook");
         self.observed.store(value.0 as usize, Ordering::SeqCst);
         self.hooks.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(nebula_resource::CredentialRefresh::Applied)
     }
 }
 
@@ -1886,9 +1890,14 @@ impl Provider for Recording {
         Ok(())
     }
 
-    async fn on_credential_refresh(&self, _s: &str, _r: &()) -> Result<(), ResourceError> {
+    async fn on_credential_refresh(
+        &self,
+        _s: &str,
+        _r: &(),
+    ) -> Result<nebula_resource::CredentialRefresh, ResourceError> {
         self.rec.refresh.fetch_add(1, Ordering::SeqCst);
-        drive(self.behaviour).await
+        drive(self.behaviour).await?;
+        Ok(nebula_resource::CredentialRefresh::Applied)
     }
 
     async fn on_credential_revoke(&self, _s: &str, _r: &()) -> Result<(), ResourceError> {

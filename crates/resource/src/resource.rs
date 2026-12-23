@@ -398,6 +398,23 @@ impl TeardownCx {
     }
 }
 
+/// What [`Provider::on_credential_refresh`] did with a live instance.
+///
+/// The framework cannot see whether an instance took the new credential, so
+/// the hook says. The default hook answers [`Replace`](Self::Replace): an
+/// instance built with the old credential is not handed out again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "an instance the hook did not bring up to date must be replaced"]
+pub enum CredentialRefresh {
+    /// The instance works with the new credential from here on, or never held
+    /// one (it reads the slot for every call).
+    Applied,
+    /// The instance still works with the old credential. The framework stops
+    /// handing it out and builds another one with the current credential; a
+    /// caller that already holds it keeps it until release.
+    Replace,
+}
+
 /// Relative cost of a [`Provider::check`] probe — the framework maintenance
 /// reaper uses it to space background health probes so an expensive check is
 /// not run every sweep over a pool of idle instances.
@@ -600,39 +617,49 @@ pub trait Provider:
         ctx: &ResourceContext,
     ) -> Result<Self::Instance, crate::Error>;
 
-    /// Called by the engine rotation fan-out after it has swapped the
-    /// rotated credential into this resource's slot. `&self`: the resource
-    /// impl is an immutable descriptor; blue-green / re-auth acts on
-    /// `instance`'s own interior mutability. `slot_name` identifies which
-    /// `#[credential]` slot rotated.
+    /// Called after the framework has put a refreshed credential into this
+    /// resource's slot, once for every live instance built before that.
     ///
-    /// Multi-credential resources can choose to refresh only the affected
-    /// sub-system (e.g. swap a single pool, refresh a single header) rather
-    /// than recycling the whole instance. Connection-bound resources (Pool,
-    /// Service, Transport) typically override with the blue-green swap
-    /// pattern: build a fresh pool from the rotated credential, atomically
-    /// swap into an `Arc<RwLock<Pool>>`, let RAII drain old handles.
+    /// `slot_name` names the `#[credential]` slot that changed, so a resource
+    /// with several credentials can refresh only the part that uses it. The
+    /// slot accessor already returns the new guard. `&self` is an immutable
+    /// descriptor: re-authentication acts on `instance`'s own interior
+    /// mutability.
     ///
-    /// **Invariant** per slot model §Seam: implementer must handle every
-    /// declared credential slot name. `slot_name` is validated before this
-    /// hook is ever dispatched: `Manager::refresh_slot` / `taint_slot`
-    /// reject a slot name that does not match one of
-    /// [`HasCredentialSlots::credential_slot_names`] with a typed
-    /// [`Error::unknown_credential_slot`](crate::Error::unknown_credential_slot)
-    /// — this hook never observes an undeclared slot.
+    /// The answer decides what happens to the instance:
     ///
-    /// Cancellation safety: implementations MUST be cancel-safe — if
-    /// the returned future is dropped mid-await, the resource MUST
-    /// remain consistent.
+    /// | Answer | The instance |
+    /// |---|---|
+    /// | [`Applied`](CredentialRefresh::Applied) | keeps serving |
+    /// | [`Replace`](CredentialRefresh::Replace) | is not handed out again; the next acquire builds another one |
+    /// | an error, a panic or a timeout | gets the hook once more before it is handed out, and is replaced if that fails too |
     ///
-    /// Default: no-op.
+    /// Override it when an instance can take a new credential in place (a
+    /// pool that swaps its login, a client that re-reads a header), or when
+    /// it holds no credential at all because every call reads the slot. An
+    /// instance that logs in once, such as a database connection, needs no
+    /// override: replacing it is the only way to change its login.
+    ///
+    /// The hook may run more than once for one refresh: when it is
+    /// delivered and an acquire meets an instance that is still behind.
+    /// `slot_name` is always one of
+    /// [`HasCredentialSlots::credential_slot_names`]; a dispatch for any other
+    /// name is refused with
+    /// [`Error::unknown_credential_slot`](crate::Error::unknown_credential_slot).
+    ///
+    /// Default: [`CredentialRefresh::Replace`].
+    ///
+    /// # Cancel safety
+    ///
+    /// Must be cancel-safe: the future may be dropped at any await, and the
+    /// instance must stay consistent.
     async fn on_credential_refresh(
         &self,
         slot_name: &str,
         instance: &Self::Instance,
-    ) -> Result<(), crate::Error> {
+    ) -> Result<CredentialRefresh, crate::Error> {
         let _ = (slot_name, instance);
-        Ok(())
+        Ok(CredentialRefresh::Replace)
     }
 
     /// Called by the engine fan-out when a slot's credential is revoked.

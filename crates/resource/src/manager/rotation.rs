@@ -117,6 +117,21 @@ pub(crate) struct ResolvedAt {
     pub(crate) gate_ticket: Option<super::CredentialGateTicket>,
 }
 
+/// What the synchronous half of an install did; see `Manager::install_resolved`.
+#[must_use = "an admitted hook must be watched or knowingly left to the queue"]
+pub(crate) enum CredentialInstall {
+    /// No hook was admitted: the outcome is `Stale` or `Pending`.
+    Unchanged(EpochRefreshOutcome),
+    /// The row holds the material and the release queue owns its hook.
+    Admitted(AdmittedRefresh),
+}
+
+/// A refresh hook the release queue owns, with when its install began.
+pub(crate) struct AdmittedRefresh {
+    accepted: crate::runtime::acquire_loop::AcceptedSlotHook,
+    started: Instant,
+}
+
 /// Result of an epoch-ordered guard installation and refresh-hook dispatch.
 #[derive(Debug)]
 #[must_use = "refresh installation and hook outcomes must be observed"]
@@ -332,11 +347,10 @@ impl Manager {
             .admission
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let staged = index.stage_bind_with_context(credential_id, binding, scope, credential_key);
-        if staged {
-            self.demote_published_credential_bindings(index, &credential_id);
-        }
-        staged
+        // Rows of the same credential that already serve are left alone: a new
+        // registration says nothing about the material they hold. The staged
+        // row itself is published fenced until its credential is reread.
+        index.stage_bind_with_context(credential_id, binding, scope, credential_key)
     }
 
     #[cfg(feature = "rotation")]
@@ -524,8 +538,8 @@ impl Manager {
             .await
     }
 
-    /// Advances an initialization-fenced row only after every retained
-    /// replacement context targeting that row has settled.
+    /// Advances an initialization-fenced row only after it settled every
+    /// retained replacement context targeting it.
     #[cfg(feature = "rotation")]
     pub(crate) fn promote_reconciled_credential_binding(
         &self,
@@ -537,6 +551,46 @@ impl Manager {
             .admission
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.promote_unfenced_binding(index, credential_id, binding);
+    }
+
+    /// Lets one row serve again once it holds the material announced under
+    /// `sequence` and its hook ended, without waiting for the other rows of
+    /// the credential. `managed` is the registration that received the
+    /// material: a row that replaced it since is not settled by its result.
+    #[cfg(feature = "rotation")]
+    pub(crate) fn settle_credential_binding(
+        &self,
+        index: &crate::ResourceFanoutIndex,
+        credential_id: &nebula_credential::CredentialId,
+        sequence: u64,
+        binding: &crate::Bind,
+        managed: &Arc<dyn crate::registry::ManagedHandle>,
+    ) {
+        // Publication of a successor takes the same lock, so the registration
+        // checked here is the one marked settled.
+        let _admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self
+            .registry
+            .contains_managed(&binding.resource_key, managed)
+            || !index.mark_material_settled(credential_id, sequence, binding)
+        {
+            return;
+        }
+        self.promote_unfenced_binding(index, credential_id, binding);
+    }
+
+    /// Caller holds lifecycle admission.
+    #[cfg(feature = "rotation")]
+    fn promote_unfenced_binding(
+        &self,
+        index: &crate::ResourceFanoutIndex,
+        credential_id: &nebula_credential::CredentialId,
+        binding: &crate::Bind,
+    ) {
         if !index.contains_published_binding(credential_id, binding)
             || index.binding_is_fenced(credential_id, binding)
         {
@@ -586,6 +640,104 @@ impl Manager {
         .await
     }
 
+    /// Installs a newly resolved credential into slot `slot` of the registered
+    /// row `(key, scope, slot_identity)`, in place.
+    ///
+    /// The registration stays: handles and admitted leases keep working, new
+    /// work runs under the new material, and an instance built with the old one
+    /// is refreshed or replaced before it is handed out again. Registering the
+    /// row again would close all of them.
+    ///
+    /// Take `ticket` with
+    /// [`credential_gate_ticket`](Self::credential_gate_ticket) before resolving
+    /// `guard`. The material just resolved proves the credential usable, so it
+    /// also reopens a suspension recorded before the ticket.
+    ///
+    /// Returns [`SlotUpdate::Stale`](crate::SlotUpdate::Stale) when the row
+    /// already holds this material or a newer one, for example because the
+    /// rotation fan-out was faster.
+    /// [`on_credential_refresh`](crate::Provider::on_credential_refresh) runs on
+    /// the release queue; this call does not wait for it, and its failure is
+    /// reported through metrics and events, not here.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, with the slot unchanged, when no such row is
+    /// registered, the row was revoked or is shutting down, or the slot does
+    /// not accept the guard.
+    pub fn install_credential_row(
+        &self,
+        key: &ResourceKey,
+        scope: &ScopeLevel,
+        slot_identity: &crate::dedup::SlotIdentity,
+        slot: &str,
+        ticket: super::CredentialGateTicket,
+        guard: nebula_credential::ErasedCredentialGuard,
+    ) -> Result<crate::SlotUpdate, Error> {
+        let managed = self.lookup_any_for_slot_identity_structural(key, scope, slot_identity)?;
+        let metadata = guard.metadata().clone();
+        let resolved_at = ResolvedAt {
+            slot_generation: None,
+            gate_ticket: Some(ticket),
+        };
+        let hook_ended = self.wake_fanout_on_hook_end();
+        match self.install_resolved(
+            key,
+            slot,
+            Arc::clone(&managed),
+            guard,
+            resolved_at,
+            (|| Ok(()), || {}, hook_ended),
+        ) {
+            Ok(CredentialInstall::Admitted(_queue_owned)) => Ok(crate::SlotUpdate::Installed),
+            Ok(CredentialInstall::Unchanged(outcome)) => Ok(crate::SlotUpdate::Stale {
+                current_material_epoch: match outcome {
+                    EpochRefreshOutcome::Stale {
+                        current_material_epoch,
+                    } => current_material_epoch,
+                    EpochRefreshOutcome::Pending { material_epoch } => material_epoch,
+                    EpochRefreshOutcome::Applied(_) => metadata.material_epoch(),
+                },
+            }),
+            // The queue refused the hook after the material was in. Checkout
+            // brings the row's instances up to date without it.
+            Err(error)
+                if managed
+                    .credential_slot_projection(slot)
+                    .is_some_and(|(_, installed)| installed.as_ref() == Some(&metadata)) =>
+            {
+                tracing::warn!(
+                    target: "nebula.resource",
+                    %key,
+                    slot,
+                    error = %error,
+                    "credential installed, but its refresh hook could not be queued; \
+                     instances are brought up to date at their next checkout"
+                );
+                Ok(crate::SlotUpdate::Installed)
+            },
+            Err(error) => Err(error),
+        }
+    }
+
+    /// What a refresh hook admitted outside the fan-out does when it ends: a
+    /// fan-out that met it still running waits for that before it settles the
+    /// row.
+    fn wake_fanout_on_hook_end(&self) -> impl FnOnce() + Send + 'static {
+        #[cfg(feature = "rotation")]
+        let wakes: Vec<_> = self
+            .attached_rotation_indexes()
+            .iter()
+            .map(|index| index.material_hook_completion_wake())
+            .collect();
+        move || {
+            #[cfg(feature = "rotation")]
+            for wake in wakes {
+                wake.notify_one();
+            }
+        }
+    }
+
     /// Installs `guard` into `slot` of `managed` and admits its refresh hook.
     ///
     /// `resolved_at` carries what the caller observed before it resolved
@@ -613,7 +765,67 @@ impl Manager {
         F: FnOnce(),
         H: FnOnce() + Send + 'static,
     {
-        let (admission_check, projection_complete, hook_completed) = callbacks;
+        match self.install_resolved(key, slot, managed, guard, resolved_at, callbacks)? {
+            CredentialInstall::Unchanged(outcome) => Ok(outcome),
+            CredentialInstall::Admitted(hook) => self
+                .observe_admitted(hook)
+                .await
+                .map(EpochRefreshOutcome::Applied),
+        }
+    }
+
+    /// Watches an admitted refresh hook until it ends.
+    pub(crate) async fn observe_admitted(
+        &self,
+        hook: AdmittedRefresh,
+    ) -> Result<SlotDispatchOutcome, Error> {
+        self.observe_refresh(
+            hook.accepted,
+            crate::hook_guard::MAX_ROTATION_DISPATCH_CEILING,
+            hook.started,
+        )
+        .await
+    }
+
+    /// Watches an admitted refresh hook for at most `limit`. `None` means it
+    /// is still queued or running: the queue owns it and its accounting, the
+    /// caller only stops watching.
+    #[cfg(feature = "rotation")]
+    pub(crate) async fn observe_admitted_for(
+        &self,
+        hook: AdmittedRefresh,
+        limit: Duration,
+    ) -> Option<Result<SlotDispatchOutcome, Error>> {
+        match tokio::time::timeout(limit, self.observe_admitted(hook)).await {
+            Ok(outcome) => Some(outcome),
+            Err(_elapsed) => {
+                if let Some(metrics) = &self.metrics {
+                    metrics.record_slot_refresh_deferred();
+                }
+                None
+            },
+        }
+    }
+
+    /// The synchronous half of
+    /// [`install_and_refresh_resolved`](Self::install_and_refresh_resolved):
+    /// from here on the row holds the new material, and the release queue owns
+    /// its refresh hook.
+    pub(crate) fn install_resolved<C, F, H>(
+        &self,
+        key: &ResourceKey,
+        slot: &str,
+        managed: Arc<dyn crate::registry::ManagedHandle>,
+        guard: nebula_credential::ErasedCredentialGuard,
+        resolved_at: ResolvedAt,
+        callbacks: (C, F, H),
+    ) -> Result<CredentialInstall, Error>
+    where
+        C: FnOnce() -> Result<(), Error>,
+        F: FnOnce(),
+        H: FnOnce() + Send + 'static,
+    {
+        let (admission_check, projection_complete, hook_ended) = callbacks;
         let ResolvedAt {
             slot_generation: expected_generation,
             gate_ticket: reopen,
@@ -660,6 +872,7 @@ impl Manager {
                     // admitting row sees nothing newer (no second publish);
                     // a suspended one clears on the new material.
                     self.reopen_after_install(key, slot, reopen, observed, &*managed);
+                    managed.phase_changed().notify_waiters();
                     let Some((generation, Some(metadata))) =
                         managed.credential_slot_projection(slot)
                     else {
@@ -702,17 +915,17 @@ impl Manager {
                             != live
                     {
                         pending.remove(slot);
-                        return Ok(EpochRefreshOutcome::Stale {
+                        return Ok(CredentialInstall::Unchanged(EpochRefreshOutcome::Stale {
                             current_material_epoch,
-                        });
+                        }));
                     }
                     if matches!(
                         pending_state,
                         Some(crate::registry::ProjectionHookState::Admitted { .. })
                     ) {
-                        return Ok(EpochRefreshOutcome::Pending {
+                        return Ok(CredentialInstall::Unchanged(EpochRefreshOutcome::Pending {
                             material_epoch: current_material_epoch,
-                        });
+                        }));
                     }
                 },
                 crate::SlotUpdate::Revoked | crate::SlotUpdate::AlreadyRevoked => {
@@ -742,11 +955,12 @@ impl Manager {
             let submission_managed = Arc::clone(&managed);
             let settlement_managed = Arc::clone(&managed);
             let settlement_slot = slot.to_owned();
-            let mut hook_completed = Some(hook_completed);
-            let terminal_observer: SlotHookTerminalObserver = Box::new(move |observation| {
-                if !matches!(observation, SlotHookObservation::Completed) {
-                    return;
-                }
+            let mut hook_ended = Some(hook_ended);
+            // Any end settles the slot. After a hook that failed, timed out or
+            // was lost, the instance it could not bring up to date is caught
+            // up or replaced at its next checkout, so nothing is left for a
+            // later dispatch of the same material to do.
+            let terminal_observer: SlotHookTerminalObserver = Box::new(move |_observation| {
                 let mut pending = settlement_managed
                     .pending_projection_hooks()
                     .lock()
@@ -756,8 +970,8 @@ impl Manager {
                 {
                     pending.remove(&settlement_slot);
                     drop(pending);
-                    if let Some(completed) = hook_completed.take() {
-                        completed();
+                    if let Some(ended) = hook_ended.take() {
+                        ended();
                     }
                 }
             });
@@ -829,13 +1043,10 @@ impl Manager {
             projection_complete();
             accepted
         };
-        self.observe_refresh(
+        Ok(CredentialInstall::Admitted(AdmittedRefresh {
             accepted,
-            crate::hook_guard::MAX_ROTATION_DISPATCH_CEILING,
             started,
-        )
-        .await
-        .map(EpochRefreshOutcome::Applied)
+        }))
     }
 
     /// Terminally clears an identity-pinned slot, then synchronously taints

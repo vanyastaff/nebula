@@ -11,6 +11,18 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **`Provider::on_credential_refresh` says what it did with the instance.** It
+  returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
+  `Applied` when the instance works with the new credential, `Replace` when it
+  still uses the old one. The default is now `Replace`: before, an instance that
+  ignored the refresh went on with the old secret until the provider refused it.
+
+  | Before | After |
+  |---|---|
+  | `Ok(())` after a login swap in place | `Ok(CredentialRefresh::Applied)` |
+  | no override, every call reads the slot | override with `Ok(CredentialRefresh::Applied)`, or each refresh rebuilds the instance |
+  | no override, the instance logs in once | nothing to change |
+
 - **`ResidentProvider::stale_after` is removed.** Nothing ever read it, so a
   resident instance was never replaced by age. Delete the override; report a
   dead instance from `is_alive_sync` and set `recreate_on_failure`.
@@ -272,6 +284,9 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- `Manager::install_credential_row` puts new credential material into a running
+  row, and `ManagedResourceView::installed_credential` says which one it holds.
+
 - `Topology::lease_capacity` and `Topology::single_instance`, both with
   defaults. The first tells the framework how many leases a row hands out at
   once; the second that it must never have two instances open.
@@ -331,6 +346,19 @@ changes are expected between minor releases — call them out here.
   migration 0016 indexes terminal executions by `finished_at`.
 
 ### Fixed
+
+- **A credential refresh no longer interrupts running work.**
+  - Activating a stored resource whose credential was refreshed puts the new
+    secret into the running row. It used to register the row again, which
+    cancelled the calls of every other run that used it and opened a second set
+    of connections.
+  - An instance that still uses the old secret is never handed out: the refresh
+    hook brings it up to date, or it is replaced. This covers all topologies and
+    holds when the hook fails or its event is lost.
+  - A refresh made by another worker is picked up when the next call notices it.
+    That call waits for it, two seconds at most, instead of failing.
+  - A resource whose refresh hook fails or hangs no longer keeps the other
+    resources of the same credential out of service.
 
 - **Resources keep their limits across a reload or a replacement.**
   - Leases of a replaced `Bounded` row count against its successor, as a pool's

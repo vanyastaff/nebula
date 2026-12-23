@@ -252,14 +252,14 @@ impl Provider for SecretBearingResource {
         &self,
         _slot: &str,
         rt: &SecretRuntime,
-    ) -> Result<(), ResourceError> {
+    ) -> Result<nebula_resource::CredentialRefresh, ResourceError> {
         self.hook_entered.fetch_add(1, Ordering::SeqCst);
         // Genuinely touch the secret-bearing runtime on the rotation
         // path so this is not a no-op the redaction is vacuously true
         // for. The value is intentionally unused beyond the read.
         let _ = rt.secret.len();
         match self.behaviour {
-            Behaviour::Ok => Ok(()),
+            Behaviour::Ok => Ok(nebula_resource::CredentialRefresh::Applied),
             // Credential-free message by construction.
             Behaviour::Err => {
                 Err(HookError("refresh hook rejected: simulated upstream 503").into())

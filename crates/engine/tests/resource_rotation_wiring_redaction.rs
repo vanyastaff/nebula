@@ -180,7 +180,7 @@ impl Provider for SecretRes {
         &self,
         _s: &str,
         rt: &SecretRuntime,
-    ) -> Result<(), ResourceError> {
+    ) -> Result<nebula_resource::CredentialRefresh, ResourceError> {
         self.hook_entered.fetch_add(1, Ordering::SeqCst);
         // Genuinely handle the secret-bearing runtime on the rotation
         // path so redaction is not vacuously true.
@@ -188,7 +188,7 @@ impl Provider for SecretRes {
         self.hook_observed
             .send(HookDirection::Refresh)
             .expect("test observes the refresh hook");
-        Ok(())
+        Ok(nebula_resource::CredentialRefresh::Applied)
     }
 
     async fn on_credential_revoke(
