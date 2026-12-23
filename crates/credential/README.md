@@ -120,8 +120,9 @@ runtime proof and must not be used as a properties declaration.
 
 ### Runtime
 
-- `CredentialResolver` for owner-bound, typed resolution and refresh-aware cached handles.
-- `CredentialGuard`, `SchemeGuard`, and `SchemeFactory` for redacted, zeroizing access.
+- `RefreshCoordinator` for the one path that contacts a provider to refresh or revoke:
+  single-flight in the process, a durable claim across replicas, and a durable retry gate.
+- `CredentialGuard` for redacted, zeroizing access to projected material.
 - Pending-state, refresh, lease, revocation, and provider contracts.
 - `ValidatedCredentialBinding` for slot binding without caller-created tenant authority.
 - `CredentialSlotResolver` for object-safe, tenant-scoped action/resource projection. It reads a
@@ -147,9 +148,6 @@ runtime proof and must not be used as a properties declaration.
   projectors or advertised capabilities without matching ops; it owns no refresh coordinator,
   lease lifecycle, reclaim sweep, pending acquisition state, or management authority.
 
-Resolver cache identity includes the full `CredentialSelector` and scheme `TypeId`; equal
-credential IDs in different owner partitions cannot share a handle.
-
 ### Management
 
 - `CredentialService` for crate-private semantic CRUD, acquisition, and lifecycle implementation,
@@ -161,7 +159,7 @@ credential IDs in different owner partitions cannot share a handle.
 - `CredentialServiceError` with a non-empty, secret-safe `CredentialValidationReport` carrying only
   RFC 6901 paths and stable codes.
 
-The service does not expose a store handle or an unscoped resolver. Runtime construction remains a
+The service does not expose a store handle or any unscoped read. Runtime construction remains a
 composition concern rather than an integration-author API.
 
 `CredentialCommand::Reauthorize` starts interactive authorization for an existing
@@ -182,11 +180,10 @@ and `continue_resolve` calls from outside this crate no longer compile. Submit t
 at the controller boundary instead of reopening service methods. `get`, `list`, binding validation,
 and slot projection remain public technical reads; their scope inputs do not grant authority.
 
-The unused `CredentialService::scheme_factory` entry point has been removed. The low-level
-`CredentialResolver::scheme_factory` and `resolve_with_refresh` APIs remain available for trusted
-technical composition and retain their tests. Production slot resolution does not route through
-them; this change introduces no policy-driven refresh wiring. Resource consumers should use the
-slot projection contract rather than assume that a service factory refreshes their credentials.
+`CredentialResolver`, its cached `CredentialHandle`s, `SchemeFactory`/`SchemeGuard`, and
+`CredentialPolicy` with `fn policy` are gone. They were a second refresh path that no production
+code called. Consumers receive material through slot projection, and a refresh is a management
+command or the scheduler's work, both through `CredentialService`.
 
 The `compile_fail_service_mutations_private` suite checks the external visibility boundary.
 This restriction does not implement an operation ledger, transactional audit/outbox, or a global

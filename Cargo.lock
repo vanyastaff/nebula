@@ -3870,12 +3870,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lru"
-version = "0.19.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
-
-[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4317,15 +4311,12 @@ name = "nebula-credential"
 version = "0.40.0"
 dependencies = [
  "ahash",
- "arc-swap",
  "async-trait",
  "base64 0.23.1",
  "bitflags 2.13.2",
  "chrono",
  "compact_str",
- "dashmap",
  "insta",
- "lru",
  "mockall",
  "nebula-component",
  "nebula-core",
@@ -4335,7 +4326,6 @@ dependencies = [
  "nebula-eventbus",
  "nebula-metadata",
  "nebula-metrics",
- "nebula-resilience",
  "nebula-schema",
  "nebula-storage-port",
  "parking_lot 0.13.0",

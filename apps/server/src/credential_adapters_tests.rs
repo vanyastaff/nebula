@@ -11,22 +11,16 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use nebula_core::CredentialId;
+use nebula_core::{CredentialId, UserId};
 use nebula_credential::{
-    AuthStyle, Component, CredentialContext, CredentialHandle, CredentialState, OAuth2Credential,
-    OAuth2State, OAuth2Token, RefreshNotAppliedPhase, SecretString,
-    runtime::refresh::{
-        OAUTH_TOKEN_HTTP_MAX_RESPONSE_BYTES, RefreshCoordConfig, RefreshCoordinator,
-        RefreshTransport,
-    },
-    runtime::{CredentialResolver, ResolveError},
-    serde_secret,
+    AuthStyle, AuthorizationDecision, Capabilities, Component, CredentialActor,
+    CredentialAuthorizationError, CredentialCommand, CredentialController,
+    CredentialControllerError, CredentialGuard, CredentialOperation, CredentialServiceError,
+    CredentialSlotResolver as _, CredentialState, CredentialTenantAuthority, OAuth2Credential,
+    OAuth2State, OAuth2Token, RefreshNotAppliedPhase, SecretString, TenantScope,
+    runtime::refresh::OAUTH_TOKEN_HTTP_MAX_RESPONSE_BYTES, serde_secret,
 };
-use nebula_storage::credential::SqliteCredentialPersistence;
-use nebula_storage_port::{
-    CredentialCreate, CredentialOwner, CredentialPersistence, CredentialSelector,
-    store::{RefreshClaimStore, ReplicaId},
-};
+use nebula_storage_port::{CredentialCreate, CredentialOwner, CredentialSelector, Scope};
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -41,6 +35,7 @@ use tokio_rustls::{
     TlsAcceptor,
     rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
 };
+use tokio_util::sync::CancellationToken;
 
 use super::{RegistryCredentialSchema, ReqwestOAuthTransport};
 
@@ -419,11 +414,9 @@ fn oauth_state(endpoint: String) -> OAuth2State {
         access_token: SecretString::new("old-access"),
         token_type: "Bearer".to_owned(),
         refresh_token: Some(SecretString::new("refresh-secret")),
-        expires_at: Some(
-            "2000-01-01T00:00:00Z"
-                .parse()
-                .expect("fixed RFC 3339 timestamp"),
-        ),
+        // No expiry, so the runtime's own scheduler has no reason to refresh
+        // this row and the request under test is the only one.
+        expires_at: None,
         scopes: vec!["read".to_owned()],
         client_id: SecretString::new("client"),
         client_secret: SecretString::new("client-secret"),
@@ -432,29 +425,39 @@ fn oauth_state(endpoint: String) -> OAuth2State {
     }
 }
 
-async fn refresh_through_resolver(
+/// Allows every operation: these tests are about the wire, not authority.
+#[derive(Debug)]
+struct AllowAll;
+
+#[async_trait::async_trait]
+impl CredentialTenantAuthority for AllowAll {
+    async fn decide(
+        &self,
+        _actor: &CredentialActor,
+        _scope: &Scope,
+        _operation: CredentialOperation,
+    ) -> Result<AuthorizationDecision, CredentialAuthorizationError> {
+        Ok(AuthorizationDecision::Allow)
+    }
+}
+
+/// Seeds `state` as a stored credential, refreshes it through the production
+/// runtime, and returns the token a slot then receives.
+async fn refresh_through_service(
     state: OAuth2State,
     transport: ReqwestOAuthTransport,
-) -> Result<CredentialHandle<OAuth2Token>, ResolveError> {
-    let expires_at = state.expires_at;
+) -> Result<CredentialGuard<OAuth2Token>, CredentialServiceError> {
     let data = serde_secret::expose_for_serialization(|| serde_json::to_vec(&state))
         .expect("serialize OAuth2 test state into the trusted persistence fixture");
     let pool = nebula_storage::sqlite::open_memory_deployment()
         .await
         .expect("open isolated deployment database");
-    let store = Arc::new(
-        SqliteCredentialPersistence::connect_pool(pool.clone())
-            .await
-            .expect("open isolated credential store"),
-    );
-    let selector = CredentialSelector::new(
-        // Credentials are filed under the workspace their owner names.
-        CredentialOwner::from_scope(&nebula_storage_port::Scope::new(
-            "ws-server-transport-test",
-            "org-server-transport-test",
-        )),
-        CredentialId::new(),
-    );
+    let (mut runtime, store) =
+        crate::credential_composition::compose_runtime_on_pool(&pool, transport).await;
+    // Credentials are filed under the workspace their owner names.
+    let scope = Scope::new("ws-server-transport-test", "org-server-transport-test");
+    let selector =
+        CredentialSelector::new(CredentialOwner::from_scope(&scope), CredentialId::new());
     crate::credential_composition::provision_owner_on_pool(&pool, selector.owner()).await;
     store
         .create(
@@ -465,30 +468,47 @@ async fn refresh_through_resolver(
                 OAuth2State::KIND.to_owned(),
                 OAuth2State::VERSION,
                 None,
-                expires_at,
+                state.expires_at,
                 false,
                 serde_json::Map::new(),
             ),
         )
         .await
-        .expect("seed expired OAuth2 credential");
+        .expect("seed an OAuth2 credential");
 
-    let claims: Arc<dyn RefreshClaimStore> = Arc::new(store.refresh_claim_repo());
-    let coordinator = RefreshCoordinator::new_with(
-        claims,
-        ReplicaId::new("server-transport-test"),
-        RefreshCoordConfig::default(),
+    let service = runtime.service();
+    let refreshed = CredentialController::new(
+        Arc::clone(&service),
+        Arc::new(AllowAll),
+        Arc::clone(&runtime.adjudicator),
+        Some(Arc::clone(&runtime.audit_sink)),
     )
-    .expect("default refresh coordinator configuration");
-    let transport: Arc<dyn RefreshTransport> = Arc::new(transport);
-    let resolver = CredentialResolver::with_dependencies(store, Arc::new(coordinator), transport);
-
-    resolver
-        .resolve_with_refresh::<OAuth2Credential>(
-            &selector,
-            &CredentialContext::for_owner("server-transport-test"),
-        )
-        .await
+    .execute(
+        &CredentialActor::user(UserId::new()),
+        &scope,
+        CredentialCommand::Refresh {
+            credential_id: selector.credential_id(),
+        },
+    )
+    .await;
+    let result = match refreshed {
+        Ok(_) => Ok(service
+            .resolve_slot(
+                &TenantScope::from_scope(&scope),
+                selector.credential_id(),
+                nebula_core::credential_key!("oauth2"),
+                Capabilities::empty(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("a refreshed credential resolves for a slot")
+            .into_typed::<OAuth2Token>()
+            .expect("an OAuth2 slot carries an OAuth2 token")),
+        Err(CredentialControllerError::Service(error)) => Err(error),
+        Err(other) => panic!("the refresh command was not dispatched: {other:?}"),
+    };
+    runtime.shutdown().await;
+    result
 }
 
 #[tokio::test]
@@ -498,11 +518,11 @@ async fn redirect_307_and_308_never_issue_a_second_request() {
         let transport = fixture.transport(vec![PUBLIC_DNS_CONTROL]);
         let state = oauth_state(fixture.endpoint());
 
-        let error = refresh_through_resolver(state, transport)
+        let error = refresh_through_service(state, transport)
             .await
             .expect_err("redirect response must fail refresh");
 
-        assert!(matches!(error, ResolveError::ProviderOutcomeUnknown { .. }));
+        assert!(matches!(error, CredentialServiceError::OutcomeUnknown));
         sleep(Duration::from_millis(50)).await;
         assert_eq!(
             fixture.requests.load(Ordering::SeqCst),
@@ -531,11 +551,11 @@ async fn private_and_mixed_dns_answers_fail_before_connect() {
         let transport = fixture.transport(answers);
         let state = oauth_state(fixture.endpoint());
 
-        let error = refresh_through_resolver(state, transport)
+        let error = refresh_through_service(state, transport)
             .await
             .expect_err("non-global DNS set must fail");
 
-        assert!(matches!(error, ResolveError::ProviderOutcomeUnknown { .. }));
+        assert!(matches!(error, CredentialServiceError::OutcomeUnknown));
         assert_eq!(fixture.connections.load(Ordering::SeqCst), 0);
         assert_eq!(fixture.requests.load(Ordering::SeqCst), 0);
     }
@@ -547,11 +567,11 @@ async fn aborted_provider_post_is_never_retried() {
     let transport = fixture.transport(vec![PUBLIC_DNS_CONTROL]);
     let state = oauth_state(fixture.endpoint());
 
-    let error = refresh_through_resolver(state, transport)
+    let error = refresh_through_service(state, transport)
         .await
         .expect_err("aborted response must fail refresh");
 
-    assert!(matches!(error, ResolveError::ProviderOutcomeUnknown { .. }));
+    assert!(matches!(error, CredentialServiceError::OutcomeUnknown));
     sleep(Duration::from_millis(100)).await;
     assert_eq!(
         fixture.requests.load(Ordering::SeqCst),
@@ -579,13 +599,10 @@ async fn header_auth_wire_uses_rfc6749_form_encoded_basic_components() {
     state.client_id = SecretString::new(RAW_CLIENT_ID);
     state.client_secret = SecretString::new(RAW_CLIENT_SECRET);
 
-    let handle = refresh_through_resolver(state, transport)
+    let token = refresh_through_service(state, transport)
         .await
         .expect("RFC 6749 Basic request receives valid response");
-    assert_eq!(
-        handle.snapshot().access_token().expose_secret(),
-        "new-access"
-    );
+    assert_eq!(token.access_token().expose_secret(), "new-access");
 
     let request = fixture.last_request();
     let header_end = request
@@ -619,16 +636,15 @@ async fn oversized_response_bodies_fail_with_closed_diagnostics() {
         let transport = fixture.transport(vec![PUBLIC_DNS_CONTROL]);
         let state = oauth_state(fixture.endpoint());
 
-        let error = refresh_through_resolver(state, transport)
+        let error = refresh_through_service(state, transport)
             .await
             .expect_err("response above the fixed cap must fail");
-        assert!(matches!(error, ResolveError::ProviderOutcomeUnknown { .. }));
+        assert!(matches!(error, CredentialServiceError::OutcomeUnknown));
         let diagnostic = format!("{error:?} {error}");
         assert!(!diagnostic.contains("response-body-diagnostic-canary"));
-        assert!(
-            error
-                .to_string()
-                .ends_with("provider refresh outcome is unknown after dispatch")
+        assert_eq!(
+            error.to_string(),
+            "credential mutation outcome is unknown; reconcile before retrying"
         );
     }
 }
@@ -639,11 +655,11 @@ async fn exact_response_body_limit_crosses_transport_and_is_interpreted() {
     let transport = fixture.transport(vec![PUBLIC_DNS_CONTROL]);
     let state = oauth_state(fixture.endpoint());
 
-    let error = refresh_through_resolver(state, transport)
+    let error = refresh_through_service(state, transport)
         .await
         .expect_err("provider-confirmed invalid_request must not refresh");
 
-    let ResolveError::RefreshNotApplied { context, .. } = &error else {
+    let CredentialServiceError::RefreshNotApplied(context) = &error else {
         panic!("exact cap response must be completely read and interpreted: {error:?}");
     };
     assert_eq!(
@@ -726,13 +742,10 @@ fn proxy_environment_child_uses_direct_connection() {
         let fixture = TlsFixture::spawn(ServerBehavior::Success).await;
         let transport = fixture.transport(vec![PUBLIC_DNS_CONTROL]);
         let state = oauth_state(fixture.endpoint());
-        let handle = refresh_through_resolver(state, transport)
+        let token = refresh_through_service(state, transport)
             .await
             .expect("no-proxy client connects directly");
-        assert_eq!(
-            handle.snapshot().access_token().expose_secret(),
-            "new-access"
-        );
+        assert_eq!(token.access_token().expose_secret(), "new-access");
         assert_eq!(fixture.requests.load(Ordering::SeqCst), 1);
     });
 }

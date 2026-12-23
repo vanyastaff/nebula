@@ -74,8 +74,7 @@ impl RenewalPolicy {
 }
 
 /// Framework-imposed upper bound on how long a leased secret may go without
-/// re-validation — the lease analogue of the static credential's mandatory
-/// re-validation floor (the resolver's `DEFAULT_REVALIDATION_FLOOR`).
+/// re-validation.
 ///
 /// Renewal normally fires at [`RenewalPolicy::renew_after`] (a fraction of the
 /// provider-reported TTL). This ceiling caps that interval so a provider that
@@ -128,9 +127,7 @@ impl StalenessCeiling {
 }
 
 impl Default for StalenessCeiling {
-    /// 24 hours — matches the resolver's static re-validation floor cadence so
-    /// leased and signal-less-static credentials re-validate on the same
-    /// default clock.
+    /// 24 hours.
     fn default() -> Self {
         Self(Duration::from_hours(24))
     }

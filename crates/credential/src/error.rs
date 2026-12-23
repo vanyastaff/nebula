@@ -643,26 +643,6 @@ pub enum ValidationError {
     InvalidFormat,
 }
 
-// ── Resolution stage ─────────────────────────────────────────────────────────
-
-/// Where in the resolution pipeline an error occurred.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ResolutionStage {
-    /// Loading state from store.
-    LoadState,
-    /// Decrypting stored data.
-    Decrypt,
-    /// Deserializing state bytes.
-    DeserializeState,
-    /// Projecting scheme from state.
-    ProjectScheme,
-    /// Coercing scheme to resource Auth type.
-    CoerceToResourceAuth,
-    /// Refreshing expired credentials.
-    Refresh,
-}
-
 /// Result type alias for credential operations
 pub type Result<T> = std::result::Result<T, CredentialError>;
 

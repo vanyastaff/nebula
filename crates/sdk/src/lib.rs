@@ -101,9 +101,8 @@ pub mod __private {
     pub mod credential {
         pub use nebula_credential::{
             AuthScheme, Component, Credential, CredentialGuard, CredentialGuardMetadata,
-            CredentialLifecycle, CredentialPolicy, CredentialState, Dynamic, ErasedCredentialGuard,
-            Interactive, Metadata, RefreshPolicy, RefreshStrategy, Refreshable, Revocable,
-            RevokeStrategy, Testable, key_of, kind, metadata_name, schema_of,
+            CredentialState, Dynamic, ErasedCredentialGuard, Interactive, Metadata, RefreshPolicy,
+            Refreshable, Revocable, Testable, key_of, kind, metadata_name, schema_of,
         };
 
         pub mod contract {

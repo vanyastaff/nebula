@@ -2,7 +2,7 @@
 name: Nebula crate maturity dashboard
 description: Manual per-crate state dashboard. Edited in PRs that change a crate's API stability, test coverage, doc state, engine integration, or SLI-readiness.
 status: accepted
-last-reviewed: 2026-10-05
+last-reviewed: 2026-12-23
 related: [PRODUCT_CANON.md, STYLE.md]
 ---
 
@@ -24,7 +24,7 @@ Legend:
 | nebula-server        | frontier | stable  | partial | partial (thin composition root; selects transport via `--transport=api\|webhook\|realtime\|all`; verbatim-ported transport runtime from pre-refactor `nebula-api` bins; 3 nextest tests green; Postgres idempotency path gated behind `postgres` feature) | n/a |
 | nebula-component     | frontier (the shared `Component` contract; `Credential` and the resource `Provider` are built on it, `Action` follows) | stable  | stable | n/a | n/a |
 | nebula-core          | frontier (adds default-public `ExecutionContractBundleId`, `ExecutablePlanRevisionId`, `ExecutionContractBundleFingerprint`, and existing flavor digest vocabulary; representation only, with operational policy owned above) | stable  | stable | stable for existing shared vocabulary; the new execution-contract identities have no engine production-consumption claim | n/a |
-| nebula-credential    | stable | stable  | stable | stable for the delivered resolve/refresh and owner-bound management paths; partial K3 closure (owner-qualified reconciliation of durable `OutcomeUnknown` poison ships as the credential reconcile command; threshold escalation atomically records the incident and commits `ReauthRequired`; refresh claim writes are split between coordinator lease ownership, background reclaim, and controller adjudication (the writer-inventory test pins this claim-state authority structure, not global semantic-writer closure); persisted credential state carries the ADR-0107 version envelope with fail-closed decode. Remaining debts — global sole semantic writer and operation-ledger idempotency, transactional audit/outbox evidence, and durable cross-aggregate convergence — and the ADR-0088 D1/D2/D6 status are recorded in `crates/credential/docs/DESIGN.md`.) | n/a |
+| nebula-credential    | stable | stable  | stable | stable for the delivered slot projection, refresh and owner-bound management paths; one refresh path (`CredentialService` over `RefreshCoordinator`), the unused `CredentialResolver` and `CredentialPolicy` are gone; partial K3 closure (owner-qualified reconciliation of durable `OutcomeUnknown` poison ships as the credential reconcile command; threshold escalation atomically records the incident and commits `ReauthRequired`; refresh claim writes are split between coordinator lease ownership, background reclaim, and controller adjudication (the writer-inventory test pins this claim-state authority structure, not global semantic-writer closure); persisted credential state carries the ADR-0107 version envelope with fail-closed decode. Remaining debts — global sole semantic writer and operation-ledger idempotency, transactional audit/outbox evidence, and durable cross-aggregate convergence — and the ADR-0088 D1/D2/D6 status are recorded in `crates/credential/docs/DESIGN.md`.) | n/a |
 | nebula-crypto        | stable   | stable  | stable | n/a (cross-cutting leaf — AES-256-GCM + Argon2id + `Cipher`/`Kdf` ports + `EncryptedData`/`key_id` envelope; extracted from `nebula-credential` per ADR-0088/0092; consumed by `nebula-credential` + `nebula-storage`) | n/a |
 | nebula-env           | stable   | stable  | stable | n/a (cross-cutting typed environment reader — ADR-0086) | n/a |
 | nebula-engine        | partial  | stable  | stable | partial (the first-party worker constructs the exact-flavor `ControlConsumer`, atomically accepts claimed Start/Resume/Restart turns, recovers accepted turns, and drives remote effects through the durable operation ledger. Execution state carries exact plan, flavor, and bundle pins; genuine resume never reloads a newer workflow. Runtime authority is covered across the reference adapter, SQLite, and required live PostgreSQL conformance. Broader engine maturity remains partial: recorded non-default workflow checkpoint configuration, variables, and per-node timeouts are rejected. Journaled stateful iterations have fenced SQL checkpoints through `ExecutionStores.checkpoints`, verified against the operation ledger on resume; missing rows replay from iteration zero, while unavailable loads defer. Journaled agent turns use this mechanism experimentally and remain outside the stable SDK/API. Retry is intentionally operator-policy-driven, not result-driven.) | n/a |
@@ -76,7 +76,12 @@ Credential authority/persistence delivery is intentionally staged:
 This file is a living dashboard. Reviewers check truthfulness on every PR that touches a crate's public surface, test suite, or docs. Canon §17 DoD includes "MATURITY.md row updated if the PR changes crate state."
 
 Last full sweep: 2026-04-17 (Pass 4 of docs architecture redesign).
-Last targeted revision: 2026-10-05 — **capability evidence reconciliation.** Corrected stale
+Last targeted revision: 2026-12-23 — **one credential refresh path.** `nebula-credential` lost the
+`CredentialResolver` with its handles, scheme factory and policy routing, which no production code
+called; the race evidence now runs through `CredentialService`
+(`crates/credential/src/service/refresh_tests/`). A rename or a committed refresh between the head
+check and the material read no longer fails a slot projection.
+Prior targeted revision: 2026-10-05 — **capability evidence reconciliation.** Corrected stale
 iteration-checkpoint absence, acknowledged experimental journaled agent turns and the credential
 client/API snapshot subsets, and narrowed the credential writer-inventory claim to refresh claim
 state. Frozen plugin consumption remains partial pending stable freeze acceptance. This is source

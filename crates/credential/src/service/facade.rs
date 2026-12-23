@@ -33,7 +33,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::resolve::InteractionRequest;
-use crate::runtime::{AcquisitionTransport, CredentialResolver, LeaseLifecycle};
+use crate::runtime::{AcquisitionTransport, LeaseLifecycle, RefreshCoordinator, RefreshTransport};
 use crate::{
     AuthPattern, CredentialAlreadyExistsKey, CredentialContext, CredentialDisplay, CredentialId,
     CredentialPersistence, CredentialPersistenceError, CredentialRegistry, ErasedPendingStore,
@@ -164,20 +164,22 @@ pub struct CredentialTypeInfo {
 /// transport boundary, not a composition root.
 pub struct CredentialService {
     pub(crate) store: Arc<dyn CredentialPersistence>,
-    /// Credential-owned resolver for managed refresh/revoke coordination.
-    /// Read-only slot projection uses the shared
-    /// projection runtime directly over `store` and `ops`.
-    pub(crate) resolver: CredentialResolver<dyn CredentialPersistence>,
+    /// The one coordinator every provider-touching refresh and revoke goes
+    /// through. Read-only slot projection never takes it: that path uses the
+    /// shared projection runtime directly over `store` and `ops`.
+    pub(crate) refresh_coordinator: Arc<RefreshCoordinator>,
+    /// Token transport handed to a refresh inside its owned critical section.
+    pub(crate) refresh_transport: Arc<dyn RefreshTransport>,
     pub(crate) lease: LeaseLifecycle,
     pub(crate) pending: ErasedPendingStore,
     pub(crate) registry: Arc<CredentialRegistry>,
     pub(crate) ops: Arc<DispatchOps<ErasedPendingStore>>,
     pub(crate) observer: Arc<dyn CredentialObserver>,
     pub(crate) acquisition_transport: Arc<dyn AcquisitionTransport>,
-    // Read by `ensure_local_source` on every secret-resolving entry
-    // point. `External` is configurable but its resolution wiring (the
-    // external provider bridge) is not implemented here yet, so it fails
-    // typed rather than silently resolving from the local store.
+    // Read by `ensure_local_source` on every entry point that reads or
+    // changes secret material. `External` is configurable but its resolution
+    // wiring is not implemented here, so it fails typed rather than silently
+    // using the local store.
     pub(crate) source: StateSource,
 }
 
@@ -199,7 +201,8 @@ impl CredentialService {
     #[expect(clippy::too_many_arguments)]
     pub fn from_secure_parts(
         store: Arc<dyn CredentialPersistence>,
-        resolver: CredentialResolver<dyn CredentialPersistence>,
+        refresh_coordinator: Arc<RefreshCoordinator>,
+        refresh_transport: Arc<dyn RefreshTransport>,
         lease: LeaseLifecycle,
         pending: ErasedPendingStore,
         registry: Arc<CredentialRegistry>,
@@ -208,15 +211,10 @@ impl CredentialService {
         acquisition_transport: Arc<dyn AcquisitionTransport>,
         source: StateSource,
     ) -> Self {
-        // Tie the resolver's source gate to the configured source at the single
-        // construction point: a service built with an external (unwired) source
-        // CANNOT hold a resolver that still reads local bytes. This makes the
-        // resolver operations fail-closed independently of per-call source checks,
-        // so the gate cannot drift from the source a future code path forgets.
-        let resolver = resolver.gate_external_source(matches!(source, StateSource::External(_)));
         Self {
             store,
-            resolver,
+            refresh_coordinator,
+            refresh_transport,
             lease,
             pending,
             registry,
@@ -232,13 +230,12 @@ impl CredentialService {
     ///
     /// The api-layer credential builder's `external_providers`
     /// records an [`StateSource::External`] but the resolution wiring that
-    /// would route through the provider chain is the external provider bridge
-    /// bridge, not yet implemented in this crate. Without this guard a
-    /// caller that configured Vault would silently get material resolved
-    /// from the *local* store — a wrong-source security hazard. Every
-    /// secret-resolving entry point (`create` / `resolve` /
-    /// `continue_resolve`) calls this first so the misconfiguration fails
-    /// loud and typed instead of resolving from the wrong place.
+    /// would route through the provider chain is not implemented in this
+    /// crate. Without this guard a caller that configured Vault would
+    /// silently read, renew or revoke whatever the *local* store holds under
+    /// the same id — a wrong-source security hazard. Every entry point that
+    /// reads or changes secret material calls this first, so the
+    /// misconfiguration fails loud and typed.
     /// `LocalEncrypted` (the default) is the success path.
     pub(crate) fn ensure_local_source(&self) -> Result<(), CredentialServiceError> {
         match &self.source {

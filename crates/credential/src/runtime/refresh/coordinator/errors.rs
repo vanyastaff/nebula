@@ -39,7 +39,7 @@ pub enum RefreshError {
     /// The caller stopped waiting after the provider boundary, or the owned
     /// task terminated without returning an exact disposition.
     ///
-    /// This is deliberately non-retryable at the resolver boundary. The owned
+    /// This is deliberately non-retryable at the service boundary. The owned
     /// task continues after an ordinary timeout. Panic/runtime cancellation
     /// retains the sentinel claim; once its lease expires, storage exposes it
     /// as durable fail-closed poison until explicit reconciliation.
@@ -59,8 +59,7 @@ pub enum RefreshError {
     ///
     /// No provider or persistence operation remains pending, but the
     /// coordinator deliberately does not turn every waiter into an immediate
-    /// retry. The caller may retry later under its normal backoff and circuit
-    /// policy.
+    /// retry. The caller may retry later under its normal backoff.
     #[error("a concurrent refresh attempt completed without advancing credential state")]
     PriorAttemptNoProgress,
     /// A backend-authoritative retry gate forbids provider dispatch for the

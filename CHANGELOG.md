@@ -11,6 +11,20 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **A credential has one refresh path.** `nebula-credential` carried a second
+  one that no production code called: `CredentialResolver` with its cached
+  handles, scheme factory, circuit breaker and policy routing. It is gone, and
+  so is what only it used.
+
+  | Before | After |
+  |---|---|
+  | `CredentialResolver::resolve*`, `CredentialHandle` | slot projection: `CredentialSlotResolver` in the runtime, a `#[credential]` slot in an integration |
+  | `CredentialResolver::resolve_with_refresh` | the `Refresh` command of `CredentialController`, or the scheduler |
+  | `fn policy` in `#[credential]`, `CredentialPolicy`, `CredentialLifecycle`, `RefreshStrategy`, `RevokeStrategy` | delete; `Refreshable` and `Revocable` decide what a credential can do |
+  | `SchemeGuard`, `SchemeFactory`, `RedactedSecret`, `NoCredential`, `ResolutionStage`, `nebula_credential::prelude` | delete; use `CredentialGuard` and the crate root |
+  | `CredentialService::from_secure_parts(store, resolver, ..)` | pass the `RefreshCoordinator` and the `RefreshTransport` in its place |
+  | metrics `nebula_credential_refresh_coord_circuit_total` and `nebula_credential_resolver_reauth_persist_cas_exhausted_total` | none; only the removed path counted them |
+
 - **`Provider::on_credential_refresh` says what it did with the instance.** It
   returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
   `Applied` when the instance works with the new credential, `Replace` when it
@@ -443,6 +457,11 @@ changes are expected between minor releases — call them out here.
   and delete these workflows or save them again, which takes them out of
   activation. The older build refuses their plans as `NON_CANONICAL`: a queued
   start fails, and an unfinished execution waits until the newer build is back.
+
+- **Reading a credential no longer fails when it changes at that moment.** A
+  rename or a finished refresh between the two reads of a slot projection
+  answered `InvalidState`. The row is now read again, up to three times, and
+  then the answer is the retryable `Unavailable`.
 
 - **A whole number from an expression fills an integer field.** `{{ 10 / 2 }}` is
   `5.0`, and a node with such a field passed validation and then failed to read

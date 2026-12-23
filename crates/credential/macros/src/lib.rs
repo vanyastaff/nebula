@@ -24,14 +24,13 @@ mod state_wire_fingerprint;
 /// and the methods present and emits the base `Credential` impl, one
 /// capability sub-trait impl per capability **method** supplied (`refresh` ⇒
 /// `Refreshable`, `revoke` ⇒ `Revocable`, `test` ⇒ `Testable`,
-/// `continue_resolve` ⇒ `Interactive`, `release` ⇒ `Dynamic`), the five
-/// `plugin_capability_report::IsX` consts, and a
-/// `CredentialLifecycle::policy()` derived from those same methods.
+/// `continue_resolve` ⇒ `Interactive`, `release` ⇒ `Dynamic`), and the five
+/// `plugin_capability_report::IsX` consts.
 ///
 /// Capability is **inferred from method presence**, never declared — so the
-/// capability-report consts and the lifecycle policy can never disagree with
-/// the implemented capabilities (the `E0046` compile-gate is preserved while
-/// the four old declaration sites collapse into one).
+/// capability-report consts can never disagree with the implemented
+/// capabilities (the `E0046` compile-gate is preserved while the separate
+/// declaration sites collapse into one).
 ///
 /// # Arguments
 ///

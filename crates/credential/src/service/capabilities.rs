@@ -7,6 +7,9 @@
 //! the service; `refresh_inner` (the coordinated provider + CAS transition)
 //! and `is_transient_failure` stay private to this module.
 
+use std::sync::Arc;
+
+use nebula_storage_port::store::RefreshClaimError;
 use serde_json::Value;
 
 use crate::resolve::TestResult;
@@ -40,6 +43,8 @@ impl CredentialService {
     ///
     /// # Errors
     ///
+    /// - [`CredentialServiceError::ExternalSourceNotWired`] — the material does
+    ///   not live in the local store.
     /// - [`CredentialServiceError::NotFound`] — absent or cross-tenant id.
     /// - [`CredentialServiceError::CapabilityUnsupported`] — type is not `Testable`.
     /// - [`CredentialServiceError::Provider`] — the probe itself failed.
@@ -48,6 +53,7 @@ impl CredentialService {
         scope: &TenantScope,
         id: &str,
     ) -> Result<TestResult, CredentialServiceError> {
+        self.ensure_local_source()?;
         let stored = self.load_owned(scope, id).await?;
         let status = self
             .ensure_operation_open(&scope.selector(stored.credential_id()))
@@ -110,10 +116,11 @@ impl CredentialService {
     /// Force-refresh the credential's stored state and re-persist it.
     ///
     /// Owner-checked first. Provider work, state encoding, and the versioned
-    /// persistence transition run once inside the same cancel-safe
-    /// [`crate::runtime::RefreshCoordinator`] boundary used by execution-time
-    /// refresh. There is no generic retry around provider dispatch: an erased
-    /// integration error cannot prove that a rotating grant was not consumed.
+    /// persistence transition run once inside the cancel-safe
+    /// [`crate::runtime::RefreshCoordinator`] boundary. The scheduler that
+    /// renews material ahead of expiry calls this same method. There is no
+    /// generic retry around provider dispatch: an erased integration error
+    /// cannot prove that a rotating grant was not consumed.
     /// If this caller performed the refresh, the resulting state is written
     /// back under compare-and-swap on the version observed at load. A
     /// concurrent refresh/update after provider success is surfaced as
@@ -135,6 +142,8 @@ impl CredentialService {
     ///
     /// # Errors
     ///
+    /// - [`CredentialServiceError::ExternalSourceNotWired`] — the material does
+    ///   not live in the local store.
     /// - [`CredentialServiceError::NotFound`] — absent or cross-tenant id.
     /// - [`CredentialServiceError::CapabilityUnsupported`] — type is not `Refreshable`.
     /// - [`CredentialServiceError::OutcomeUnknown`] — provider/persistence
@@ -154,6 +163,7 @@ impl CredentialService {
         scope: &TenantScope,
         id: &str,
     ) -> Result<ManagementRefreshReport, CredentialServiceError> {
+        self.ensure_local_source()?;
         // Read the current head before attempting refresh. A failure proven to
         // occur before provider dispatch may fall back to still-valid material.
         // The report's `refreshed: false` keeps that fallback honest.
@@ -175,10 +185,7 @@ impl CredentialService {
                 Err(CredentialServiceError::OutcomeUnknown) => MetricResult::OutcomeUnknown,
                 Err(_) => MetricResult::Failure,
             };
-            self.resolver
-                .refresh_coordinator()
-                .metrics()
-                .record_result(outcome);
+            self.refresh_coordinator.metrics().record_result(outcome);
         }
         match result {
             Ok(head) => Ok(ManagementRefreshReport {
@@ -270,11 +277,12 @@ impl CredentialService {
         let observer = self.observer.clone();
         let id_owned = id.to_owned();
         let selector_for_task = selector.clone();
-        let ctx = self.resolver.refresh_context(&self.owner_context(scope));
+        let ctx = self
+            .owner_context(scope)
+            .for_refresh_critical_section(Arc::clone(&self.refresh_transport));
         *reached_coordinator = true;
         let result = self
-            .resolver
-            .refresh_coordinator()
+            .refresh_coordinator
             .refresh_coalesced(
                 &selector,
                 needs_refresh_after_backoff,
@@ -523,10 +531,15 @@ impl CredentialService {
                                 CredentialServiceError::OutcomeUnknown,
                             ));
                         },
-                        Err(_)
+                        Err(error)
                             if commit_phase
                                 == super::ops::RefreshCommitPhase::ProviderConfirmed =>
                         {
+                            tracing::warn!(
+                                credential.id = %id_owned,
+                                ?error,
+                                "provider-confirmed refresh was not durable; retaining claim"
+                            );
                             return RefreshDisposition::retry_unsafe(Err(
                                 CredentialServiceError::RefreshPostProviderPersistence,
                             ));
@@ -537,6 +550,11 @@ impl CredentialService {
                             ));
                         },
                         Err(error) => {
+                            tracing::warn!(
+                                credential.id = %id_owned,
+                                ?error,
+                                "locally refreshed material was not durable; retaining claim"
+                            );
                             return RefreshDisposition::retry_unsafe(Err(
                                 Self::map_store_err_for(&id_owned, error),
                             ));
@@ -610,6 +628,10 @@ impl CredentialService {
             )),
             Err(RefreshError::RetrySuppressed(context)) => {
                 Err(CredentialServiceError::RefreshNotApplied(context))
+            },
+            // The row was revoked or deleted after this caller read it.
+            Err(RefreshError::Repo(RefreshClaimError::AggregateUnavailable)) => {
+                Err(CredentialServiceError::NotFound { id: id.to_owned() })
             },
             Err(
                 RefreshError::ContentionExhausted
@@ -690,6 +712,8 @@ impl CredentialService {
     ///
     /// # Errors
     ///
+    /// - [`CredentialServiceError::ExternalSourceNotWired`] — the material does
+    ///   not live in the local store.
     /// - [`CredentialServiceError::NotFound`] — absent, cross-tenant, or already-revoked id.
     /// - [`CredentialServiceError::CapabilityUnsupported`] — type is not `Revocable`.
     /// - [`CredentialServiceError::OutcomeUnknown`] — provider/persistence
@@ -702,6 +726,7 @@ impl CredentialService {
         scope: &TenantScope,
         id: &str,
     ) -> Result<(), CredentialServiceError> {
+        self.ensure_local_source()?;
         let stored = self.load_owned(scope, id).await?;
         if !self.registry.is_revocable(stored.credential_key()) {
             return Err(CredentialServiceError::CapabilityUnsupported {
@@ -743,8 +768,7 @@ impl CredentialService {
         let id_owned = id.to_owned();
         let ctx = self.owner_context(scope);
         let result = self
-            .resolver
-            .refresh_coordinator()
+            .refresh_coordinator
             .coordinate_operation(
                 &selector,
                 nebula_storage_port::store::CredentialOperationIntent::Revoke {
@@ -808,24 +832,29 @@ impl CredentialService {
                                 CredentialServiceError::OutcomeUnknown,
                             ))
                         },
-                        Err(_) => RefreshDisposition::retry_unsafe(Err(
-                            CredentialServiceError::RevokePostProviderPersistence,
-                        )),
+                        Err(error) => {
+                            tracing::warn!(
+                                credential.id = %id_owned,
+                                ?error,
+                                "provider-confirmed revoke was not durable; retaining claim"
+                            );
+                            RefreshDisposition::retry_unsafe(Err(
+                                CredentialServiceError::RevokePostProviderPersistence,
+                            ))
+                        },
                     }
                 },
             )
             .await;
 
-        let outcome = match result {
+        match result {
             Ok(outcome) => outcome,
             Err(RefreshError::OperationBlocked { operation }) => {
                 Err(CredentialServiceError::OperationBlocked { operation })
             },
             Err(
                 RefreshError::CoalescedByOtherReplica
-                | RefreshError::Repo(
-                    nebula_storage_port::store::RefreshClaimError::MaterialEpochConflict { .. },
-                ),
+                | RefreshError::Repo(RefreshClaimError::MaterialEpochConflict { .. }),
             ) => {
                 // A completed winner makes revoke idempotent for concurrent
                 // callers. A live row with different material authority means
@@ -857,6 +886,10 @@ impl CredentialService {
             Err(RefreshError::ReconciliationRequired) => {
                 Err(CredentialServiceError::RevokePostProviderPersistence)
             },
+            // The row was revoked or deleted after this caller read it.
+            Err(RefreshError::Repo(RefreshClaimError::AggregateUnavailable)) => {
+                Err(CredentialServiceError::NotFound { id: id.to_owned() })
+            },
             Err(RefreshError::PriorAttemptNoProgress) => Err(CredentialServiceError::Internal(
                 "concurrent credential revoke completed without changing authoritative state"
                     .to_owned(),
@@ -877,10 +910,6 @@ impl CredentialService {
             Err(RefreshError::RetrySuppressed(_)) => Err(CredentialServiceError::Internal(
                 "credential revoke received an invalid refresh-only retry gate signal".to_owned(),
             )),
-        };
-        // Drop decrypted material cached for this credential whatever the
-        // outcome; a still-live credential is re-read on its next resolve.
-        self.resolver.evict_cached_handles(&selector);
-        outcome
+        }
     }
 }

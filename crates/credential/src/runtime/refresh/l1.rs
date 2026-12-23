@@ -30,79 +30,20 @@
 //! The outer coordinator's owned RAII lease performs this completion so the
 //! guarantee survives cancellation, panics, and error paths.
 //!
-//! ## Coalescer audit (2026-05-20)
+//! # Why not `OnceCell` per credential
 //!
-//! Scored against `tokio::sync::OnceCell::get_or_init` as a single-flight
-//! replacement. Per-axis verdict:
+//! A `DashMap<String, OnceCell<_>>` would cover winner election and wakeup,
+//! but not the two properties the coordinator relies on: the payload-free
+//! [`L1Completion`] that tells waiters *how* the winner ended without sharing
+//! its error, and the global semaphore that caps concurrent provider calls
+//! when many credentials expire at once.
 //!
-//! - **Keying:** `String` (canonical `CredentialId` form); no version
-//!   component — version is not part of the in-flight key because the
-//!   coordinator always refreshes to "latest". A `DashMap<String,
-//!   OnceCell<...>>` could replicate this key shape without friction.
-//!
-//! - **Metrics:** `L1RefreshCoalescer` itself emits **no typed metrics**.
-//!   The `coalesced_total{tier=l1}` counter is incremented by the outer
-//!   `RefreshCoordinator` (coordinator.rs) against pre-bound
-//!   `RefreshCoordMetrics` handles. The only tracing in this file is two
-//!   `tracing::error!` calls on the circuit-breaker config fallback path.
-//!   Swapping to OnceCell would not silently lose any metric signal.
-//!
-//! - **Eviction:** Drop-after-resolve — `complete()` removes the entry
-//!   from the `HashMap` under the same `parking_lot::Mutex`. Structurally
-//!   identical to calling `DashMap::remove()` after a `OnceCell` is set.
-//!   No LRU, no TTL sweep for the in-flight table (the circuit-breaker
-//!   LRU is separate and would need to stay).
-//!
-//! - **Cancellation:** Not observed via a `CancellationToken`. The outer
-//!   coordinator bounds each waiter by `refresh_timeout` and prunes closed
-//!   receivers so a permanently stuck winner cannot retain one sender per
-//!   timed-out request. `acquire_permit` (the semaphore path) is cancel-safe
-//!   by `tokio::sync::Semaphore` contract.
-//!
-//! - **Error sharing:** `complete()` sends a payload-free [`L1Completion`],
-//!   never a provider error. The signal distinguishes authoritative state
-//!   progress, an exact replay-safe outcome without progress, an exact
-//!   retry-unsafe outcome, and a genuinely unknown outcome. The outer
-//!   coordinator always re-runs the caller's authoritative state predicate
-//!   after wakeup before deciding whether to coalesce, admit a newer refresh
-//!   epoch, or fail closed. This keeps error details isolated without
-//!   flattening materially different reconciliation policies.
-//!
-//! - **Circuit breaker (bonus axis, not in task scoring grid):**
-//!   `L1RefreshCoalescer` holds a per-credential `nebula_resilience::CircuitBreaker`
-//!   in an LRU-capped `parking_lot::Mutex<LruCache<String, Arc<CircuitBreaker>>>`
-//!   (capped at 4096 entries, issue #278). After 5 consecutive failures
-//!   the circuit opens for 5 minutes, then half-opens. A `DashMap<String,
-//!   OnceCell>` has no equivalent; this state would need a separate
-//!   structure.
-//!
-//! - **Global concurrency semaphore (bonus axis):** The coalescer owns a
-//!   `Arc<tokio::sync::Semaphore>` (default 32 permits) that winners
-//!   must acquire before issuing the IdP POST. Limits blast-radius when
-//!   many distinct credentials expire simultaneously against a
-//!   rate-limiting provider. `OnceCell` has no such mechanism.
-//!
-//! **Verdict: KEEP custom.** Two bonus axes (per-credential circuit
-//! breaker wired to `nebula-resilience` + global concurrency semaphore)
-//! are genuine production features with no `OnceCell` equivalent. Reducing
-//! to `DashMap<String, OnceCell<()>>` would replicate only the
-//! winner-election / waiter-wake pattern and silently drop the CB and
-//! semaphore. The five task-scoring axes individually lean substitutable,
-//! but the structural co-location of CB + semaphore + coalescer makes
-//! extraction more complexity than it saves.
-//!
-//! No behaviour change in the audit — if a future pass disagrees (e.g.
-//! the semaphore and CB are extracted to the coordinator layer), a
-//! SWAP to `DashMap<String, OnceCell<()>>` could land in a separate
-//! follow-up PR alongside a test exercising behaviour parity.
+//! Holding a failing provider back is not this layer's job. The durable retry
+//! gate in the credential row does that for every replica; a process-local
+//! breaker next to it would only disagree with it.
 
-use std::{collections::HashMap, fmt, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{collections::HashMap, fmt, sync::Arc};
 
-use lru::LruCache;
-use nebula_resilience::CircuitState;
-use nebula_resilience::circuit_breaker::{
-    Admission, CircuitBreaker, CircuitBreakerConfig, Outcome,
-};
 use tokio::sync::oneshot;
 
 /// In-flight refresh entry.
@@ -154,10 +95,6 @@ pub(crate) enum L1Completion {
 ///
 /// Thread-safe: all operations acquire the inner `Mutex`.
 ///
-/// Includes a per-credential circuit breaker (via `nebula_resilience::CircuitBreaker`):
-/// after 5 consecutive failures the circuit opens for 5 minutes, then transitions
-/// to half-open to probe recovery.
-///
 /// This is the **L1** layer — a process-local coalescer. The outer two-tier
 /// `RefreshCoordinator` composes this with an L2 `RefreshClaimStore` for
 /// cross-replica coordination.
@@ -167,8 +104,6 @@ pub(crate) struct L1RefreshCoalescer {
     /// with no `.await` while locked. This allows `complete()` to run from the
     /// outer coordinator's RAII lease drop (B8 fix).
     in_flight: parking_lot::Mutex<HashMap<String, Arc<InFlightEntry>>>,
-    /// Per-credential circuit breakers via `nebula-resilience`.
-    circuit_breakers: parking_lot::Mutex<LruCache<String, Arc<CircuitBreaker>>>,
     /// Global concurrency limiter for refresh operations.
     ///
     /// Prevents cascading failures when many credentials expire simultaneously
@@ -186,9 +121,7 @@ pub(crate) struct L1RefreshCoalescer {
 
 impl fmt::Debug for L1RefreshCoalescer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let breaker_count = self.circuit_breakers.lock().len();
         f.debug_struct("L1RefreshCoalescer")
-            .field("circuit_breakers", &breaker_count)
             .field(
                 "available_permits",
                 &self.refresh_semaphore.available_permits(),
@@ -231,21 +164,6 @@ pub(crate) enum RefreshAttempt {
 /// Default maximum number of concurrent refresh operations.
 const DEFAULT_MAX_CONCURRENT_REFRESHES: usize = 32;
 
-/// Raw LRU cap for per-credential circuit breakers (must stay > 0).
-const MAX_TRACKED_CIRCUIT_BREAKERS_CAP: usize = 4096;
-
-/// Maximum number of per-credential circuit breakers kept in memory.
-///
-/// Failed refreshes insert entries that are only removed on success; without a
-/// cap, unbounded churn of distinct credential IDs could grow this map
-/// forever (see GitHub issue #278). Eviction follows LRU semantics: the least
-/// recently touched breaker may be dropped when the cap is exceeded.
-///
-/// The value is non-zero by construction (`MAX_TRACKED_CIRCUIT_BREAKERS_CAP`
-/// is a positive constant so `NonZeroUsize::new` is infallible here).
-const MAX_TRACKED_CIRCUIT_BREAKERS: NonZeroUsize =
-    NonZeroUsize::new(MAX_TRACKED_CIRCUIT_BREAKERS_CAP).unwrap();
-
 impl L1RefreshCoalescer {
     /// Creates a new coalescer with no in-flight refreshes and a default
     /// concurrency limit of 32.
@@ -261,39 +179,8 @@ impl L1RefreshCoalescer {
         debug_assert!(max > 0, "with_max_concurrent_unchecked requires max >= 1");
         Self {
             in_flight: parking_lot::Mutex::new(HashMap::new()),
-            circuit_breakers: parking_lot::Mutex::new(LruCache::new(MAX_TRACKED_CIRCUIT_BREAKERS)),
             refresh_semaphore: Arc::new(tokio::sync::Semaphore::new(max)),
         }
-    }
-
-    /// Returns or creates a per-credential circuit breaker.
-    fn get_or_create_cb(&self, credential_id: &str) -> Arc<CircuitBreaker> {
-        let mut cbs = self.circuit_breakers.lock();
-        if let Some(cb) = cbs.get(credential_id) {
-            return Arc::clone(cb);
-        }
-        let config = CircuitBreakerConfig {
-            failure_threshold: 5,
-            reset_timeout: Duration::from_mins(5),
-            min_operations: 1,
-            ..Default::default()
-        };
-        let inner = CircuitBreaker::new(config).unwrap_or_else(|err| {
-            tracing::error!(
-                error = %err,
-                "unexpected: static refresh circuit breaker config invalid; using defaults"
-            );
-            CircuitBreaker::new(CircuitBreakerConfig::default()).unwrap_or_else(|err2| {
-                tracing::error!(
-                    error = %err2,
-                    "unexpected: default circuit breaker config invalid"
-                );
-                unreachable!("CircuitBreakerConfig::default must validate in nebula-resilience")
-            })
-        });
-        let cb = Arc::new(inner);
-        cbs.put(credential_id.to_string(), Arc::clone(&cb));
-        cb
     }
 
     /// Attempts to begin a refresh for the given credential.
@@ -394,77 +281,6 @@ impl L1RefreshCoalescer {
     pub(crate) fn available_permits(&self) -> usize {
         self.refresh_semaphore.available_permits()
     }
-
-    /// The actual breaker used by the private command-dispatch gate.
-    pub(crate) fn dispatch_breaker(&self, key: &str) -> Arc<CircuitBreaker> {
-        self.get_or_create_cb(key)
-    }
-
-    /// Install a breaker with a controllable clock under a dispatch key.
-    #[cfg(test)]
-    pub(crate) fn install_dispatch_breaker(&self, key: &str, breaker: Arc<CircuitBreaker>) {
-        self.circuit_breakers.lock().put(key.to_owned(), breaker);
-    }
-
-    /// Observe a failed transport on the exact breaker and epoch acquired
-    /// before dispatch. A result from an epoch the breaker already left is
-    /// discarded.
-    pub(crate) fn record_dispatch_failure(breaker: &Arc<CircuitBreaker>, admission: Admission) {
-        breaker.record_admitted_outcome(admission, Outcome::Failure);
-    }
-
-    /// A completed transport resets only its own retained LRU incarnation,
-    /// and only when its outcome belonged to the breaker's current epoch and
-    /// left the circuit closed.
-    pub(crate) fn record_dispatch_success(
-        &self,
-        key: &str,
-        breaker: &Arc<CircuitBreaker>,
-        admission: Admission,
-    ) {
-        if !breaker.record_admitted_outcome(admission, Outcome::Success)
-            || breaker.circuit_state() != CircuitState::Closed
-        {
-            return;
-        }
-        let mut breakers = self.circuit_breakers.lock();
-        if breakers
-            .peek(key)
-            .is_some_and(|current| Arc::ptr_eq(current, breaker))
-        {
-            breakers.pop(key);
-        }
-    }
-
-    /// Records a refresh failure for circuit breaker tracking.
-    pub(crate) fn record_failure(&self, credential_id: &str) {
-        self.get_or_create_cb(credential_id)
-            .record_outcome(Outcome::Failure);
-    }
-
-    /// Records a successful refresh, resetting the circuit breaker.
-    pub(crate) fn record_success(&self, credential_id: &str) {
-        // Remove the CB entirely on success — full reset.
-        self.circuit_breakers.lock().pop(credential_id);
-    }
-
-    /// Returns `true` if the circuit breaker is open (too many failures).
-    ///
-    /// Reads [`CircuitBreaker::circuit_state`] rather than probing with
-    /// `try_acquire`: this is called on the resolve path, and `try_acquire`
-    /// mutates breaker state (it consumes a half-open probe slot and can
-    /// drive `Open → HalfOpen`). Using it as a predicate would let an
-    /// observability read both leak probe slots and open the circuit it is
-    /// supposed to be observing.
-    ///
-    /// `peek` rather than `get`: this is a diagnostic read, and `get` would
-    /// promote the entry's LRU recency as a side effect, evicting whichever
-    /// credential happened to be oldest.
-    pub(crate) fn is_circuit_open(&self, credential_id: &str) -> bool {
-        let cbs = self.circuit_breakers.lock();
-        cbs.peek(credential_id)
-            .is_some_and(|cb| cb.circuit_state() == CircuitState::Open)
-    }
 }
 
 impl Default for L1RefreshCoalescer {
@@ -475,11 +291,6 @@ impl Default for L1RefreshCoalescer {
 
 #[cfg(test)]
 impl L1RefreshCoalescer {
-    /// Returns the number of circuit breaker entries currently tracked (test-only).
-    fn circuit_breaker_len_for_test(&self) -> usize {
-        self.circuit_breakers.lock().len()
-    }
-
     pub(crate) fn waiter_count_for_test(&self, credential_id: &str) -> usize {
         self.in_flight
             .lock()

@@ -112,10 +112,10 @@ pub struct CredentialContext {
     /// surface; ADR-0083 budget).
     cancel: CancellationToken,
 
-    /// Runtime-only provider transport stamped by the credential resolver.
+    /// Runtime-only provider transport stamped by the refresh section.
     ///
     /// This deliberately has no public builder or accessor: integrations
-    /// receive the curated resolver/runtime surface and first-party
+    /// receive the curated runtime surface and first-party
     /// credential implementations can only borrow the narrow transport while
     /// the framework drives refresh.
     refresh_transport: Option<Arc<dyn RefreshTransport>>,
@@ -283,8 +283,8 @@ impl CredentialContext {
     /// Authority, accessors, trace identity, and pending-session bindings are
     /// preserved. Request cancellation is deliberately replaced: after K2
     /// grants provider dispatch, dropping or cancelling the waiter must not
-    /// abort the owned provider-to-persistence transition. The resolver is the
-    /// sole caller that supplies its transport.
+    /// abort the owned provider-to-persistence transition.
+    /// `CredentialService` is the sole caller and supplies its transport.
     pub(crate) fn for_refresh_critical_section(
         &self,
         transport: Arc<dyn RefreshTransport>,

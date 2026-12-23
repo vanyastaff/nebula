@@ -22,6 +22,8 @@ struct SlotStore {
     owner: CredentialOwner,
     row: StoredCredential,
     row_after_head: Option<StoredCredential>,
+    /// Head reads that still see `row` before the head shows `row_after_head`.
+    stale_heads: AtomicUsize,
     material_loads: AtomicUsize,
     /// An operation the head reports in flight, for this many head reads.
     in_flight: Option<(
@@ -117,7 +119,17 @@ impl crate::CredentialPersistence for SlotStore {
         if selector.owner() != &self.owner || selector.credential_id() != self.row.credential_id() {
             return Err(CredentialPersistenceError::NotFound);
         }
-        match &self.row {
+        let stale = self
+            .stale_heads
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        let row = match &self.row_after_head {
+            Some(row) if !stale => row,
+            _ => &self.row,
+        };
+        match row {
             StoredCredential::Live(stored) => Ok(StoredCredentialHead::from(stored)),
             StoredCredential::Tombstoned(_) => Err(CredentialPersistenceError::NotFound),
         }
@@ -242,6 +254,7 @@ fn fixture_with_payload(
         owner: scope.owner().clone(),
         row: row.into(),
         row_after_head: None,
+        stale_heads: AtomicUsize::new(usize::MAX),
         material_loads: AtomicUsize::new(0),
         in_flight: None,
         head_admission_epoch: CredentialAdmissionEpoch::MIN,
@@ -501,6 +514,82 @@ async fn wrong_contract_tombstone_committed_after_head_is_not_revoked() {
     .expect_err("a tombstone for another contract must not revoke the slot");
 
     assert_eq!(error, CredentialSlotResolveError::WrongCredentialKey);
+}
+
+/// The fixture row after one more write that left its material alone.
+fn renamed(row: &StoredCredential) -> StoredCredential {
+    let StoredCredential::Live(live) = row else {
+        panic!("only a live row can be renamed");
+    };
+    StoredLiveCredential::new(
+        live.credential_id(),
+        Some("renamed".to_owned()),
+        live.credential_key().to_owned(),
+        live.data().clone(),
+        live.state_kind().to_owned(),
+        live.state_version(),
+        live.version()
+            .next_live()
+            .expect("fixture version has a successor"),
+        live.material_epoch(),
+        live.created_at(),
+        live.updated_at(),
+        None,
+        false,
+        serde_json::Map::new(),
+        None,
+    )
+    .expect("renamed fixture row is valid")
+    .into()
+}
+
+#[tokio::test]
+async fn a_rename_between_head_and_material_read_is_read_again() {
+    let (mut store, registry, ops, scope, id, key) = fixture();
+    store.row_after_head = Some(renamed(&store.row));
+    store.stale_heads = AtomicUsize::new(1);
+
+    let guard = resolve_fixture(
+        &store,
+        &registry,
+        &ops,
+        &scope,
+        id,
+        key,
+        Capabilities::empty(),
+        CancellationToken::new(),
+    )
+    .await
+    .expect("a rename does not make a credential unusable");
+
+    assert_eq!(guard.metadata().revision(), 2);
+    assert_eq!(store.material_loads.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn a_row_that_keeps_moving_is_unavailable_not_invalid() {
+    let (mut store, registry, ops, scope, id, key) = fixture();
+    store.row_after_head = Some(renamed(&store.row));
+
+    let error = resolve_fixture(
+        &store,
+        &registry,
+        &ops,
+        &scope,
+        id,
+        key,
+        Capabilities::empty(),
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("a head that never matches its row cannot be projected");
+
+    assert!(matches!(error, CredentialSlotResolveError::Unavailable));
+    assert_eq!(
+        store.material_loads.load(Ordering::Relaxed),
+        1 + MAX_ROW_REREADS as usize,
+        "the re-read is bounded"
+    );
 }
 
 #[tokio::test]

@@ -30,7 +30,6 @@ use crate::naming::{
     NEBULA_CREDENTIAL_REFRESH_COORD_RECLAIM_SWEEPS_TOTAL,
     NEBULA_CREDENTIAL_REFRESH_COORD_RESULTS_TOTAL,
     NEBULA_CREDENTIAL_REFRESH_COORD_SENTINEL_EVENTS_TOTAL,
-    NEBULA_CREDENTIAL_RESOLVER_REAUTH_PERSIST_CAS_EXHAUSTED_TOTAL,
     NEBULA_CREDENTIAL_ROTATION_DURATION_SECONDS, NEBULA_CREDENTIAL_ROTATION_FAILURES_TOTAL,
     NEBULA_CREDENTIAL_ROTATIONS_TOTAL, NEBULA_EFFECT_JOURNAL_PREPARES_TOTAL,
     NEBULA_EFFECT_JOURNAL_REFUSALS_TOTAL, NEBULA_EFFECT_JOURNAL_VERDICTS_TOTAL,
@@ -148,9 +147,6 @@ fn counter_help(name: &str) -> &'static str {
         },
         NEBULA_CREDENTIAL_REFRESH_COORD_RESULTS_TOTAL => {
             "Total terminal coordinated credential refresh results (labeled by outcome)."
-        },
-        NEBULA_CREDENTIAL_RESOLVER_REAUTH_PERSIST_CAS_EXHAUSTED_TOTAL => {
-            "Total resolver reauth-required persist attempts that exhausted CAS retries."
         },
         NEBULA_ENGINE_LEASE_CONTENTION_TOTAL => "Total engine execution-lease contention events.",
         NEBULA_ENGINE_CONTROL_RECLAIM_TOTAL => "Total control-queue reclaim sweep outcomes.",

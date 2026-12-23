@@ -13,7 +13,7 @@
 //! Per sub-spec `docs/INTEGRATION_MODEL.md` the holder marks the L2 claim row
 //! `sentinel = RefreshInFlight` immediately before the IdP POST. That mark is
 //! durably acknowledged by `RefreshCoordinator::refresh_coalesced` before it
-//! starts the owned resolver closure that dispatches the payload returned by
+//! starts the owned service closure that dispatches the payload returned by
 //! `prepare_oauth2_refresh`. This module therefore cannot be entered through
 //! the coordinated path before the point of no cancellation, and it does not
 //! need a `RefreshClaim` or claim repository in the transport layer.

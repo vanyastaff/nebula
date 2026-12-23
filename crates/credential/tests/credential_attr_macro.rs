@@ -8,9 +8,6 @@
 //!
 //! - capability **inference from method presence** for every sub-trait, folded
 //!   through [`compute_capabilities`],
-//! - the **synthesized** `CredentialLifecycle::policy()` for the
-//!   refresh / lease / revoke strategy branches (the built-ins either are
-//!   static or hand-write their policy),
 //! - the **synthesized** `metadata()` (the built-ins all hand-write theirs).
 //!
 //! Every state is `SecretToken` (itself a `CredentialState` via
@@ -20,10 +17,9 @@ use std::time::Duration;
 
 use nebula_credential::{
     AuthPattern, AuthScheme, Capabilities, Component, Credential, CredentialContext,
-    CredentialLifecycle, CredentialPolicy, CredentialRegistry, EgressShape, InstanceBinding,
-    LeaseRef, PendingState, RefreshAttempt, RefreshExecutionMode, RefreshPolicy, RefreshReport,
-    RefreshStrategy, RefreshStrategyKind, RegisterError, RetryDelay, RevokeStrategy, SchemeFamily,
-    SecretString, compute_capabilities,
+    CredentialRegistry, EgressShape, InstanceBinding, PendingState, RefreshAttempt,
+    RefreshExecutionMode, RefreshPolicy, RefreshReport, RefreshStrategyKind, RegisterError,
+    RetryDelay, SchemeFamily, SecretString, compute_capabilities,
     error::CredentialError,
     resolve::{InteractionRequest, ResolveResult, StaticResolveResult, TestResult, UserInput},
     scheme::{OAuth2Token, SecretToken},
@@ -81,7 +77,7 @@ fn synthesized_metadata_uses_curated_inline_icon() {
     );
 }
 
-// ── Refreshable-only: synth metadata + synth policy (RefreshToken) ────────
+// ── Refreshable-only: synthesized metadata ───────────────────────────────
 
 struct RefreshOnly;
 
@@ -116,16 +112,12 @@ impl RefreshOnly {
 }
 
 #[test]
-fn refresh_only_infers_refreshable_and_synthesizes_refresh_token_policy() {
+fn refresh_only_infers_refreshable() {
     assert_eq!(
         compute_capabilities::<RefreshOnly>(),
         Capabilities::REFRESHABLE,
         "only `fn refresh` is present, so only REFRESHABLE should be reported"
     );
-    let p = RefreshOnly::policy(&token());
-    assert_eq!(p.refresh, RefreshStrategy::RefreshToken);
-    assert_eq!(p.revoke, RevokeStrategy::None);
-    assert!(p.is_auto_renewable());
 }
 
 #[test]
@@ -148,13 +140,7 @@ fn refresh_only_synthesizes_metadata_from_args() {
     );
 }
 
-// ── Dynamic (leased): infers DYNAMIC; lease policy is hand-written ─────────
-//
-// The macro REQUIRES an explicit `fn policy` when `fn release` is present —
-// the lease id/duration live in state, which the macro cannot read, so a
-// synthesized `RefreshStrategy::Lease` with `lease: None` would lie about
-// expiry/renewability. This fixture proves the capability inference *and* that
-// the relocated lease policy reports correct expiry/renewability.
+// ── Dynamic (leased): infers DYNAMIC ─────────────────────────────────────
 
 struct LeasedThing;
 
@@ -181,37 +167,18 @@ impl LeasedThing {
     ) -> Result<(), CredentialError> {
         Ok(())
     }
-
-    fn policy(_state: &SecretToken) -> CredentialPolicy {
-        CredentialPolicy {
-            expires_at: None,
-            lease: Some(LeaseRef {
-                lease_id: "vault/lease/test".to_owned(),
-                lease_duration: Duration::from_hours(1),
-                renewable: true,
-                renew_until: None,
-            }),
-            refresh: RefreshStrategy::Lease,
-            revoke: RevokeStrategy::HandleBased,
-        }
-    }
 }
 
 #[test]
-fn release_infers_dynamic_with_handwritten_lease_policy() {
+fn release_infers_dynamic() {
     assert_eq!(
         compute_capabilities::<LeasedThing>(),
         Capabilities::DYNAMIC,
         "only `fn release` is present, so only DYNAMIC should be reported"
     );
-    let p = LeasedThing::policy(&token());
-    assert_eq!(p.refresh, RefreshStrategy::Lease);
-    assert_eq!(p.revoke, RevokeStrategy::HandleBased);
-    assert!(p.is_expiring(), "a renewable lease is expiring");
-    assert!(p.is_auto_renewable(), "a renewable lease auto-renews");
 }
 
-// ── Revocable + Testable: multi-flag inference + synth revoke (HandleBased) ─
+// ── Revocable + Testable: multi-flag inference ───────────────────────────
 
 struct RevTest;
 
@@ -248,16 +215,12 @@ impl RevTest {
 }
 
 #[test]
-fn revoke_and_test_infer_both_flags_and_synthesize_handle_based_revoke() {
+fn revoke_and_test_infer_both_flags() {
     assert_eq!(
         compute_capabilities::<RevTest>(),
         Capabilities::REVOCABLE | Capabilities::TESTABLE,
         "`fn revoke` + `fn test` present, neither refresh nor release"
     );
-    let p = RevTest::policy(&token());
-    assert_eq!(p.refresh, RefreshStrategy::Static);
-    assert_eq!(p.revoke, RevokeStrategy::HandleBased);
-    assert!(!p.is_auto_renewable());
 }
 
 // ── Interactive: happy-path continue_resolve + type Pending ───────────────
@@ -325,9 +288,6 @@ fn continue_resolve_with_pending_infers_interactive() {
         Capabilities::INTERACTIVE,
         "`fn continue_resolve` + `type Pending` present, no other capability methods"
     );
-    let p = InteractiveThing::policy(&token());
-    assert_eq!(p.refresh, RefreshStrategy::Static);
-    assert_eq!(p.revoke, RevokeStrategy::None);
 }
 
 // ── F3 containment law: registration rejects a Refreshable credential whose ──
@@ -362,10 +322,10 @@ fn register_accepts_non_refreshable_on_static_family() {
         .expect("non-Refreshable credential on a Static family is sound");
 }
 
-// ── Refreshable on non-`RefreshToken` families: synth policy follows the family ──
+// ── Refreshable on non-`RefreshToken` families ───────────────────────────
 //
-// The synthesized refresh strategy must be one the scheme family declares, or the
-// F3 containment guard in `resolve_with_refresh` rejects every resolve at runtime.
+// Any engine-drivable refresh class makes a Refreshable credential sound, not
+// only a refresh-token grant.
 
 struct ReAcquireOnly;
 
@@ -441,69 +401,15 @@ impl ReMintOnly {
     }
 }
 
-/// A `ReMintLocal`-only credential that keeps the default provider-mode refresh.
-struct ReMintProviderMode;
-
-#[nebula_credential::credential(key = "test_remint_provider_mode", name = "ReMint Provider Mode")]
-impl ReMintProviderMode {
-    type Config = serde_json::Value;
-    type Scheme = LocalMintAssertion;
-    type State = SecretToken;
-
-    fn project(_state: &SecretToken) -> LocalMintAssertion {
-        LocalMintAssertion {
-            audience: "https://example.test".to_owned(),
-        }
-    }
-
-    async fn resolve(
-        _properties: &serde_json::Value,
-        _ctx: &CredentialContext,
-    ) -> Result<StaticResolveResult<SecretToken>, CredentialError> {
-        Ok(StaticResolveResult::Complete(token()))
-    }
-
-    async fn refresh(_state: &mut SecretToken, attempt: RefreshAttempt<'_>) -> RefreshReport {
-        attempt.local_refresh_completed()
-    }
-}
-
-/// Whether the F3 containment guard in `resolve_with_refresh` admits `C`'s
-/// synthesized policy.
-fn family_permits_synthesized_policy<C: CredentialLifecycle<State = SecretToken>>() -> bool {
-    let policy = C::policy(&token());
-    <C::Scheme as AuthScheme>::Family::permits_refresh(policy.refresh.kind())
-}
-
 #[test]
-fn synthesized_policy_follows_reacquire_only_family() {
-    let p = ReAcquireOnly::policy(&token());
-    assert_eq!(
-        p.refresh,
-        RefreshStrategy::ReAcquire {
-            from: None,
-            interactive: false,
-        }
-    );
-    assert!(family_permits_synthesized_policy::<ReAcquireOnly>());
+fn register_accepts_refreshable_on_reacquire_only_family() {
     CredentialRegistry::new()
         .register(ReAcquireOnly, "test_crate")
         .expect("Refreshable credential on a ReAcquire family is sound");
 }
 
 #[test]
-fn provider_mode_refresh_is_not_synthesized_as_a_local_remint() {
-    let p = ReMintProviderMode::policy(&token());
-    assert_eq!(p.refresh, RefreshStrategy::RefreshToken);
-    assert!(!family_permits_synthesized_policy::<ReMintProviderMode>());
-}
-
-#[test]
-fn synthesized_policy_follows_remint_local_only_family() {
-    let p = ReMintOnly::policy(&token());
-    assert_eq!(p.refresh, RefreshStrategy::ReMintLocal);
-    assert!(p.is_auto_renewable());
-    assert!(family_permits_synthesized_policy::<ReMintOnly>());
+fn register_accepts_refreshable_on_remint_local_only_family() {
     assert_eq!(
         ReMintOnly::project(&token()).audience,
         "https://example.test"
@@ -511,15 +417,6 @@ fn synthesized_policy_follows_remint_local_only_family() {
     CredentialRegistry::new()
         .register(ReMintOnly, "test_crate")
         .expect("Refreshable credential on a ReMintLocal family is sound");
-}
-
-#[test]
-fn synthesized_policy_prefers_refresh_token_on_oauth2_family() {
-    // `OAuth2Family` declares `[RefreshToken, ReAcquire]`; a constant synthesized
-    // strategy keeps the refresh-token grant.
-    let p = InvalidRetryFloor::policy(&token());
-    assert_eq!(p.refresh, RefreshStrategy::RefreshToken);
-    assert!(family_permits_synthesized_policy::<InvalidRetryFloor>());
 }
 
 struct InvalidRetryFloor;

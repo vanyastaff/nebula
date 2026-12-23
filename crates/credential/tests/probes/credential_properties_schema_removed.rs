@@ -8,8 +8,8 @@
 // FQS forces resolution on the `Credential` trait itself, so the only
 // reason this fails post-P3 is the removed method — not a missing trait
 // import or an inherent-method shadow.
-use nebula_credential::{Credential, NoCredential};
+use nebula_credential::{BasicAuthCredential, Credential};
 
 fn main() {
-    let _ = <NoCredential as Credential>::properties_schema();
+    let _ = <BasicAuthCredential as Credential>::properties_schema();
 }

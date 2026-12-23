@@ -2,18 +2,6 @@ use std::time::Duration;
 
 use super::*;
 
-#[test]
-fn circuit_breaker_tracking_is_bounded() {
-    let coord = L1RefreshCoalescer::new();
-    for i in 0..6000 {
-        coord.record_failure(&format!("cred-{i}"));
-    }
-    assert!(
-        coord.circuit_breaker_len_for_test() <= MAX_TRACKED_CIRCUIT_BREAKERS.get(),
-        "LRU cap should prevent unbounded growth (issue #278)"
-    );
-}
-
 #[tokio::test]
 async fn first_caller_wins() {
     let coord = L1RefreshCoalescer::new();
@@ -167,41 +155,6 @@ async fn waiter_registered_under_lock_is_never_missed() {
 async fn default_creates_empty_coalescer() {
     let coord = L1RefreshCoalescer::default();
     assert_eq!(coord.in_flight_count(), 0);
-}
-
-#[tokio::test]
-async fn circuit_breaker_opens_after_max_failures() {
-    let coord = L1RefreshCoalescer::new();
-    for _ in 0..5 {
-        coord.record_failure("cred-1");
-    }
-    assert!(coord.is_circuit_open("cred-1"));
-}
-
-#[tokio::test]
-async fn circuit_breaker_closed_initially() {
-    let coord = L1RefreshCoalescer::new();
-    assert!(!coord.is_circuit_open("cred-1"));
-}
-
-#[tokio::test]
-async fn circuit_breaker_resets_on_success() {
-    let coord = L1RefreshCoalescer::new();
-    for _ in 0..5 {
-        coord.record_failure("cred-1");
-    }
-    assert!(coord.is_circuit_open("cred-1"));
-    coord.record_success("cred-1");
-    assert!(!coord.is_circuit_open("cred-1"));
-}
-
-#[tokio::test]
-async fn circuit_breaker_below_threshold_stays_closed() {
-    let coord = L1RefreshCoalescer::new();
-    for _ in 0..4 {
-        coord.record_failure("cred-1");
-    }
-    assert!(!coord.is_circuit_open("cred-1"));
 }
 
 /// B8: Verifies that dropping a Winner without calling complete()

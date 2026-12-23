@@ -15,9 +15,8 @@ use crate::{CredentialEvent, CredentialId};
 /// Observability hooks the facade calls on every lifecycle transition.
 /// Object-safe (no RPITIT / generics) so it can be `Arc<dyn …>`.
 pub trait CredentialObserver: Send + Sync {
-    /// Event bus the internally-built `CredentialResolver` is wired to
-    /// (`.with_event_bus`). Non-optional — the resolver always gets a
-    /// real bus.
+    /// Bus carrying [`CredentialEvent`]s from this service and its reclaim
+    /// sweep. Non-optional, so an unwired bus is unrepresentable.
     fn event_bus(&self) -> Arc<EventBus<CredentialEvent>>;
     /// Optional lease event bus handed to `LeaseLifecycle::spawn`.
     fn lease_bus(&self) -> Option<Arc<EventBus<LeaseEvent>>>;
@@ -49,9 +48,8 @@ pub trait CredentialObserver: Send + Sync {
 /// (tests) — never a default that hides missing wiring.
 ///
 /// Holds one cached event bus so [`event_bus`](CredentialObserver::event_bus)
-/// is idempotent: the resolver wired at `build()` and anything that later
-/// queries the observer share the *same* bus instead of each call minting
-/// a fresh, disconnected `EventBus`.
+/// is idempotent: everyone who asks the observer shares the *same* bus instead
+/// of each call minting a fresh, disconnected `EventBus`.
 #[derive(Debug, Clone)]
 pub struct NoopObserver {
     bus: Arc<EventBus<CredentialEvent>>,
@@ -62,8 +60,7 @@ impl NoopObserver {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            // Capacity 1: the noop observer never emits, the bus exists
-            // only so the resolver has a real (if unused) handle.
+            // Capacity 1: the noop observer never emits.
             bus: Arc::new(EventBus::new(1)),
         }
     }

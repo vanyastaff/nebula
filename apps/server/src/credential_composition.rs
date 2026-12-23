@@ -14,9 +14,8 @@ use nebula_credential::{
     register_interactive_ops, register_refreshable_ops, register_runtime_ops,
     runtime::{
         CredentialLifecycleRuntime, CredentialRefreshSchedulerConfig,
-        CredentialRefreshSchedulerConfigError, CredentialResolver, LeaseLifecycleConfig,
-        ReclaimSweepHandle, RefreshCoordConfig, RefreshCoordMetrics, RefreshCoordinator,
-        SentinelEscalationPolicy,
+        CredentialRefreshSchedulerConfigError, LeaseLifecycleConfig, ReclaimSweepHandle,
+        RefreshCoordConfig, RefreshCoordMetrics, RefreshCoordinator, SentinelEscalationPolicy,
     },
 };
 use nebula_crypto::EncryptionKey;
@@ -412,14 +411,8 @@ where
         Arc::clone(&refresh_coordinator),
         reclaimer,
         escalation_policy,
-        Some(Arc::clone(&credential_events)),
+        Some(credential_events),
     );
-    let resolver = CredentialResolver::with_dependencies(
-        Arc::clone(&store),
-        refresh_coordinator,
-        oauth_transport.clone(),
-    )
-    .with_event_bus(credential_events);
     let lifecycle = CredentialLifecycleRuntime::compose_with_refresh_schedule(
         refresh_schedule,
         scheduler_config,
@@ -430,7 +423,8 @@ where
         |lease| {
             Arc::new(CredentialService::from_secure_parts(
                 store,
-                resolver,
+                refresh_coordinator,
+                oauth_transport.clone(),
                 lease,
                 pending,
                 registry,
@@ -879,6 +873,32 @@ pub(crate) async fn provision_owner_on_pool(
     )
     .await
     .expect("provision the owner's workspace");
+}
+
+/// Test fixture: the production runtime on the deployment `pool`, reaching
+/// providers through `transport`, and the encrypted store that can seed rows
+/// this runtime reads.
+#[cfg(test)]
+pub(crate) async fn compose_runtime_on_pool(
+    pool: &sqlx::SqlitePool,
+    transport: ReqwestOAuthTransport,
+) -> (CredentialRuntime, Arc<dyn CredentialPersistence>) {
+    let store = SqliteCredentialPersistence::connect_pool(pool.clone())
+        .await
+        .expect("credential store on the deployment database");
+    let key: Arc<dyn KeyProvider> =
+        Arc::new(EnvKeyProvider::from_base64(DEVELOPMENT_KEY_BASE64).expect("fixed fixture key"));
+    let runtime = compose_runtime_with_transport(
+        store.clone(),
+        refresh_runtime_ports(store.refresh_schedule(), store.refresh_claim_repo()),
+        sqlite_pending_store(&store, Arc::clone(&key), Vec::new()),
+        Arc::clone(&key),
+        Vec::new(),
+        Arc::new(MetricsRegistry::new()),
+        Arc::new(transport),
+    )
+    .expect("first-party runtime composes");
+    (runtime, Arc::new(EncryptionLayer::new(store, key)))
 }
 
 /// Test fixture: provision the tenant `owner` names in the admitted SQLite

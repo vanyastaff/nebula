@@ -83,8 +83,8 @@ pub enum AuthPattern {
 /// for any scheme that ships in production code.
 ///
 /// `Clone` is NOT a supertrait — per Tech Spec §15.2, schemes opt in to
-/// `Clone` only when copying plaintext is acceptable for the type. Pattern:
-/// long-lived consumers receive `SchemeGuard` (per §15.7), not raw clones.
+/// `Clone` only when copying plaintext is acceptable for the type. Consumers
+/// receive a guard that borrows the scheme, not a raw clone.
 ///
 /// `Serialize` / `DeserializeOwned` are NOT supertraits — schemes that need
 /// to round-trip through storage opt in via concrete `serde` derives. The
@@ -94,7 +94,8 @@ pub trait AuthScheme: Send + Sync + 'static {
     /// The mechanics [`SchemeFamily`] this scheme belongs to — the open axis of
     /// the F3 model. A novel protocol is a new family *type* with zero framework
     /// `match`; the family declares the wire-egress shape(s) and the legitimate
-    /// renewal strategies, checked against the credential's policy at registration.
+    /// renewal strategies, checked against the credential's capabilities at
+    /// registration.
     type Family: SchemeFamily;
 
     /// Classification for UI, logging, and tooling.
@@ -280,8 +281,6 @@ pub trait SchemeFamily: 'static {
 
     /// The **wire-intrinsic** renewal strategies this family's material may
     /// legitimately use — the renewals inherent to the scheme's own mechanics.
-    /// A *kind* (not a full [`RefreshStrategy`]) because the `ReAcquire` payload
-    /// is per-credential, not part of the family's soundness contract.
     ///
     /// [`RefreshStrategyKind::Lease`] and [`RefreshStrategyKind::Watched`] are
     /// deliberately **never** members of any family's set: both are *orthogonal*
@@ -290,29 +289,9 @@ pub trait SchemeFamily: 'static {
     /// [`InlineSecret`](EgressShape::InlineSecret) token `Static` when issued as
     /// a PAT and `Lease` when issued by Vault; its soundness is governed by the
     /// `Dynamic` capability and the lease staleness ceiling. `Watched` material
-    /// is rotated externally and observed, never engine-driven. The containment
-    /// law ([`permits_refresh`](Self::permits_refresh)) therefore exempts both.
+    /// is rotated externally and observed, never engine-driven.
     /// `Static` means "no wire-intrinsic refresh".
     fn refresh_classes() -> &'static [RefreshStrategyKind];
-
-    /// Whether `kind` is a refresh this family sanctions — the containment law
-    /// the resolver enforces against the live policy.
-    ///
-    /// [`RefreshStrategyKind::Lease`] and [`RefreshStrategyKind::Watched`] are
-    /// always permitted: both are *orthogonal* to the wire-intrinsic set (see
-    /// [`refresh_classes`](Self::refresh_classes)) — leasing is governed by the
-    /// `Dynamic` capability and `Watched` is externally rotated, so neither is a
-    /// class any family declares. Every other kind must be declared in
-    /// [`refresh_classes`](Self::refresh_classes). A family cannot override this
-    /// — the exemption rule is framework policy, mirrored by
-    /// [`supports_active_refresh`](Self::supports_active_refresh) which excludes
-    /// the same two kinds from the engine-drivable predicate.
-    fn permits_refresh(kind: RefreshStrategyKind) -> bool {
-        matches!(
-            kind,
-            RefreshStrategyKind::Lease | RefreshStrategyKind::Watched
-        ) || Self::refresh_classes().contains(&kind)
-    }
 
     /// Whether this family declares any **engine-drivable** wire-intrinsic
     /// refresh — a `RefreshToken`, `ReAcquire`, or `ReMintLocal` class. This is
@@ -338,111 +317,30 @@ pub trait SchemeFamily: 'static {
     fn pattern() -> AuthPattern;
 }
 
-/// Identifier of another scheme that a re-acquisition consumes — the input
-/// credential of a federated exchange (AWS STS chained AssumeRole, GCP
-/// workload-identity-federation, RFC 8693 token exchange, impersonation).
-/// Opaque; a scheme `KEY` string in practice.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct SchemeId(String);
-
-impl SchemeId {
-    /// Wrap a scheme identifier.
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    /// The identifier string.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// How a credential's material is renewed as it nears or reaches expiry.
-///
-/// **Data, not a trait** (ADR-0088 D2). The engine reads this from the
-/// credential's policy and drives the matching path; it lives here in
-/// `nebula-core` (a pure data enum with no upward dependencies) so
-/// [`SchemeFamily::refresh_classes`] can name it without an inverted dependency
-/// edge. Re-exported from `nebula_credential` for source compatibility.
-///
-/// Not `Copy`: [`Self::ReAcquire`] carries an optional [`SchemeId`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[non_exhaustive]
-pub enum RefreshStrategy {
-    /// Valid until explicitly revoked; never auto-renewed (API key, PAT).
-    #[default]
-    Static,
-    /// Renew without user interaction via the protocol's `refresh` — OAuth2
-    /// refresh-token grant, Vault lease renew.
-    RefreshToken,
-    /// An external lease the engine's lease scheduler renews at a fraction of
-    /// its TTL — Vault dynamic secret, Kubernetes projected token.
-    Lease,
-    /// Full re-acquisition round-trip; no incremental refresh.
-    ///
-    /// `from = Some(_)` when re-acquisition **consumes another credential** (a
-    /// federated exchange — STS chained AssumeRole, GCP WIF, RFC 8693,
-    /// impersonation); `None` for a standalone re-acquire (STS from static keys,
-    /// SAML/OIDC re-auth, OAuth2 without a refresh token). `interactive`
-    /// distinguishes a silent replay (client-credentials) from a human-gated
-    /// re-auth (device-code, authorization-code).
-    ReAcquire {
-        /// The credential this re-acquisition consumes, if federated.
-        from: Option<SchemeId>,
-        /// Whether re-acquisition requires human interaction.
-        interactive: bool,
-    },
-    /// Renewal is a pure **local** key→token derivation — never a network call
-    /// (self-signed JWT / RFC 7523, GCP self-signed-JWT-access, a fresh SigV4
-    /// from a static key). The resolver routes this to a local mint path,
-    /// skipping the refresh transport, coalescer, and circuit-breaker; the
-    /// re-validation floor is a local re-mint, not a provider probe.
-    ReMintLocal,
-    /// Material is rotated by an **external** source (kubelet projected-token
-    /// file rewrite, SPIFFE Workload API push); the engine re-reads on change
-    /// and never initiates renewal, so `decide_refresh` returns `Usable`.
-    Watched,
-}
-
-/// The payload-free discriminant of a [`RefreshStrategy`] — the *kind* of
-/// renewal a credential uses.
+/// The *kind* of renewal a credential's material goes through.
 ///
 /// `Copy`, so it composes into the `&'static` allow-sets a [`SchemeFamily`]
 /// declares via [`refresh_classes`](SchemeFamily::refresh_classes): a family's
-/// soundness contract is over *which mechanisms* are legitimate, not over a
-/// specific `ReAcquire` payload (the `SchemeId` / interactivity is
-/// per-credential). Registration checks `policy.refresh.kind()` for membership.
+/// soundness contract is over *which mechanisms* are legitimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum RefreshStrategyKind {
-    /// [`RefreshStrategy::Static`].
+    /// Valid until explicitly revoked; never renewed (API key, PAT).
     Static,
-    /// [`RefreshStrategy::RefreshToken`].
+    /// Renewed without user interaction through the protocol's own renewal
+    /// grant (an OAuth2 refresh token).
     RefreshToken,
-    /// [`RefreshStrategy::Lease`].
+    /// An external lease renewed at a fraction of its TTL (a Vault dynamic
+    /// secret, a Kubernetes projected token).
     Lease,
-    /// [`RefreshStrategy::ReAcquire`].
+    /// A full acquisition round-trip; there is no incremental renewal.
     ReAcquire,
-    /// [`RefreshStrategy::ReMintLocal`].
+    /// A pure **local** key-to-token derivation, never a network call (a
+    /// self-signed JWT, a fresh SigV4 from a static key).
     ReMintLocal,
-    /// [`RefreshStrategy::Watched`].
+    /// Rotated by an **external** source (a kubelet token file, a SPIFFE
+    /// Workload API push); observed, never initiated here.
     Watched,
-}
-
-impl RefreshStrategy {
-    /// This strategy's payload-free [`RefreshStrategyKind`].
-    #[must_use]
-    pub fn kind(&self) -> RefreshStrategyKind {
-        match self {
-            Self::Static => RefreshStrategyKind::Static,
-            Self::RefreshToken => RefreshStrategyKind::RefreshToken,
-            Self::Lease => RefreshStrategyKind::Lease,
-            Self::ReAcquire { .. } => RefreshStrategyKind::ReAcquire,
-            Self::ReMintLocal => RefreshStrategyKind::ReMintLocal,
-            Self::Watched => RefreshStrategyKind::Watched,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -509,8 +407,8 @@ mod tests {
         assert_eq!(<() as AuthScheme>::pattern(), AuthPattern::NoAuth);
     }
 
-    /// A family with an engine-drivable refresh class, for the containment-law
-    /// tests (NoAuthFamily is `Static`-only).
+    /// A family with an engine-drivable refresh class (NoAuthFamily is
+    /// `Static`-only).
     struct ActiveFamily;
     impl SchemeFamily for ActiveFamily {
         const EGRESS: &'static [EgressShape] = &[EgressShape::InlineSecret];
@@ -523,44 +421,6 @@ mod tests {
         fn pattern() -> AuthPattern {
             AuthPattern::OAuth2
         }
-    }
-
-    #[test]
-    fn permits_refresh_exempts_orthogonal_kinds_on_any_family() {
-        // `Lease` and `Watched` are orthogonal lifecycle wrappers — permitted on
-        // every family even though no family declares them in `refresh_classes`.
-        for kind in [RefreshStrategyKind::Lease, RefreshStrategyKind::Watched] {
-            assert!(
-                NoAuthFamily::permits_refresh(kind),
-                "{kind:?} must be exempt on a Static-only family"
-            );
-            assert!(
-                ActiveFamily::permits_refresh(kind),
-                "{kind:?} must be exempt on an active family"
-            );
-        }
-    }
-
-    #[test]
-    fn permits_refresh_gates_non_lease_kinds_by_membership() {
-        // Static-only family: only `Static` (and the exempt `Lease`) pass.
-        assert!(NoAuthFamily::permits_refresh(RefreshStrategyKind::Static));
-        assert!(!NoAuthFamily::permits_refresh(
-            RefreshStrategyKind::RefreshToken
-        ));
-        assert!(!NoAuthFamily::permits_refresh(
-            RefreshStrategyKind::ReAcquire
-        ));
-        // Active family: declared kinds pass, undeclared `ReMintLocal` does not.
-        assert!(ActiveFamily::permits_refresh(
-            RefreshStrategyKind::RefreshToken
-        ));
-        assert!(ActiveFamily::permits_refresh(
-            RefreshStrategyKind::ReAcquire
-        ));
-        assert!(!ActiveFamily::permits_refresh(
-            RefreshStrategyKind::ReMintLocal
-        ));
     }
 
     #[test]
