@@ -182,7 +182,7 @@ impl Manager {
     ///
     /// // `Resource` emits the (here-empty) credential-slot plumbing; the
     /// // lifecycle itself is a hand-written `impl Provider`.
-    /// #[derive(Resource, Clone)]
+    /// #[derive(Resource)]
     /// struct HttpClient;
     ///
     /// impl Component for HttpClient {

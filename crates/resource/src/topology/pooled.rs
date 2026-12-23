@@ -77,8 +77,11 @@ impl InstanceMetrics {
 /// # Acquire bounds
 ///
 /// Using [`Manager::acquire`](crate::Manager::acquire) with `Pooled<R>` requires:
-/// - `R: Clone + Send + Sync + 'static`
-/// - `R::Instance: Send + Sync + 'static` (no instance cloning)
+/// - `R: Send + Sync + 'static`
+/// - `R::Instance: Send + Sync + 'static`
+///
+/// Neither is cloned, so `R` may hold `#[credential]` slots, which are not
+/// `Clone`.
 ///
 /// # Object safety
 ///

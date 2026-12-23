@@ -68,7 +68,7 @@ use std::{
 use crate::resource::ResourceDefinition;
 use crate::topology::{ConfigurableTopology, Topology};
 use crate::{Manager, ScopeLevel, SlotIdentity, recovery::RecoveryGate, resource::Provider};
-use nebula_core::{CredentialId, Dependencies, SlotKind};
+use nebula_core::{CredentialId, Dependencies};
 
 mod private {
     pub trait Sealed {}
@@ -568,12 +568,8 @@ pub trait ResourceFactory: private::Sealed + Send + Sync + 'static {
     ) -> Result<(), crate::Error> {
         let declared: Vec<(&str, bool)> = self
             .dependencies()
-            .slot_fields()
-            .iter()
-            .filter_map(|field| match field.kind {
-                SlotKind::Credential { .. } => Some((field.slot_key, field.required)),
-                SlotKind::Resource { .. } => None,
-            })
+            .credential_slots()
+            .map(|(field, _)| (field.slot_key, field.required))
             .collect();
         let refuse = |message: String| -> Result<(), crate::Error> {
             Err(crate::Error::permanent(message).with_resource_key(self.key()))

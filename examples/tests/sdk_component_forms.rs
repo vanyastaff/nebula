@@ -19,12 +19,13 @@ use nebula_api::{
     ports::credential_schema_registry::try_default_registry_port,
     state::{OrgResolver, WorkspaceResolver},
 };
-use nebula_core::{OrgId, WorkspaceId};
+use nebula_core::{CredentialId, OrgId, WorkspaceId};
+use nebula_credential::{ApiKeyCredential, BasicAuthCredential};
 use nebula_engine::{
     ActionRegistry, ResourceFactory,
     resource::{KindActivator, ResourceActivatorRegistry},
 };
-use nebula_resource::{prelude::*, topology::pooled::PoolProvider};
+use nebula_resource::{CredentialSlot, Resource, prelude::*, topology::pooled::PoolProvider};
 use nebula_sdk::{
     prelude::{
         AuthoredValue, FieldSource, LoaderContext, LoaderResult, OptionSource, Property, Schema,
@@ -115,8 +116,14 @@ impl ResourceConfig for SearchConfig {
     }
 }
 
-#[derive(Clone)]
-struct Search;
+/// Signs in with a key or with a login.
+#[derive(Resource)]
+struct Search {
+    #[credential(key = "key", purpose = "API key", optional)]
+    key: CredentialSlot<ApiKeyCredential>,
+    #[credential(key = "login", optional)]
+    login: CredentialSlot<BasicAuthCredential>,
+}
 
 impl Component for Search {
     type Kind = kind::Resource;
@@ -136,14 +143,6 @@ impl Provider for Search {
 
     async fn create(&self, _: &SearchConfig, _: &ResourceContext) -> Result<(), Error> {
         Ok(())
-    }
-}
-
-nebula_resource::no_credential_slots!(Search);
-
-impl nebula_core::DeclaresDependencies for Search {
-    fn dependencies() -> nebula_core::Dependencies {
-        nebula_core::Dependencies::new()
     }
 }
 
@@ -267,7 +266,13 @@ struct Installed {
 impl Installed {
     fn today(stored: &InMemoryResourceStore) -> Self {
         Self {
-            kind: Arc::new(KindActivator::configurable(|| Search)),
+            kind: Arc::new(
+                KindActivator::configurable(|| Search {
+                    key: CredentialSlot::<ApiKeyCredential>::empty(),
+                    login: CredentialSlot::<BasicAuthCredential>::empty(),
+                })
+                .with_one_credential(),
+            ),
             stored: stored.clone(),
         }
     }
@@ -533,6 +538,61 @@ async fn every_first_party_credential_serves_its_form() {
     // One of several grants: the editor offers a choice, then its fields.
     let oauth2 = get("/credentials/types/oauth2/form").await;
     assert_eq!(oauth2["form"]["root"]["kind"], "choice");
+}
+
+/// What an editor needs to offer credentials: which slots there are, what goes
+/// into each, and that they are alternatives.
+#[tokio::test]
+async fn a_resource_type_names_the_credentials_it_takes() {
+    let taken = get("/resource-types/example.search/credential-slots").await;
+    assert_eq!(
+        taken,
+        json!({
+            "slots": [
+                {"name": "key", "credential_key": "api_key", "required": false, "purpose": "API key"},
+                {"name": "login", "credential_key": "basic_auth", "required": false},
+            ],
+            "at_most_one": true,
+        })
+    );
+
+    let mut bindings = serde_json::Map::new();
+    for (slot, expected) in taken["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([StatusCode::CREATED, StatusCode::UNPROCESSABLE_ENTITY])
+    {
+        let credential_key = slot["credential_key"].as_str().unwrap();
+        let credential_type = get(&format!("/credentials/types/{credential_key}")).await;
+        assert_eq!(credential_type["key"], credential_key);
+
+        let name = slot["name"].as_str().unwrap().to_owned();
+        bindings.insert(name, json!(CredentialId::new().to_string()));
+        let resource = json!({
+            "slug": "search",
+            "display_name": "Search",
+            "kind": "example.search",
+            "config": {
+                "endpoint": "https://search.example",
+                "index": "main",
+                "retry": {"strategy": "none"},
+            },
+            "credential_bindings": bindings,
+        });
+        let installed = Installed::today(&InMemoryResourceStore::new());
+        let (status, answer) = resources(&installed, "POST", "", Some(resource)).await;
+        assert_eq!(status, expected, "{} bound: {answer}", bindings.len());
+    }
+}
+
+#[tokio::test]
+async fn a_resource_type_without_credentials_has_no_slots() {
+    let request = Request::get("/api/v1/resource-types/example.search/credential-slots");
+    let installed = Installed::first_version(&InMemoryResourceStore::new());
+    let (status, taken) = send(&installed, request, Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(taken, json!({"slots": [], "at_most_one": false}));
 }
 
 /// An update replaces every setting, so an editor that changes one sends back

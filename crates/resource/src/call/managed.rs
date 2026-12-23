@@ -1209,7 +1209,7 @@ impl<R: Provider + PinSlots> OperationCx<'_, R> {
         cost: Cost,
     ) -> Result<Attempt<'_, R>, OperationError>
     where
-        R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>> + Clone,
+        R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>>,
     {
         let fit: Option<CheckoutFit<R>> = match R::BINDING {
             SessionBinding::Connection => Some(built_at_pinned_epoch::<R>),
@@ -1523,14 +1523,14 @@ impl<R: Provider + PinSlots> Attempt<'_, R> {
 /// unit pinned ([`SessionBinding::Connection`]).
 fn built_at_pinned_epoch<R>(guard: &ResourceGuard<R>, pinned_epoch: u64) -> bool
 where
-    R: PoolProvider + Provider<Topology = Pooled<R>> + Clone,
+    R: PoolProvider + Provider<Topology = Pooled<R>>,
 {
     guard.built_slot_epoch() == Some(pinned_epoch)
 }
 
 impl<'a, R> Attempt<'a, R>
 where
-    R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>> + Clone,
+    R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>>,
 {
     /// What a session opens on: the provider, the checked-out instance
     /// (mutably — the checkout holds it exclusively), the unit's pinned

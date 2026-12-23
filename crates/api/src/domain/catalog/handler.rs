@@ -14,10 +14,10 @@ use nebula_engine::{
 
 use crate::{
     domain::catalog::dto::{
-        ActionDetailResponse, ActionSummary, ComponentFormResponse, FormFieldsRequest,
-        FormFieldsResponse, FormOption, FormOptionsRequest, FormOptionsResponse,
-        ListActionsResponse, ListPluginsResponse, ListResourceTypesResponse, PluginDetailResponse,
-        PluginSummary, ResourceTypeSummary,
+        ActionDetailResponse, ActionSummary, ComponentFormResponse, CredentialSlotInfo,
+        CredentialSlotsResponse, FormFieldsRequest, FormFieldsResponse, FormOption,
+        FormOptionsRequest, FormOptionsResponse, ListActionsResponse, ListPluginsResponse,
+        ListResourceTypesResponse, PluginDetailResponse, PluginSummary, ResourceTypeSummary,
     },
     error::{ApiError, ApiResult, ProblemDetails, ValidationFieldError},
     extractors::ApiJson,
@@ -279,6 +279,53 @@ pub async fn get_resource_type_form(
         form: form_document(&key, base.schema().form().map(|form| form.literal_only())),
         topology_form: topology
             .and_then(|schema| form_document(&key, schema.form().map(|form| form.literal_only()))),
+    }))
+}
+
+/// Get the credential slots of a resource type.
+///
+/// A form offers the credentials of each slot's type and submits the chosen
+/// ones as `credential_bindings`, by the name of the slot. The rules are the
+/// ones that creating and changing a resource apply.
+///
+/// # Errors
+///
+/// - [`ApiError::ServiceUnavailable`] if no resource registry is configured.
+/// - [`ApiError::NotFound`] if the type is not registered.
+#[utoipa::path(
+    get,
+    path = "/resource-types/{key}/credential-slots",
+    tag = "catalog",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("key" = String, Path, description = "Resource type key (e.g. `postgres.pool`)."),
+    ),
+    responses(
+        (status = 200, description = "Credentials that a resource of the type can be given.", body = CredentialSlotsResponse),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to the catalog.", body = ProblemDetails),
+        (status = 404, description = "Resource type is not registered.", body = ProblemDetails),
+        (status = 503, description = "Resource registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+pub async fn get_resource_type_credential_slots(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> ApiResult<Json<CredentialSlotsResponse>> {
+    let factory = registered_resource_type(&state, &key)?;
+    let slots = factory
+        .dependencies()
+        .credential_slots()
+        .map(|(slot, credential_key)| CredentialSlotInfo {
+            name: slot.slot_key.to_owned(),
+            credential_key: credential_key.as_str().to_owned(),
+            required: slot.required,
+            purpose: slot.purpose.map(str::to_owned),
+        })
+        .collect();
+    Ok(Json(CredentialSlotsResponse {
+        slots,
+        at_most_one: factory.takes_one_credential(),
     }))
 }
 

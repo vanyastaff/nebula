@@ -409,7 +409,7 @@ impl<R: Provider> Pooled<R> {
 
 impl<R> Pooled<R>
 where
-    R: PoolProvider + Clone + Send + Sync + 'static,
+    R: PoolProvider + Send + Sync + 'static,
 {
     /// Whether `entry` passes its health check within
     /// [`CHECKOUT_CHECK_BUDGET`], or within `create_timeout` when that is
@@ -525,7 +525,7 @@ where
 
 impl<R> Topology<R> for Pooled<R>
 where
-    R: Provider<Topology = Pooled<R>> + PoolProvider + Clone + Send + Sync + 'static,
+    R: Provider<Topology = Pooled<R>> + PoolProvider + Send + Sync + 'static,
 {
     type Entry = PoolEntry<R>;
 

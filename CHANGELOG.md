@@ -449,6 +449,11 @@ changes are expected between minor releases — call them out here.
   - Integration authors describe a service with `OAuth2Service`, now in
     `nebula_sdk::integration::credential` with an example.
 
+- **The catalog says which credentials a resource type takes.**
+  `GET /resource-types/{key}/credential-slots` lists the slots with the
+  credential type of each, whether it is required, and whether the slots are
+  alternatives, so an editor can offer the credentials that fit.
+
 - **The first ready resource: an HTTP API.** The new `http` plugin
   (`nebula-plugin-http`) is linked into the server and the worker.
   - `http.api` is the resource: a base URL, limits of a request and at most one
@@ -557,6 +562,11 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **A pooled resource can hold credentials.** `Pooled` asked its resource to be
+  `Clone`, and a `#[credential]` slot is not, so a pool of database connections
+  that log in could not be written with `#[derive(Resource)]`. The bound is gone,
+  also from sessions, `Manager::warmup_pool` and `Manager::pool_stats`.
+
 - **An OAuth2 login works with answers real providers give.** Only the answer of
   the RFC was accepted, letter by letter, so these failed after the user had
   already agreed at the provider:
@@ -596,6 +606,14 @@ changes are expected between minor releases — call them out here.
   output it follows is only `$input` for their expressions. The comparison stays
   for a node without parameters, which gets that output as its whole input.
   `validate_workflow_with_resolver` follows the same rule.
+
+- **A condition or a rule can ask whether a secret is given.** It used to see
+  every secret as absent, so "a token or a login" refused an input with only a
+  token, "not both" let both through, and a field required when a token is set
+  was never required. A condition still cannot read the secret. Activation also
+  accepts a node whose rule asks for a secret that an expression or a reference
+  supplies; the engine checks it before the action runs. An older build refuses
+  the plan of such a node.
 
 - **Branches, conditions and nodes that need a list work in an activated
   workflow.** Activation refused all three, although the engine could run them.

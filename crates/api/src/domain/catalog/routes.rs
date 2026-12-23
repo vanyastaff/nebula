@@ -15,4 +15,5 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(handler::get_plugin))
         .routes(routes!(handler::list_resource_types))
         .routes(routes!(handler::get_resource_type_form))
+        .routes(routes!(handler::get_resource_type_credential_slots))
 }

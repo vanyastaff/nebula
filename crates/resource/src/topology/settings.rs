@@ -361,7 +361,7 @@ impl BoundedSettings {
 
 impl<R> ConfigurableTopology<R> for Pooled<R>
 where
-    R: Provider<Topology = Pooled<R>> + PoolProvider + Clone + Send + Sync + 'static,
+    R: Provider<Topology = Pooled<R>> + PoolProvider + Send + Sync + 'static,
 {
     type Settings = PoolSettings;
 

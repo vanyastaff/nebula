@@ -357,13 +357,32 @@ and `.../resource-types/{key}/fields` for a resource configuration:
 - Until the fields are loaded, on `429`, on `502`, and for a `dynamic` field
   without `source`, offer a JSON editor.
 
+## Editing a stored resource
+
+`GET /orgs/{org}/workspaces/{ws}/resources/{res}/config` returns what a `PUT` of
+the resource takes. Lay `config` over the form of its `kind`:
+
+1. Show the stored value of each field. Leave a field without one empty: its
+   `default` is for a new form, and here it would look like a stored setting.
+2. Name the places in `withheld`, JSON Pointers into `config`. With the reason
+   `secret` the kind has made the field a secret since, and the value belongs in
+   a credential. With `undeclared` the kind has no field for the value any more.
+   Saving drops both. An item left out of a list is `null` in its place: ask for
+   it again.
+3. Validate the filled form at once. The kind may have changed since the
+   resource was saved, so a stored `config` can break a rule of the form.
+4. Submit the whole `config` with `version` as `expected_version`, and send
+   `credential_bindings`, `topology` and `resilience_override` back unchanged
+   when the form does not edit them: a `PUT` replaces them all.
+
 ## Client rules
 
 1. Keep the order of `fields` and `variants`.
 2. `default` is a value to prefill *and submit*; the server does not fill it in.
 3. Condition paths are JSON Pointers over the submitted value. A missing value
    satisfies only `ne` and `empty`. If a referenced value is an expression, its
-   result is unknown, so show the field.
+   result is unknown, so show the field. `set` and `empty` may refer to a
+   `secret` input, and the server answers them by whether one was submitted.
 4. `required` holds whether or not the field is shown. Submit a hidden field
    only while it is required, with the value already entered or its `default`.
    If it has neither, name the missing field: the server will refuse the form.

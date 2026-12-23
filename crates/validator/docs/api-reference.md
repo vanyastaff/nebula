@@ -417,7 +417,7 @@ impl Rule {
 | `Predicate::Ne(path, value)` | `ctx[path] != value` |
 | `Predicate::Gt/Gte/Lt/Lte(path, n)` | numeric comparison |
 | `Predicate::IsTrue(IsFalse)(path)` | boolean equality |
-| `Predicate::Set(path)` | non-null, non-empty value |
+| `Predicate::Set(path)` | non-null, non-empty value, or a value withheld with `PredicateContext::with_withheld_paths` |
 | `Predicate::Empty(path)` | null, absent, or empty string/array |
 | `Predicate::Contains(path, v)` | string or array contains `v` |
 | `Predicate::Matches(path, pattern)` | string matches the checked regex |

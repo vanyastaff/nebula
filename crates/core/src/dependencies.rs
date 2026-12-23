@@ -53,6 +53,17 @@ impl Dependencies {
     pub fn slot_fields(&self) -> &[SlotField] {
         &self.slot_fields
     }
+
+    /// The declared credential slots, each with the key of the credential type
+    /// it takes.
+    pub fn credential_slots(&self) -> impl Iterator<Item = (&SlotField, &CredentialKey)> {
+        self.slot_fields
+            .iter()
+            .filter_map(|field| match &field.kind {
+                SlotKind::Credential { key, .. } => Some((field, key)),
+                SlotKind::Resource { .. } => None,
+            })
+    }
 }
 
 /// A single slot-binding field declared by an action.
@@ -359,6 +370,41 @@ mod tests {
             matches!(err, crate::CoreError::InvalidKey { domain, .. } if domain == "credential"),
             "expected InvalidKey with domain=credential, got: {err:?}"
         );
+    }
+
+    #[test]
+    fn credential_slots_leave_out_resource_slots() {
+        let slot = |slot_key, kind| SlotField {
+            slot_key,
+            default_id: slot_key,
+            kind,
+            required: true,
+            lazy: false,
+            purpose: None,
+        };
+        let deps = Dependencies::new()
+            .slot_field(slot(
+                "pool",
+                SlotKind::Resource {
+                    type_id: TypeId::of::<FakeResource>(),
+                    type_name: "FakeResource",
+                    key: resource_key!("fake_resource"),
+                },
+            ))
+            .slot_field(slot(
+                "login",
+                SlotKind::Credential {
+                    type_id: TypeId::of::<()>(),
+                    type_name: "Login",
+                    key: crate::credential_key!("basic_auth"),
+                },
+            ));
+
+        let slots: Vec<_> = deps
+            .credential_slots()
+            .map(|(field, key)| (field.slot_key, key.as_str()))
+            .collect();
+        assert_eq!(slots, [("login", "basic_auth")]);
     }
 
     #[test]

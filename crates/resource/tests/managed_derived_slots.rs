@@ -14,9 +14,10 @@ use nebula_credential::{
     SecretToken, StaticResolveResult,
 };
 use nebula_resource::{
-    CredentialSlot, Error, KindActivator, Manager, PinSlots, RegisterRequest, RegistrationSpec,
-    Resident, ResidentConfig, Resource, ResourceActivatorRegistry, ResourceConfig,
-    ResourceConfigInput, ResourceContext, ScopeLevel, SlotBinding, SlotCell, SlotIdentity,
+    AcquireOptions, CredentialSlot, Error, KindActivator, Manager, PinSlots, PoolConfig,
+    PoolProvider, Pooled, RegisterRequest, RegistrationSpec, Resident, ResidentConfig, Resource,
+    ResourceActivatorRegistry, ResourceConfig, ResourceConfigInput, ResourceContext, ScopeLevel,
+    SlotBinding, SlotCell, SlotIdentity,
     call::{Cost, Effect, Operation, OperationCx, OperationError},
     resource::Provider,
     topology::ResidentProvider,
@@ -67,6 +68,39 @@ impl Provider for Mailer {
 }
 
 impl ResidentProvider for Mailer {}
+
+/// A pool of connections that log in with the slot's credential.
+#[derive(Resource)]
+struct Database {
+    #[credential(key = "login")]
+    login: CredentialSlot<ApiToken>,
+}
+
+impl Component for Database {
+    type Kind = kind::Resource;
+    type Config = MailerConfig;
+
+    const KEY: &'static str = "derived.database";
+
+    fn metadata() -> Metadata {
+        Metadata::new(nebula_resource::metadata_name!("Database"), "")
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for Database {
+    type Instance = String;
+    type Topology = Pooled<Self>;
+
+    async fn create(&self, _: &MailerConfig, _: &ResourceContext) -> Result<String, Error> {
+        let login = self
+            .login_slot()
+            .ok_or_else(|| Error::permanent("no login"))?;
+        Ok(login.token().expose_secret().to_owned())
+    }
+}
+
+impl PoolProvider for Database {}
 
 /// A slot-less derived resource pins nothing.
 #[derive(Resource)]
@@ -202,6 +236,36 @@ async fn a_unit_reads_the_derived_pin_through_its_attempt() {
         managed.submit(ReadSlots).await.expect("read"),
         (true, false)
     );
+}
+
+/// A credential slot is not `Clone`, so a pool must not ask its resource to be.
+#[tokio::test]
+async fn a_pooled_resource_logs_in_with_the_credential_of_its_slot() {
+    let database = Database {
+        login: CredentialSlot::<ApiToken>::empty(),
+    };
+    let login = SecretToken::new(SecretString::new("login"));
+    database.login.store(Arc::new(CredentialGuard::new(login)));
+
+    let manager = Manager::new();
+    manager
+        .register(RegistrationSpec {
+            resource: database,
+            config: MailerConfig { version: 1 },
+            scope: ScopeLevel::Global,
+            slot_identity: SlotIdentity::Unbound,
+            topology: Pooled::new(PoolConfig::default(), 1),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+        .expect("register");
+    let ctx = ResourceContext::minimal(Scope::default(), CancellationToken::new());
+
+    let connection = manager
+        .acquire::<Database>(&ctx, &AcquireOptions::default())
+        .await
+        .expect("a connection");
+    assert_eq!(*connection, "login");
 }
 
 /// Slots that are alternatives: a row with one of them is fine, a row with two

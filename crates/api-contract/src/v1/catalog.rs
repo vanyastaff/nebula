@@ -91,6 +91,35 @@ pub struct ComponentFormResponse {
     pub topology_form: Option<serde_json::Value>,
 }
 
+/// Response for `GET /resource-types/{key}/credential-slots`: the credentials
+/// that a resource of the type can be given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CredentialSlotsResponse {
+    /// Slots in the order to show them. Empty when the type takes no credential.
+    pub slots: Vec<CredentialSlotInfo>,
+    /// Whether the slots are alternatives, such as a token or a login: a
+    /// resource that binds two of them is refused.
+    pub at_most_one: bool,
+}
+
+/// One credential slot of a component.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CredentialSlotInfo {
+    /// Name of the slot, the key to use in `credential_bindings`.
+    pub name: String,
+    /// Credential type that the slot takes. It is the `credential_key` of a
+    /// credential, by which the credential list can be filtered, and the key of
+    /// `GET /credentials/types/{key}`.
+    pub credential_key: String,
+    /// Whether a resource without a credential in this slot is refused.
+    pub required: bool,
+    /// Short text to show with the choice, when the author gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+}
+
 /// Request for `POST .../actions/{key}/options` and
 /// `POST .../resource-types/{key}/options` of a workspace.
 #[derive(Clone, Serialize, Deserialize)]

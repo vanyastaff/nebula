@@ -268,7 +268,7 @@ impl nebula_core::DeclaresDependencies for BoundTestRes {
         Dependencies::new().slot_field(nebula_core::SlotField {
             slot_key: "auth",
             default_id: "auth",
-            kind: SlotKind::Credential {
+            kind: nebula_core::SlotKind::Credential {
                 type_id: TypeId::of::<()>(),
                 type_name: std::any::type_name::<()>(),
                 key: nebula_core::credential_key!("test.factory-credential"),

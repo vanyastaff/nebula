@@ -259,7 +259,7 @@ impl<R: Provider + PinSlots> ResourceHandle<R> {
 
 impl<R> ResourceHandle<R>
 where
-    R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>> + Clone,
+    R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>>,
 {
     /// Runs `body` as one session: one unit, one attempt, on one checked-out
     /// connection.

@@ -552,7 +552,7 @@ impl<R: Provider> ResourceGuard<R> {
 
 impl<R> ResourceGuard<R>
 where
-    R: crate::topology::PoolProvider + Provider<Topology = crate::topology::Pooled<R>> + Clone,
+    R: crate::topology::PoolProvider + Provider<Topology = crate::topology::Pooled<R>>,
 {
     /// The checked-out pooled instance, mutably: the lease holds it
     /// exclusively. For the managed row facade's sessions only — the guard
