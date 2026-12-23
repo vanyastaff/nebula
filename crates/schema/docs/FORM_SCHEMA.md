@@ -76,6 +76,29 @@ struct Request {
   `Vec` item cannot declare conditions, as above.
 - An enum that is the whole input may keep any external or adjacent tagging.
 
+Pairs of a name and a value, such as headers or variables, are a list:
+
+```rust
+#[derive(Schema, Deserialize)]
+struct Header {
+    name: String,
+    value: String,
+}
+
+#[derive(Schema, Deserialize)]
+struct Request {
+    #[property(display(widget = key_value), validate(unique_by(name)))]
+    headers: Vec<Header>,
+}
+```
+
+- `widget = key_value` needs an item with two fields: the text of the key first,
+  the value second, of any type. Construction fails with `widget.key_value_item`
+  otherwise. The value stays a list, so it keeps the order and may repeat a key.
+- `unique_by(key)` works on any list of records and refuses two items with the
+  same value at that key, written as it is submitted. Leave it out where a key
+  may repeat, as a header may.
+
 Options that are known only at run time come from a source:
 
 ```rust
@@ -151,7 +174,8 @@ struct Insert {
 - The source describes the form and does not decide what is valid. The server
   checks that the value is an object and lets any of its values be an
   expression; the component checks the rest, because the table may have changed
-  since the form was filled in.
+  since the form was filled in. To forbid expressions, do it on the map itself:
+  that covers every value in it.
 - For a value of any shape, use `serde_json::Value`, which becomes `json`.
 
 ## Document
@@ -188,6 +212,11 @@ A field of `input.type` `mode` always submits `{"mode": "<key>", "value": payloa
 
 A field of `input.type` `json` takes any JSON value, and `null` too unless it is
 required. Offer a JSON editor, and leave the key out while the editor is empty.
+
+A field of `input.type` `list` with `widget` `key_value` holds items of exactly
+two fields. Show a table of two columns, the key and the value.
+`constraints.unique_by` is a JSON Pointer inside an item to a value that no two
+items may share.
 
 ## Loading options
 

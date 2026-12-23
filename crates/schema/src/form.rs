@@ -16,7 +16,7 @@
 use std::cmp::Ordering;
 
 use nebula_validator::{
-    DiagnosticDisclosure, Predicate, RuleRef, RuleView, ValueRule,
+    DeferredRule, DiagnosticDisclosure, Predicate, RuleRef, RuleView, ValueRule,
     foundation::FieldPath as DataPath,
 };
 use serde::{Deserialize, Serialize};
@@ -235,6 +235,9 @@ pub struct FormConstraints {
     /// Maximum number of list items.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_items: Option<usize>,
+    /// Pointer inside a list item to a value that no two items may share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unique_by: Option<String>,
 }
 
 /// Well-known string formats of [`FormConstraints`].
@@ -913,6 +916,9 @@ impl FormConstraints {
             RuleView::Value(value) => self.absorb_value(value),
             RuleView::All(children) => self.absorb_each(children),
             RuleView::Described { inner, .. } => self.absorb(inner),
+            RuleView::Deferred(DeferredRule::UniqueBy(path)) => {
+                set_once(&mut self.unique_by, path.as_str().to_owned())
+            },
             _ => false,
         }
     }

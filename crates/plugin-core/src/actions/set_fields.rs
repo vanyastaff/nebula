@@ -25,7 +25,9 @@
 use std::sync::OnceLock;
 
 use nebula_action::{ActionContext, ActionError, ActionResult, StatelessAction};
-use nebula_schema::{HasSchema, Property, Schema, ValidSchema, ValidationReport, field_key};
+use nebula_schema::{
+    HasSchema, ListWidget, Property, Schema, ValidSchema, ValidationReport, field_key,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tracing::instrument;
@@ -73,7 +75,7 @@ impl HasSchema for SetFieldsInput {
         SCHEMA.get_or_init(|| {
             Schema::builder()
                 .property(super::input_schema::nullable_object_data())
-                .property(Property::list(field_key!("assignments")).item(
+                .property(Property::list(field_key!("assignments")).widget(ListWidget::KeyValue).item(
                     Property::object(field_key!("item"))
                         .description("Assignment; serde requires both keys while allowing empty names and null values.")
                         .property(Property::string(field_key!("name")))

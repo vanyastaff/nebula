@@ -133,8 +133,8 @@ when the current node is a list.
   value fields. `display(...)` maps labels, descriptions, placeholders, hints,
   groups, widgets and hidden-state annotations; `input(...)` maps requiredness,
   expression policy and secret protection; `validate(...)` maps non-empty,
-  length, range, pattern, URL and email rules, plus `items(min = ..., max = ...)`
-  and `unique` for lists. Primitive numeric fields and list items retain their
+  length, range, pattern, URL and email rules, plus `items(min = ..., max = ...)`,
+  `unique` and `unique_by(key)` for lists. Primitive numeric fields and list items retain their
   Rust type's bounds before typed decoding. These attributes describe data
   properties only. Slots, bindings, tenant authority, file scanning and runtime
   capability checks remain outside `ValidSchema`.

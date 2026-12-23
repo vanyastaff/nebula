@@ -132,7 +132,7 @@ impl ValidSchema {
     ///
     /// Those of [`load_field_options`](Self::load_field_options) for a field that
     /// is not dynamic or names no loader, and `loader.failed` when the loader
-    /// returns fields that a form cannot offer.
+    /// returns fields that a form cannot offer or only a page of them.
     #[tracing::instrument(
         name = "schema.record_fields",
         level = "debug",
@@ -147,7 +147,15 @@ impl ValidSchema {
         let literal = request.literal;
         let (loader, context) = self.source_call(request, "dynamic")?;
         let page = registry.load_records(loader, context.projected()).await?;
-        record_form(page.items, literal).inspect_err(|error| {
+        let fields = if page.next_cursor.is_some() {
+            // A form asks once, so the rest would be missing without a trace.
+            Err(ValidationError::builder("loader.failed")
+                .message("a record is returned whole, not in pages")
+                .build())
+        } else {
+            record_form(page.items, literal)
+        };
+        fields.inspect_err(|error| {
             tracing::warn!(
                 target: "nebula_schema::loader",
                 loader_key = %loader,

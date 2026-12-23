@@ -47,7 +47,7 @@ use serde_json::Value;
 
 use crate::{
     AuthoredValue, FieldKey, SelectOption, ValuePath, error::ValidationError, field::Property,
-    field_key, path::FieldPath as SchemaPath,
+    field_key, field_tree::push_children, path::FieldPath as SchemaPath,
 };
 
 /// Boxed future used by async loader functions.
@@ -291,6 +291,10 @@ pub struct SourceField {
     pub name: String,
     /// How the value is entered. Its key is a stand-in, and its label defaults to
     /// `name`.
+    ///
+    /// It describes the form only. Nothing in it restricts the submitted value,
+    /// `no_expression` included: declare that on the dynamic field, which then
+    /// forbids expressions in the whole record.
     pub property: Property,
 }
 
@@ -447,10 +451,29 @@ trait LoaderPageItem: Serialize + Send + 'static {
 impl LoaderPageItem for SourceField {
     const KIND: &'static str = "record";
 
-    /// A default is the only free JSON here; nesting of the declaration itself
-    /// is limited when the fields are admitted.
+    /// The deepest of the declaration itself and of the defaults and options
+    /// anywhere in it. The values of a rule are limited where it is built.
     fn depth(&self) -> usize {
-        self.property.default().map_or(0, json_depth)
+        let mut deepest = 0;
+        let mut level = vec![&self.property];
+        for nesting in 0.. {
+            let mut children = Vec::new();
+            for property in level {
+                deepest = deepest
+                    .max(nesting)
+                    .max(property.default().map_or(0, json_depth));
+                if let Property::Select(select) = property {
+                    let options = select.options.iter().map(LoaderPageItem::depth);
+                    deepest = deepest.max(options.max().unwrap_or(0));
+                }
+                push_children(property, &mut children);
+            }
+            if children.is_empty() {
+                break;
+            }
+            level = children;
+        }
+        deepest
     }
 }
 
