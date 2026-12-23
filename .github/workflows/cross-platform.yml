@@ -37,12 +37,6 @@ jobs:
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
           toolchain: stable
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-rust
-          shared-key: cross-platform
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test nebula-engine
         run: cargo test -p nebula-engine
       - name: Test nebula-plugin

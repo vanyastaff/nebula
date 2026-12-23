@@ -679,9 +679,10 @@ changes are expected between minor releases — call them out here.
   shards instead of one job per crate (`cargo xtask ci-plan --shards`), each
   still testing every crate on its own; quick checks share one job, no check in
   `ci.yml` waits for another one, and dependency builds are cached again under
-  Cargo 1.100, without the workspace crates, so that all caches fit into
-  GitHub's 10 GB. A push no longer waits for the last job of the run it replaced.
-  The required checks stay `CI` and `Tests`.
+  Cargo 1.100. Caches exist only for jobs that run on pull requests and are
+  compressed harder, so that together they fit into GitHub's 10 GB. A push no
+  longer waits for the last job of the run it replaced. The required checks stay
+  `CI` and `Tests`.
 
 - **SQLite execution reads no longer wait for writes.** A file-backed SQLite
   deployment in WAL mode now opens four read-only connections beside its one

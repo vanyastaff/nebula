@@ -30,6 +30,8 @@ env:
   # their file and line without debug info; dropping it halves the target
   # directory and shortens every link.
   CARGO_PROFILE_DEV_DEBUG: 0
+  # Smaller caches; see ci.yml.
+  ZSTD_CLEVEL: 9
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -265,13 +267,6 @@ jobs:
           path: target/activation-diagnostics/report.json
           if-no-files-found: error
           retention-days: 14
-
-      # Why: see the comment above the jobs in ci.yml. The SDK contract tests
-      # build the workspace crates again in target directories of their own.
-      - name: Drop workspace crates from the cache
-        run: |
-          cargo clean --workspace
-          rm -rf target/sdk-external-contract/*/debug/build/nebula-*
 
   postgres-conformance:
     name: PostgreSQL storage conformance
@@ -521,9 +516,6 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
           retention-days: 3
-
-      - name: Drop workspace crates from the cache
-        run: cargo clean --workspace
 
   runtime-authority:
     name: Runtime authority evidence

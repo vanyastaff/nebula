@@ -18,6 +18,8 @@ env:
   RUST_BACKTRACE: short
   DATABASE_URL: postgres://postgres:postgres@localhost:5432/nebula_test?sslmode=disable
   NEBULA_REQUIRE_POSTGRES: "1"
+  # Smaller caches; see ci.yml.
+  ZSTD_CLEVEL: 9
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
