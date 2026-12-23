@@ -447,7 +447,7 @@ pub async fn reconcile_credential(
 /// Accepts the credential type key and form field values, dispatches to
 /// the appropriate `Credential::resolve()` implementation. Returns either:
 /// - `Complete { credential_id }` for default static credentials (`api_key`, `basic_auth`,
-///   `signing_key`)
+///   `bearer_token`, `signing_key`)
 /// - `Pending { pending_token, interaction }` for an interactive type such as the first-party
 ///   OAuth2 authorization-code flow
 #[utoipa::path(

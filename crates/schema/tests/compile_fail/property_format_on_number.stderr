@@ -1,0 +1,5 @@
+error: format validation applies only to string or secret-string properties; a date type has its format already
+ --> tests/compile_fail/property_format_on_number.rs:6:5
+  |
+6 |     total: f64,
+  |     ^^^^^

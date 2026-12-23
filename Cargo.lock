@@ -4686,6 +4686,7 @@ dependencies = [
  "chrono",
  "nebula-action",
  "nebula-core",
+ "nebula-credential",
  "nebula-engine",
  "nebula-eventbus",
  "nebula-execution",
@@ -4788,6 +4789,7 @@ version = "0.40.0"
 dependencies = [
  "base64 0.23.1",
  "blake3",
+ "chrono",
  "codspeed-criterion-compat",
  "hex",
  "indexmap",

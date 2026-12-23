@@ -14,6 +14,7 @@ use nebula_resource::{
 use tracing::Instrument as _;
 
 use super::{
+    address::is_refused,
     auth::{Authorize, HttpApi},
     config::HttpTransport,
     request::{IDEMPOTENCY_KEY, Method, Request, sealed::Sealed},
@@ -140,7 +141,10 @@ where
             outgoing.headers_mut().insert(IDEMPOTENCY_KEY, value);
         }
         let mut headers = HeaderMap::new();
-        R::authorize(credentials, &mut Authorize::new(&mut headers))?;
+        R::authorize(
+            credentials,
+            &mut Authorize::new(&mut headers, transport.api_key_header()),
+        )?;
         outgoing.headers_mut().extend(headers);
         *outgoing.timeout_mut() = timeout;
         Ok(outgoing)
@@ -161,6 +165,15 @@ pub(super) async fn execute(
             span.record("status", response.status().as_u16());
             Ok(response)
         },
+        // Before the connect failures: the connector reports it as one.
+        Err(error) if is_refused(&error) => Err(failed(
+            span,
+            SentState::NotSent,
+            OperationError::unreachable_as(
+                ErrorKind::Permanent,
+                "the host resolves to an address this deployment may not connect to",
+            ),
+        )),
         Err(error) if error.is_connect() => Err(failed(
             span,
             SentState::NotSent,
@@ -277,12 +290,13 @@ where
 /// | Situation | Classified | Sent | Error kind |
 /// |---|---|---|---|
 /// | invalid request, `authorize` refused (`None` slot: `CredentialUnavailable`), a [`Keyed`](super::Keyed) request in a unit without an idempotency key | `unreachable_as` | `NotSent` | its kind |
+/// | the host resolves to an address the [`AddressPolicy`](super::AddressPolicy) refuses | `unreachable_as` | `NotSent` | `Permanent` |
 /// | could not connect (DNS, TCP, TLS, connect timeout) | `unreachable` | `NotSent` | `Transient` |
 /// | failed after connecting, before the head | `interrupted` | `MaybeSent` | `Transient` |
 /// | `2xx`, `3xx`, an accepted status | success | `Sent` | — (a [`Response`]) |
 /// | `429`, or `503` with `Retry-After` | `throttled` (the quota pauses) | `Sent` | `Exhausted { retry_after }` |
 /// | `408`, `425`, other `5xx` | `interrupted` | `MaybeSent` | `Transient` |
-/// | other `4xx` (`401` / `403` included) | `rejected` | `Sent` | `Permanent`, detail the reason phrase |
+/// | other `4xx` (`401` / `403` included), unless [`Request::accept_rejections`] | `rejected` | `Sent` | `Permanent`, detail the reason phrase |
 /// | body over its budget | success: the provider applied the request, and an execution journal records it without output | `Sent` | `Permanent` |
 /// | body read failed | `interrupted` | `MaybeSent` | `Transient` |
 ///
@@ -390,6 +404,22 @@ mod tests {
             &headers,
             false,
         )
+    }
+
+    /// The request decides what a rejection is by its status; the head is
+    /// classified here.
+    #[test]
+    fn accept_rejections_accepts_exactly_the_heads_classified_permanent() {
+        let request = Request::get("/user").expect("path").accept_rejections();
+        for status in 100..600 {
+            let code = StatusCode::from_u16(status).expect("status");
+            let rejected = matches!(head(status, None), Head::Permanent(_));
+            assert_eq!(
+                request.accepts(code),
+                rejected && code.is_client_error(),
+                "{status}"
+            );
+        }
     }
 
     #[rstest]

@@ -57,6 +57,14 @@ pub mod network;
 // Temporal validators (optional)
 #[cfg(feature = "temporal")]
 pub mod temporal;
+// `TextFormat` checks dates and times whatever the features are.
+#[cfg(not(feature = "temporal"))]
+#[expect(
+    dead_code,
+    unreachable_pub,
+    reason = "the validators are public only with `temporal`"
+)]
+pub(crate) mod temporal;
 
 pub use boolean::{IsFalse, IsTrue, is_false, is_true};
 pub use content::{Email, MatchesRegex, Url, email, matches_regex, url};

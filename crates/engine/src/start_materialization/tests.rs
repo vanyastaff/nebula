@@ -5,6 +5,10 @@ use nebula_action::{
     InstanceFactory, StatelessAction,
 };
 use nebula_core::{ArtifactSetDigest, Dependencies, OrgId, WorkspaceId, node_key};
+use nebula_execution::{
+    BindingContractVersion, ExecutionBindingEntryV2, ExecutionBindingSiteV2,
+    ExecutionBindingTargetV2, ResourceBindingContractV2,
+};
 use nebula_plugin::{Plugin, PluginManifest, PluginRegistry, ResolvedPlugin};
 use nebula_resource::{Component, kind};
 use nebula_resource::{
@@ -354,17 +358,32 @@ impl Clock for FixedClock {
     }
 }
 
-struct PanicBindingResolver;
+/// Binds every slot to one `start.client` row.
+struct ClientResolver(nebula_core::ResourceId);
 
-impl ExecutionBindingResolver for PanicBindingResolver {
+impl ExecutionBindingResolver for ClientResolver {
     fn resolve<'a>(
         &'a self,
         _scope: &'a Scope,
-        _requirements: &'a [nebula_plugin::PlanBindingRequirement],
+        requirements: &'a [nebula_plugin::PlanBindingRequirement],
     ) -> crate::BindingResolutionFuture<'a> {
-        Box::pin(async {
-            panic!("resource bindings must fail before authenticated binding resolution")
-        })
+        let contract = ResourceBindingContractV2::new(
+            nebula_resource::key_of::<FixtureResource>(),
+            BindingContractVersion::parse("1.0.0").unwrap(),
+        );
+        let entries = requirements.iter().map(|requirement| {
+            ExecutionBindingEntryV2::new(
+                ExecutionBindingSiteV2::Node(node_key!("resource_run")),
+                requirement.slot_key(),
+                ExecutionBindingTargetV2::Resource {
+                    resource_id: self.0,
+                    contract: contract.clone(),
+                },
+            )
+            .unwrap()
+        });
+        let manifest = ExecutionBindingManifestV2::new(entries).unwrap();
+        Box::pin(std::future::ready(Ok(manifest)))
     }
 }
 
@@ -495,7 +514,7 @@ async fn runtime_start_atomically_materializes_real_bundle_state_and_command() {
 }
 
 #[tokio::test]
-async fn runtime_start_rejects_resource_bindings_before_resolution() {
+async fn runtime_start_records_the_resource_that_a_node_binds() {
     let definition = WorkflowBuilder::new("Start resource fixture")
         .add_node(
             NodeDefinition::new(
@@ -510,15 +529,30 @@ async fn runtime_start_rejects_resource_bindings_before_resolution() {
         .build()
         .unwrap();
     let fixture = Fixture::new_with(frozen_with_resource_bound_action(), definition).await;
-    let mut service = fixture.service();
-    service.binding_resolver = Some(Arc::new(PanicBindingResolver));
+    let start = async |service: WorkflowStartService| {
+        service
+            .start(&fixture.scope, fixture.definition.id, None, None, None)
+            .await
+    };
 
-    let error = service
-        .start(&fixture.scope, fixture.definition.id, None, None, None)
-        .await
-        .unwrap_err();
-
+    let error = start(fixture.service()).await.unwrap_err();
     assert!(matches!(error, WorkflowStartError::UnsupportedBindings));
+
+    let row = nebula_core::ResourceId::new();
+    let resolver = Arc::new(ClientResolver(row));
+    let receipt = start(fixture.service().with_binding_resolver(resolver))
+        .await
+        .unwrap();
+    let CheckedExecutionContract::V2(bundle) = receipt.bundle() else {
+        panic!("a plan with slots records its bindings");
+    };
+    let bound: Vec<_> = bundle.binding_manifest().entries().iter().collect();
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0].slot_key(), "client");
+    std::assert_matches!(
+        bound[0].target(),
+        ExecutionBindingTargetV2::Resource { resource_id, .. } if *resource_id == row
+    );
 }
 
 #[tokio::test]

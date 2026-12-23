@@ -11,6 +11,7 @@
 
 use std::sync::OnceLock;
 
+use nebula_validator::{Rule, TextFormat};
 use serde_json::Number;
 
 use crate::{
@@ -141,6 +142,32 @@ scalar_has_schema_for!(
     u128 => ScalarSchema::integer(0, u64::MAX)?,
     f32 => float_scalar(f64::from(f32::MIN), f64::from(f32::MAX))?,
     f64 => float_scalar(f64::MIN, f64::MAX)?,
+);
+
+macro_rules! text_has_schema_for {
+    ($($t:ty => $format:expr),* $(,)?) => {
+        $(
+            impl HasSchema for $t {
+                fn schema() -> Result<ValidSchema, ValidationReport> {
+                    static SCHEMA: OnceLock<Result<ValidSchema, ValidationReport>> = OnceLock::new();
+                    SCHEMA
+                        .get_or_init(|| {
+                            ValidSchema::scalar(ScalarSchema::string().root_rule(Rule::format($format)))
+                        })
+                        .clone()
+                }
+            }
+        )*
+    };
+}
+
+// chrono reads every text that the format accepts, and writes such a text for
+// every year from 0 to 9999.
+text_has_schema_for!(
+    chrono::NaiveDate => TextFormat::Date,
+    chrono::NaiveTime => TextFormat::Time,
+    chrono::DateTime<chrono::Utc> => TextFormat::DateTime,
+    chrono::DateTime<chrono::FixedOffset> => TextFormat::DateTime,
 );
 
 fn float_scalar(minimum: f64, maximum: f64) -> Result<ScalarSchema, ValidationError> {

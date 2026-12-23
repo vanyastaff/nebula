@@ -23,7 +23,7 @@
 //! controller as the `RefreshClaimAdjudicator` that clears it.
 //!
 //! The default registry is the other half of the problem: it registers
-//! `api_key` / `basic_auth` / `signing_key`, none of them refreshable, and
+//! `api_key` / `basic_auth` / `bearer_token` / `signing_key`, none of them refreshable, and
 //! `service/capabilities.rs:154` refuses a non-refreshable type with
 //! `CapabilityUnsupported` (400) *before* any claim work. So a refreshable type
 //! is registered here too.

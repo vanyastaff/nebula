@@ -310,12 +310,41 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A resource or an action can take a built-in credential type.** The `core`
+  plugin contributes `api_key`, `basic_auth`, `bearer_token`, `oauth2` and
+  `signing_key`, and a plugin that uses one of them declares a dependency on
+  `core`. A workflow plan with such a slot was always refused before, because no
+  plugin was allowed to contribute a type outside its own namespace.
+- `bearer_token` credentials can be stored: the server and the worker register
+  the type.
+- `#[credential(optional)]` on a `CredentialSlot` field: a stored resource may
+  leave the slot unbound. A slot that was bound and lost its credential is still
+  refused.
+- `KindActivator::with_one_credential`: the credential slots of the kind are
+  alternatives, such as a token or a login, and a stored resource that binds two
+  is refused when it is saved.
+- The HTTP adapter of `nebula-sdk`:
+  - `AddressPolicy::PublicOnly` with `HttpTransport::with_address_policy`: a call
+    never connects to a private, loopback or link-local address, also when a
+    public name resolves to one.
+  - `HttpTransport::with_api_key_header` names the header of an API key.
+  - `Request::accept_rejections` gives the action the answer of a refused call
+    (404, 422 and other permanent 4xx) instead of an error.
+  - `Request::header` takes a name known only at run time.
+
 - `Manager::install_credential_row` puts new credential material into a running
   row, and `ManagedResourceView::installed_credential` says which one it holds.
 
 - `Topology::lease_capacity` and `Topology::single_instance`, both with
   defaults. The first tells the framework how many leases a row hands out at
   once; the second that it must never have two instances open.
+
+- **Dates, times and exact numbers in forms.** A `NaiveDate`, `NaiveTime` or
+  `DateTime` member of a derived schema is a text that the server checks, and
+  `#[property(validate(format = decimal))]` does the same for a `String`, also
+  with `date`, `time`, `date_time`, `duration`, `int64` and `uuid`
+  ([formats](crates/schema/docs/FORM_SCHEMA.md#dates-times-and-exact-numbers)).
+  `core.delay` now refuses a wrong `datetime` before the node runs.
 
 - **Forms for credentials, actions and resources.** `ValidSchema::form()`
   describes a configuration as ordered fields with labels, groups, widgets,
@@ -394,6 +423,10 @@ changes are expected between minor releases — call them out here.
   rename or a finished refresh between the two reads of a slot projection
   answered `InvalidState`. The row is now read again, up to three times, and
   then the answer is the retryable `Unavailable`.
+
+- **A workflow that uses a stored resource can start.** Every such start was
+  refused with `WORKFLOW_START:UNSUPPORTED_BINDINGS`: the check dates from before
+  the worker could activate a stored resource, and stayed after it could.
 
 - **A stored resource that cannot be used says why.**
   - An action used to get `RESOURCE_NOT_FOUND`, or an empty optional slot, when
@@ -698,9 +731,10 @@ changes are expected between minor releases — call them out here.
   shards instead of one job per crate (`cargo xtask ci-plan --shards`), each
   still testing every crate on its own; quick checks share one job, no check in
   `ci.yml` waits for another one, and dependency builds are cached again under
-  Cargo 1.100, without the workspace crates, so that all caches fit into
-  GitHub's 10 GB. A push no longer waits for the last job of the run it replaced.
-  The required checks stay `CI` and `Tests`.
+  Cargo 1.100. Caches exist only for jobs that run on pull requests and are
+  compressed harder, so that together they fit into GitHub's 10 GB. A push no
+  longer waits for the last job of the run it replaced. The required checks stay
+  `CI` and `Tests`.
 
 - **SQLite execution reads no longer wait for writes.** A file-backed SQLite
   deployment in WAL mode now opens four read-only connections beside its one

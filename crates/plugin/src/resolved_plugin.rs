@@ -102,8 +102,8 @@ struct ResolvedResource {
 ///
 /// Constructed via [`ResolvedPlugin::from`], which calls `plugin.actions()`,
 /// `credentials()`, and `resources()` exactly once, validates that every
-/// component key starts with `{plugin.key()}.`, and catches within-plugin
-/// duplicate keys. Once constructed, component lookup is O(1).
+/// component key starts with `{plugin.key()}.` (a built-in credential type
+/// aside), and catches within-plugin duplicate keys. Once constructed, component lookup is O(1).
 pub struct ResolvedPlugin {
     plugin: Arc<dyn Plugin>,
     manifest: PluginManifest,
@@ -135,7 +135,9 @@ impl ResolvedPlugin {
     /// - [`PluginError::ComponentTypeMismatch`] when a credential's inherited
     ///   erased type identity disagrees with its `as_any()` projection.
     /// - [`PluginError::NamespaceMismatch`] when a component key is outside
-    ///   `{plugin.key()}.*`.
+    ///   `{plugin.key()}.*`. The credential types `nebula-credential` ships
+    ///   (`api_key`, `oauth2`, …) belong to no namespace, so any one plugin of
+    ///   a registry may contribute them.
     /// - [`PluginError::DuplicateComponent`] when two components of the same
     ///   kind share a key.
     pub fn from<P: Plugin + 'static>(plugin: P) -> Result<Self, PluginError> {
@@ -337,7 +339,9 @@ impl ResolvedPlugin {
                     key: metadata_key.as_str().to_owned(),
                 });
             }
-            if !metadata_key.as_str().starts_with(prefix) {
+            if !metadata_key.as_str().starts_with(prefix)
+                && !nebula_credential::credentials::is_builtin(projected.credential.as_ref())
+            {
                 return Err(PluginError::NamespaceMismatch {
                     plugin: plugin_key.clone(),
                     offending_key: metadata_key.as_str().to_owned(),

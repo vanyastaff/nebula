@@ -2,7 +2,7 @@
 
 use super::{
     DeferredRule, MAX_RULE_OPERANDS, Predicate, Rule, RuleBuildError, RuleNode, RulePattern,
-    ValueRule, drop_json_value_iteratively,
+    TextFormat, ValueRule, drop_json_value_iteratively,
     limits::{RuleBudgetState, RuleStats},
 };
 use crate::foundation::FieldPath;
@@ -188,6 +188,12 @@ impl Rule {
     #[must_use]
     pub fn max_items(n: usize) -> Self {
         trusted_value(ValueRule::MaxItems(n))
+    }
+
+    /// Creates a rule for a text with one strict spelling, such as a date.
+    #[must_use]
+    pub fn format(format: TextFormat) -> Self {
+        trusted_value(ValueRule::Format(format))
     }
 
     /// Creates an email-address rule.

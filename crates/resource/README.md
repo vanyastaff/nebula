@@ -351,7 +351,7 @@ The per-topology hook trait (`PoolProvider` / `ResidentProvider` / `BoundedProvi
 
 #### Field-type shape
 
-The generated `<field>_slot()` accessor emits one fixed body, so a `#[credential]` slot field must currently be **exactly** `SlotCell<CredentialGuard<C>>` (required + eager). `Option<…>`- and `Lazy<…>`-wrapped slots are a hard compile error at the derive site until the accessor is generalized — declare an unconditional cell and treat the accessor's `None` (unbound) return as the optional/lazy case.
+A `#[credential]` slot field is **exactly** `SlotCell<CredentialGuard<C>>` or its alias `CredentialSlot<C>`; a wrapper such as `Option<…>` or `Lazy<…>` is a compile error, because the cell holds an option already. A slot is required: a stored row that leaves it unbound is refused. `#[credential(key = "proxy", optional)]` lets a row leave it unbound, and its accessor then answers `None`. That `None` never stands for a revoked credential: a row whose credential was revoked refuses its units. When the slots are alternatives, such as a token or a login, `KindActivator::with_one_credential` refuses a row that binds two of them.
 
 ### `Manager` registration
 

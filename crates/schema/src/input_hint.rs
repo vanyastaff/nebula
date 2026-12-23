@@ -1,11 +1,13 @@
 //! UI hints for String fields (replaces v3 separate Date/Time/Color types).
 
+use nebula_validator::TextFormat;
 use serde::{Deserialize, Serialize};
 
 /// Semantic hint for rendering a string input.
 ///
 /// Attach to a [`StringField`](crate::StringField) to give the UI a rendering
-/// hint without changing validation semantics.
+/// hint without changing validation semantics. To check the text as well, use
+/// [`StringField::format`](crate::StringField::format), which also sets the hint.
 ///
 /// # Example
 ///
@@ -49,6 +51,20 @@ pub enum InputHint {
     Duration,
     /// UUID input.
     Uuid,
+}
+
+impl InputHint {
+    /// The input that edits a text of this format, if there is a special one.
+    pub(crate) const fn for_format(format: TextFormat) -> Option<Self> {
+        match format {
+            TextFormat::Date => Some(Self::Date),
+            TextFormat::Time => Some(Self::Time),
+            TextFormat::DateTime => Some(Self::DateTime),
+            TextFormat::Duration => Some(Self::Duration),
+            TextFormat::Uuid => Some(Self::Uuid),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

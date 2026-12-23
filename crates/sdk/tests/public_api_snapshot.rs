@@ -195,7 +195,8 @@ fn resource_handle_has_no_deref() {
 }
 
 /// The HTTP adapter's public signatures name no `reqwest` or `url` type,
-/// and its transport exposes nothing but its constructor.
+/// and its transport exposes nothing but how to build it: a request leaves
+/// only through a unit.
 #[test]
 fn the_http_adapter_leaks_no_client_type() {
     let text = resource_signatures(&workspace());
@@ -220,7 +221,11 @@ fn the_http_adapter_leaks_no_client_type() {
         .collect();
     assert_eq!(
         methods,
-        [&"    pub fn new(config: &HttpConfig) -> Result<Self, Error>;"]
+        [
+            &"    pub fn new(config: &HttpConfig) -> Result<Self, Error>;",
+            &"    pub fn with_address_policy(config: &HttpConfig, policy: AddressPolicy) -> Result<Self, Error>;",
+            &"    pub fn with_api_key_header(mut self, name: &str) -> Result<Self, Error>;",
+        ]
     );
 }
 

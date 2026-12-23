@@ -245,6 +245,9 @@ deny = [
     "nebula-api",
     "nebula-engine",
     "nebula-plugin",
+    # The core plugin contributes the built-in credential types to the plugin
+    # registry, so a plan can name them.
+    "nebula-plugin-core",
     "nebula-resource",
     "nebula-sdk",
     # Dev-only: the examples member hosts the live SDK→API credential contract

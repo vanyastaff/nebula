@@ -5,7 +5,7 @@
 //! appears. The author learns about it here instead of the person who fills in
 //! the form.
 
-use nebula_validator::{Predicate, Rule, RuleView};
+use nebula_validator::{Predicate, Rule, RuleView, ValueRule};
 use serde_json::Value;
 
 use super::{field_required_rule, field_visible_rule};
@@ -161,7 +161,10 @@ impl Target<'_> {
             // An optional field may hold null.
             (Self::Field(_), Comparison::Whole) if literal.is_null() => true,
             (Self::Field(field), Comparison::Whole) => match field {
-                Property::String(_) | Property::Code(_) => literal.is_string(),
+                Property::String(text) => literal
+                    .as_str()
+                    .is_some_and(|literal| has_format(&text.rules, literal)),
+                Property::Code(_) => literal.is_string(),
                 Property::Number(_) => literal.is_number(),
                 Property::Boolean(_) => literal.is_boolean(),
                 _ => true,
@@ -190,4 +193,12 @@ fn select_may_hold(select: &SelectField, literal: &Value, comparison: Comparison
         // Part of the text of an option.
         (Comparison::Item, _) => true,
     }
+}
+
+/// Whether the text has the spelling that the field requires of its value.
+fn has_format(rules: &[Rule], text: &str) -> bool {
+    rules.iter().all(|rule| match rule.view() {
+        RuleView::Value(ValueRule::Format(format)) => format.accepts(text),
+        _ => true,
+    })
 }

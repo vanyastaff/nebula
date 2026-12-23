@@ -148,6 +148,8 @@ pub(crate) struct ValidateAttrs {
     pub email: bool,
     pub file: Option<FileLimits>,
     pub max_bytes: Option<usize>,
+    /// `TextFormat` variant that the text has to have.
+    pub format: Option<syn::Ident>,
     /// Rules of each item of a list.
     pub each: Option<Box<ValidateAttrs>>,
 }
@@ -375,6 +377,7 @@ struct PropertyValidate {
     email: bool,
     file: Option<FileLimits>,
     max_bytes: Option<usize>,
+    format: Option<syn::Ident>,
     each: Option<Box<PropertyValidate>>,
 }
 
@@ -497,6 +500,7 @@ impl PropertyValidate {
             "validate(unique_by)",
         )?;
         merge_opt(&mut out.file, validate.file, "validate(file)")?;
+        merge_opt(&mut out.format, validate.format, "validate(format)")?;
         if validate.non_empty {
             out.min_length = Some(out.min_length.unwrap_or(0).max(1));
         }
@@ -868,6 +872,7 @@ enum PropertyValidateEntry {
     UniqueBy(String),
     File(FileLimits),
     MaxBytes(usize),
+    Format(syn::Ident),
     Each(Box<PropertyValidate>),
 }
 
@@ -887,6 +892,7 @@ impl Parse for PropertyValidate {
                 PropertyValidateEntry::UniqueBy(_) => "unique_by".to_owned(),
                 PropertyValidateEntry::File(_) => "file".to_owned(),
                 PropertyValidateEntry::MaxBytes(_) => "max_bytes".to_owned(),
+                PropertyValidateEntry::Format(_) => "format".to_owned(),
                 PropertyValidateEntry::Each(_) => "each".to_owned(),
             };
             record_setting(&mut seen, &name, entry.span)?;
@@ -919,11 +925,35 @@ impl Parse for PropertyValidate {
                 PropertyValidateEntry::UniqueBy(key) => out.unique_by = Some(key),
                 PropertyValidateEntry::File(limits) => out.file = Some(limits),
                 PropertyValidateEntry::MaxBytes(count) => out.max_bytes = Some(count),
+                PropertyValidateEntry::Format(format) => out.format = Some(format),
                 PropertyValidateEntry::Each(rules) => out.each = Some(rules),
             }
         }
         Ok(out)
     }
+}
+
+/// The `TextFormat` variant behind its wire name.
+fn text_format(name: &syn::Ident) -> syn::Result<syn::Ident> {
+    let variant = match name.to_string().as_str() {
+        "date" => "Date",
+        "time" => "Time",
+        "date_time" => "DateTime",
+        "duration" => "Duration",
+        "decimal" => "Decimal",
+        "int64" => "Int64",
+        "uuid" => "Uuid",
+        other => {
+            return Err(syn::Error::new(
+                name.span(),
+                format!(
+                    "unknown format `{other}`; expected one of: date, time, date_time, duration, \
+                     decimal, int64, uuid"
+                ),
+            ));
+        },
+    };
+    Ok(syn::Ident::new(variant, name.span()))
 }
 
 impl Parse for PropertyValidateEntry {
@@ -985,6 +1015,9 @@ impl Parse for PropertyValidateEntry {
             }
         } else if input.peek(Token![=]) {
             input.parse::<Token![=]>()?;
+            if key == "format" {
+                return Ok(Self::Format(text_format(&input.parse()?)?));
+            }
             let lit: Lit = input.parse()?;
             if key == "pattern" {
                 Ok(Self::Pattern(string_lit(&lit, &name, "validate(pattern)")?))

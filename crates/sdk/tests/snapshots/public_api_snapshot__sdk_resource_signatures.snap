@@ -308,6 +308,18 @@ impl TopologyTag {
 }
 impl fmt::Display for TopologyTag
 
+## enum nebula_sdk::integration::resource::http::address::AddressPolicy [cfg(feature = "resource-http")]
+exported as nebula_sdk::integration::resource::http::AddressPolicy
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum AddressPolicy {
+    #[default] Any,
+    PublicOnly,
+}
+impl AddressPolicy {
+    pub fn allows(self, address: IpAddr) -> bool;
+}
+
 ## fn nebula_component::component::key_of
 exported as nebula_sdk::integration::resource::key_of
 pub fn key_of<C: Component>() -> KeyOf<C>;
@@ -1008,6 +1020,7 @@ impl<'a> Authorize<'a> {
     pub fn bearer<S: BearerMaterial>(&mut self, guard: Option<&CredentialGuard<S>>) -> Result<(), OperationError>;
     pub fn basic(&mut self, guard: Option<&CredentialGuard<IdentityPassword>>) -> Result<(), OperationError>;
     pub fn api_key_header(&mut self, name: &'static str, guard: Option<&CredentialGuard<SecretToken>>) -> Result<(), OperationError>;
+    pub fn api_key(&mut self, guard: Option<&CredentialGuard<SecretToken>>) -> Result<(), OperationError>;
     pub fn none(&mut self) -> Result<(), OperationError>;
 }
 impl std::fmt::Debug for Authorize<'_>
@@ -1047,6 +1060,8 @@ pub struct HttpTransport {
 }
 impl HttpTransport {
     pub fn new(config: &HttpConfig) -> Result<Self, Error>;
+    pub fn with_address_policy(config: &HttpConfig, policy: AddressPolicy) -> Result<Self, Error>;
+    pub fn with_api_key_header(mut self, name: &str) -> Result<Self, Error>;
 }
 impl AsRef<HttpTransport> for HttpTransport
 impl fmt::Debug for HttpTransport
@@ -1068,12 +1083,13 @@ pub struct Request<M: Method> {
 }
 impl<M: Method> Request<M> {
     pub fn query(mut self, pairs: &[(&str, &str)]) -> Self;
-    pub fn header(mut self, name: &'static str, value: impl Into<String>) -> Result<Self, OperationError>;
+    pub fn header(mut self, name: &str, value: impl Into<String>) -> Result<Self, OperationError>;
     pub fn body(mut self, body: impl Into<Bytes>) -> Self;
     pub fn json<T: Serialize + ?Sized>(mut self, value: &T) -> Result<Self, OperationError>;
     pub fn cost(mut self, cost: Cost) -> Self;
     pub fn max_attempts(mut self, attempts: NonZeroU32) -> Self;
     pub fn accept_status(mut self, status: StatusCode) -> Self;
+    pub fn accept_rejections(mut self) -> Self;
     pub fn max_bytes(mut self, bytes: u64) -> Self;
 }
 impl Request<Get> {

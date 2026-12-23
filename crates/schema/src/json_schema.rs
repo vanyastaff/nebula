@@ -749,6 +749,15 @@ fn apply_value_rules(
                 ValueRule::Pattern(pattern) => {
                     ("pattern", Value::String(pattern.as_str().to_owned()))
                 },
+                ValueRule::Format(format) => {
+                    let Some((name, pattern)) = format_keywords(*format) else {
+                        continue;
+                    };
+                    if let Some(pattern) = pattern {
+                        insert_constraint(schema, "pattern", Value::from(pattern));
+                    }
+                    ("format", Value::from(name))
+                },
                 ValueRule::Email => ("format", Value::String("email".to_owned())),
                 ValueRule::Url => ("format", Value::String("uri".to_owned())),
                 ValueRule::Min(min) => ("minimum", Value::Number(min.clone())),
@@ -767,6 +776,35 @@ fn apply_value_rules(
     }
 }
 
+/// The `format` of a text and, where JSON Schema itself does not define that
+/// format, the pattern that a validator can check. The names come from JSON
+/// Schema and from the OpenAPI format registry.
+fn format_keywords(
+    format: nebula_validator::TextFormat,
+) -> Option<(&'static str, Option<&'static str>)> {
+    use nebula_validator::TextFormat;
+    Some(match format {
+        TextFormat::Date => ("date", None),
+        TextFormat::DateTime => ("date-time", None),
+        TextFormat::Uuid => ("uuid", None),
+        TextFormat::Time => (
+            "time-local",
+            Some(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]:(?:[0-5][0-9]|60)(?:\.[0-9]+)?$"),
+        ),
+        // JSON Schema has the format, and it also takes years and months.
+        TextFormat::Duration => (
+            "duration",
+            Some(concat!(
+                r"^P(?:[0-9]{1,9}W|(?:[0-9]{1,9}D)?T(?:[0-9]{1,9}H(?:[0-9]{1,9}M)?(?:[0-9]{1,9}S)?",
+                r"|[0-9]{1,9}M(?:[0-9]{1,9}S)?|[0-9]{1,9}S)|[0-9]{1,9}D)$",
+            )),
+        ),
+        TextFormat::Decimal => ("decimal", Some(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$")),
+        TextFormat::Int64 => ("int64", Some(r"^-?(?:0|[1-9][0-9]*)$")),
+        _ => return None,
+    })
+}
+
 /// State the JSON type that each rule needs.
 ///
 /// A rule refuses a value of another type, but its keyword ignores one. A file
@@ -783,6 +821,7 @@ fn apply_rule_types(schema: &mut Map<String, Value>, rules: &[nebula_validator::
             ValueRule::MinLength(_)
             | ValueRule::MaxLength(_)
             | ValueRule::MaxBytes(_)
+            | ValueRule::Format(_)
             | ValueRule::Pattern(_)
             | ValueRule::Email
             | ValueRule::Url => Some("string"),

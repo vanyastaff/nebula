@@ -21,7 +21,7 @@
 //! - `Rule` + `Predicate` for `visible_when` / `required_when` / `active_when`.
 
 pub use nebula_schema_macros::EnumSelect;
-pub use nebula_validator::{Predicate, Rule};
+pub use nebula_validator::{Predicate, Rule, TextFormat};
 
 pub use crate::{
     AuthoredValue, BooleanField, CodeField, CompiledProgram, CompiledValue, DynamicField,

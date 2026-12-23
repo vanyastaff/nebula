@@ -142,6 +142,43 @@ impl resident::ResidentProvider for Misnamed {
     }
 }
 
+/// One credential slot a row may leave unbound.
+#[derive(nebula_resource::Resource)]
+struct OptionalToken {
+    #[credential(key = "token", optional)]
+    token: nebula_resource::CredentialSlot<nebula_credential::BearerTokenCredential>,
+}
+
+impl nebula_resource::Component for OptionalToken {
+    type Kind = nebula_resource::kind::Resource;
+    type Config = LabelConfig;
+
+    const KEY: &'static str = "activation.optional";
+
+    fn metadata() -> Metadata {
+        Metadata::new(
+            nebula_resource::metadata_name!("activation.optional"),
+            String::new(),
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for OptionalToken {
+    type Instance = ();
+    type Topology = Resident<Self>;
+
+    async fn create(
+        &self,
+        _config: &LabelConfig,
+        _ctx: &ResourceContext,
+    ) -> Result<(), ResourceError> {
+        Ok(())
+    }
+}
+
+impl resident::ResidentProvider for OptionalToken {}
+
 const AUTH_SLOT: &str = "auth";
 
 /// One credential slot, with the complete projection contract rotation
@@ -505,6 +542,19 @@ pub(crate) fn registrars() -> ResourceActivatorRegistry {
             )),
         )
         .expect("slotted resource admits");
+    registrars
+        .insert(
+            "activation.optional",
+            Arc::new(KindActivator::<OptionalToken, _, _>::new(
+                || OptionalToken {
+                    token: nebula_resource::SlotCell::empty(),
+                },
+                nebula_resource::topology::fixed(|| {
+                    Resident::<OptionalToken>::new(resident::config::Config::default())
+                }),
+            )),
+        )
+        .expect("optional resource admits");
     registrars
         .insert(
             "activation.misnamed",
@@ -1664,6 +1714,48 @@ async fn credential_bindings_are_checked_against_the_declared_slots() {
             .await,
         Err(StoredResourceActivationError::NoCredentialResolver { .. })
     );
+}
+
+/// Whether a unit of the row found a credential in the optional slot.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HasToken;
+
+impl nebula_resource::call::Operation<OptionalToken> for HasToken {
+    type Output = bool;
+    const KEY: &'static str = "activation.has_token";
+    const EFFECT: nebula_resource::call::Effect = nebula_resource::call::Effect::Read;
+
+    async fn run(
+        self,
+        cx: &mut nebula_resource::call::OperationCx<'_, OptionalToken>,
+    ) -> Result<bool, nebula_resource::call::OperationError> {
+        cx.call(nebula_resource::call::Cost::FREE, async |(), slots| {
+            Ok(slots.token().is_some())
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_row_may_leave_an_optional_slot_unbound() {
+    let fixture = Fixture::new();
+    let (row, key) = fixture.store_row("activation.optional", "a", &[]).await;
+    let activated = fixture.activate(row, &key).await.expect("activates");
+    assert_eq!(fixture.resolver.calls.load(Ordering::SeqCst), 0);
+
+    let workspace = WorkspaceId::parse(&fixture.scope.workspace_id).expect("workspace id");
+    let ctx = ResourceContext::minimal(
+        nebula_core::scope::Scope {
+            workspace_id: Some(workspace),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+    );
+    let handle = fixture
+        .manager
+        .handle_for_identity::<OptionalToken>(&ctx, &activated.slot_identity)
+        .expect("row handle");
+    assert!(!handle.submit(HasToken).await.expect("the unit runs"));
 }
 
 #[tokio::test]

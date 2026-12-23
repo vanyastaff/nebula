@@ -6,11 +6,12 @@
 //! payload. Without that step `field(mode)` in a nested record would read the
 //! parent's `mode`.
 
-use nebula_validator::{RuleBuildError, foundation::FieldPath as DataPath};
+use nebula_validator::{RuleBuildError, RuleView, ValueRule, foundation::FieldPath as DataPath};
 
 use crate::{
-    FieldKey, FieldPath, Property, RecordShape, RequiredMode, SerdeTagging, UnionShape,
-    ValidationError, ValidationReport, VisibilityMode, field::ModeField, field_tree::push_children,
+    FieldKey, FieldPath, Property, RecordShape, RequiredMode, ScalarKind, ScalarSchema,
+    SerdeTagging, StringField, UnionShape, ValidationError, ValidationReport, VisibilityMode,
+    field::ModeField, field_tree::push_children,
 };
 
 /// Key of the variant selector in the internal `{mode, value}` envelope.
@@ -138,6 +139,33 @@ fn unsupported_tagging(key: &FieldKey) -> ValidationReport {
         ))
         .build()
         .into()
+}
+
+/// The text input of a member whose type is a text with rules of its own, such
+/// as a date.
+///
+/// # Errors
+///
+/// Returns `derive.unsupported_nested_root` for a number, a boolean or null:
+/// only a text has a type of its own that a derive meets as a scalar.
+pub fn embedded_text(
+    key: FieldKey,
+    scalar: &ScalarSchema,
+) -> Result<StringField, ValidationReport> {
+    if scalar.kind() != ScalarKind::String {
+        return Err(ValidationError::builder("derive.unsupported_nested_root")
+            .message("a nested scalar root cannot be represented by record field derivation")
+            .build()
+            .into());
+    }
+    let mut field = Property::string(key);
+    for rule in scalar.root_rules() {
+        field = match rule.view() {
+            RuleView::Value(ValueRule::Format(format)) => field.format(*format),
+            _ => field.with_rule(rule.clone()),
+        };
+    }
+    Ok(field)
 }
 
 /// The record's fields as the item of a list.

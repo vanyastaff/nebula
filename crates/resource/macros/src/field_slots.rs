@@ -18,6 +18,11 @@
 //! All other types on a `#[credential]`-annotated field are rejected at
 //! expansion time with a compile error naming both accepted shapes.
 //!
+//! ## Optional slots
+//!
+//! The cell holds an option already, so a slot a row may leave unbound says so
+//! with the `optional` flag, not with a wrapper type.
+//!
 //! ## Slot-key validation (expansion-time)
 //!
 //! The `key = "..."` literal is validated against the same rules as
@@ -45,6 +50,8 @@ pub(crate) struct ParsedCredentialSlot {
     pub key_override: Option<String>,
     /// Optional `purpose = "..."` description (catalog/UI).
     pub purpose: Option<String>,
+    /// `true` for the `optional` flag: a row may leave the slot unbound.
+    pub optional: bool,
     /// The inner concrete credential type `C` underneath the wrappers.
     pub inner_type: Type,
     /// `true` for `CredentialSlot<C>`, whose stored guard is projected to
@@ -212,6 +219,15 @@ fn parse_one_slot(field: &Field, args: attrs::AttrArgs) -> Result<ParsedCredenti
     };
 
     let purpose = args.get_string("purpose");
+    let optional = args.has_flag("optional");
+    // Passed over, `optional = true` would leave the slot required.
+    if !optional && args.get_value("optional").is_some() {
+        return Err(syn::Error::new_spanned(
+            &field_ident,
+            "`optional` takes no value — write `#[credential(optional)]`, or leave it out \
+             for a required slot",
+        ));
+    }
 
     let (inner_type, credential_alias) = decode_field_type_slots(&field.ty)?;
 
@@ -219,6 +235,7 @@ fn parse_one_slot(field: &Field, args: attrs::AttrArgs) -> Result<ParsedCredenti
         field_ident,
         key_override,
         purpose,
+        optional,
         inner_type,
         credential_alias,
     })
@@ -318,9 +335,7 @@ pub(crate) fn emit_slot_field_registrations_with_purpose(
         .map(|slot| {
             let slot_key = slot.slot_key();
             let inner_ty = &slot.inner_type;
-            // `required = true`: slot-less structs get no calls, all
-            // named slots are required (optional slots not yet supported).
-            let required = true;
+            let required = !slot.optional;
             let lazy = false;
             let purpose_tokens = if let Some(p) = &slot.purpose {
                 quote! { ::core::option::Option::Some(#p) }

@@ -344,7 +344,7 @@ pub use mode::{ExpressionMode, RequiredMode, VisibilityMode};
 pub use nebula_schema_macros::{EnumSelect, PropertyType, Schema, field_key, schema_type};
 /// Re-exported for `#[derive(Schema)]` expansion and schema authors who build
 /// [`Rule`] / [`Predicate`] without importing `nebula-validator` directly.
-pub use nebula_validator::{Predicate, Rule};
+pub use nebula_validator::{Predicate, Rule, TextFormat};
 pub use option::SelectOption;
 pub use path::{FieldPath, PathSegment};
 pub use schema::{Schema, SchemaBuilder};
@@ -386,7 +386,7 @@ pub mod __private {
     //! path — the latter only resolves if the deriving crate happens to have an
     //! unrenamed `serde_json` dependency of its own.
     pub use crate::embed::{
-        embedded_record_fields, embedded_union, list_item_fields, list_item_union,
+        embedded_record_fields, embedded_text, embedded_union, list_item_fields, list_item_union,
         union_payload_fields,
     };
     pub use crate::key::LiteralFieldKey;
