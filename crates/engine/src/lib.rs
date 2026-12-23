@@ -126,8 +126,11 @@ pub use engine::{
 pub use error::EngineError;
 pub use event::{ExecutionEvent, NodeFailedDetails};
 pub use form_sources::{FormSourceError, FormSources};
-// What `FormSources` takes and returns, for callers without a schema dependency.
-pub use nebula_schema::{FormField, LoaderResult, SelectOption, SourceRequest};
+// What `FormSources` and `ResourceActivatorRegistry` take and return, for callers
+// without a schema dependency.
+pub use nebula_schema::{
+    DisclosedData, FormField, LoaderResult, SelectOption, SourceRequest, WithheldReason,
+};
 pub use nebula_storage_port::dto::ResumeTarget;
 pub use plugin_wiring::PluginWiringError;
 // Re-export plugin types for convenience.
