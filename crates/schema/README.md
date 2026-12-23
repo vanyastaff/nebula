@@ -237,7 +237,8 @@ Old empty record snapshots remain records, never implicitly become `null`.
 - Property and root checks share a prepared predicate context. Schema secrets,
   explicit secret nodes, and expression sources are unavailable there; pending
   expression paths are supplied separately. Containers remain addressable and
-  predicate arrays remain opaque leaves.
+  predicate arrays remain opaque leaves. An expression defers a rule over
+  paths only while it can change the answer, and every rule over the whole value.
 - Built-in value rules inspect actual protected values through a private,
   temporary zeroizing projection; redaction markers never satisfy a value rule.
   Predicate context remains scrubbed, and deferred rules such as `unique_by` cannot

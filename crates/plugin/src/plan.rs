@@ -11,9 +11,9 @@ use nebula_core::{
 use nebula_credential::Capabilities;
 use nebula_error::ActivationDiagnostic;
 use nebula_schema::{
-    Assignability, AuthoredValue, FieldKey, InputSchema, OutputSchema, PathWalk, Property,
-    RequiredMode, RootShape, Schema, SchemaKind, ValidSchema, ValuePath, canonical_json_v1,
-    explain_assignable, explain_field_assignable,
+    Assignability, AuthoredValue, DeferredReason, FieldKey, InputSchema, OutputSchema, PathWalk,
+    PendingValidation, Property, RequiredMode, ResolvedValue, RootShape, Schema, SchemaKind,
+    ValidSchema, ValuePath, canonical_json_v1, explain_assignable, explain_field_assignable,
 };
 use semver::{BuildMetadata, Prerelease, Version};
 use serde::{Deserialize, Serialize};
@@ -32,8 +32,9 @@ pub(crate) const COMPILER_VERSION_GRAPH_V7: u16 = 7;
 pub(crate) const CANONICAL_HASH_VERSION_V1: u16 = 1;
 pub(crate) const CANONICAL_HASH_VERSION_V2: u16 = 2;
 pub(crate) const CANONICAL_HASH_VERSION_V3: u16 = 3;
-pub(crate) const DEFAULT_OUTPUT_PORT: &str = "out";
 pub(crate) const INTRINSIC_ERROR_PORT: &str = "error";
+/// The port of a dynamic output that fires when no item of its list applies.
+const FALLBACK_OUTPUT_PORT: &str = "default";
 const EXECUTABLE_PLAN_GRAPH_V1_DOMAIN: &[u8] = b"nebula.executable-plan.graph.v1";
 const EXECUTABLE_PLAN_GRAPH_V2_DOMAIN: &[u8] = b"nebula.executable-plan.graph.v2";
 const EXECUTABLE_PLAN_GRAPH_V3_DOMAIN: &[u8] = b"nebula.executable-plan.graph.v3";
@@ -2083,6 +2084,27 @@ pub(crate) fn validate_node_parameters(
         // Omitted reference values cannot stand in for the complete rule input.
         return Err(noncanonical("nodes.parameters.root_rules"));
     }
+    let schema = &action.input_schema.schema;
+    let computed_secrets = parameters
+        .iter()
+        .filter(|parameter| !matches!(parameter.value, RecordedParameterValueV1::Literal { .. }))
+        .filter(|parameter| {
+            schema
+                .properties()
+                .iter()
+                .any(|field| field.key().as_str() == parameter.key && field_contains_secret(field))
+        })
+        .map(|parameter| parameter.key.as_str())
+        .collect::<HashSet<_>>();
+    if schema
+        .root_rules()
+        .iter()
+        .any(|rule| rule_reads_secret_of(rule, schema.properties(), &computed_secrets))
+    {
+        // Rules see a secret as absent, also in the engine, so nobody can tell
+        // whether a rule that reads this one holds.
+        return Err(noncanonical("nodes.parameters.root_rules"));
+    }
     for field in action.input_schema.schema.properties() {
         match field.required() {
             RequiredMode::Always if !supplied.contains(field.key().as_str()) => {
@@ -2109,22 +2131,29 @@ pub(crate) fn validate_node_parameters(
     if action
         .input_schema
         .schema
-        .first_undeclared_path(&values)
+        .first_undeclared_path_outside_open_objects(&values)
         .is_some()
     {
         return Err(noncanonical("nodes.parameters.schema"));
     }
     match action.input_schema.schema.validate(values) {
+        // Without parameters the input is a payload this check has never seen, so
+        // an empty object proves nothing about it. The engine finishes a rule that
+        // reads a computed field. A rule over the whole object, such as
+        // `unique_by`, would fail there whatever the field holds.
         Ok(prepared)
             if has_root_rules
                 && (parameters.is_empty()
                     || prepared
                         .pending()
                         .iter()
-                        .any(|check| check.path().is_root())) =>
+                        .any(|check| check.path().is_root() && !waits_for_field(check))) =>
         {
             Err(noncanonical("nodes.parameters.root_rules"))
         },
+        // A check that waits for an expression is left to the engine, whether it
+        // belongs to a property or to the root: the engine validates the complete
+        // input and refuses it when a check stays open.
         Ok(_) => Ok(()),
         Err(report)
             if report.errors().all(|error| {
@@ -2191,24 +2220,68 @@ fn field_contains_contextual_policy(field: &Property) -> bool {
     }
 }
 
+/// Whether a check waits for the value of a field that a rule reads.
+fn waits_for_field(check: &PendingValidation) -> bool {
+    matches!(
+        check,
+        PendingValidation::Rule {
+            reason: DeferredReason::PredicateContext,
+            ..
+        }
+    )
+}
+
 fn rule_depends_on_reference(rule: &nebula_schema::Rule, referenced: &HashSet<&str>) -> bool {
-    if referenced.is_empty() {
-        return false;
+    !referenced.is_empty()
+        && rule_paths(rule)
+            .iter()
+            .any(|path| path.first().is_none_or(|key| referenced.contains(key)))
+}
+
+/// Whether a rule reads a secret, or a value with a secret inside, of one of the
+/// `computed` properties.
+fn rule_reads_secret_of(
+    rule: &nebula_schema::Rule,
+    properties: &[Property],
+    computed: &HashSet<&str>,
+) -> bool {
+    !computed.is_empty()
+        && rule_paths(rule).iter().any(|path| {
+            path.first().is_none_or(|key| computed.contains(key))
+                && property_at(properties, path).is_none_or(field_contains_secret)
+        })
+}
+
+/// The path of each field a rule reads. A path without segments may be any field.
+fn rule_paths(rule: &nebula_schema::Rule) -> Vec<Vec<&str>> {
+    let mut references = Vec::new();
+    rule.field_references(&mut references);
+    references
+        .into_iter()
+        .map(|reference| {
+            let reference = reference.trim_prefix('#');
+            if let Some(path) = reference.strip_prefix('/') {
+                path.split('/').collect()
+            } else if let Some(path) = reference.strip_prefix("$root.") {
+                path.split('.').collect()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
+/// The property declared at `path`, `None` when the schema does not name one.
+fn property_at<'a>(properties: &'a [Property], path: &[&str]) -> Option<&'a Property> {
+    let (key, rest) = path.split_first()?;
+    let field = properties
+        .iter()
+        .find(|field| field.key().as_str() == *key)?;
+    match field {
+        _ if rest.is_empty() => Some(field),
+        Property::Object(object) => property_at(&object.fields, rest),
+        _ => None,
     }
-    let mut field_references = Vec::new();
-    rule.field_references(&mut field_references);
-    field_references.into_iter().any(|reference| {
-        let reference = reference.trim_prefix('#');
-        let root = reference
-            .strip_prefix('/')
-            .and_then(|path| path.split('/').next())
-            .or_else(|| {
-                reference
-                    .strip_prefix("$root.")
-                    .and_then(|path| path.split('.').next())
-            });
-        root.is_none_or(|key| referenced.contains(key))
-    })
 }
 
 fn typed_literal(value: Value) -> Result<AuthoredValue, ExecutablePlanIntegrityError> {
@@ -2360,7 +2433,11 @@ pub(crate) fn validate_trigger_configuration(
         }
         return Err(noncanonical("triggers.configuration.schema"));
     }
-    if schema.kind() != SchemaKind::Any && schema.first_undeclared_path(&values).is_some() {
+    if schema.kind() != SchemaKind::Any
+        && schema
+            .first_undeclared_path_outside_open_objects(&values)
+            .is_some()
+    {
         return Err(noncanonical("triggers.configuration.schema"));
     }
     for field in schema.properties() {
@@ -2430,6 +2507,7 @@ fn validate_connections(
 /// a self-loop. Its two port rules are the whole contract of an edge.
 struct ResolvedConnection<'a> {
     connection: &'a RecordedConnectionV1,
+    source: &'a RecordedNodeV1,
     source_action: &'a RecordedActionV1,
     target: &'a RecordedNodeV1,
     target_action: &'a RecordedActionV1,
@@ -2470,6 +2548,7 @@ impl<'a> ResolvedConnection<'a> {
             .ok_or_else(|| noncanonical("connections.to_action"))?;
         Ok(Self {
             connection,
+            source,
             source_action,
             target,
             target_action,
@@ -2478,29 +2557,15 @@ impl<'a> ResolvedConnection<'a> {
         })
     }
 
-    /// The edge must leave the `main` flow output of the source action — the
-    /// only port a plan may route from. The intrinsic error port is supplied by
-    /// the epoch rather than declared by an action, so it is exempt.
+    /// The edge must leave a port the source node has. The intrinsic error port
+    /// is supplied by the epoch rather than declared by an action, so it is exempt.
     fn validate_from_port(&self) -> Result<(), ExecutablePlanIntegrityError> {
-        if self.intrinsic_error {
+        if self.intrinsic_error
+            || has_main_port(self.source, self.source_action, &self.connection.from_port)
+        {
             return Ok(());
         }
-        let declared = self
-            .source_action
-            .outputs
-            .iter()
-            .find(|port| output_port_key(port) == self.connection.from_port)
-            .ok_or_else(|| noncanonical("connections.from_port"))?;
-        if !matches!(
-            declared,
-            RecordedOutputPortV1::Flow {
-                key,
-                flow_kind: RecordedFlowKindV1::Main,
-            } if key == DEFAULT_OUTPUT_PORT
-        ) {
-            return Err(noncanonical("connections.from_port"));
-        }
-        Ok(())
+        Err(noncanonical("connections.from_port"))
     }
 
     /// A named target port must be a `support` input that admits the source
@@ -2568,6 +2633,64 @@ impl<'a> ResolvedConnection<'a> {
             return Err(noncanonical("connections.schema"));
         }
         Ok(())
+    }
+}
+
+/// Whether `node` has a main output named `port`.
+///
+/// A dynamic output is a template: it has one port for each item of the list at
+/// its `source_field`, and that list is known before a run only as a literal
+/// parameter. A port nobody can name yet is refused, because an edge from a port
+/// that never fires would skip its target without a word.
+pub(crate) fn has_main_port(node: &RecordedNodeV1, action: &RecordedActionV1, port: &str) -> bool {
+    action.outputs.iter().any(|output| match output {
+        RecordedOutputPortV1::Flow { key, flow_kind } => {
+            key == port && *flow_kind == RecordedFlowKindV1::Main
+        },
+        RecordedOutputPortV1::Dynamic {
+            key,
+            source_field,
+            label_field,
+            include_fallback,
+        } => {
+            (*include_fallback && port == FALLBACK_OUTPUT_PORT)
+                || literal_items(node, action, source_field)
+                    .iter()
+                    .enumerate()
+                    .any(|(index, item)| match label_field {
+                        Some(label) => {
+                            item.get(label).and_then(ResolvedValue::as_str) == Some(port)
+                        },
+                        None => port == format!("{key}_{index}"),
+                    })
+        },
+    })
+}
+
+/// The list a literal parameter holds at `path`, empty when there is none. The
+/// items are what the action gets: a transformer of the schema may change a label.
+fn literal_items(
+    node: &RecordedNodeV1,
+    action: &RecordedActionV1,
+    path: &str,
+) -> Vec<ResolvedValue> {
+    let path = ValuePath::from_segments(path.split('.'));
+    let literal = path.segments().next().and_then(|key| {
+        node.parameters
+            .iter()
+            .find_map(|parameter| match &parameter.value {
+                RecordedParameterValueV1::Literal { value } if *parameter.key == *key => {
+                    Some(Value::from_iter([(parameter.key.clone(), value.clone())]))
+                },
+                _ => None,
+            })
+    });
+    let list = literal
+        .and_then(|literal| action.input_schema.schema.prepare_data(literal).ok())
+        .and_then(|prepared| prepared.get_path(&path).cloned());
+    match list {
+        Some(ResolvedValue::List(items)) => items,
+        _ => Vec::new(),
     }
 }
 

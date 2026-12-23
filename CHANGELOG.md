@@ -402,8 +402,40 @@ changes are expected between minor releases — call them out here.
   for a node without parameters, which gets that output as its whole input.
   `validate_workflow_with_resolver` follows the same rule.
 
-  Before a rollback, deactivate the workflows that need it: an older build
-  refuses their plans as `NON_CANONICAL` (`connections.schema`).
+- **Branches, conditions and nodes that need a list work in an activated
+  workflow.** Activation refused all three, although the engine could run them.
+  - A connection may leave any main port of its source, such as `true` and
+    `false` of `core.if`, a case of `core.switch` and its `default`. Only `out`
+    and `error` were accepted (`UNSUPPORTED_SOURCE_PORT`). The ports of a list,
+    such as `cases`, are known only while the list is a literal value. An edge
+    from `error` is refused when the source also has a case with this name,
+    because it would fire for the case and for a failure of the node.
+  - `core.map`, `core.filter`, `core.sort`, `core.dedupe`, `core.aggregate` and
+    `core.array` take `data` from an expression, so also from the previous node.
+    Activation refused it (`INVALID_PARAMETER_CONTRACT`), because it could not
+    prove that the value is a list. The engine checks the value before the action
+    runs, and a value that is not a list fails the node. What is already known,
+    such as missing `operations`, is still refused at activation.
+  - A condition or a row of data written as a literal value is accepted. An
+    object property that declares no fields takes any key; a misspelled key in an
+    object that declares its fields is still refused.
+    `ValidSchema::first_undeclared_path_outside_open_objects` is this check.
+  - A node hands on one value for all its ports: `main_output` of `MultiOutput`,
+    or what the `out` port or all of its ports carry. A node after a named port
+    that carries something else fails with `ENGINE:OUTPUT_WITHHELD`
+    (`OutputWithheld::PortsDiffer`) and does not run on the wrong value. Without
+    `main_output` the next node used to run on `null`. The API shows the value
+    that was handed on.
+  - An input port receives a value only from an edge that fired. When two edges
+    joined the same two nodes, both used to deliver as soon as one of them fired.
+  - The handler of a wait that timed out runs also when the waiting node had
+    given a partial output that cannot be handed on. It used to be refused.
+
+  Before a rollback to a build without this and the previous entry, let the
+  running executions of the workflows that need them finish, or terminate them,
+  and delete these workflows or save them again, which takes them out of
+  activation. The older build refuses their plans as `NON_CANONICAL`: a queued
+  start fails, and an unfinished execution waits until the newer build is back.
 
 - **A workflow that uses a stored resource can start.** Every such start was
   refused with `WORKFLOW_START:UNSUPPORTED_BINDINGS`: the check dates from before

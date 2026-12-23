@@ -316,7 +316,7 @@ pub(super) fn route_failure_edges(
     error_strategy: nebula_workflow::ErrorStrategy,
     graph: &DependencyGraph,
     outputs: &Arc<DashMap<NodeKey, serde_json::Value>>,
-    activated_edges: &mut HashMap<NodeKey, HashSet<NodeKey>>,
+    activated_edges: &mut ActivatedEdges,
     resolved_edges: &mut HashMap<NodeKey, usize>,
     required_count: &HashMap<NodeKey, usize>,
     ready_queue: &mut VecDeque<NodeKey>,

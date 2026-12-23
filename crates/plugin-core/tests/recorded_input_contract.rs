@@ -2,32 +2,41 @@
 
 use std::sync::Arc;
 
-use nebula_core::{ArtifactSetDigest, WorkflowVersionId, node_key};
+use nebula_core::{ArtifactSetDigest, NodeKey, PortKey, WorkflowVersionId, node_key};
 use nebula_plugin::{
-    ExecutablePlanRevision, PluginRegistry, RecordedExecutablePlanRevisionV1, ResolvedPlugin,
+    ExecutablePlanRevision, FrozenPluginRegistry, PluginRegistry, RecordedExecutablePlanRevisionV1,
+    ResolvedPlugin,
 };
 use nebula_plugin_core::CorePlugin;
-use nebula_workflow::{NodeDefinition, ParamValue, WorkflowBuilder};
+use nebula_workflow::{Connection, NodeDefinition, ParamValue, WorkflowBuilder};
 use serde_json::{Value, json};
 
-fn assert_recorded_input(action: &str, parameters: Value) {
+fn core_registry() -> FrozenPluginRegistry {
     let mut registry = PluginRegistry::new();
     registry
         .register(Arc::new(
             ResolvedPlugin::from(CorePlugin::try_new().unwrap()).unwrap(),
         ))
         .unwrap();
-    let registry = registry
+    registry
         .freeze(
             ArtifactSetDigest::from_bytes([0x47; 32]),
             "1.0.0".parse().unwrap(),
         )
-        .unwrap();
-    let mut node =
-        NodeDefinition::new(node_key!("step"), "Core input contract", "core", action).unwrap();
+        .unwrap()
+}
+
+fn node(id: NodeKey, action: &str, parameters: &Value) -> NodeDefinition {
+    let mut node = NodeDefinition::new(id, "Core input contract", "core", action).unwrap();
     for (key, value) in parameters.as_object().unwrap() {
         node = node.with_parameter(key, ParamValue::literal(value.clone()));
     }
+    node
+}
+
+fn assert_recorded_input(action: &str, parameters: Value) {
+    let registry = core_registry();
+    let node = node(node_key!("step"), action, &parameters);
     let workflow = WorkflowBuilder::new("Core input contract")
         .add_node(node)
         .build()
@@ -56,4 +65,73 @@ fn set_fields_literal_data_round_trips_through_the_recorded_plan() {
 #[test]
 fn array_empty_data_and_operations_round_trip_through_the_recorded_plan() {
     assert_recorded_input("array", json!({"data": [], "operations": []}));
+}
+
+/// What activation says about `source` followed by `set_fields` over `port`.
+fn refusals(source: NodeDefinition, port: &str) -> Vec<(String, String)> {
+    let assignments = json!({"assignments": []});
+    let edge = Connection::new(source.id.clone(), node_key!("target"))
+        .with_from_port(PortKey::new(port).unwrap());
+    let workflow = WorkflowBuilder::new("Two steps")
+        .add_node(source)
+        .add_node(node(node_key!("target"), "set_fields", &assignments))
+        .add_connection(edge)
+        .build()
+        .unwrap();
+    match core_registry().compile_graph_v1(WorkflowVersionId::new(), &workflow) {
+        Ok(_) => Vec::new(),
+        Err(error) => error
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| (diagnostic.path().to_owned(), diagnostic.actual().to_owned()))
+            .collect(),
+    }
+}
+
+#[test]
+fn an_edge_leaves_the_ports_that_a_branching_action_has() {
+    let condition = json!({"field": "kind", "op": "eq", "value": "book"});
+    let check = json!({"condition": condition});
+    let cases = json!({"cases": [{"condition": condition, "port": "books"}]});
+    let error_case = json!({"cases": [{"condition": condition, "port": "error"}]});
+    for (action, parameters, port, refused) in [
+        ("if", &check, "true", None),
+        ("if", &check, "false", None),
+        ("if", &check, "error", None),
+        ("if", &check, "out", Some("<missing>")),
+        ("if", &check, "maybe", Some("<missing>")),
+        ("switch", &cases, "books", None),
+        ("switch", &cases, "default", None),
+        ("switch", &cases, "error", None),
+        ("switch", &cases, "films", Some("<missing>")),
+        ("switch", &cases, "case", Some("<missing>")),
+        // The edge would fire for the case and for a failure of the node.
+        ("switch", &error_case, "error", Some("<duplicate>")),
+        ("switch", &error_case, "default", None),
+    ] {
+        let expected = Vec::from_iter(refused.map(|actual| {
+            (
+                format!("/connections/source/{port}/target/<default>/from_port"),
+                actual.to_owned(),
+            )
+        }));
+        assert_eq!(
+            refusals(node(node_key!("source"), action, parameters), port),
+            expected,
+            "{action} {parameters} from {port}"
+        );
+    }
+}
+
+/// `data` of `core.map` is known only when it runs; that `operations` is
+/// missing is known now.
+#[test]
+fn an_expression_does_not_hide_a_missing_list() {
+    let source = || {
+        node(node_key!("source"), "map", &json!({}))
+            .with_parameter("data", ParamValue::expression("$input"))
+    };
+    assert_eq!(refusals(source(), "out").len(), 1);
+    let complete = source().with_parameter("operations", ParamValue::literal(json!([])));
+    assert_eq!(refusals(complete, "out"), []);
 }

@@ -42,7 +42,7 @@ struct PreparedExactExecution {
     semaphore: Arc<Semaphore>,
     budget: ExecutionBudget,
     seed_nodes: Vec<NodeKey>,
-    activated_edges: HashMap<NodeKey, HashSet<NodeKey>>,
+    activated_edges: ActivatedEdges,
     resolved_edges: HashMap<NodeKey, usize>,
     binding_manifest: Option<Arc<nebula_execution::ExecutionBindingManifestV2>>,
 }
@@ -64,7 +64,7 @@ struct ExactExecutionBody<'a> {
     elapsed_before_turn: Duration,
     budget: ExecutionBudget,
     seed_nodes: Vec<NodeKey>,
-    activated_edges: HashMap<NodeKey, HashSet<NodeKey>>,
+    activated_edges: ActivatedEdges,
     resolved_edges: HashMap<NodeKey, usize>,
     lease: Option<LeaseGuard>,
     /// This turn's live registration: its cancel token and resume channel
@@ -334,7 +334,7 @@ impl WorkflowEngine {
             return Err(rejection.into());
         }
 
-        let mut activated_edges: HashMap<NodeKey, HashSet<NodeKey>> = HashMap::new();
+        let mut activated_edges: ActivatedEdges = HashMap::new();
         let mut resolved_edges: HashMap<NodeKey, usize> = HashMap::new();
         let mut seed_nodes = Vec::new();
         for (node_id, node_state) in &state.node_states {
@@ -381,7 +381,7 @@ impl WorkflowEngine {
                     activated_edges
                         .entry(target)
                         .or_default()
-                        .insert(node_id.clone());
+                        .insert((node_id.clone(), connection.effective_from_port().clone()));
                 }
             }
         }

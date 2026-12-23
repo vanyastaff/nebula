@@ -17,8 +17,8 @@ use nebula_workflow::{
 use semver::{BuildMetadata, Version};
 
 use crate::plan::{
-    DEFAULT_OUTPUT_PORT, ExecutablePlanRevision, INTRINSIC_ERROR_PORT, PlanCompilationError,
-    PlanEpoch, RECORD_VERSION_V1, RecordedActionKindV1, RecordedActionV1, RecordedAuthPatternV1,
+    ExecutablePlanRevision, INTRINSIC_ERROR_PORT, PlanCompilationError, PlanEpoch,
+    RECORD_VERSION_V1, RecordedActionKindV1, RecordedActionV1, RecordedAuthPatternV1,
     RecordedBindingContractV1, RecordedBindingSelectorProvenanceV1, RecordedBindingSiteV1,
     RecordedBindingV1, RecordedCheckpointPolicyV1, RecordedCheckpointingV1, RecordedConnectionV1,
     RecordedConverterV1, RecordedCredentialV1, RecordedDependenciesV1, RecordedDependencyV1,
@@ -28,8 +28,8 @@ use crate::plan::{
     RecordedPlanManifestV1, RecordedPlanProfileV1, RecordedPluginV1, RecordedRateLimitV1,
     RecordedResourceV1, RecordedRetryV1, RecordedSchemaV1, RecordedSemverV1, RecordedSlotV1,
     RecordedTriggerV1, RecordedVariableV1, RecordedWorkflowConfigV1, RecordedWorkflowVersionV1,
-    takes_flow_payload, validate_node_parameters, validate_parameter, validate_parameter_contract,
-    validate_trigger_configuration,
+    has_main_port, takes_flow_payload, validate_node_parameters, validate_parameter,
+    validate_parameter_contract, validate_trigger_configuration,
 };
 use crate::resolved_plugin::{
     ActionContractSnapshot, CredentialContractSnapshot, ResourceContractSnapshot,
@@ -143,7 +143,7 @@ enum DiagnosticValue<'a> {
     AgentKind,
     InteractiveKind,
     StreamKind,
-    MainOutput,
+    OutputPort,
     DefaultFlowInput,
     SupportInput,
     CompatibleSchema,
@@ -190,7 +190,7 @@ impl DiagnosticValue<'_> {
             Self::AgentKind => "agent".to_owned(),
             Self::InteractiveKind => "interactive".to_owned(),
             Self::StreamKind => "stream".to_owned(),
-            Self::MainOutput => "main:out".to_owned(),
+            Self::OutputPort => "<output-port-of-the-source-node>".to_owned(),
             Self::DefaultFlowInput => "<default-flow-input>".to_owned(),
             Self::SupportInput => "<support-input>".to_owned(),
             Self::CompatibleSchema => "<assignability-yes>".to_owned(),
@@ -225,7 +225,8 @@ enum Remediation {
     MoveTriggerBinding,
     RemoveDisabledEdge,
     RepairConnection,
-    UseMainOutput,
+    UseOutputPort,
+    RenameErrorPort,
     UseDefaultOrSupportInput,
     UseDefaultFlowInput,
     RemoveTagFilter,
@@ -261,7 +262,12 @@ impl Remediation {
             Self::MoveTriggerBinding => "declare trigger actions through trigger_bindings",
             Self::RemoveDisabledEdge => "remove the edge or enable and compile the referenced node",
             Self::RepairConnection => "connect two enabled nodes with a unique supported edge",
-            Self::UseMainOutput => "connect from the main out port in Graph-v1",
+            Self::UseOutputPort => {
+                "connect from a port the source action declares, or from a port of its list when that list is a literal parameter"
+            },
+            Self::RenameErrorPort => {
+                "give the port of the source node another name: `error` is the port of a failed node"
+            },
             Self::UseDefaultOrSupportInput => {
                 "use the default flow input or a supported support port"
             },
@@ -271,7 +277,7 @@ impl Remediation {
             Self::RemoveTagFilter => "remove the tag-filtered edge until tag authority is ratified",
             Self::SelectAllowedNodeType => "connect an action allowed by the support-port contract",
             Self::AlignSchemas => {
-                "set parameters on the target node, or align producer output and consumer input schemas"
+                "align producer output and consumer input schemas, or set parameters on the target node when its input has fields"
             },
             Self::AlignParameterContract => {
                 "align the parameter kind and value with the action input schema"
@@ -1550,37 +1556,33 @@ impl<'a> GraphCompiler<'a> {
                 );
                 continue;
             }
-            if !intrinsic_error {
-                let Some(source_port) = source_action
-                    .outputs
-                    .iter()
-                    .find(|port| output_port_key(port) == from_port)
-                else {
+            match (
+                intrinsic_error,
+                has_main_port(source, source_action, &from_port),
+            ) {
+                (true, false) | (false, true) => {},
+                (false, false) => {
                     self.diagnostics.push(
                         DiagnosticCode::UnsupportedSourcePort,
                         path.child("from_port"),
-                        DiagnosticValue::MainOutput,
+                        DiagnosticValue::OutputPort,
                         DiagnosticValue::Missing,
-                        Remediation::UseMainOutput,
+                        Remediation::UseOutputPort,
                     );
                     continue;
-                };
-                if !matches!(
-                    source_port,
-                    RecordedOutputPortV1::Flow {
-                        key,
-                        flow_kind: RecordedFlowKindV1::Main,
-                    } if key == DEFAULT_OUTPUT_PORT
-                ) {
+                },
+                // The edge would fire for a failure of the node and for its own
+                // port, with a different payload each time.
+                (true, true) => {
                     self.diagnostics.push(
                         DiagnosticCode::UnsupportedSourcePort,
                         path.child("from_port"),
-                        DiagnosticValue::MainOutput,
-                        DiagnosticValue::UnsupportedVariant,
-                        Remediation::UseMainOutput,
+                        DiagnosticValue::OutputPort,
+                        DiagnosticValue::Duplicate,
+                        Remediation::RenameErrorPort,
                     );
                     continue;
-                }
+                },
             }
             let to_port = connection.to_port.as_ref().map(ToString::to_string);
             match to_port.as_deref() {

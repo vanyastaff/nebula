@@ -9,7 +9,7 @@
 //! engine's private fields, sibling methods, helper free functions, and types
 //! through this module's explicit imports.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dashmap::DashMap;
@@ -29,8 +29,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::credential_accessor::EngineCredentialAccessor;
 use crate::engine::{
-    FactoryDispatch, NodeFactoryDispatch, NodeResourceLayers, NodeTask, WorkflowEngine,
-    durable_error_envelope,
+    ActivatedEdges, FactoryDispatch, NodeFactoryDispatch, NodeResourceLayers, NodeTask,
+    WorkflowEngine, durable_error_envelope,
     handoff::{Withheld, refuse_withheld},
     resolve_node_input_with_support, setup_refusal,
 };
@@ -64,7 +64,7 @@ impl WorkflowEngine {
         execution_id: ExecutionId,
         workflow_id: WorkflowId,
         input: &serde_json::Value,
-        activated_edges: &HashMap<NodeKey, HashSet<NodeKey>>,
+        activated_edges: &ActivatedEdges,
         join_set: &mut JoinSet<(
             NodeKey,
             Result<ActionResult<serde_json::Value>, EngineError>,

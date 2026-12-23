@@ -28,8 +28,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::checkpoint::action_checkpoint;
 use crate::engine::{
-    WorkflowEngine, handoff::handoff, map_termination_reason, mark_node_completed,
-    mark_node_failed, mint_park_token, process_outgoing_edges,
+    WorkflowEngine, map_termination_reason, mark_node_completed, mark_node_failed, mint_park_token,
+    process_outgoing_edges,
 };
 use crate::error::EngineError;
 use crate::event::ExecutionEvent;
@@ -86,8 +86,7 @@ impl WorkflowEngine {
         }
         // Replace only this owner-processed node's projection. A
         // prior Wait partial must not survive an outputless result.
-        ctx.withheld.remove(&node_key);
-        match handoff(&action_result) {
+        match ctx.withheld.record(&node_key, &action_result) {
             Ok(Some(output)) => {
                 ctx.outputs.insert(node_key.clone(), output);
             },
@@ -97,7 +96,6 @@ impl WorkflowEngine {
             Err(reason) => {
                 tracing::debug!(%execution_id, %node_key, %reason, "node output withheld");
                 ctx.outputs.remove(&node_key);
-                ctx.withheld.insert(node_key.clone(), reason);
             },
         }
         // A replacement or removal invalidates the prior immutable

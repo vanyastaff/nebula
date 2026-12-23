@@ -3,6 +3,7 @@ use nebula_action::{
 };
 use nebula_core::node_key;
 use nebula_schema::MAX_INLINE_FILE_BYTES;
+use nebula_workflow::Connection;
 use rstest::rstest;
 use serde_json::json;
 
@@ -119,6 +120,90 @@ fn what_has_no_value_is_withheld(
     assert_eq!(handed(output), Err(reason));
 }
 
+fn ports(outputs: &[(&str, i32)], main_output: Option<i32>) -> ActionResult<Value> {
+    ActionResult::MultiOutput {
+        outputs: outputs
+            .iter()
+            .map(|(port, value)| {
+                (
+                    PortKey::new(*port).unwrap(),
+                    ActionOutput::Value(json!(value)),
+                )
+            })
+            .collect(),
+        main_output: main_output.map(|value| ActionOutput::Value(json!(value))),
+    }
+}
+
+#[rstest]
+#[case::nothing(&[], None, Ok(None))]
+#[case::the_same_on_all(&[("a", 1), ("b", 1)], None, Ok(Some(json!(1))))]
+#[case::no_common_output(&[("a", 1), ("b", 2)], None, Err(OutputWithheld::PortsDiffer))]
+#[case::main_output(&[("a", 1), ("b", 2)], Some(3), Ok(Some(json!(3))))]
+#[case::default_port(&[("a", 1), ("out", 2)], None, Ok(Some(json!(2))))]
+#[case::main_output_stands_for_the_default_port(&[("out", 2)], Some(3), Ok(Some(json!(3))))]
+fn a_node_with_many_ports_hands_on_one_output(
+    #[case] outputs: &[(&str, i32)],
+    #[case] main_output: Option<i32>,
+    #[case] handed: Result<Option<Value>, OutputWithheld>,
+) {
+    assert_eq!(handoff(&ports(outputs, main_output)), handed);
+}
+
+/// A node hands on its main output. The node after a port that carries something
+/// else must not run on it.
+#[rstest]
+#[case::default_port("out", "$input", true)]
+#[case::same_output("same", "$input", true)]
+#[case::other_output("other", "$input", false)]
+#[case::same_output_by_name("same", "$node.source", true)]
+#[case::other_output_by_name("other", "$node.source", false)]
+#[case::not_read("other", "1", true)]
+fn a_node_after_a_port_never_runs_on_the_output_of_another(
+    #[case] port: &str,
+    #[case] expression: &str,
+    #[case] runs: bool,
+) {
+    let node = |key| NodeDefinition::new(key, "Step", "demo", "demo.step").unwrap();
+    let source = node_key!("source");
+    let reader =
+        node(node_key!("reader")).with_parameter("value", ParamValue::expression(expression));
+    let connection = Connection::new(source.clone(), reader.id.clone())
+        .with_from_port(PortKey::new(port).unwrap());
+    let graph = DependencyGraph::from_parts(&[node(source.clone()), reader.clone()], &[connection])
+        .unwrap();
+    let edge = (source.clone(), PortKey::new(port).unwrap());
+    let activated = HashMap::from([(reader.id.clone(), HashSet::from([edge]))]);
+
+    let mut withheld = Withheld::default();
+    let handed = withheld.record(
+        &source,
+        &ports(&[("same", 1), ("other", 2), ("out", 3)], Some(1)),
+    );
+    assert_eq!(handed, Ok(Some(json!(1))));
+    let refused = refuse_withheld(&reader, &graph, &activated, &withheld);
+    if runs {
+        refused.unwrap();
+    } else {
+        assert!(matches!(
+            refused,
+            Err(EngineError::OutputWithheld {
+                reason: OutputWithheld::PortsDiffer,
+                ..
+            })
+        ));
+    }
+
+    withheld
+        .record(&source, &ActionResult::success(json!(3)))
+        .unwrap();
+    assert_eq!(
+        withheld,
+        Withheld::default(),
+        "a new result replaces the old"
+    );
+}
+
 #[test]
 fn a_resumed_execution_still_knows_what_it_withholds() {
     let (kept, held) = (node_key!("kept"), node_key!("held"));
@@ -138,6 +223,11 @@ fn a_resumed_execution_still_knows_what_it_withholds() {
             withheld: Some(OutputWithheld::External),
         },
     );
+    let many = node_key!("many");
+    checkpoint.insert(
+        many.clone(),
+        checkpoint::action_checkpoint(&ports(&[("same", 1), ("other", 2)], Some(1))).unwrap(),
+    );
     let evidence = checkpoint.nodes().clone();
     let mut state = ExecutionState::new(
         nebula_core::id::ExecutionId::new(),
@@ -149,10 +239,13 @@ fn a_resumed_execution_still_knows_what_it_withholds() {
 
     assert_eq!(
         withheld_outputs(&state).unwrap(),
-        Withheld::from([
-            (held.clone(), OutputWithheld::NotReady),
-            (timed, OutputWithheld::External)
-        ])
+        Withheld {
+            nodes: BTreeMap::from([
+                (held.clone(), OutputWithheld::NotReady),
+                (timed, OutputWithheld::External)
+            ]),
+            ports: BTreeMap::from([(many, HashSet::from([PortKey::new("other").unwrap()]))]),
+        }
     );
     let file = checkpoint::checkpoint_output(&evidence[&kept])
         .unwrap()

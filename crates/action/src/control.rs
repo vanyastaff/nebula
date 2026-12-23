@@ -178,7 +178,8 @@ pub enum ControlOutcome<T> {
     ///
     /// Used by `Router` in all-match mode. Desugars to
     /// [`ActionResult::MultiOutput`]. Downstream join semantics follow
-    /// the `all_success` rule documented on that variant.
+    /// the `all_success` rule documented on that variant, and so does what
+    /// the next nodes read: give every port the same value.
     ///
     /// Carries a `HashMap` rather than a `Vec<(PortKey, Value)>` so that
     /// duplicate port keys are unrepresentable — an earlier `Vec` shape

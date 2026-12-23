@@ -116,10 +116,13 @@ in-memory, durability — в `nebula-storage`); не отвечает за threa
   with the schema-owned descriptor v1. Compiler 1 and 3 remain legacy-schema-only decoders.
   Exact registry checks continue accepting compiler 3 when its contracts match, but never
   reinterpret a recorded empty Record as the null schema now emitted for unit types.
-- **Node root-rule proof.** Compiler 4 and its record checker accept root rules only when
-  schema's static validation proves them against the complete named-parameter object.
-  Pending root checks, references, and empty-map passthrough inputs remain rejected rather
-  than being treated as runtime proofs. Compiler 1 and 3 keep rejecting node root rules.
+- **Node root rules.** The compiler and the record checker refuse parameters that already
+  break a root rule. A rule that waits for an expression is not proven here: the engine
+  validates the complete input before the action runs. References, empty-map passthrough
+  inputs and rules that read a computed secret remain rejected. Compiler 1 and 3 keep rejecting node root rules.
+- **Source ports.** An edge leaves the intrinsic error port or a main port the source node
+  has: a declared flow port, or a port of a dynamic output whose list is a literal parameter.
+  The compiler refuses an edge from `error` when the source has a main port of that name too.
 - **Namespace-инвариант (canon §13.1, ADR-0027).** Каждый ключ компонента начинается
   с `{plugin.key()}.`; нарушение → `NamespaceMismatch`. Проверяется в
   `ResolvedPlugin::from` **до** попадания в registry — by-construction, не by-convention.

@@ -260,6 +260,9 @@ impl WorkflowEngine {
                 // `durable_error_envelope` build over the same message.
                 let err_str =
                     mark_node_failed(ctx.exec_state, node_key.clone(), &engine_err).to_string();
+                // The node hands on its error now, and not what it had when it
+                // started to wait.
+                ctx.withheld.forget(&node_key);
                 if let Some(ns) = ctx.exec_state.node_states.get_mut(&node_key) {
                     // Resolved wait: drop the timer pair so the now-`Failed`
                     // node carries no stale wake metadata.
@@ -369,7 +372,7 @@ impl WorkflowEngine {
                                     .map(checkpoint_output)
                                     .transpose()?
                                     .flatten(),
-                                withheld: ctx.withheld.get(&node_key).cloned(),
+                                withheld: ctx.withheld.reason(&node_key).cloned(),
                             }),
                             ctx.outputs,
                             ctx.exec_state,

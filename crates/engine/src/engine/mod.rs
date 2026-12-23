@@ -3755,6 +3755,10 @@ impl NodeTask {
 
 // ── Edge evaluation ─────────────────────────────────────────────────────────
 
+/// The edges that fired, by target node: the source of each and the port it left.
+/// A source may have several edges to one target, and not all of them fire.
+type ActivatedEdges = HashMap<NodeKey, HashSet<(NodeKey, PortKey)>>;
+
 /// Process outgoing edges from a completed/failed/skipped node.
 ///
 /// For each outgoing edge, evaluates whether it should activate, updates
@@ -3768,7 +3772,7 @@ fn process_outgoing_edges(
     result: Option<&ActionResult<serde_json::Value>>,
     error_msg: Option<&str>,
     graph: &DependencyGraph,
-    activated_edges: &mut HashMap<NodeKey, HashSet<NodeKey>>,
+    activated_edges: &mut ActivatedEdges,
     resolved_edges: &mut HashMap<NodeKey, usize>,
     required_count: &HashMap<NodeKey, usize>,
     ready_queue: &mut VecDeque<NodeKey>,
@@ -3790,7 +3794,7 @@ fn process_outgoing_edges(
             activated_edges
                 .entry(target.clone())
                 .or_default()
-                .insert(source_id.clone());
+                .insert((source_id.clone(), effective_port.clone()));
             if node_failed {
                 error_handled = true;
             }
@@ -3893,7 +3897,7 @@ fn propagate_skip(
     graph: &DependencyGraph,
     exec_state: &mut ExecutionState,
     resolved_edges: &mut HashMap<NodeKey, usize>,
-    activated_edges: &HashMap<NodeKey, HashSet<NodeKey>>,
+    activated_edges: &ActivatedEdges,
     required_count: &HashMap<NodeKey, usize>,
     ready_queue: &mut VecDeque<NodeKey>,
 ) {
@@ -4911,9 +4915,9 @@ fn resolve_node_input_with_support(
     graph: &DependencyGraph,
     outputs: &DashMap<NodeKey, serde_json::Value>,
     workflow_input: &serde_json::Value,
-    activated_edges: &HashMap<NodeKey, HashSet<NodeKey>>,
+    activated_edges: &ActivatedEdges,
 ) -> (serde_json::Value, HashMap<PortKey, Vec<serde_json::Value>>) {
-    let activated: HashSet<NodeKey> = activated_edges.get(&node_key).cloned().unwrap_or_default();
+    let activated = activated_edges.get(&node_key).cloned().unwrap_or_default();
 
     // Partition incoming connections by to_port
     let incoming = graph.incoming_connections(node_key);
@@ -4922,7 +4926,7 @@ fn resolve_node_input_with_support(
 
     for conn in &incoming {
         let source = conn.from_node.clone();
-        if !activated.contains(&source) {
+        if !activated.contains(&(source.clone(), conn.effective_from_port().clone())) {
             continue;
         }
         match &conn.to_port {

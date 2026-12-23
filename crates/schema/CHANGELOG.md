@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: Checks Before a Run
+
+- `ValidSchema::validate` checks a rule over the paths of an object even when one
+  of its values is an expression, and leaves it pending only while the expression
+  can change the answer. Before, one expression anywhere left every rule of the
+  object pending, so a missing value was reported only after the expression had
+  run. Such a check is now `PendingValidation::Rule` with
+  `DeferredReason::PredicateContext`; a rule over the whole object is still
+  `PendingValidation::Value`.
+- `ValidSchema::first_undeclared_path_outside_open_objects` is
+  `first_undeclared_path` for data whose object properties without declared
+  fields take any key.
+- `ValidSchema::prepare_data` returns data as its consumer gets it, without
+  validating it.
+
 ### Added: Forms
 
 - `ValidSchema::form()` returns a `FormSchema`: ordered fields with labels,
