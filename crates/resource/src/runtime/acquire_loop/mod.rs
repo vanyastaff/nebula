@@ -1051,7 +1051,7 @@ where
             })
             .await;
         to_destroy.extend(nonrevoke);
-        if to_destroy.len() > 0 {
+        if !to_destroy.is_empty() {
             to_destroy.hold(self.unpark_claim());
         }
 

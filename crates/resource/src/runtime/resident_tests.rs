@@ -748,11 +748,12 @@ async fn a_permanent_create_error_is_not_shared() {
     let runtime = Resident::<RefusingResident>::new(Config::default());
     let retained = crate::RetainedStore::for_test();
     let ctx = test_ctx();
-    let (first, second) = tokio::join!(
+    let outcomes: [_; 2] = tokio::join!(
         runtime.clone_or_create(&resource, &true, &ctx, &retained),
         runtime.clone_or_create(&resource, &true, &ctx, &retained),
-    );
-    for outcome in [first, second] {
+    )
+    .into();
+    for outcome in outcomes {
         let error = outcome.map(drop).expect_err("refused for good");
         assert_eq!(*error.kind(), ErrorKind::Permanent);
     }

@@ -84,7 +84,6 @@ impl<R: Provider> DestroyBatch<R> {
         self.claim.join(other.claim);
     }
 
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

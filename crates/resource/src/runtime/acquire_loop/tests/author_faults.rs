@@ -46,7 +46,7 @@ async fn an_acquire_stops_checking_idle_instances_once_a_check_hangs() {
     .expect("a new instance serves the acquire");
     assert_eq!(*lease, 6, "the lease is a new instance");
     assert!(
-        started.elapsed() <= std::time::Duration::from_secs(5),
+        started.elapsed() <= Duration::from_secs(5),
         "the acquire waited {:?} for idle instances that do not answer",
         started.elapsed()
     );
