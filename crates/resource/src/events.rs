@@ -74,7 +74,13 @@ pub enum ResourceEvent {
         /// How long the acquire operation took.
         duration: Duration,
     },
-    /// A resource acquisition failed.
+    /// A checkout failed: no free lease, or a topology or provider hook
+    /// failed.
+    ///
+    /// An acquire refused before its checkout (credential suspension, phase,
+    /// recovery gate, rate limit, removed row) publishes nothing here: it
+    /// counts in the acquire-error metric, and its cause has published an
+    /// event of its own.
     AcquireFailed {
         /// The key of the resource that failed to acquire.
         key: ResourceKey,
@@ -94,7 +100,11 @@ pub enum ResourceEvent {
         /// Whether the handle was tainted before release.
         tainted: bool,
     },
-    /// A resource's health status changed.
+    /// A shutdown gave up on its drain and marked the resource failed.
+    ///
+    /// Published only by [`DrainTimeoutPolicy::Abort`](crate::DrainTimeoutPolicy::Abort),
+    /// always with `healthy: false`. It is not a feed of backend health: no
+    /// failed create, check or revocation publishes it.
     HealthChanged {
         /// The key of the affected resource.
         key: ResourceKey,
@@ -117,12 +127,14 @@ pub enum ResourceEvent {
         /// Human-readable description of the error that triggered the retry.
         error: String,
     },
-    /// Pool backpressure was detected (semaphore full).
+    /// An acquire found no free lease, or a managed-call unit waited for one
+    /// until its deadline.
     BackpressureDetected {
         /// The key of the resource under pressure.
         key: ResourceKey,
     },
-    /// A recovery gate changed state.
+    /// A recovery gate changed state. A gate shared by several resources
+    /// reports under the key registered first.
     RecoveryGateChanged {
         /// The key of the resource whose gate transitioned.
         key: ResourceKey,

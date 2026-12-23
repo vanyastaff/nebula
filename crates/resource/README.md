@@ -2,7 +2,7 @@
 name: nebula-resource
 role: Bulkhead Pool (Release It! ch "Stability Patterns — Bulkhead"; resource lifecycle acquire / health / release)
 status: frontier
-last-reviewed: 2026-07-09
+last-reviewed: 2026-12-23
 canon-invariants: [L2-11.4, L2-13.3]
 related: [nebula-core, nebula-schema, nebula-error, nebula-resilience, nebula-credential, nebula-action]
 ---
@@ -11,11 +11,22 @@ related: [nebula-core, nebula-schema, nebula-error, nebula-resilience, nebula-cr
 
 ## Purpose
 
-External connections — database pools, HTTP clients, message brokers — are a primary failure surface in workflow engines. When an action creates its own client on demand and never releases it, pool exhaustion and orphaned handles accumulate silently. `nebula-resource` solves this by making the engine the owner of the resource lifecycle: acquire, health-check, hot-reload, and scope-bounded release are engine concerns, not per-action boilerplate. Actions receive a `ResourceHandle<R>` and submit units on it; each attempt checks out a healthy instance and releases it, and the engine journals the unit's effects. A `ResourceGuard` that derefs to `R::Instance` and releases on drop is the host-side lease (manager, engine, tests) — never an action route.
+`nebula-resource` lets many workflow runs share one connection to an outside system — a database pool, an HTTP client, a serial port — without any of them owning it.
+
+An action cannot do that by itself. It lives for one node of one run, so a client it opens is opened again by the next run, its connection limit counts only itself, and nobody closes it when the run dies. The crate moves four duties from the action to the engine:
+
+1. **Share.** One registered row holds one pool or client, whatever number of runs use it. Creating, checking, replacing and closing the instances is the row's work.
+2. **Limit.** A row admits a fixed number of leases and requests per second. What is over the limit waits its turn or is refused with a typed error, and the time a dead backend costs is paid by its own row.
+3. **Keep credentials current.** A rotated secret is pushed to the live instances, and a revoked one stops new acquires before the revoke call returns.
+4. **Account for every call.** Each call knows whether it was sent. An interrupted write is reported as unknown instead of being repeated.
+
+The crate defines how a resource lives, not which resources exist. A provider crate implements `Provider` for its client; an operator stores a row with its config and credentials; the engine activates that row for an execution; the action asks for it by type. **No provider ships with the workspace yet**, and a plugin written against `nebula-sdk` alone cannot add one to the shipped binaries. Until that changes, resources serve hosts that embed the engine and register their own factories. Limits hold per process: two workers with a pool of ten open up to twenty connections.
+
+Actions receive a `ResourceHandle<R>` and submit units on it; each attempt checks out a healthy instance and releases it, and the engine journals the unit's effects. A `ResourceGuard` that derefs to `R::Instance` and releases on drop is the host-side lease (manager, engine, tests) — never an action route.
 
 ## Role
 
-**Bulkhead Pool** (Release It! ch "Stability Patterns — Bulkhead"). Isolates resource exhaustion per topology so one depleted pool cannot cascade to unrelated paths. Three built-in topologies provide common policies: `Pooled` (N interchangeable stateful instances), `Resident` (one retained master shared through owning Arc entries), and `Bounded` (a runtime concurrency cap with no warm idle pool — capped / exclusive / unbounded). The `Provider` trait declares three associated types (`Config`, `Instance`, `Topology`) and lifecycle methods; per-topology hook traits (`PoolProvider` / `ResidentProvider` / `BoundedProvider`) add recycle / liveness / reset decisions. The framework owns the acquire loop and the credential-revoke fence; a custom `Topology<R>` impl can register through the same `Manager`. Long-running workers (`Daemon`) and pull-based subscriptions (`EventSource`) live in `nebula_engine::daemon` — canon §3.5 reserves "Resource" for pool/SDK clients.
+**Bulkhead Pool** (Release It! ch "Stability Patterns — Bulkhead"). Isolates resource exhaustion per row, so one depleted pool cannot cascade to unrelated paths. Three built-in topologies provide common policies: `Pooled` (N interchangeable stateful instances), `Resident` (one retained master shared through owning Arc entries), and `Bounded` (a runtime concurrency cap with no warm idle pool — capped / exclusive / unbounded). The `Provider` trait declares three associated types (`Config`, `Instance`, `Topology`) and lifecycle methods; per-topology hook traits (`PoolProvider` / `ResidentProvider` / `BoundedProvider`) add recycle / liveness / reset decisions. The framework owns the acquire loop and the credential-revoke fence; a custom `Topology<R>` impl can register through the same `Manager`. Long-running workers (`Daemon`) and pull-based subscriptions (`EventSource`) live in `nebula_engine::daemon` — canon §3.5 reserves "Resource" for pool/SDK clients.
 
 ## Public API (v4 — slot-binding pattern, 2026-04-29)
 
@@ -659,8 +670,10 @@ across a wait, and `Manager.admission` is never held across an await:
 2. the quota at the attempt's `Cost`, holding nothing (`FREE` only waits out
    a pause);
 3. the **row gate**: one permit per checkout, FIFO, sized to the topology's
-   capacity at first use — attempts queue here rather than failing on a full
-   pool; full until the deadline is `Backpressure`;
+   lease capacity (`Topology::lease_capacity`) at first use — attempts queue
+   here rather than failing on a full pool or a taken seat; full until the
+   deadline is `Backpressure`. A same-identity replacement keeps the gate, so
+   leases of the displaced row still count and its waiters keep their place;
 4. the strict read R1 outside every lock (zero reads for a slot-less or
    interim row), the unit's pin on its first attempt;
 5. the acquire pipeline's own admission under `Manager.admission` (lock #1),
@@ -745,7 +758,11 @@ subscriptions (`LISTEN` / `NOTIFY`, IMAP `IDLE`) are not supported (an
 interval profile needs an ADR); refunds, the visibility split by TTL,
 ordering across several budgets, nested same-row semantics beyond the typed
 refusal, the owner of commit-unknown recovery, sessions on shared
-instances, and bounded overlap under a strict cap during rotation.
+instances. A strict cap holds across a reload and a same-identity
+replacement for a topology that declares `Topology::single_instance`
+(`Bounded::exclusive`): the next instance is created only after the previous
+one is destroyed. `Pooled` and `Bounded::capped` bound leases, not instances:
+while a displaced instance is still closing, its successor may already be open.
 
 ### Resource handles in actions
 
@@ -988,7 +1005,9 @@ swap → refresh/revoke sequence behind the second example is diagrammed in
 `Manager::graceful_shutdown` rejects acquires and snapshots/fences registered rows
 before its first await. One manager-owned publisher submits that snapshot to the
 bounded retirement supervisor while guard drain runs. Retirement joins tracked
-maintenance and relinquishes idle/master ownership. A retained Resident parent or
+maintenance and relinquishes idle/master ownership. Rows retire independently: up
+to 32 at once, and up to eight instances of one row, so a row whose backend does not
+answer spends its own teardown budget and not that of the rows behind it. A retained Resident parent or
 idle Pooled parent can therefore release same-manager child guards during normal
 graceful shutdown. Shared instances stay usable until their last owning lease
 releases; relinquishing a root is not physical destruction. Replaced/removed rows

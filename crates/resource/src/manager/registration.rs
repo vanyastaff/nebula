@@ -934,29 +934,6 @@ impl Manager {
         Ok(slot_identity)
     }
 
-    /// Runs the row's eager warmup (its topology's
-    /// [`warmup_strategy`](Topology::warmup_strategy) over its
-    /// [`warmup_target`](Topology::warmup_target)) in a background task.
-    ///
-    /// The task is counted in-flight like an acquire, so a revoke or a
-    /// graceful shutdown drains it, and it stops when the row's maintenance
-    /// token is cancelled (retirement, shutdown). Author `create` hooks are
-    /// bounded and isolated as in [`warmup_pool`](Self::warmup_pool), and
-    /// every create respects the pool's live-instance headroom.
-    ///
-    /// A row that does not accept acquires yet — a rotation-bound row still
-    /// `Initializing` until its credentials are reread — is not warmed with
-    /// material that may be stale; the maintenance refill fills its floor
-    /// once it is ready.
-    ///
-    /// The creates see the row's registration scope (`scope`, the bag for
-    /// its [`ScopeLevel`]) and the row's limits, as the maintenance refill
-    /// does; there is no execution behind a warmup, so execution-bound
-    /// context (its principal, resource and credential accessors) is absent.
-    /// A provider whose `create` needs that context declares
-    /// [`WarmupStrategy::None`] and creates on acquire.
-    ///
-    /// [`WarmupStrategy::None`]: crate::topology::pooled::config::WarmupStrategy::None
     /// The credential reads a new row of `R` admits through: the manager's
     /// when `R` declares credential slots and the manager is strict, `None`
     /// otherwise (a slot-less row, or an interim manager — warned once).
@@ -1007,6 +984,29 @@ impl Manager {
         Ok(Some(Arc::clone(reads)))
     }
 
+    /// Runs the row's eager warmup (its topology's
+    /// [`warmup_strategy`](Topology::warmup_strategy) over its
+    /// [`warmup_target`](Topology::warmup_target)) in a background task.
+    ///
+    /// The task is counted in-flight like an acquire, so a revoke or a
+    /// graceful shutdown drains it, and it stops when the row's maintenance
+    /// token is cancelled (retirement, shutdown). Author `create` hooks are
+    /// bounded and isolated as in [`warmup_pool`](Self::warmup_pool), and
+    /// every create respects the pool's live-instance headroom.
+    ///
+    /// A row that does not accept acquires yet — a rotation-bound row still
+    /// `Initializing` until its credentials are reread — is not warmed with
+    /// material that may be stale; the maintenance refill fills its floor
+    /// once it is ready.
+    ///
+    /// The creates see the row's registration scope (`scope`, the bag for
+    /// its [`ScopeLevel`]) and the row's limits, as the maintenance refill
+    /// does; there is no execution behind a warmup, so execution-bound
+    /// context (its principal, resource and credential accessors) is absent.
+    /// A provider whose `create` needs that context declares
+    /// [`WarmupStrategy::None`] and creates on acquire.
+    ///
+    /// [`WarmupStrategy::None`]: crate::topology::pooled::config::WarmupStrategy::None
     pub(super) fn spawn_warmup<R>(
         &self,
         managed: &Arc<ManagedResource<R>>,

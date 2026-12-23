@@ -424,6 +424,10 @@ pub struct RegistrationSpec<R: Provider> {
     /// — and hand it here.
     pub topology: R::Topology,
     /// Optional recovery gate for thundering-herd prevention.
+    ///
+    /// Resources on one backend may share a gate; its
+    /// [`RecoveryGateChanged`](crate::ResourceEvent::RecoveryGateChanged)
+    /// events then carry the key registered first.
     pub recovery_gate: Option<Arc<RecoveryGate>>,
     /// Operator input for this row's rate limit: an override of the rate
     /// [`Provider::resilience`] declares (checked

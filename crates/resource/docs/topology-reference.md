@@ -291,8 +291,13 @@ manager.register(RegistrationSpec {
 - **Bounded is not a pool.** `Capped` / `Unbounded` pay a full `create` per
   lease (no idle reuse). If you want a cap *and* warm reuse, use Pool with
   `max_size = n`.
-- **`set_cap(n)`** resizes a `Capped` topology at runtime (grow immediately;
-  shrink as in-flight leases return).
+- **`set_cap(n)`** resizes a `Capped` topology before it is registered (grow
+  immediately; shrink as in-flight leases return). A registered row is resized
+  by registering a replacement with the same identity: it takes over the
+  budget, and leases of the displaced row still count against the new cap.
+- **`Exclusive` never overlaps two instances.** After a config reload or a
+  replacement the next instance is created only once the previous one is
+  destroyed, and the seat stays taken until then (`Topology::single_instance`).
 
 ---
 

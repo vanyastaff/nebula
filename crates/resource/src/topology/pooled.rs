@@ -132,8 +132,9 @@ pub trait PoolProvider: Provider {
     ///
     /// # Errors
     ///
-    /// Returns `crate::Error` if preparation fails. The pool manager will
-    /// destroy the instance and try another one.
+    /// Returns `crate::Error` if preparation fails. The framework destroys
+    /// the instance and the acquire fails with this error; it does not try
+    /// another instance.
     fn prepare(
         &self,
         _instance: &Self::Instance,
@@ -180,7 +181,10 @@ pub mod config {
     pub struct Config {
         /// Minimum number of idle instances to maintain.
         pub min_size: u32,
-        /// Maximum number of instances (idle + in-use).
+        /// Maximum number of leases at once, and of idle instances kept.
+        ///
+        /// While an evicted instance is still closing, its successor may
+        /// already be open.
         pub max_size: u32,
         /// How long an idle instance can sit before eviction.
         pub idle_timeout: Option<Duration>,
@@ -195,7 +199,9 @@ pub mod config {
         pub strategy: PoolStrategy,
         /// Warmup strategy at pool startup.
         pub warmup: WarmupStrategy,
-        /// Whether to run a health check on every checkout.
+        /// Whether to run a health check on every checkout. A check gets
+        /// five seconds, or `create_timeout` when that is shorter; an
+        /// instance that does not answer in time is discarded.
         pub test_on_checkout: bool,
         /// Interval between background maintenance sweeps.
         pub maintenance_interval: Duration,

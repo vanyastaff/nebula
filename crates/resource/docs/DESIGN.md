@@ -11,7 +11,14 @@
 
 ## 1. Назначение и границы
 
-`nebula-resource` владеет **engine-owned жизненным циклом внешних ресурсов** — пулы БД, HTTP-клиенты, SDK-клиенты. Это реализация паттерна Bulkhead (Release It!): изоляция истощения по топологиям, чтобы одна выбранная-до-дна группа не каскадила на несвязанные пути. Action-код получает `ResourceHandle<R>` и сабмитит на нём units: каждая попытка чекаутит здоровый инстанс, эффекты журналируются engine (`src/call/row.rs`). `ResourceGuard<R>`, который дерефится в `R::Instance` и освобождается на drop, — host-only лиза (manager/engine/tests), с 0.27.0 не action route (`src/guard.rs`).
+`nebula-resource` позволяет многим запускам workflow пользоваться одним подключением к внешней системе (пул БД, HTTP-клиент, SDK-клиент), не владея им. Action живёт одну ноду одного запуска, поэтому сам он не может:
+
+- **делить** подключение с другими запусками;
+- **ограничивать** число одновременных обращений и запросов в секунду на все запуски сразу;
+- **следить за credential**: принять новый секрет после ротации и остановить работу после отзыва;
+- **отчитаться о вызове**: ушёл ли запрос и можно ли его повторить.
+
+Всё это делает движок на уровне одной зарегистрированной строки. Паттерн — Bulkhead (Release It!): истощение одной строки не каскадит на остальные. Крейт задаёт, как ресурс живёт, а не какие ресурсы бывают. Action-код получает `ResourceHandle<R>` и сабмитит на нём units: каждая попытка чекаутит здоровый инстанс, эффекты журналируются engine (`src/call/row.rs`). `ResourceGuard<R>`, который дерефится в `R::Instance` и освобождается на drop, — host-only лиза (manager/engine/tests), с 0.27.0 не action route (`src/guard.rs`).
 
 **Владеет:** acquire-петлёй (framework-owned, не у топологии), health-check / hot-reload / scope-bounded release, fenced idle-queue (`InstanceStore`), двухфазным credential-revoke (taint→drain), structural dedup/resolution key (`SlotIdentity`), generation-stamped слот-ячейками (`SlotCell`), per-slot ротационным fan-out (под feature `rotation`), типизированной ошибкой с retry-классификацией. Tenant authentication/authorization остаётся обязанностью host admission и не выводится из `SlotIdentity`.
 
@@ -25,6 +32,7 @@
 | `HasCredentialSlots` — epoch-fold по слотам, эмитится derive `Resource` | `src/resource.rs` |
 | `ResourceConfig` (supertrait `HasSchema`, `validate`+`fingerprint`); `TeardownCx`/`TeardownReason` (ADR-0093); `CheckCost` | `src/resource.rs` |
 | `Topology<R>` — открытый entry-centric трейт; framework владеет штатной петлёй и terminal teardown; topology получает borrowed stores как trusted in-process plugin и обязана соблюдать lifecycle contract | `src/topology/contract.rs` |
+| `Topology::lease_capacity` — сколько лиз строка выдаёт одновременно; `Topology::single_instance` — у строки никогда не бывает двух инстансов сразу (`Bounded::exclusive`) | `src/topology/contract.rs` |
 | `InstanceStore<S>` — fenced idle-queue; `RetainedStore<S>` + opaque `RetainedId` — non-cloneable framework owner для долгоживущих roots без public drain/remove-and-take | `src/topology/store.rs`; `src/runtime/retained_store.rs` |
 | Встроенные топологии `Pooled<R>` / `Resident<R>` / `Bounded<R>` (capped/exclusive/unbounded) + hook-трейты `PoolProvider`/`ResidentProvider`/`BoundedProvider` | `src/runtime/pool.rs`, `resident.rs`, `bounded.rs`; `src/topology/pooled.rs`, `resident.rs`, `bounded.rs` |
 | `Manager` — единая воронка `register(RegistrationSpec)`, acquire-dispatch, revoke (`TaintedSlot`/`RevokeTail`), shutdown | `src/manager/mod.rs` |
@@ -51,7 +59,7 @@
 - `resource.rs` — `Provider` (built on `nebula_component::Component`: key, `Config` and metadata live there), `ResourceConfig`, `HasCredentialSlots`, re-exported `key_of::<R>()`, immutable `ResourceDefinition` (admitted through `nebula_component::admit` from the shared key-free `Metadata`), recorded readmission evidence, `TeardownCx/Reason`, `CheckCost`.
 - `manager/` — `mod` (`Manager`, каноническая doc двухфазного revoke-инварианта), `acquire`, `gate`, `options`, `registration`, `rotation`, `shutdown`.
 - `topology/` — `contract` (открытый `Topology<R>`), `store` (`InstanceStore`), `pooled`/`resident`/`bounded` (hook-трейты + конфиги).
-- `runtime/` — `pool`/`resident`/`bounded` (сами структуры топологий), `managed` (`ManagedResource` — framework acquire loop).
+- `runtime/` — `pool`/`resident`/`bounded` (сами структуры топологий), `managed` (`ManagedResource`), `acquire_loop` (framework acquire loop), `lease_budget` (общий счёт лиз одной row identity), `destroy_batch` (параллельное закрытие инстансов строки).
 - `slot.rs` — публичный generation-stamped `SlotCell`; master ресурса удерживается в `runtime/resident.rs`.
 - `registry.rs` — type-erased `Registry`, `(key, scope, slot_identity)`-dedup.
 - `credential_fanout/` `[feature rotation]` — driver + index ротационного fan-out.
@@ -65,6 +73,9 @@
 ## 5. Инварианты и контракты
 
 - **Framework владеет штатной acquire-петлёй, revoke-fence и terminal ownership, но custom topology — доверенная граница.** Открытый `Topology<R>` намеренно НЕ возвращает `ResourceGuard<R>`. Idle entries он видит только через read-only `StoreView` (размер, ёмкость, порядок, revoke epoch и `read_idle` для чтения на месте) — без checkout, return, eviction, drain и fence, поэтому забрать idle entry из учёта фреймворка он не может. Для долгоживущих roots — borrowed, non-cloneable `RetainedStore` и opaque `RetainedId`; здесь type system по-прежнему не запрещает trusted plugin скрыть alias retained lease. `TaskLoss`/abandonment accounting видит только work, принятый framework-owned cleanup path, и не может наблюдать такую потерю внутри plugin-кода. Built-in topology соблюдают контракт; custom topology обязана не обходить его.
+- **Лимит принадлежит row identity, а не объекту строки.** Замена с той же identity наследует `LeaseBudget`: лизы вытесненной строки продолжают считаться, ожидающие units не теряют очередь. `single_instance`-топология дополнительно создаёт следующий инстанс только после уничтожения предыдущего.
+- **Чужой отказ не тратит чужое время.** Строки и инстансы одной строки закрываются параллельно в фиксированных пределах; проверка при checkout ограничена пятью секундами, как и перебор отвергнутых idle-инстансов в одном acquire.
+- **Reload адресует ровно одну строку.** `reload_config` и `get_row` берут строку точного scope и не поднимаются к родительскому.
 - **Release best-effort on crash (L2-§11.4).** Drop гварда никогда не паникует и не блокирует; недослитое уходит в `ReleaseQueue` (`src/release_queue/mod.rs`).
 - **Attributable lifecycle (L2-§13.3).** Каждая операция несёт `ResourceContext`/scope; `ResourceEvent` + `ResourceOpsMetrics` дают трассируемость по умолчанию.
 - **Resolved-binding isolation by construction.** `SlotIdentity::Structural` входит в dedup-ключ (`src/dedup.rs`, `src/registry.rs`), поэтому разные наборы resolved credential bindings не alias один runtime. Равные bindings и `Unbound` не доказывают равную tenant authority: решение о допустимом cross-tenant sharing принимает host/core admission policy, а не этот технический ключ.
@@ -141,6 +152,7 @@ This completes deployment wiring, not a catalog of first-party resource integrat
   `SlotIdentity::from_row_bindings` включает id строки в ключ реестра, так что две строки одного вида
   в одном scope не заменяют друг друга. Путь без `rotation`: reverse index по-прежнему не наполняется.
 - **Stored activation and credential reconciliation.** `StoredResourceActivator` resolves a stored row's credential slots and calls `register_and_bind` while a resolver-backed driver is live. Bindings are staged before publication and removed when the row retires. Durable credential projection drives reconciliation; optional events only wake it. A host without that driver opts out of the rotation index. The worker supplies the plugin factory allowlist, but the core plugin currently contributes no resource kinds; this is generic integration support, not a shipped catalog of resource providers.
+- **Чего не хватает для назначения из §1.** Ни один resource kind не поставляется с workspace, а плагин, написанный только на `nebula-sdk`, не может добавить свой в готовые бинарники. У активированных строк нет `RecoveryGate`. `reload_config` не вызывается из production-кода: изменённая строка перерегистрируется целиком. Статус строки описывает её фазу, а не доступность бэкенда.
 - **Несинхронизированные breaking-коммиты.** На ветке `dreamy-kare-8698d4` лежат ещё 4 breaking-коммита redesign API, не влитые в этот worktree; их надо re-derive против пост-0093 состояния перед мержем (риск дрейфа `RegistrationSpec`/topology API).
 - ~~**Долг по докам — это риск онбординга, а не косметика.**~~ **Closed by Batch D (2026-07-02)** — see §6 above.
 - **Phase-5 target design, implementation pending** —
