@@ -7,10 +7,12 @@
 //!   no redirect (a `3xx` is an answer), retries nothing, uses no proxy,
 //!   sends no `Referer`, keeps no cookies and holds no credential. TLS
 //!   verifies against the platform's roots plus the configured extra
-//!   roots, with no switch to skip verification.
+//!   roots, with no switch to skip verification. A deployment whose users
+//!   write the base URL keeps them out of its own network with
+//!   [`AddressPolicy::PublicOnly`].
 //! - **Credentials.** A resource implements [`HttpApi::authorize`]: the
 //!   unit's pinned slots become headers through [`Authorize`] (`bearer`,
-//!   `basic`, `api_key_header`), applied after the attempt is granted and
+//!   `basic`, `api_key_header`, `api_key`), applied after the attempt is granted and
 //!   last. A slot pinned `None` refuses the attempt `CredentialUnavailable`
 //!   before anything is sent. Values are zeroized and marked sensitive.
 //! - **Requests.** A [`Request`] is the unit's intent; its method marker
@@ -43,6 +45,7 @@
 //! request bodies, turning `401` / `403` into a credential signal, and
 //! per-key throttles (`KeyThrottled`).
 
+mod address;
 mod auth;
 mod config;
 mod exchange;
@@ -50,6 +53,7 @@ mod request;
 mod response;
 mod stream;
 
+pub use address::AddressPolicy;
 pub use auth::{Authorize, BearerMaterial, HttpApi};
 pub use config::{HttpConfig, HttpTransport};
 pub use exchange::send;
