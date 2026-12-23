@@ -2183,6 +2183,131 @@ async fn new_material_that_does_not_resolve_fails_the_turn(
         .expect("the row serves once the material resolves");
 }
 
+// ── Reported status ────────────────────────────────────────────────────────
+
+/// `(phase, healthy, accepting)` this worker publishes for its only row.
+#[cfg(feature = "rotation")]
+fn reported(fixture: &Fixture) -> (&'static str, bool, bool) {
+    let view = crate::resource_status::ResourceStatusView::of(&fixture.activator, &fixture.manager);
+    let [(_, status)] = view.live.as_slice() else {
+        panic!("one row is reported: {view:?}");
+    };
+    (status.phase.as_str(), status.healthy, status.accepting)
+}
+
+/// Lets the fan-out reread every credential once more. Run on a paused clock.
+#[cfg(feature = "rotation")]
+async fn next_fanout_scan() {
+    tokio::time::sleep(Duration::from_secs(31)).await;
+}
+
+#[cfg(feature = "rotation")]
+const READY: (&str, bool, bool) = ("ready", true, true);
+#[cfg(feature = "rotation")]
+const FAILED: (&str, bool, bool) = ("failed", false, false);
+
+/// No execution has to run into it: the status of a row stops being ready once
+/// the fan-out finds that its credential was deleted or denies use.
+#[cfg(feature = "rotation")]
+#[rstest::rstest]
+#[case::deleted(CredentialSlotResolveError::Revoked, FAILED)]
+#[case::needs_a_new_login(CredentialSlotResolveError::ReauthRequired, READY)]
+#[case::operation_unfinished(
+    CredentialSlotResolveError::OperationBlocked {
+        operation: nebula_credential::CredentialOperationKind::Revoke,
+    },
+    READY
+)]
+#[tokio::test(start_paused = true)]
+async fn an_idle_row_is_not_ready_while_its_credential_denies_use(
+    #[case] denial: CredentialSlotResolveError,
+    #[case] once_usable_again: (&'static str, bool, bool),
+) {
+    let mut fixture = Fixture::new();
+    let _driver = fixture.start_fanout();
+    let (resource_id, key) = slotted_row(&fixture).await;
+    fixture.activate(resource_id, &key).await.unwrap();
+    assert_eq!(reported(&fixture), READY);
+
+    fixture.resolver.answer(Err(denial));
+    next_fanout_scan().await;
+    assert_eq!(reported(&fixture), FAILED);
+
+    fixture.resolver.answer(Ok((1, 1)));
+    next_fanout_scan().await;
+    assert_eq!(reported(&fixture), once_usable_again);
+}
+
+/// The turn that met the denial failed, but the registration was kept: once
+/// the credential is usable again the row is ready without another turn.
+#[cfg(feature = "rotation")]
+#[tokio::test(start_paused = true)]
+async fn a_denial_an_activation_met_ends_with_the_denial() {
+    let mut fixture = Fixture::new();
+    let _driver = fixture.start_fanout();
+    let (resource_id, key) = slotted_row(&fixture).await;
+    fixture.activate(resource_id, &key).await.unwrap();
+
+    fixture
+        .resolver
+        .answer(Err(CredentialSlotResolveError::ReauthRequired));
+    assert!(fixture.activate(resource_id, &key).await.is_err());
+    assert_eq!(reported(&fixture), FAILED);
+    next_fanout_scan().await;
+    assert_eq!(
+        reported(&fixture),
+        FAILED,
+        "the credential still denies use"
+    );
+
+    // Logged in again: new material at the same credential.
+    fixture.resolver.answer(Ok((2, 1)));
+    next_fanout_scan().await;
+    assert_eq!(reported(&fixture), READY);
+}
+
+/// A failure of the stored definition itself has no registration that could
+/// recover: it is reported until an activation succeeds.
+#[cfg(feature = "rotation")]
+#[tokio::test(start_paused = true)]
+async fn a_version_that_never_registered_stays_failed() {
+    let mut fixture = Fixture::new();
+    let _driver = fixture.start_fanout();
+    let (resource_id, key) = slotted_row(&fixture).await;
+    fixture.activate(resource_id, &key).await.unwrap();
+
+    let mut stored = fixture
+        .store
+        .get(&fixture.scope, &resource_id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    stored.config = serde_json::json!({ "label": "b" });
+    stored.version = 1;
+    fixture
+        .store
+        .update(&fixture.scope, stored, 0)
+        .await
+        .unwrap();
+    fixture
+        .resolver
+        .answer(Err(CredentialSlotResolveError::ReauthRequired));
+    assert!(fixture.activate(resource_id, &key).await.is_err());
+    assert_eq!(reported(&fixture), FAILED);
+
+    fixture.resolver.answer(Ok((1, 1)));
+    next_fanout_scan().await;
+    assert_eq!(
+        reported(&fixture),
+        FAILED,
+        "the older version's registration says nothing about this one"
+    );
+    fixture.activate(resource_id, &key).await.unwrap();
+    assert_eq!(reported(&fixture), READY);
+}
+
+// ── New material ───────────────────────────────────────────────────────────
+
 /// A revoked registration takes no material any more; only a new one serves.
 #[tokio::test]
 async fn new_material_for_a_revoked_registration_registers_the_row_again() {
