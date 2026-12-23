@@ -20,6 +20,7 @@ use crate::{
     value::{AuthoredValue, ResolvedValue, ValuePath, ValueTree},
 };
 
+mod disclosure;
 mod output;
 mod preparation;
 mod root;
@@ -28,6 +29,7 @@ mod typed;
 mod validation;
 mod values;
 
+pub use disclosure::{DisclosedData, WithheldData, WithheldReason};
 pub use output::ValidatedOutput;
 pub use root::{RecordShape, RootShape, UnionShape};
 pub use scalar::{ScalarKind, ScalarSchema};
@@ -1667,6 +1669,9 @@ fn first_undeclared_in_level<E>(
     }
     None
 }
+
+#[cfg(test)]
+mod disclosure_tests;
 
 #[cfg(test)]
 mod tests;

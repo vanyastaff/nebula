@@ -415,6 +415,14 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **The settings of a stored resource can be read back to edit them.**
+  `GET /orgs/{org}/workspaces/{ws}/resources/{res}/config` answers with what an
+  update takes: the config, credential bindings, topology, resilience override
+  and version. It needs `resources:write`; the other reads of a resource still
+  carry no settings. A value that the kind has made a secret or dropped since the
+  resource was saved is left out and listed in `withheld`, and a config that no
+  longer fits the kind is returned to be repaired.
+
 - **The first ready resource: an HTTP API.** The new `http` plugin
   (`nebula-plugin-http`) is linked into the server and the worker.
   - `http.api` is the resource: a base URL, limits of a request and at most one

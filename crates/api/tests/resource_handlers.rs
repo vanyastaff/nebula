@@ -894,6 +894,86 @@ async fn get_resource_malformed_id_is_404() {
     );
 }
 
+// ── get_resource_config ──────────────────────────────────────────────────────
+//
+// A 200 needs a registered kind, which this crate cannot build (see the create
+// tests). `examples/tests/sdk_component_forms.rs` reads, changes and writes back
+// real settings through the same router; what is left out of them is pinned in
+// `crates/schema` and `crates/engine/tests/resource_registrar_validate.rs`.
+
+async fn get_config_request(state: AppState, res_id: &str) -> (StatusCode, String) {
+    let app = app::build_app(state, &ApiConfig::for_test());
+    let response = get_resource_request(app, &format!("{res_id}/config")).await;
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        String::from_utf8(body.to_vec()).expect("body is utf-8"),
+    )
+}
+
+/// SECURITY: a resource of another workspace, a deleted one and one that never
+/// was are the same 404. It is decided before the registry is looked at, so the
+/// 503 of an instance without one does not tell them apart either.
+#[tokio::test]
+async fn get_resource_config_is_the_same_404_for_every_resource_the_caller_does_not_have() {
+    let api_config = ApiConfig::for_test();
+    let id = ResourceId::new();
+    let elsewhere = nebula_core::WorkspaceId::new().to_string();
+    assert_ne!(elsewhere, TEST_WS);
+
+    let mut answers = Vec::new();
+    for row in [
+        None,
+        Some(get_entry(id, elsewhere, "Foreign", "http_pool", 9, false)),
+        Some(get_entry(
+            id,
+            TEST_WS.to_owned(),
+            "Gone",
+            "http_pool",
+            7,
+            true,
+        )),
+    ] {
+        answers.push(get_config_request(get_state(&api_config, row), &id.to_string()).await);
+    }
+
+    let (status, _) = &answers[0];
+    assert_eq!(*status, StatusCode::NOT_FOUND);
+    assert_eq!(answers[1], answers[0], "a resource of another workspace");
+    assert_eq!(answers[2], answers[0], "a deleted resource");
+
+    let (status, _) = get_config_request(get_state(&api_config, None), "not-a-resource-id").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// Without the kind's schema nothing tells which values are secret, so none is
+/// returned.
+#[tokio::test]
+async fn get_resource_config_shows_nothing_of_a_kind_it_does_not_know() {
+    let api_config = ApiConfig::for_test();
+    let id = ResourceId::new();
+    let row = get_entry(id, TEST_WS.to_owned(), "HTTP Pool", "http_pool", 3, false);
+    let without_registry = get_state(&api_config, Some(row.clone()));
+    let without_kind = get_state(&api_config, Some(row))
+        .with_resource_registrars(Arc::new(nebula_engine::ResourceActivatorRegistry::new()));
+
+    for (state, expected) in [
+        (without_registry, StatusCode::SERVICE_UNAVAILABLE),
+        (without_kind, StatusCode::CONFLICT),
+    ] {
+        let (status, body) = get_config_request(state, &id.to_string()).await;
+
+        assert_eq!(status, expected, "{body}");
+        assert!(
+            !body.contains("secret_looking_key") && !body.contains("do-not-leak"),
+            "{body}"
+        );
+    }
+}
+
 // ── update_resource (CAS) ────────────────────────────────────────────────────
 //
 // Same constraint as the create tests: the schema/closed-set validation
@@ -1969,7 +2049,8 @@ async fn get_resource_status_without_store_is_503() {
 /// Resource lifecycle is NOT exposed over HTTP (INTEGRATION_MODEL
 /// integration seam.1). There is deliberately **no**
 /// `POST .../resources/{res}/acquire` route (nor release/drain): the only
-/// `{res}/...` sub-route is the read-only `{res}/status` GET.
+/// `{res}/...` sub-routes are the read-only `{res}/config` and `{res}/status`
+/// GETs.
 ///
 /// The guarantee under test is *route absence*: a lifecycle POST must be
 /// rejected exactly like any path that names no route — it must NEVER be

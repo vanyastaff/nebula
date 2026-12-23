@@ -3,7 +3,10 @@
 //! `GET /api/v1/orgs/{org}/workspaces/{ws}/resources` returns the
 //! persisted resource definitions for a workspace. These DTOs are the
 //! non-secret summary projection of `ResourceRow`.
-//! Raw config and credential bindings are deliberately not exposed.
+//!
+//! Config and credential bindings are not part of a summary. Only
+//! `ResourceConfigResponse` carries them, and only to a caller who may change
+//! the resource.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -82,8 +85,9 @@ pub struct CreateResourceRequest {
     #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub config: serde_json::Value,
     /// Credential selectors keyed by the resource kind's declared slot name.
-    /// Values are persisted for credential-runtime resolution and are never
-    /// included in resource read responses or debug output.
+    /// Values are persisted for credential-runtime resolution. Of the read
+    /// responses only [`ResourceConfigResponse`] returns them, and debug output
+    /// never does.
     #[serde(default)]
     pub credential_bindings: BTreeMap<String, String>,
     /// Operator topology settings — pool size, timeouts, concurrency mode —
@@ -152,7 +156,8 @@ pub struct UpdateResourceRequest {
     pub config: serde_json::Value,
     /// Replacement credential selectors keyed by declared slot name.
     /// Omission clears all bindings, matching full-replacement `PUT`
-    /// semantics. Values never appear in resource responses or debug output.
+    /// semantics. Of the read responses only [`ResourceConfigResponse`]
+    /// returns them, and debug output never does.
     #[serde(default)]
     pub credential_bindings: BTreeMap<String, String>,
     /// Replacement topology settings, validated as on create. Omission
@@ -194,6 +199,79 @@ pub struct UpdateResourceResponse {
     ///
     /// The successful store CAS advances this counter by one.
     pub version: i64,
+}
+
+/// `GET /api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/config` response:
+/// what a [`UpdateResourceRequest`] has to carry to change one setting and keep
+/// the others.
+///
+/// Only a caller who may change the resource gets it. `Debug` prints neither
+/// the config nor the credential selectors.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ResourceConfigResponse {
+    /// `res_<ULID>` identifier.
+    pub id: String,
+    /// Human-readable display name.
+    pub display_name: String,
+    /// Resource kind key, whose form edits `config`.
+    pub kind: String,
+    /// The stored configuration, in the layout the kind's form submits. A
+    /// setting that is absent was never set: its default is not filled in. The
+    /// config may be older than the kind's form and need repair.
+    pub config: serde_json::Value,
+    /// Values of the stored config that are left out of `config`. A `PUT` of
+    /// `config` as it stands here drops them from the resource.
+    pub withheld: Vec<WithheldConfigValue>,
+    /// Credential selectors keyed by the resource kind's declared slot name.
+    pub credential_bindings: BTreeMap<String, String>,
+    /// Operator topology settings; `null` uses the kind's defaults.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
+    pub topology: Option<serde_json::Value>,
+    /// Operator resilience override; `null` enforces the kind's declared
+    /// policy.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
+    pub resilience_override: Option<serde_json::Value>,
+    /// Version of the row this was read from, for
+    /// [`UpdateResourceRequest::expected_version`].
+    pub version: i64,
+}
+
+impl fmt::Debug for ResourceConfigResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ResourceConfigResponse")
+            .field("id", &self.id)
+            .field("display_name", &self.display_name)
+            .field("kind", &self.kind)
+            .field("withheld", &self.withheld)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A value of a stored config that the server does not return.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct WithheldConfigValue {
+    /// JSON Pointer to the value's place in `config`, for example `/proxy/token`
+    #[cfg_attr(feature = "openapi", schema(example = "/proxy/token"))]
+    pub path: String,
+    /// Why the value is not returned
+    pub reason: WithheldConfigReason,
+}
+
+/// Why a value of a stored config is not returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum WithheldConfigReason {
+    /// The kind has made the field a secret since the config was stored. The
+    /// value belongs in a credential.
+    Secret,
+    /// The kind no longer has a field for the value. It may have moved to a
+    /// credential slot, so the value may be a secret.
+    Undeclared,
 }
 
 /// Closed runtime-phase vocabulary for [`ResourceStatusDto::phase`].
