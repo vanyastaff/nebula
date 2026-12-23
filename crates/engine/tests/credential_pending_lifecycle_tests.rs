@@ -7,9 +7,8 @@ use std::time::Duration;
 
 use nebula_credential::{Component, kind};
 use nebula_credential::{
-    Credential, CredentialContext, Interactive, Metadata, PendingState, PendingStateStore,
-    PendingStoreError, PendingToken, SecretString,
-    credentials::OAuth2Pending,
+    Credential, CredentialContext, Interactive, Metadata, OAuth2Pending, PendingState,
+    PendingStateStore, PendingStoreError, PendingToken, SecretString,
     error::CredentialError,
     resolve::{DisplayData, InteractionRequest, ResolveResult, StaticResolveResult, UserInput},
     scheme::SecretToken,

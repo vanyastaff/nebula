@@ -492,7 +492,7 @@ impl<S> EncryptionLayer<S> {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use nebula_core::CredentialId;
-    use nebula_credential::{AuthStyle, SecretString, credentials::oauth2::OAuth2State};
+    use nebula_credential::{AuthStyle, OAuth2State, SecretString};
     use nebula_storage_port::{
         CredentialMaterialEpoch, CredentialOwner, CredentialReplacementFence, CredentialSelector,
         CredentialTombstone, CredentialVersion, RefreshRetryAdmission, RefreshRetryBlock,

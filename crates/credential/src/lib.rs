@@ -67,6 +67,8 @@ pub mod credentials;
 pub(crate) mod lifecycle;
 /// Credential operation metrics — counter names and label helpers.
 pub(crate) mod metrics;
+/// The OAuth2 protocol — request composition, reading of answers, stored state.
+mod oauth2;
 /// Authentication scheme types — AuthScheme trait, AuthPattern, 12 built-in schemes.
 pub mod scheme;
 /// credential secrecy primitives — guards, zeroizing wrappers, PKCE + serde helpers (AES-256-GCM moved to nebula-crypto).
@@ -140,13 +142,14 @@ pub use contract::{
 // Built-in credential implementations
 pub use credentials::{
     ApiKeyCredential, ApiKeyProperties, BasicAuthCredential, BasicAuthProperties,
-    BearerTokenCredential, BearerTokenProperties, OAuth2Credential, OAuth2Pending,
-    OAuth2Properties, OAuth2State, SharedKeyCredential, SharedKeyProperties, SigningKeyCredential,
-    SigningKeyProperties,
+    BearerTokenCredential, BearerTokenProperties, OAuth2Credential, OAuth2Properties,
+    SharedKeyCredential, SharedKeyProperties, SigningKeyCredential, SigningKeyProperties,
 };
+// What an OAuth2 credential stores
 pub use metrics::CredentialMetrics;
 /// Re-export core's [`CredentialAccessor`] trait as the canonical accessor trait.
 pub use nebula_core::accessor::CredentialAccessor;
+pub use oauth2::{OAuth2Pending, OAuth2State};
 // Domain identifiers — re-exported from nebula_core for discoverability.
 pub use nebula_core::{CredentialId, CredentialKey, credential_key};
 // Re-exported so `#[credential]` can emit `::nebula_credential::schema_of`

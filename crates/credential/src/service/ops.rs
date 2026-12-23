@@ -801,6 +801,13 @@ fn credential_error_to_service_error(e: crate::CredentialError) -> CredentialSer
         crate::CredentialError::PostProviderPersistence => {
             return CredentialServiceError::AcquisitionFinalizationRequired;
         },
+        // A code names what the user has to change, so the answer is theirs to
+        // act on and not a provider that will be better later.
+        crate::CredentialError::Provider(context) => {
+            if let Some(code) = context.code() {
+                return CredentialServiceError::validation("", code);
+            }
+        },
         _ => {},
     }
     if e.is_retryable() {

@@ -394,9 +394,11 @@ shared metadata authoring foundation is tracked in the
 Each item carries the ADR's own state as of 2026-06-12, then what the tree shows now.
 
 - **D1 — ADR: "partial"; `#[credential]` attr + `CredentialPolicy` shipped, OAuth2 still a
-  monolithic type, no shared `OAuth2Protocol` module yet.** Now: the attribute macro is the only
-  authoring path. The residue the ADR names is unchanged: no `OAuth2Protocol` module, and
-  `OAuth2Credential` remains one `impl` block.
+  monolithic type, no shared `OAuth2Protocol` module yet.** Now: done, 2026-12-23. The attribute
+  macro is the only authoring path, and `src/oauth2/` is the shared protocol: it composes requests,
+  reads answers and holds the stored state, for a login and for a renewal alike. `OAuth2Credential`
+  keeps the form and maps answers to the credential contract. Providers as data, or as types of
+  their own, are not there yet.
 - **D2 — ADR: "partial"; "runtime does not yet route policy-first in all paths".** Now: dropped.
   No production path ever read a policy, so `CredentialPolicy`, `fn policy` and the
   `CredentialResolver` that consulted it were removed on 2026-12-23 together with the second

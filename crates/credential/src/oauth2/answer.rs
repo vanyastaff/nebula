@@ -1,0 +1,266 @@
+//! Reading of token-endpoint answers.
+//!
+//! The answer decides whether a request may ever be sent again, so it has three
+//! outcomes and not two: tokens were issued, the provider refused and issued
+//! nothing, or the answer says neither.
+//!
+//! Provider text never leaves this module (SEC-02): error codes are matched
+//! against a fixed table and descriptions are not read at all.
+
+use std::{collections::HashSet, fmt};
+
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use super::request::{is_scope, is_token};
+use crate::{SecretString, runtime::TokenPostResponse};
+
+/// Bound on the scopes kept from one answer. They are informational, so the
+/// bound is on size alone: Microsoft and Slack report far more than were asked.
+const MAX_GRANTED_SCOPE_BYTES: usize = 16 * 1024;
+
+/// What one complete answer of a token endpoint says.
+#[derive(Debug)]
+#[must_use = "the answer decides whether the request may be sent again"]
+pub(crate) enum TokenAnswer {
+    /// Tokens were issued.
+    Issued(IssuedTokens),
+    /// The provider refused the request, so nothing was issued.
+    Refused(Refusal),
+    /// The answer proves neither, so what the provider did is unknown.
+    Unclear(UnclearAnswer),
+}
+
+/// The tokens of one answer, checked as a whole before any of them is used.
+pub(crate) struct IssuedTokens {
+    pub(crate) access_token: SecretString,
+    /// Absent when the provider keeps the previous one valid.
+    pub(crate) refresh_token: Option<SecretString>,
+    /// Absent when the provider does not say.
+    pub(crate) expires_at: Option<DateTime<Utc>>,
+    /// Absent when the provider reports none, which means "as requested".
+    pub(crate) scopes: Option<Vec<String>>,
+}
+
+impl fmt::Debug for IssuedTokens {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("IssuedTokens(<redacted>)")
+    }
+}
+
+/// An answer that is neither a token nor a known refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnclearAnswer {
+    /// HTTP status of the answer.
+    pub(crate) status: u16,
+    /// What is wrong with it, for the log.
+    pub(crate) problem: &'static str,
+}
+
+/// Why a provider refused a token request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The user, or a policy of the provider, denied the access.
+    AccessDenied,
+    /// The client ID or the client secret is wrong.
+    InvalidClient,
+    /// The code or the refresh token is expired, revoked or already used.
+    InvalidGrant,
+    /// The request lacks something this provider needs.
+    InvalidRequest,
+    /// A scope is unknown or not allowed.
+    InvalidScope,
+    /// The redirect URI is not the one registered with the provider.
+    RedirectUriMismatch,
+    /// The application may not use this grant.
+    UnauthorizedClient,
+    /// The provider does not know this grant.
+    UnsupportedGrantType,
+}
+
+impl Refusal {
+    /// The refusal behind an `error` value: the codes of RFC 6749, and the ones
+    /// GitHub and Slack use in their place.
+    pub(crate) fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "access_denied" => Self::AccessDenied,
+            "invalid_client"
+            | "incorrect_client_credentials" // GitHub
+            | "invalid_client_id" // Slack
+            | "bad_client_secret" => Self::InvalidClient, // Slack
+            "invalid_grant"
+            | "bad_verification_code" // GitHub
+            | "bad_refresh_token" // GitHub
+            | "invalid_code" // Slack
+            | "code_expired" // Slack
+            | "invalid_refresh_token" => Self::InvalidGrant, // Slack
+            "invalid_request" => Self::InvalidRequest,
+            "invalid_scope" => Self::InvalidScope,
+            "redirect_uri_mismatch" // GitHub, Google
+            | "bad_redirect_uri" => Self::RedirectUriMismatch, // Slack
+            "unauthorized_client" => Self::UnauthorizedClient,
+            "unsupported_grant_type" => Self::UnsupportedGrantType,
+            _ => return None,
+        })
+    }
+
+    /// Fixed code for diagnostics.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::AccessDenied => "access_denied",
+            Self::InvalidClient => "invalid_client",
+            Self::InvalidGrant => "invalid_grant",
+            Self::InvalidRequest => "invalid_request",
+            Self::InvalidScope => "invalid_scope",
+            Self::RedirectUriMismatch => "redirect_uri_mismatch",
+            Self::UnauthorizedClient => "unauthorized_client",
+            Self::UnsupportedGrantType => "unsupported_grant_type",
+        }
+    }
+}
+
+/// Read one complete token-endpoint answer. `now` is when it arrived.
+pub(crate) fn read_token_answer(response: &TokenPostResponse, now: DateTime<Utc>) -> TokenAnswer {
+    let status = response.status();
+    let unclear = |problem| TokenAnswer::Unclear(UnclearAnswer { status, problem });
+    let succeeded = (200..300).contains(&status);
+    // A refusal counts only with a status a token endpoint refuses with. GitHub
+    // and Slack refuse with 200, Atlassian with 403. A code in any other answer,
+    // a 5xx above all, does not prove that nothing was issued.
+    if !succeeded && !matches!(status, 400 | 401 | 403) {
+        return unclear("the status is neither a success nor a refusal");
+    }
+    let Ok(body) = serde_json::from_slice::<AnswerBody>(response.body().as_ref()) else {
+        return unclear("the body is not a token answer");
+    };
+    match &body.error {
+        Some(_) if body.access_token.is_some() => unclear("an error and a token in one answer"),
+        Some(code) => Refusal::from_code(code.expose_secret()).map_or_else(
+            || unclear("the error code is not a known refusal"),
+            TokenAnswer::Refused,
+        ),
+        None if succeeded => match body.into_tokens(now) {
+            Ok(tokens) => TokenAnswer::Issued(tokens),
+            Err(problem) => unclear(problem),
+        },
+        None => unclear("a refusal without an error code"),
+    }
+}
+
+#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
+struct AnswerBody {
+    access_token: Option<SecretString>,
+    token_type: Option<SecretString>,
+    refresh_token: Option<SecretString>,
+    #[zeroize(skip)]
+    expires_in: Option<Lifetime>,
+    #[zeroize(skip)]
+    scope: Option<GrantedScopes>,
+    error: Option<SecretString>,
+}
+
+/// Seconds, as a number or, from some providers, as text.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Lifetime {
+    Number(u64),
+    Text(String),
+}
+
+/// One string, or a list as Twitch sends it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GrantedScopes {
+    Joined(String),
+    List(Vec<String>),
+}
+
+impl AnswerBody {
+    fn into_tokens(mut self, now: DateTime<Utc>) -> Result<IssuedTokens, &'static str> {
+        let access_token = self
+            .access_token
+            .take()
+            .filter(|token| is_token(token.expose_secret()))
+            .ok_or("no usable access token")?;
+        if self
+            .token_type
+            .as_ref()
+            .is_some_and(|kind| !is_bearer(kind.expose_secret()))
+        {
+            return Err("the token is not a bearer token");
+        }
+        let refresh_token = self.refresh_token.take();
+        if refresh_token
+            .as_ref()
+            .is_some_and(|token| !is_token(token.expose_secret()))
+        {
+            return Err("the refresh token is unusable");
+        }
+        let expires_at = self
+            .expires_in
+            .take()
+            .map(|lifetime| lifetime.end(now).ok_or("the lifetime is unusable"))
+            .transpose()?;
+        let scopes = self
+            .scope
+            .take()
+            .map(|scopes| scopes.read().ok_or("the granted scopes are unusable"))
+            .transpose()?;
+        Ok(IssuedTokens {
+            access_token,
+            refresh_token,
+            expires_at,
+            scopes,
+        })
+    }
+}
+
+/// Whether a token of this type goes into `Authorization: Bearer`.
+///
+/// RFC 6749 §7.1 forbids to use a type that is not understood, so the list is
+/// closed. Slack names its bearer tokens after who holds them.
+fn is_bearer(token_type: &str) -> bool {
+    ["bearer", "bot", "user"]
+        .iter()
+        .any(|known| token_type.eq_ignore_ascii_case(known))
+}
+
+impl Lifetime {
+    fn end(self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let seconds = match self {
+            Self::Number(seconds) => seconds,
+            Self::Text(text) => text.parse().ok()?,
+        };
+        let lifetime = chrono::Duration::try_seconds(i64::try_from(seconds).ok()?)?;
+        now.checked_add_signed(lifetime)
+    }
+}
+
+impl GrantedScopes {
+    /// The granted scopes, each once, in the order of the answer.
+    ///
+    /// They may differ from the requested ones: Google answers `email` with a
+    /// URL, Microsoft adds scopes, a user may untick some. GitHub joins them
+    /// with commas and answers an empty string for an application without any.
+    fn read(self) -> Option<Vec<String>> {
+        let reported = match self {
+            Self::Joined(joined) => vec![joined],
+            Self::List(list) => list,
+        };
+        if reported.iter().map(String::len).sum::<usize>() > MAX_GRANTED_SCOPE_BYTES {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        reported
+            .iter()
+            .flat_map(|part| part.split([' ', ',']))
+            .filter(|scope| !scope.is_empty() && seen.insert(*scope))
+            .map(|scope| is_scope(scope).then(|| scope.to_owned()))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "answer_tests.rs"]
+mod tests;

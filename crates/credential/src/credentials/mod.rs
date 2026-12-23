@@ -14,17 +14,13 @@ pub mod api_key;
 pub mod basic_auth;
 pub mod bearer_token;
 pub mod oauth2;
-pub mod oauth2_config;
 pub mod shared_key;
 pub mod signing_key;
 
 pub use api_key::{ApiKeyCredential, ApiKeyProperties};
 pub use basic_auth::{BasicAuthCredential, BasicAuthProperties};
 pub use bearer_token::{BearerTokenCredential, BearerTokenProperties};
-pub use oauth2::{OAuth2Credential, OAuth2Pending, OAuth2Properties, OAuth2State};
-pub use oauth2_config::{
-    AuthCodeBuilder, ClientCredentialsBuilder, GrantType, OAuth2Config, PkceMethod,
-};
+pub use oauth2::{OAuth2Credential, OAuth2Properties};
 pub use shared_key::{SharedKeyCredential, SharedKeyProperties};
 pub use signing_key::{SigningKeyCredential, SigningKeyProperties};
 
