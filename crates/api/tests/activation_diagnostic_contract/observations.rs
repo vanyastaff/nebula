@@ -131,8 +131,8 @@ fn fixture(scenario: &str, workflow: WorkflowId) -> Value {
         "schema_incompatible" => {
             let mut target = definition["nodes"][0].clone();
             target["id"] = json!("step_b");
-            target["action_key"] = json!("string_input");
-            target["parameters"] = json!({"value":{"type":"literal", "value":"fixture"}});
+            // Without parameters, so the error payload is its whole input.
+            target["action_key"] = json!("flag_input");
             definition["nodes"].as_array_mut().unwrap().push(target);
             definition["connections"] =
                 json!([{"from_node":"step_a", "from_port":"error", "to_node":"step_b"}]);

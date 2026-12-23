@@ -364,6 +364,18 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **Ordinary chains of nodes can be activated.** A node with parameters follows
+  a node with any output. Activation used to compare the whole output of the
+  previous node with the input schema of the next one and refused the edge with
+  `PLUGIN_PLAN_GRAPH_V1:SCHEMA_INCOMPATIBLE`, even for two connected
+  `core.set_fields`. At run time the parameters are the input of a node, and the
+  output it follows is only `$input` for their expressions. The comparison stays
+  for a node without parameters, which gets that output as its whole input.
+  `validate_workflow_with_resolver` follows the same rule.
+
+  Before a rollback, deactivate the workflows that need it: an older build
+  refuses their plans as `NON_CANONICAL` (`connections.schema`).
+
 - **A stored resource that cannot be used says why.**
   - An action used to get `RESOURCE_NOT_FOUND`, or an empty optional slot, when
     the resource its workflow binds could not be activated. It now gets

@@ -106,6 +106,16 @@ diagnostic_stateless!(
     ),
 );
 diagnostic_stateless!(
+    FlagInputFixture,
+    FlagInput,
+    empty_dependencies(),
+    "core.flag_input",
+    read_only(
+        nebula_action::metadata_name!("flag_input"),
+        "Flow payload admission fixture"
+    ),
+);
+diagnostic_stateless!(
     ResourceSlotFixture,
     Value,
     ResourceSlotDependencies::get(),
@@ -262,6 +272,22 @@ impl HasSchema for StringInput {
     fn schema() -> Result<ValidSchema, nebula_schema::ValidationReport> {
         Schema::builder()
             .property(nebula_schema::Property::string(field_key!("value")).required())
+            .build()
+    }
+}
+
+/// Takes no required field, so a node may leave it without parameters. Its
+/// `error` is a flag where the error port carries text.
+#[derive(serde::Deserialize)]
+struct FlagInput {
+    #[serde(rename = "error")]
+    _error: Option<bool>,
+}
+
+impl HasSchema for FlagInput {
+    fn schema() -> Result<ValidSchema, nebula_schema::ValidationReport> {
+        Schema::builder()
+            .property(nebula_schema::Property::boolean(field_key!("error")))
             .build()
     }
 }
@@ -507,6 +533,7 @@ pub fn activation_diagnostic_registry() -> Arc<FrozenPluginRegistry> {
                 .expect("static trigger diagnostic contract must admit"),
         ),
         instance(StringInputFixture),
+        instance(FlagInputFixture),
         Arc::new(
             GenericTriggerFactory::<SecretDiagnosticTrigger>::new()
                 .expect("static secret trigger diagnostic contract must admit"),

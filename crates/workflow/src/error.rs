@@ -140,6 +140,9 @@ pub enum WorkflowError {
     /// The producer node's output schema is not assignable to the consumer
     /// node's input schema on this connection (ADR-0100 TypeDAG T3).
     ///
+    /// Only a consumer without parameters is checked: the producer's output is
+    /// its whole input.
+    ///
     /// Emitted by [`crate::validate::validate_workflow_with_resolver`] when both
     /// endpoints resolve and `nebula_schema::explain_assignable` returns
     /// [`Assignability::No`](nebula_schema::Assignability::No) — a provable
@@ -671,7 +674,7 @@ impl nebula_error::ActivationDiagnostics for WorkflowError {
                 connection_path(&details.from_node, &details.to_node),
                 "an output schema assignable to the consumer's input schema".to_owned(),
                 join_or_sentinel(&details.incompatibilities),
-                "align the producer output with the consumer input, or insert a mapping node",
+                "set parameters on the consumer node, or align the producer output with its input",
             ),
             Self::PortSchemaUndecidable(details) => diagnostic(
                 "WORKFLOW:PORT_SCHEMA_UNDECIDABLE",

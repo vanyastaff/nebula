@@ -948,6 +948,110 @@ fn scalar_flow_edges_use_root_assignability_and_retain_empty_parameter_maps() {
     );
 }
 
+/// `source` hands its output to `target` over the default flow edge.
+fn flow_edge(
+    output: ValidSchema,
+    input: ValidSchema,
+    parameter: Option<ParamValue>,
+) -> (FrozenPluginRegistry, WorkflowDefinition) {
+    let registry = frozen(vec![
+        action_factory(
+            "source",
+            ActionKind::Stateless,
+            ValidSchema::empty(),
+            output,
+        ),
+        action_factory("target", ActionKind::Stateless, input, ValidSchema::empty()),
+    ]);
+    let mut target = NodeDefinition::new(node_key!("target"), "Target", "demo", "target").unwrap();
+    if let Some(parameter) = parameter {
+        target = target.with_parameter("value", parameter);
+    }
+    let workflow = WorkflowBuilder::new("Flow edge")
+        .add_node(NodeDefinition::new(node_key!("source"), "Source", "demo", "source").unwrap())
+        .add_node(target)
+        .connect(node_key!("source"), node_key!("target"))
+        .build()
+        .unwrap();
+    (registry, workflow)
+}
+
+#[test]
+fn a_node_with_parameters_follows_a_node_with_any_output() {
+    let input = Schema::builder()
+        .property(Property::string(field_key!("value")).required())
+        .build()
+        .unwrap();
+    let mistyped = Schema::builder()
+        .property(Property::boolean(field_key!("value")))
+        .build()
+        .unwrap();
+    for output in [
+        ValidSchema::any(),
+        ValidSchema::empty(),
+        mistyped,
+        nebula_schema::schema_of::<u8>().unwrap(),
+    ] {
+        for parameter in [
+            ParamValue::literal(json!("fixture")),
+            ParamValue::expression("{{ $input }}"),
+            ParamValue::template("got {{ $input }}"),
+        ] {
+            let (registry, workflow) =
+                flow_edge(output.clone(), input.clone(), Some(parameter.clone()));
+            let plan = registry
+                .compile_graph_v1(WorkflowVersionId::new(), &workflow)
+                .unwrap_or_else(|error| panic!("{parameter:?}: {:?}", error.diagnostics()));
+            let encoded = serde_json::to_vec(plan.recorded()).unwrap();
+            let loaded = ExecutablePlanRevision::try_from_recorded_v1(
+                serde_json::from_slice(&encoded).unwrap(),
+            )
+            .expect("the recorded plan takes the same edge as the compiler");
+            loaded.validate_against(&registry).unwrap();
+            assert_eq!(loaded.id(), plan.id());
+        }
+    }
+}
+
+#[test]
+fn a_node_without_parameters_must_fit_the_output_it_follows() {
+    let input = Schema::builder()
+        .property(Property::string(field_key!("value")))
+        .build()
+        .unwrap();
+    let mistyped = Schema::builder()
+        .property(Property::boolean(field_key!("value")))
+        .build()
+        .unwrap();
+    let (registry, workflow) = flow_edge(input.clone(), input.clone(), None);
+    registry
+        .compile_graph_v1(WorkflowVersionId::new(), &workflow)
+        .expect("the output fits as the whole input");
+
+    for output in [ValidSchema::any(), mistyped] {
+        let (registry, workflow) = flow_edge(output, input.clone(), None);
+        let error = compile_error(&registry, &workflow);
+        let [diagnostic] = error.diagnostics() else {
+            panic!("one refused edge: {:?}", error.diagnostics());
+        };
+        assert_eq!(
+            diagnostic.code(),
+            "PLUGIN_PLAN_GRAPH_V1:SCHEMA_INCOMPATIBLE"
+        );
+        assert_eq!(
+            diagnostic.path(),
+            "/connections/source/out/target/<default>"
+        );
+        assert!(
+            diagnostic
+                .remediation()
+                .starts_with("set parameters on the target node"),
+            "{}",
+            diagnostic.remediation()
+        );
+    }
+}
+
 #[test]
 fn reference_alias_is_normalized_and_bad_contract_has_exact_path() {
     let value_schema = Schema::builder()

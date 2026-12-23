@@ -1806,6 +1806,55 @@ fn only_replayable_connection_contracts_are_certified() {
 }
 
 #[test]
+fn a_recorded_flow_edge_must_fit_only_a_target_without_parameters() {
+    let mut record = fixture_record();
+    record.content.actions[0].input_schema = recorded_schema(
+        Schema::builder()
+            .property(Property::string(nebula_schema::field_key!("value")))
+            .build()
+            .unwrap(),
+    );
+    record.content.actions[0].output_schema = recorded_schema(ValidSchema::any());
+    record.content.connections = vec![RecordedConnectionV1 {
+        from_node: "source".into(),
+        from_port: "out".into(),
+        to_node: "target".into(),
+        to_port: None,
+    }]
+    .into_boxed_slice();
+    let with_parameter = RecordedNodeV1 {
+        parameters: vec![RecordedParameterV1 {
+            key: "value".into(),
+            value: RecordedParameterValueV1::Expression {
+                expression: "{{ $input }}".into(),
+            },
+        }]
+        .into_boxed_slice(),
+        ..minimal_node("target")
+    };
+    for epoch in [PlanEpoch::GraphV5, PlanEpoch::GraphV6, PlanEpoch::GraphV7] {
+        record.compiler_version = epoch.compiler_version();
+        record.canonical_hash_version = epoch.canonical_hash_version();
+
+        record.content.nodes =
+            vec![minimal_node("source"), with_parameter.clone()].into_boxed_slice();
+        reseal(&mut record);
+        ExecutablePlanRevision::try_from(record.clone())
+            .expect("the parameters are the input, whatever the payload is");
+
+        record.content.nodes =
+            vec![minimal_node("source"), minimal_node("target")].into_boxed_slice();
+        reseal(&mut record);
+        assert_matches!(
+            ExecutablePlanRevision::try_from(record.clone()),
+            Err(ExecutablePlanIntegrityError::NonCanonical {
+                section: "connections.schema"
+            })
+        );
+    }
+}
+
+#[test]
 fn tag_filtered_support_ports_are_recordable_but_not_certifiable_edges() {
     let mut record = fixture_record();
     record.content.actions[0].inputs = vec![
