@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use cargo_metadata::PackageId;
 use serde::Serialize;
@@ -6,6 +9,7 @@ use serde::Serialize;
 use crate::{
     XtaskError,
     changes::{ChangeKind, Changes, PathRole},
+    shard,
     workspace::{Owner, Workspace},
 };
 
@@ -45,6 +49,46 @@ pub(crate) struct PlanEntry {
     pub(crate) test_features: Vec<String>,
 }
 
+/// The same selection as [`Plan`], grouped into the jobs that will test it.
+///
+/// `shard` keeps its number from the whole-workspace assignment, so a diff plan
+/// can skip numbers but never moves a package to another shard. Each CI shard
+/// therefore restores the dependency cache the main branch built for exactly
+/// the packages it is about to test.
+#[derive(Debug, Serialize)]
+pub(crate) struct ShardedPlan {
+    schema_version: u8,
+    scope: Scope,
+    reason: String,
+    count: usize,
+    shard_count: usize,
+    include: Vec<PlanShard>,
+}
+
+#[derive(Debug, Serialize)]
+struct PlanShard {
+    shard: usize,
+    packages: Vec<PlanEntry>,
+}
+
+impl ShardedPlan {
+    pub(crate) fn to_json_line(&self) -> Result<Vec<u8>, XtaskError> {
+        bounded_json_line(self)
+    }
+}
+
+fn bounded_json_line(plan: &impl Serialize) -> Result<Vec<u8>, XtaskError> {
+    let mut output = serde_json::to_vec(plan)?;
+    output.push(b'\n');
+    if output.len() > MAX_OUTPUT_BYTES {
+        return Err(XtaskError::OutputTooLarge {
+            size: output.len(),
+            maximum: MAX_OUTPUT_BYTES,
+        });
+    }
+    Ok(output)
+}
+
 impl Plan {
     pub(crate) fn full(workspace: &Workspace, reason: &str) -> Result<Self, XtaskError> {
         Self::from_selection(workspace, Selection::full(workspace, reason))
@@ -66,15 +110,33 @@ impl Plan {
     }
 
     pub(crate) fn to_json_line(&self) -> Result<Vec<u8>, XtaskError> {
-        let mut output = serde_json::to_vec(self)?;
-        output.push(b'\n');
-        if output.len() > MAX_OUTPUT_BYTES {
-            return Err(XtaskError::OutputTooLarge {
-                size: output.len(),
-                maximum: MAX_OUTPUT_BYTES,
-            });
+        bounded_json_line(self)
+    }
+
+    /// Groups the selected packages into at most `max_shards` test jobs.
+    pub(crate) fn into_sharded(self, workspace: &Workspace, max_shards: usize) -> ShardedPlan {
+        let assignment = shard::assign(&workspace.test_weights(), max_shards);
+        let mut packages_by_shard = BTreeMap::<usize, Vec<PlanEntry>>::new();
+        for entry in self.include {
+            // Falling back to the first shard means a selected package is tested
+            // even if the assignment ever misses it.
+            let shard = assignment
+                .get(entry.package.as_str())
+                .copied()
+                .unwrap_or_default();
+            packages_by_shard.entry(shard).or_default().push(entry);
         }
-        Ok(output)
+        ShardedPlan {
+            schema_version: SCHEMA_VERSION,
+            scope: self.scope,
+            reason: self.reason,
+            count: self.count,
+            shard_count: packages_by_shard.len(),
+            include: packages_by_shard
+                .into_iter()
+                .map(|(shard, packages)| PlanShard { shard, packages })
+                .collect(),
+        }
     }
 
     fn new(

@@ -147,6 +147,7 @@ all-features = true
 
 [package.metadata.nebula.ci]
 test-features = ["credential-in-memory", "sqlite"]
+test-weight = 7
 
 [lints]
 workspace = true

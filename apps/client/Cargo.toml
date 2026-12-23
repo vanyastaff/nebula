@@ -64,5 +64,8 @@ web-sys = { version = "0.3", features = ["Window", "Location", "Document", "Html
 [dev-dependencies]
 wiremock = "0.6"
 
+[package.metadata.nebula.ci]
+test-weight = 3
+
 [lints]
 workspace = true

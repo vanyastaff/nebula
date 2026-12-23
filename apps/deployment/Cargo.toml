@@ -27,5 +27,8 @@ runtime-repair-red = ["dep:nebula-eventbus"]
 [dev-dependencies]
 tokio-util = { workspace = true }
 
+[package.metadata.nebula.ci]
+test-weight = 3
+
 [lints]
 workspace = true

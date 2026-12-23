@@ -91,5 +91,8 @@ tokio = { workspace = true, features = [
 chrono = { workspace = true }
 tempfile = { workspace = true }
 
+[package.metadata.nebula.ci]
+test-weight = 4
+
 [lints]
 workspace = true

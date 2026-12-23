@@ -83,6 +83,9 @@ path = "examples/workflow_json_reshape.rs"
 name = "workflow_batch_etl"
 path = "examples/workflow_batch_etl.rs"
 
+[package.metadata.nebula.ci]
+test-weight = 7
+
 [lints]
 workspace = true
 

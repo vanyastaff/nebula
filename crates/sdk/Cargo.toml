@@ -80,6 +80,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 # Without them the HTTP client and the HTTP resource adapter, tests included,
 # are never built by the test job.
 test-features = ["http", "resource-http"]
+test-weight = 38
 
 [lints]
 workspace = true

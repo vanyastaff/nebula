@@ -22,6 +22,7 @@ every source in each selected standalone fixture.
 cargo xtask ci-plan full
 cargo xtask ci-plan diff --base <sha> --head <sha> --comparison merge-base
 cargo xtask ci-plan diff --base <sha> --head <sha> --comparison direct
+cargo xtask ci-plan full --shards 3
 cargo xtask ci-plan semver --base <sha> --head <sha> --comparison direct
 ```
 
@@ -45,6 +46,17 @@ stderr and Clap's exit code. A planner failure is nonzero, writes a diagnostic
 to stderr, and emits no partial stdout. Plans are capped at 256 entries and
 450 KiB. The byte cap leaves headroom for GitHub's UTF-16 output accounting
 beneath the 1 MiB per-job boundary.
+
+`--shards N` on `full` and `diff` groups the same entries into at most `N` test
+jobs, balanced by `package.metadata.nebula.ci.test-weight` (default 1):
+
+```json
+{"schema_version":1,"scope":"full","reason":"full-request","count":2,"shard_count":2,"include":[{"shard":0,"packages":[{"package":"example-heavy","test_features":[]}]},{"shard":1,"packages":[{"package":"example-light","test_features":[]}]}]}
+```
+
+For a given `N` a package keeps its shard number in every plan, so `include` skips the shards
+that a diff leaves empty. See [Quality gates](../../docs/QUALITY_GATES.md#metadata-driven-package-selection)
+for why, and for how to choose a weight.
 
 `semver` emits a separate schema-v1 plan. Sorted exact Cargo package names are
 distributed round-robin across at most three deterministic, nonempty shards:
