@@ -45,6 +45,64 @@ async fn cancelled_probe_accounts_failures_from_previous_batches() {
     );
 }
 
+/// Seeds the idle queue with `count` fresh instances numbered from zero.
+async fn seed_idle(managed: &Arc<ManagedResource<Mock>>, count: usize) {
+    for _ in 0..count {
+        let entry = managed
+            .topology
+            .create_entry(&managed.resource, &PoolCfg, &test_ctx(), &managed.retained)
+            .await
+            .unwrap()
+            .into_entry();
+        assert!(matches!(
+            managed.store.deposit_fresh(entry, 0).await,
+            ReturnOutcome::Recycled
+        ));
+    }
+}
+
+/// Instance ids in the order checkout would hand them out.
+async fn idle_order(managed: &Arc<ManagedResource<Mock>>) -> Vec<u64> {
+    managed
+        .store
+        .lock_idle()
+        .await
+        .iter()
+        .map(|stored| *managed.topology.entry_instance(&stored.entry))
+        .collect()
+}
+
+/// A LIFO pool pushes a returned entry to the side the next batch is taken
+/// from, so a sweep that returns survivors the ordinary way probes the same
+/// hot batch again and again and never reaches the cold entries, which are the
+/// ones most likely to be dead.
+#[tokio::test(start_paused = true)]
+async fn one_sweep_probes_every_idle_entry_once_and_keeps_the_order() {
+    for strategy in [crate::PoolStrategy::Lifo, crate::PoolStrategy::Fifo] {
+        let seeded = 2 * PROBE_CONCURRENCY + 3;
+        let mut managed = managed(Mock::new(), PoolConfig::default());
+        let store = managed.store.clone().with_strategy(strategy);
+        Arc::get_mut(&mut managed).unwrap().store = store;
+        seed_idle(&managed, seeded).await;
+        let order = idle_order(&managed).await;
+
+        assert!(managed.probe_idle_entries().await.is_empty());
+
+        let mut probed = managed.resource.checked.lock().unwrap().clone();
+        probed.sort_unstable();
+        assert_eq!(
+            probed,
+            (0..seeded as u64).collect::<Vec<_>>(),
+            "{strategy:?}: one sweep must check every idle entry exactly once"
+        );
+        assert_eq!(
+            idle_order(&managed).await,
+            order,
+            "{strategy:?}: a health check is not a use and must not reorder the queue"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancelling_probe_waiting_to_return_keeps_entry_cleanup_owned() {
     let managed = managed(Mock::new(), PoolConfig::default());

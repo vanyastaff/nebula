@@ -962,8 +962,9 @@ where
     /// The idle lock is taken repeatedly, but only ever briefly, and never
     /// across a `check` await:
     ///
-    /// 1. **Drain a batch** — pop at most [`PROBE_CONCURRENCY`] idle entries
-    ///    under the lock, then release it. Bounding the drain to one batch
+    /// 1. **Drain a batch** — take at most [`PROBE_CONCURRENCY`] idle entries
+    ///    this sweep has not visited, coldest first, under the lock, then
+    ///    release it. Bounding the drain to one batch
     ///    (rather than the whole idle queue in one shot) bounds the transient
     ///    "outside the idle store" overshoot to [`PROBE_CONCURRENCY`]
     ///    entries: a concurrent acquire during this window may create a
@@ -977,9 +978,9 @@ where
     ///    a single slow/expensive `check` blocking every concurrent
     ///    checkout/return for the sweep's duration.
     /// 2. **Check the batch outside the lock**, then **return** each entry
-    ///    whose check passed through
-    ///    [`InstanceStore::return_entry`](crate::topology::store::InstanceStore::return_entry),
-    ///    the framework's existing epoch-fenced return path: it re-reads the
+    ///    whose check passed to its place in the queue through
+    ///    [`InstanceStore::return_probed_locked`](crate::topology::store::InstanceStore::return_probed_locked),
+    ///    which shares the epoch fence of every other return: it re-reads the
     ///    live revoke epoch under the *re-taken* lock and evicts (never
     ///    re-queues) an entry whose checkout epoch has fallen behind — i.e. an
     ///    entry revoked *while the probe was running*. A plain
@@ -1034,6 +1035,9 @@ where
         // doc above for why this bounds the loop to a fixed number of
         // batches instead of chasing entries returned mid-sweep.
         let mut remaining = self.store.len().await;
+        // Survivors this sweep already put back; the store uses it to find
+        // the entries the sweep has not visited yet.
+        let mut probed = 0;
 
         while remaining > 0 {
             let batch_size = remaining.min(PROBE_CONCURRENCY);
@@ -1044,8 +1048,9 @@ where
             //    — never a plain local across the check awaits below.
             let batch: Vec<(EntryCreateGuard<R>, u64)> = {
                 let mut idle = self.store.lock_idle().await;
-                std::iter::from_fn(|| idle.pop_front())
-                    .take(batch_size)
+                self.store
+                    .take_unprobed_locked(&mut idle, batch_size, probed)
+                    .into_iter()
                     .map(|stored| {
                         let guard = EntryCreateGuard::new(
                             stored.entry,
@@ -1066,7 +1071,7 @@ where
             remaining -= drained;
 
             // 2. Run every check in this batch OUTSIDE the lock, bounded
-            //    concurrency.
+            //    concurrency. `buffered` keeps the queue order for the return.
             let checked = stream::iter(batch)
                 .map(|(mut guard, checkout_epoch)| async move {
                     // Route the author's `check` through the bound+isolate
@@ -1088,33 +1093,20 @@ where
                     .await;
                     (guard, checkout_epoch, outcome)
                 })
-                .buffer_unordered(PROBE_CONCURRENCY)
+                .buffered(PROBE_CONCURRENCY)
                 .collect::<Vec<_>>()
                 .await;
 
             // 3. Classify: a survivor goes back through the epoch-fenced
             //    return path (never a direct write-back); everything else is
             //    collected for the caller to destroy. `defuse` disarms the
-            //    cancel-safety guard now that the entry is about to be
-            //    handed to one of those two framework-owned paths instead of
-            //    sitting in a bare local.
+            //    cancel-safety guard only once the entry is handed to one of
+            //    those two framework-owned paths, so survivors stay armed
+            //    while this waits for the idle lock.
+            let mut survivors = Vec::with_capacity(checked.len());
             for (guard, checkout_epoch, outcome) in checked {
                 match outcome {
-                    // Healthy — return through the fence. `Evict` here means
-                    // a revoke landed while this entry was mid-probe (or the
-                    // store's capacity was reached by concurrent returns
-                    // while the batch sat drained): destroy it, never
-                    // re-admit.
-                    Ok(Ok(())) => {
-                        let mut idle = self.store.lock_idle().await;
-                        let entry = guard.defuse();
-                        if let ReturnOutcome::Evict(entry) =
-                            self.store
-                                .return_entry_locked(&mut idle, entry, checkout_epoch)
-                        {
-                            failed.push(entry);
-                        }
-                    },
+                    Ok(Ok(())) => survivors.push((guard, checkout_epoch)),
                     // The check ran and reported the instance unhealthy — evict.
                     Ok(Err(_)) => failed.push(guard.defuse()),
                     // The check hung past the ceiling or panicked —
@@ -1126,6 +1118,27 @@ where
                     },
                 }
             }
+            if survivors.is_empty() {
+                continue;
+            }
+            let mut idle = self.store.lock_idle().await;
+            let mut returned = 0;
+            for (guard, checkout_epoch) in survivors {
+                // `Evict` here means a revoke landed while this entry was
+                // mid-probe (or the store's capacity was reached by concurrent
+                // returns while the batch sat drained): destroy it, never
+                // re-admit.
+                match self.store.return_probed_locked(
+                    &mut idle,
+                    guard.defuse(),
+                    checkout_epoch,
+                    probed,
+                ) {
+                    ReturnOutcome::Recycled => returned += 1,
+                    ReturnOutcome::Evict(entry) => failed.push(entry),
+                }
+            }
+            probed += returned;
         }
         failed
     }

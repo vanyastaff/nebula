@@ -329,6 +329,8 @@ struct Mock {
     release_dependency_in_check: Arc<AtomicBool>,
     fail_probe_batch_then_park: Arc<AtomicBool>,
     destroy_finished: Arc<Notify>,
+    /// Instance ids in the order `check` was entered.
+    checked: Arc<Mutex<Vec<u64>>>,
 }
 
 impl Mock {
@@ -348,6 +350,7 @@ impl Mock {
             release_dependency_in_check: Arc::default(),
             fail_probe_batch_then_park: Arc::default(),
             destroy_finished: Arc::default(),
+            checked: Arc::default(),
         }
     }
 }
@@ -378,6 +381,7 @@ impl Provider for Mock {
     }
 
     async fn check(&self, runtime: &u64) -> Result<(), Error> {
+        self.checked.lock().unwrap().push(*runtime);
         if self.fail_probe_batch_then_park.load(Ordering::SeqCst) {
             if *runtime < PROBE_CONCURRENCY as u64 {
                 return Err(Error::permanent("intentional failed first probe batch"));

@@ -480,9 +480,26 @@ impl<S: Send + 'static> InstanceStore<S> {
         entry: S,
         checkout_epoch: u64,
     ) -> ReturnOutcome<S> {
+        match self.admit_return(idle, entry, checkout_epoch) {
+            Ok(item) => {
+                self.enqueue(idle, item);
+                ReturnOutcome::Recycled
+            },
+            Err(entry) => ReturnOutcome::Evict(entry),
+        }
+    }
+
+    /// The return fence, evaluated under the idle lock the caller holds:
+    /// hands `entry` back when it must be destroyed instead of queued.
+    fn admit_return(
+        &self,
+        idle: &VecDeque<StoreEntry<S>>,
+        entry: S,
+        checkout_epoch: u64,
+    ) -> Result<StoreEntry<S>, S> {
         if self.is_closed() {
             debug!("InstanceStore::return_entry: terminal fence — evicting entry");
-            return ReturnOutcome::Evict(entry);
+            return Err(entry);
         }
         // Revoke-epoch fence: re-read under the idle lock (same lock the
         // credential-revoke idle-walk holds) to make compare-then-push
@@ -494,22 +511,77 @@ impl<S: Send + 'static> InstanceStore<S> {
                 checkout_epoch,
                 live_epoch, "InstanceStore::return_entry: epoch mismatch — evicting entry"
             );
-            return ReturnOutcome::Evict(entry);
+            return Err(entry);
         }
         // Capacity check.
         if let Some(cap) = self.capacity
             && idle.len() >= cap
         {
-            return ReturnOutcome::Evict(entry);
+            return Err(entry);
         }
-        self.enqueue(
-            idle,
-            StoreEntry {
-                entry,
-                checkout_epoch,
+        Ok(StoreEntry {
+            entry,
+            checkout_epoch,
+        })
+    }
+
+    /// Takes up to `max` entries the running health sweep has not visited,
+    /// coldest first, for a check outside the lock.
+    ///
+    /// `probed` is how many survivors of this sweep
+    /// [`return_probed_locked`](Self::return_probed_locked) already put back.
+    /// Entries come back in queue order.
+    ///
+    /// LIFO keeps the coldest entries at the back and pushes returns to the
+    /// front, so the sweep walks from the back over the survivors it already
+    /// placed there. FIFO keeps them at the front and pushes returns to the
+    /// back, so the sweep rotates the queue. Either way ordinary returns land
+    /// on the side the sweep reaches last and cannot make it visit an entry
+    /// twice.
+    ///
+    /// Complexity: O(`max` + `probed`) worst case for LIFO, O(`max`) for FIFO.
+    pub(crate) fn take_unprobed_locked(
+        &self,
+        idle: &mut VecDeque<StoreEntry<S>>,
+        max: usize,
+        probed: usize,
+    ) -> Vec<StoreEntry<S>> {
+        let range = match self.strategy {
+            PoolStrategy::Fifo => 0..max.min(idle.len()),
+            PoolStrategy::Lifo => {
+                let end = idle.len().saturating_sub(probed);
+                end.saturating_sub(max)..end
             },
-        );
-        ReturnOutcome::Recycled
+        };
+        idle.drain(range).collect()
+    }
+
+    /// Returns a survivor of [`take_unprobed_locked`](Self::take_unprobed_locked)
+    /// to its place in the queue, through the same fence as
+    /// [`return_entry`](Self::return_entry).
+    ///
+    /// A health check is not a use: pushing a survivor to the hot side of a
+    /// LIFO queue would reorder the pool on every sweep and hand the same
+    /// entries to the next batch. Survivors of one batch are returned in the
+    /// order they were taken, with the `probed` count their batch was taken
+    /// with.
+    pub(crate) fn return_probed_locked(
+        &self,
+        idle: &mut VecDeque<StoreEntry<S>>,
+        entry: S,
+        checkout_epoch: u64,
+        probed: usize,
+    ) -> ReturnOutcome<S> {
+        match self.admit_return(idle, entry, checkout_epoch) {
+            Ok(item) => {
+                match self.strategy {
+                    PoolStrategy::Fifo => idle.push_back(item),
+                    PoolStrategy::Lifo => idle.insert(idle.len().saturating_sub(probed), item),
+                }
+                ReturnOutcome::Recycled
+            },
+            Err(entry) => ReturnOutcome::Evict(entry),
+        }
     }
 
     /// Number of idle entries currently in the queue.
