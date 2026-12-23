@@ -22,6 +22,31 @@ pub enum ScalarKind {
     Number,
 }
 
+impl ScalarKind {
+    /// The JSON Schema name of this type.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::Boolean => "boolean",
+            Self::String => "string",
+            Self::Integer => "integer",
+            Self::Number => "number",
+        }
+    }
+
+    pub(crate) fn accepts(self, value: &Value) -> bool {
+        match self {
+            Self::Null => value.is_null(),
+            Self::Boolean => value.is_boolean(),
+            Self::String => value.is_string(),
+            Self::Integer => value
+                .as_number()
+                .is_some_and(|n| exact_integer(n).is_some()),
+            Self::Number => value.is_number(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum ScalarDomain {
     Null,

@@ -279,6 +279,10 @@ changes are expected between minor releases — call them out here.
   `.../resource-types/{key}/options`. A load may take 10 seconds, and a workspace
   runs at most 8 at once. An action, resource or credential whose form names a
   source that is not available to it fails admission.
+- **A form field for any JSON value.** `Property::json` declares it and
+  `#[derive(Schema)]` uses it for `serde_json::Value`. The core actions that took
+  free data through a `dynamic` field (`core.set_fields`, `core.delay`, the date
+  and array actions) use `json`; the values they accept stay the same.
 
 - **The worker backs off when idle and wakes on enqueue.** An idle control
   consumer doubles its poll delay after each empty claim, up to a ceiling

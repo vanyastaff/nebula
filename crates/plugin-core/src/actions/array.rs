@@ -137,7 +137,7 @@ impl HasSchema for ArrayInput {
             Schema::builder()
                 .property(Property::list(field_key!("data"))
                     .description("Required array of arbitrary JSON values; an empty array is valid.")
-                    .item(Property::dynamic(field_key!("item"))))
+                    .item(Property::json(field_key!("item"))))
                 .property(Property::list(field_key!("operations")).item(
                     Property::object(field_key!("item"))
                         .description("Tagged array operation; variant-specific field presence is checked by serde.")

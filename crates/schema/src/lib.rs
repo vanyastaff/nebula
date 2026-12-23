@@ -310,9 +310,9 @@ pub use expression::{
 /// and non-required.
 pub use field::ModeField;
 pub use field::{
-    BooleanField, CodeField, ComputedField, ComputedReturn, DynamicField, FileField, ListField,
-    ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField, Property, SecretField,
-    SelectField, StringField, UnknownField,
+    BooleanField, CodeField, ComputedField, ComputedReturn, DynamicField, FileField, JsonField,
+    ListField, ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField, Property,
+    SecretField, SelectField, StringField, UnknownField,
 };
 pub use field_options::FieldOptionsRequest;
 pub use form::{
@@ -366,7 +366,9 @@ pub use widget::{
 
 /// Current schema-definition writer version, independent of plugin envelopes.
 /// Historical definitions retain their original bytes when reserialized.
-pub const SCHEMA_WIRE_VERSION: u16 = 2;
+///
+/// Version 3 adds the `json` field kind and the value type of a select.
+pub const SCHEMA_WIRE_VERSION: u16 = 3;
 
 #[doc(hidden)]
 pub mod __private {

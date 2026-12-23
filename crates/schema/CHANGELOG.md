@@ -37,8 +37,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loader receives only the declared dependencies of the field.
 - `ValidSchema::check_loaders` reports `loader.not_registered` and the new
   `loader.duplicate_key`.
+- `SelectField::value_type` declares the type of a value outside the options. The
+  schema checks it, `form()` carries it, and the derive sets it for a field with
+  `options(..)`.
+- `explain_assignable` compares the values of two selects when the consumer
+  declares a `value_type`.
 - Schema construction reports `secret.loader_dependency` for a dependency on a
   secret, and `schema.condition.list_item` for one inside a list row.
+
+### Added: JSON Fields
+
+- `Property::json` declares a field that takes any JSON value, and `form()`
+  describes it as `{"type": "json"}`. `#[derive(Schema)]` uses it for
+  `serde_json::Value`; it used `Property::dynamic`, which is meant for fields that
+  a loader describes.
+- A producer of any shape is assignable to a `json` consumer. For `dynamic` this
+  stays unknown.
+- `SCHEMA_WIRE_VERSION` is 3: a definition can now hold the `json` kind and the
+  `value_type` of a select, and an export can name the `json` kind.
 
 ### Changed: Selects with a Loader
 
@@ -47,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validation knew only the declared ones.
 - The loader dependencies of an embedded record move with it, as its conditions
   do.
+- `next_cursor` counts towards `MAX_LOADER_PAGE_BYTES`.
 
 ### Fixed: Secret Values in the JSON Schema Export
 

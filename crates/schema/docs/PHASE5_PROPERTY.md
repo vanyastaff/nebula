@@ -960,14 +960,14 @@ not publisher trust; tenant availability and trust remain host-owned projections
 
 ## Versioning and Breaking Migration
 
-Current definitions identify schema policy v2 and wire version 2; plugin plans
+Current definitions identify schema policy v2 and wire version 3; plugin plans
 carry them in envelope v3 under compiler epoch 5. The presence-only, nullable,
 default-materializing and directional contracts proposed here require newer
 policy, definition-wire and owning catalog-envelope versions.
 The policy identifies admission semantics, independently of encoded shape.
 Policy version alone must change even when definition bytes would be identical.
 Adding nullable/condition/default/projection fields to durable definitions also
-requires a SCHEMA_WIRE_VERSION bump beyond current v2.
+requires a SCHEMA_WIRE_VERSION bump beyond current v3.
 That schema crate constant is not the plugin's schema-envelope discriminator:
 plugin envelope v2 already identifies scalar roots and cannot be repurposed.
 Do not label new definition fields as policy-only metadata to avoid that bump.

@@ -44,7 +44,10 @@ const PROPERTY_POLICY_VERSION_V2: u16 = 2;
 // Graph-v4's scalar envelope admits descriptor v1, not a future writer's grammar.
 const _: () = assert!(nebula_schema::ScalarSchema::WIRE_VERSION == 1);
 // A new schema writer requires an explicit plan-epoch decision.
-const _: () = assert!(nebula_schema::SCHEMA_WIRE_VERSION == PROPERTY_POLICY_VERSION_V2);
+// Writer v3 (the `json` field kind and a select's value type) stays in the
+// current epoch: a reader that predates it refuses such a record, because an
+// unknown field kind and a member it cannot write back are both non-canonical.
+const _: () = assert!(nebula_schema::SCHEMA_WIRE_VERSION == 3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanEpoch {

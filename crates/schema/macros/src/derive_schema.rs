@@ -369,7 +369,7 @@ fn nested_field_expr(
         nested_schema.ensure_current_semantics()?;
         match nested_schema.root_shape() {
             #crate_path::RootShape::Any => {
-                let #binding = #crate_path::Property::dynamic(nested_key);
+                let #binding = #crate_path::Property::json(nested_key);
                 #field_property
             }
             #crate_path::RootShape::Record(record) => {
@@ -713,7 +713,7 @@ fn build_field_expr_at(
         && !field_attr.secret
         && !field_attr.enum_select;
     let mut property_builder = if graph_reference {
-        quote!(#crate_path::Property::dynamic(#key))
+        quote!(#crate_path::Property::json(#key))
     } else if graph_facets && matches!(inner, FieldKind::List(_)) {
         // The authoritative graph carries the element type. This declaration
         // contributes only list facets and must not retrieve a legacy child tree.
@@ -987,12 +987,21 @@ fn base_property_expr(
     // schema's string-shaped Secret field.
     if let Some(options) = &field_attr.options {
         let source = &options.source;
-        let multiple = matches!(inner, FieldKind::List(_)).then(|| quote! { .multiple() });
+        let (value, multiple) = match inner {
+            FieldKind::List(item) => (&**item, Some(quote! { .multiple() })),
+            value => (value, None),
+        };
+        let value_type = if matches!(value, FieldKind::IntegerNumber(_)) {
+            quote! { Integer }
+        } else {
+            quote! { String }
+        };
         // The options are suggestions for a plain value, so the field keeps
         // that value's expression policy, not the one of a closed select.
         return Ok(quote! {
             #crate_path::Property::select(#key)
                 .source::<#source>()
+                .value_type(#crate_path::ScalarKind::#value_type)
                 #multiple
                 .expression_mode(#crate_path::ExpressionMode::Allowed)
         });

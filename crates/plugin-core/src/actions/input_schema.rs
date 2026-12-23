@@ -1,7 +1,7 @@
 //! Shared structural declarations for core action input records.
 
 use nebula_schema::{
-    DynamicField, FieldKey, ListField, ObjectField, Predicate, Property, Rule, ValidationError,
+    FieldKey, JsonField, ListField, ObjectField, Predicate, Property, Rule, ValidationError,
     ValidationReport, ValuePath, field_key,
 };
 use serde_json::Value;
@@ -41,10 +41,10 @@ where
     })
 }
 
-pub(super) fn nullable_object_data() -> DynamicField {
+pub(super) fn nullable_object_data() -> JsonField {
     // Property::object is non-nullable even when optional. Keep null and arbitrary
     // keys intact; the action's existing object-or-null check remains authoritative.
-    Property::dynamic(field_key!("data"))
+    Property::json(field_key!("data"))
         .description("Optional open JSON object or null; the action checks this nullable shape.")
 }
 

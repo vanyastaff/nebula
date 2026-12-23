@@ -18,7 +18,7 @@
 //!
 //! # Resource bounds (what this layer does and does NOT enforce)
 //!
-//! The registry bounds page length, cumulative serialized item bytes, returned
+//! The registry bounds page length, cumulative serialized bytes, returned
 //! item depth, and value snapshot depth before dispatch. It does
 //! **not** apply a **timeout**, **rate limit**, or **cache**: those need a
 //! runtime, a clock, and a tenant identity that this crate deliberately has none
@@ -350,7 +350,7 @@ fn field_path_from_err_or(fallback: &ValuePath, err: &ValidationError) -> ValueP
 /// cache concerns belong to the caller's runtime (see [`LoaderRegistry`]).
 pub const MAX_LOADER_ITEMS: usize = 10_000;
 
-/// Hard ceiling on cumulative serialized item bytes in one loader page.
+/// Hard ceiling on the serialized bytes of one loader page: its items and cursor.
 pub const MAX_LOADER_PAGE_BYTES: usize = 1_048_576;
 
 /// Hard ceiling on JSON nesting inside one loader item.
@@ -388,7 +388,6 @@ fn enforce_page_bounds<T: LoaderPageItem>(
         ));
     }
 
-    let mut byte_counter = LoaderPageByteCounter::new(MAX_LOADER_PAGE_BYTES);
     for item in &result.items {
         let item_depth = json_depth(item.nested_value());
         if item_depth > usize::from(MAX_LOADER_ITEM_DEPTH) {
@@ -400,25 +399,30 @@ fn enforce_page_bounds<T: LoaderPageItem>(
                 usize::from(MAX_LOADER_ITEM_DEPTH),
             ));
         }
-        if let Err(error) = serde_json::to_writer(&mut byte_counter, item) {
-            if byte_counter.exceeded {
-                return Err(loader_page_limit_error(
-                    key,
-                    path,
-                    "serialized item bytes",
-                    byte_counter.attempted_bytes,
-                    MAX_LOADER_PAGE_BYTES,
-                ));
-            }
-            return Err(ValidationError::builder("loader.failed")
-                .at(path.clone())
-                .message("loader result encoding failed")
-                .param("loader", Value::String(key.to_owned()))
-                .private_source(error)
-                .build());
-        }
     }
-    Ok(result)
+
+    let mut byte_counter = LoaderPageByteCounter::new(MAX_LOADER_PAGE_BYTES);
+    let encoded = result
+        .items
+        .iter()
+        .try_for_each(|item| serde_json::to_writer(&mut byte_counter, item))
+        .and_then(|()| serde_json::to_writer(&mut byte_counter, &result.next_cursor));
+    match encoded {
+        Ok(()) => Ok(result),
+        Err(_) if byte_counter.exceeded => Err(loader_page_limit_error(
+            key,
+            path,
+            "serialized page bytes",
+            byte_counter.attempted_bytes,
+            MAX_LOADER_PAGE_BYTES,
+        )),
+        Err(error) => Err(ValidationError::builder("loader.failed")
+            .at(path.clone())
+            .message("loader result encoding failed")
+            .param("loader", Value::String(key.to_owned()))
+            .private_source(error)
+            .build()),
+    }
 }
 
 fn json_depth(value: &Value) -> usize {

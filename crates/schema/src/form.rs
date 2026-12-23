@@ -295,6 +295,9 @@ pub enum FormInput {
         multiple: bool,
         /// Values outside the options are accepted.
         allow_custom: bool,
+        /// The type of a value outside the options, when it is declared.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_type: Option<ScalarKind>,
         /// Offer a search box.
         searchable: bool,
         /// Presentation.
@@ -348,6 +351,8 @@ pub enum FormInput {
         /// The type the expression returns.
         returns: ComputedReturn,
     },
+    /// Any JSON value; offer a JSON editor.
+    Json,
     /// Fields known only at run time; offer a raw editor until they are loaded.
     Dynamic {
         /// Where the fields come from.
@@ -651,6 +656,7 @@ impl Addresses<'_> {
                     .transpose()?,
                 multiple: field.multiple,
                 allow_custom: !field.is_closed(),
+                value_type: field.value_type.filter(|_| !field.is_closed()),
                 searchable: field.searchable,
                 widget: field.widget,
             },
@@ -687,6 +693,7 @@ impl Addresses<'_> {
             Property::Computed(field) => FormInput::Computed {
                 returns: field.returns,
             },
+            Property::Json(_) => FormInput::Json,
             Property::Dynamic(field) => FormInput::Dynamic {
                 source: field
                     .loader

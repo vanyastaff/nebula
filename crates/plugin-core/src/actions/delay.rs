@@ -162,7 +162,7 @@ fn build_delay_input_schema() -> Result<ValidSchema, ValidationReport> {
                 .active_when(requires_until),
         )
         .property(
-            Property::dynamic(field_key!("data"))
+            Property::json(field_key!("data"))
                 .label("Data")
                 .description("Passed through unchanged after the wait."),
         )

@@ -330,6 +330,7 @@ fn serde_roundtrip_supports_all_field_variants() {
             .visible(VisibilityMode::Never)
             .into(),
         Property::computed(field_key!("computed")).into(),
+        Property::json(field_key!("json")).into(),
         Property::dynamic(field_key!("dynamic")).into(),
         Property::notice(field_key!("notice")).into(),
     ]);
@@ -337,8 +338,8 @@ fn serde_roundtrip_supports_all_field_variants() {
     let encoded = serde_json::to_value(&schema).expect("serialize full variant schema");
     let decoded: Schema = serde_json::from_value(encoded).expect("deserialize full variant schema");
 
-    // 13 unique keys (the 5 removed variants are now represented as string fields with hints)
-    assert_eq!(decoded.len(), 18);
+    // The 5 removed variants are represented as string fields with hints.
+    assert_eq!(decoded.len(), 19);
     assert!(decoded.find_property("computed").is_some());
     assert!(decoded.find_property("notice").is_some());
 }

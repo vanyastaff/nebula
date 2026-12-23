@@ -63,6 +63,7 @@ fn field_variants_wire_format() {
         Property::code(field_key!("c")).into(),
         Property::file(field_key!("f")).multiple().into(),
         Property::computed(field_key!("comp")).into(),
+        Property::json(field_key!("j")).into(),
         Property::dynamic(field_key!("d")).into(),
         Property::notice(field_key!("not")).into(),
     ];

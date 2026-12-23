@@ -23,7 +23,7 @@ use crate::{
         SelectField,
     },
     mode::{ExpressionMode, RequiredMode, VisibilityMode},
-    validated::{RootShape, ScalarKind, ScalarSchema, SerdeTagging},
+    validated::{RootShape, ScalarSchema, SerdeTagging},
 };
 
 /// Canonical draft URI emitted by [`ValidSchema::json_schema`](crate::validated::ValidSchema::json_schema).
@@ -174,14 +174,7 @@ impl crate::validated::ValidSchema {
 }
 
 fn schema_for_scalar(scalar: &ScalarSchema) -> Result<schemars::Schema, JsonSchemaExportError> {
-    let scalar_type = match scalar.kind() {
-        ScalarKind::Null => "null",
-        ScalarKind::Boolean => "boolean",
-        ScalarKind::String => "string",
-        ScalarKind::Integer => "integer",
-        ScalarKind::Number => "number",
-    };
-    let mut root = primitive_schema(scalar_type);
+    let mut root = primitive_schema(scalar.kind().name());
     root.insert(
         "$schema".to_owned(),
         Value::String(DRAFT_2020_12.to_owned()),
@@ -426,6 +419,7 @@ fn field_schema_value(
         Property::Mode(f) => mode_schema(f, budget)?,
         Property::File(f) => file_schema(f.multiple),
         Property::Computed(f) => computed_schema(f.returns),
+        Property::Json(_) => Map::new(),
         // Runtime-only payload from loader; keep intentionally permissive.
         Property::Dynamic(_) => Map::new(),
         // Display-only field in UI forms; no value contract.
@@ -495,6 +489,7 @@ fn apply_common_keywords(field: &Property, schema: &mut Map<String, Value>) {
         Property::Code(f) => (&f.label, &f.description, &f.default),
         Property::File(f) => (&f.label, &f.description, &f.default),
         Property::Computed(f) => (&f.label, &f.description, &f.default),
+        Property::Json(f) => (&f.label, &f.description, &f.default),
         Property::Dynamic(f) => (&f.label, &f.description, &f.default),
         Property::Notice(f) => (&f.label, &f.description, &f.default),
         // An unknown future field has no typed label/description/default slots;
@@ -536,10 +531,9 @@ fn select_schema(field: &SelectField) -> Map<String, Value> {
         out.extend(select_item_schema_map(field));
         // A single option may be any JSON kind except an array, even when
         // custom values make membership unconstrained.
-        out.insert(
-            "type".to_owned(),
-            serde_json::json!(["null", "boolean", "number", "string", "object"]),
-        );
+        out.entry("type").or_insert_with(|| {
+            serde_json::json!(["null", "boolean", "number", "string", "object"])
+        });
     }
     out
 }
@@ -551,6 +545,24 @@ fn select_item_schema(field: &SelectField) -> Value {
 fn select_item_schema_map(field: &SelectField) -> Map<String, Value> {
     let mut item = Map::new();
     if !field.is_closed() {
+        let Some(kind) = field.value_type else {
+            return item;
+        };
+        let typed = primitive_schema(kind.name());
+        // A declared option is valid whatever its type.
+        let others: Vec<_> = field
+            .options
+            .iter()
+            .map(|option| &option.value)
+            .filter(|value| !kind.accepts(value))
+            .collect();
+        if others.is_empty() {
+            return typed;
+        }
+        item.insert(
+            "anyOf".to_owned(),
+            serde_json::json!([typed, { "enum": others }]),
+        );
         return item;
     }
     if field.options.is_empty() {

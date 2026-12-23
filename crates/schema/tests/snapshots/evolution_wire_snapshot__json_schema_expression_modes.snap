@@ -67,5 +67,5 @@ expression: exported
     }
   },
   "type": "object",
-  "x-nebula-schema-version": 2
+  "x-nebula-schema-version": 3
 }

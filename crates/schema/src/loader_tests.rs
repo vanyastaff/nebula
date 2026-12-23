@@ -177,8 +177,24 @@ async fn load_records_rejects_cumulative_page_bytes() {
         error
             .params()
             .iter()
-            .any(|(key, value)| key == "resource" && value == "serialized item bytes")
+            .any(|(key, value)| key == "resource" && value == "serialized page bytes")
     );
+}
+
+#[tokio::test]
+async fn the_cursor_counts_towards_the_page_bytes() {
+    let page = |cursor_bytes: usize| {
+        let registry = LoaderRegistry::new().register_option("forward", move |_ctx| async move {
+            let items = vec![SelectOption::new(json!("a"), "A")];
+            Ok(LoaderResult::page(items, "c".repeat(cursor_bytes)))
+        });
+        let ctx = LoaderContext::new("region", AuthoredValue::object());
+        async move { registry.load_options("forward", scrub(ctx)).await }
+    };
+
+    assert!(page(1_000).await.is_ok());
+    let error = page(MAX_LOADER_PAGE_BYTES).await.unwrap_err();
+    assert_eq!(error.code(), "loader.result_too_large");
 }
 
 #[tokio::test]

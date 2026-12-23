@@ -504,5 +504,5 @@ expression: exported
       ]
     }
   ],
-  "x-nebula-schema-version": 2
+  "x-nebula-schema-version": 3
 }
