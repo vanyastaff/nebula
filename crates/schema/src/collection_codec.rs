@@ -7,7 +7,7 @@
 use crate::{
     InputCodec, OutputCodec, PropertyType, SchemaTypeBuilder, SchemaTypeUse, ValidationReport,
 };
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{BuildHasher, Hash},
@@ -38,6 +38,18 @@ impl<T: PropertyType> PropertyType for BTreeMap<String, T> {
 }
 impl<T: InputCodec> InputCodec for BTreeMap<String, T> {}
 impl<T: OutputCodec> OutputCodec for BTreeMap<String, T> {}
+
+/// An object of unknown keys, the natural type of a record that a
+/// [`FieldSource`](crate::FieldSource) describes.
+impl PropertyType for Map<String, Value> {
+    fn define_schema_type(
+        builder: &mut SchemaTypeBuilder,
+    ) -> Result<SchemaTypeUse, ValidationReport> {
+        <BTreeMap<String, Value> as PropertyType>::define_schema_type(builder)
+    }
+}
+impl InputCodec for Map<String, Value> {}
+impl OutputCodec for Map<String, Value> {}
 
 impl<T: PropertyType + Eq + Hash, S: BuildHasher + 'static> PropertyType for HashSet<T, S> {
     fn define_schema_type(

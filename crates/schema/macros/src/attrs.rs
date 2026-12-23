@@ -55,13 +55,24 @@ pub(crate) struct FieldAttrs {
     /// projection output (`to_wire_json`). Read-aliases come from `#[serde(alias)]`
     /// instead (so serde and the schema stay in sync on accepted input keys).
     pub emit_as: Option<String>,
-    pub options: Option<PropertyOptions>,
+    /// Where a select gets its options, a type that implements `OptionSource`.
+    pub options: Option<PropertySource>,
+    /// Where a dynamic record gets its fields, a type that implements
+    /// `FieldSource`.
+    pub fields: Option<PropertySource>,
 }
 
-/// `#[property(options(source = Type, depends_on(field, ..)))]`.
+impl FieldAttrs {
+    /// The field's source, of whichever kind.
+    pub(crate) fn source(&self) -> Option<&PropertySource> {
+        self.options.as_ref().or(self.fields.as_ref())
+    }
+}
+
+/// `options(..)` or `fields(..)` with `source = Type, depends_on(field, ..)`.
 #[derive(Debug)]
-pub(crate) struct PropertyOptions {
-    /// The type that implements `OptionSource`.
+pub(crate) struct PropertySource {
+    /// The type that provides the options or fields.
     pub source: syn::Path,
     /// Fields of the same record whose values the source reads.
     pub depends_on: Vec<syn::Ident>,
@@ -284,7 +295,7 @@ impl FieldAttrs {
             || field.group.is_some()
             || field.skip
             || field.emit_as.is_some()
-            || field.options.is_some()
+            || field.source().is_some()
         {
             reject_field_attributes(
                 attrs,
@@ -302,7 +313,8 @@ struct PropertyAttrs {
     display: Option<PropertyDisplay>,
     input: Option<PropertyInput>,
     validate: Option<PropertyValidate>,
-    options: Option<PropertyOptions>,
+    options: Option<PropertySource>,
+    fields: Option<PropertySource>,
 }
 
 #[derive(Default, Debug)]
@@ -401,6 +413,7 @@ impl PropertyAttrs {
             out.expressions = input.expressions;
         }
         out.options = self.options;
+        out.fields = self.fields;
         Ok(())
     }
 
@@ -484,7 +497,8 @@ enum PropertySection {
     Display(PropertyDisplay),
     Input(PropertyInput),
     Validate(PropertyValidate),
-    Options(PropertyOptions),
+    Options(PropertySource),
+    Fields(PropertySource),
 }
 
 impl PropertySection {
@@ -494,6 +508,7 @@ impl PropertySection {
             Self::Input(section) => set_section(&mut out.input, section, "input"),
             Self::Validate(section) => set_section(&mut out.validate, section, "validate"),
             Self::Options(section) => set_section(&mut out.options, section, "options"),
+            Self::Fields(section) => set_section(&mut out.fields, section, "fields"),
         }
     }
 }
@@ -517,22 +532,28 @@ impl Parse for PropertySection {
             "display" => Ok(Self::Display(content.parse()?)),
             "input" => Ok(Self::Input(content.parse()?)),
             "validate" => Ok(Self::Validate(content.parse()?)),
-            "options" => Ok(Self::Options(PropertyOptions::parse_section(
-                &content,
-                name.span(),
-            )?)),
+            "options" => {
+                PropertySource::parse_section(&content, &name, "OptionSource").map(Self::Options)
+            },
+            "fields" => {
+                PropertySource::parse_section(&content, &name, "FieldSource").map(Self::Fields)
+            },
             other => Err(syn::Error::new(
                 name.span(),
                 format!(
-                    "unknown #[property(..)] section `{other}`; expected display(...), input(...), validate(...), or options(...)"
+                    "unknown #[property(..)] section `{other}`; expected display(...), input(...), validate(...), options(...), or fields(...)"
                 ),
             )),
         }
     }
 }
 
-impl PropertyOptions {
-    fn parse_section(input: ParseStream, section: Span) -> syn::Result<Self> {
+impl PropertySource {
+    fn parse_section(
+        input: ParseStream,
+        section: &syn::Ident,
+        source_trait: &str,
+    ) -> syn::Result<Self> {
         let mut source = None;
         let mut depends_on = Vec::new();
         let mut seen = HashSet::new();
@@ -555,7 +576,7 @@ impl PropertyOptions {
                     return Err(syn::Error::new(
                         name.span(),
                         format!(
-                            "unknown #[property(options(..))] key `{other}`; expected `source = Type` or `depends_on(field, ..)`"
+                            "unknown #[property({section}(..))] key `{other}`; expected `source = Type` or `depends_on(field, ..)`"
                         ),
                     ));
                 },
@@ -566,8 +587,8 @@ impl PropertyOptions {
         }
         let source = source.ok_or_else(|| {
             syn::Error::new(
-                section,
-                "`options(..)` requires `source = Type`, a type that implements `OptionSource`",
+                section.span(),
+                format!("`{section}(..)` requires `source = Type`, a type that implements `{source_trait}`"),
             )
         })?;
         Ok(Self { source, depends_on })

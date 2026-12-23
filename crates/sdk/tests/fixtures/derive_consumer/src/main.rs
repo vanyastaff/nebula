@@ -30,12 +30,24 @@ impl OptionSource for Channels {
     }
 }
 
+struct Columns;
+
+impl FieldSource for Columns {
+    const KEY: &'static str = "contract.columns";
+
+    async fn load(_: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
+        Ok(vec![SourceField::new("Order no.", Property::integer)])
+    }
+}
+
 #[derive(Schema)]
 #[allow(dead_code)]
-struct OptionsPayload {
+struct SourcesPayload {
     workspace: String,
     #[property(options(source = Channels, depends_on(workspace)))]
     channel: String,
+    #[property(fields(source = Columns, depends_on(channel)))]
+    row: Map<String, Value>,
 }
 
 #[derive(Debug, Deserialize, Schema, PartialEq)]
@@ -148,11 +160,11 @@ fn main() {
     };
     payload.validate_fields().expect("payload is valid");
     let mut loaders = LoaderRegistry::new();
-    OptionsPayload::register_loaders(&mut loaders);
-    schema_of::<OptionsPayload>()
+    SourcesPayload::register_loaders(&mut loaders);
+    schema_of::<SourcesPayload>()
         .unwrap()
         .check_loaders(&loaders)
-        .expect("the derive registers the source it names");
+        .expect("the derive registers the sources it names");
     let schema = schema_of::<SchemaPayload>().expect("valid test catalog definition");
     let authored = nebula::params! { data; "name" => "{{ literal }}" }.unwrap();
     assert_eq!(

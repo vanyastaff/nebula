@@ -1,0 +1,29 @@
+error: `fields(..)` requires `source = Type`, a type that implements `FieldSource`
+  --> tests/compile_fail/derive_fields_misuse.rs:16:16
+   |
+16 |     #[property(fields(depends_on(table)))]
+   |                ^^^^^^
+
+error: `fields(..)` applies to a map with string keys, such as `serde_json::Map<String, Value>`, and to `Option` of one
+  --> tests/compile_fail/derive_fields_misuse.rs:23:5
+   |
+23 |     row: String,
+   |     ^^^
+
+error: `fields(..)` cannot be combined with `input(secret)`: only a declared field protects a secret
+  --> tests/compile_fail/derive_fields_misuse.rs:29:5
+   |
+29 |     row: Map<String, Value>,
+   |     ^^^
+
+error: `options(..)` applies to string and integer fields, and to `Option` or `Vec` of one
+  --> tests/compile_fail/derive_fields_misuse.rs:35:5
+   |
+35 |     row: Map<String, Value>,
+   |     ^^^
+
+error: a field with `fields(..)` has no `widget` or `hint`: its source describes the inputs
+  --> tests/compile_fail/derive_fields_misuse.rs:41:5
+   |
+41 |     row: Map<String, Value>,
+   |     ^^^

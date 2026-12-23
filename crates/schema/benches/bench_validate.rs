@@ -1,7 +1,7 @@
 use criterion::{BatchSize, Criterion, black_box};
 use nebula_schema::{
     AuthoredValue, FieldKey, LoaderContext, LoaderRegistry, LoaderResult, Predicate, Property,
-    Rule, Schema, field_key,
+    Rule, Schema, SourceField, field_key,
 };
 use serde_json::json;
 
@@ -175,8 +175,8 @@ fn bench_loader_rejects_oversized_page(c: &mut Criterion) {
         let second = second.clone();
         async move {
             Ok(LoaderResult::done(vec![
-                serde_json::Value::String(first),
-                serde_json::Value::String(second),
+                SourceField::new(first, Property::string),
+                SourceField::new(second, Property::string),
             ]))
         }
     });

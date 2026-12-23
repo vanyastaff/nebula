@@ -74,7 +74,7 @@ pub mod engine;
 pub use effect_driver::EffectExecutionError;
 pub mod error;
 pub mod event;
-pub mod form_options;
+pub mod form_sources;
 pub mod node_output;
 pub(crate) mod plugin_wiring;
 mod recorded_contract;
@@ -125,9 +125,9 @@ pub use engine::{
 };
 pub use error::EngineError;
 pub use event::{ExecutionEvent, NodeFailedDetails};
-pub use form_options::{FormOptions, FormOptionsError};
-// What `FormOptions` takes and returns, for callers without a schema dependency.
-pub use nebula_schema::{FieldOptionsRequest, LoaderResult, SelectOption};
+pub use form_sources::{FormSourceError, FormSources};
+// What `FormSources` takes and returns, for callers without a schema dependency.
+pub use nebula_schema::{FormField, LoaderResult, SelectOption, SourceRequest};
 pub use nebula_storage_port::dto::ResumeTarget;
 pub use plugin_wiring::PluginWiringError;
 // Re-export plugin types for convenience.

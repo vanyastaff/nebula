@@ -153,6 +153,41 @@ pub struct FormOption {
     pub disabled: bool,
 }
 
+/// Request for `POST .../actions/{key}/fields` and
+/// `POST .../resource-types/{key}/fields` of a workspace.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FormFieldsRequest {
+    /// JSON Pointer to the record in `values`, for example `/row`. The record
+    /// itself may still be missing.
+    pub field: String,
+    /// Current data of the form, in the shape it submits. Only the values that
+    /// the record depends on are used, and never the value of a secret field.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(schema_with = form_values_schema))]
+    pub values: serde_json::Map<String, serde_json::Value>,
+}
+
+impl fmt::Debug for FormFieldsRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FormFieldsRequest")
+            .field("field", &self.field)
+            .field("values", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// The fields of a record whose shape is known only while the form is filled in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct FormFieldsResponse {
+    /// Fields in the order to show them, described as the fields of a form are.
+    /// `key` is the name of the value in the record and may be any text.
+    pub fields: Vec<serde_json::Value>,
+}
+
 /// Summary entry in the plugin list.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]

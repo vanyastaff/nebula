@@ -154,7 +154,9 @@ async fn load_options_accepts_max_items_boundary() {
 #[tokio::test]
 async fn load_records_rejects_oversized_result() {
     let registry = LoaderRegistry::new().register_record("big", |_ctx| async {
-        let items = (0..=MAX_LOADER_ITEMS).map(|i| json!({ "i": i })).collect();
+        let items = (0..=MAX_LOADER_ITEMS)
+            .map(|i| SourceField::new(i.to_string(), Property::string))
+            .collect();
         Ok(LoaderResult::done(items))
     });
     let ctx = LoaderContext::new("rows", AuthoredValue::object());
@@ -166,8 +168,8 @@ async fn load_records_rejects_oversized_result() {
 async fn load_records_rejects_cumulative_page_bytes() {
     let registry = LoaderRegistry::new().register_record("wide", |_ctx| async {
         Ok(LoaderResult::done(vec![
-            Value::String("a".repeat(600_000)),
-            Value::String("b".repeat(600_000)),
+            SourceField::new("a".repeat(600_000), Property::string),
+            SourceField::new("b".repeat(600_000), Property::string),
         ]))
     });
     let ctx = LoaderContext::new("rows", AuthoredValue::object());
@@ -204,7 +206,9 @@ async fn load_records_rejects_excessive_item_depth() {
         for _ in 0..=64 {
             value = Value::Array(vec![value]);
         }
-        Ok(LoaderResult::done(vec![value]))
+        Ok(LoaderResult::done(vec![SourceField::new("deep", |key| {
+            Property::json(key).default(value)
+        })]))
     });
     let ctx = LoaderContext::new("rows", AuthoredValue::object());
     let error = registry.load_records("deep", scrub(ctx)).await.unwrap_err();

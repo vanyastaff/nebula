@@ -846,7 +846,7 @@ async fn catalog_read_models_return_their_contract_types() {
 }
 
 #[tokio::test]
-async fn form_options_return_their_contract_types() {
+async fn form_sources_return_their_contract_types() {
     let (state, _queue) = create_state_with_queue().await;
     let state = common::form_fixture::with_form_action(state)
         .with_resource_registrars(Arc::new(nebula_engine::ResourceActivatorRegistry::new()));
@@ -880,6 +880,37 @@ async fn form_options_return_their_contract_types() {
         request(
             "POST",
             &ws_path("/resource-types/unknown/options"),
+            Some(&jwt),
+            ask("acme"),
+        ),
+        404,
+    )
+    .await;
+
+    let ask = |workspace: &str| {
+        Some(wire(v1::catalog::FormFieldsRequest {
+            field: "/extras".to_owned(),
+            values: serde_json::Map::from_iter([("workspace".to_owned(), json!(workspace))]),
+        }))
+    };
+    let action = ws_path("/actions/chat.send/fields");
+    for (workspace, status) in [("acme", 200), ("down", 502)] {
+        exchange(
+            &app,
+            &spec,
+            "load_action_fields",
+            request("POST", &action, Some(&jwt), ask(workspace)),
+            status,
+        )
+        .await;
+    }
+    exchange(
+        &app,
+        &spec,
+        "load_resource_type_fields",
+        request(
+            "POST",
+            &ws_path("/resource-types/unknown/fields"),
             Some(&jwt),
             ask("acme"),
         ),

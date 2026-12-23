@@ -10,7 +10,7 @@ use crate::{
     error::{ValidationError, ValidationReport},
     field::{ModeField, ModeVariant, Property},
     key::FieldKey,
-    loader::{LoaderContext, LoaderRegistry, LoaderResult},
+    loader::{LoaderContext, LoaderRegistry, LoaderResult, SourceField},
     option::SelectOption,
     path::FieldPath,
     schema::{
@@ -1068,7 +1068,7 @@ impl ValidSchema {
             .await
     }
 
-    /// Resolve dynamic record payloads for a dynamic field through registry.
+    /// Resolve the fields of a dynamic record through the registry.
     ///
     /// Same error taxonomy as [`crate::Schema::load_dynamic_records`], but this
     /// entrypoint guarantees validated schema invariants.
@@ -1081,14 +1081,14 @@ impl ValidSchema {
         key: &str,
         registry: &LoaderRegistry,
         context: LoaderContext,
-    ) -> Result<LoaderResult<serde_json::Value>, ValidationError> {
+    ) -> Result<LoaderResult<SourceField>, ValidationError> {
         let loader_key = resolve_dynamic_loader_key(self.properties(), key)?;
         registry
             .load_records(&loader_key, context.redacted(self.properties())?)
             .await
     }
 
-    /// Resolve dynamic record payloads for a field at a nested schema path.
+    /// Resolve the fields of a dynamic record at a nested schema path.
     ///
     /// Uses the same schema-path addressing rules as
     /// [`crate::Schema::load_dynamic_records_at`].
@@ -1102,7 +1102,7 @@ impl ValidSchema {
         path: &FieldPath,
         registry: &LoaderRegistry,
         context: LoaderContext,
-    ) -> Result<LoaderResult<serde_json::Value>, ValidationError> {
+    ) -> Result<LoaderResult<SourceField>, ValidationError> {
         let loader_key = resolve_dynamic_loader_path(self.properties(), path)?;
         registry
             .load_records(&loader_key, context.redacted(self.properties())?)
@@ -1318,7 +1318,7 @@ fn walk_step<'a>(current: &'a Property, segment: &str) -> PathStep<'a> {
 /// Re-key `field` to `key`, preserving everything else about it. See
 /// `ValidSchema::single_field` for why the caller needs this rather than a
 /// plain wrap.
-fn rekeyed(mut field: Property, key: FieldKey) -> Property {
+pub(crate) fn rekeyed(mut field: Property, key: FieldKey) -> Property {
     match &mut field {
         Property::String(f) => f.key = key,
         Property::Secret(f) => f.key = key,

@@ -420,7 +420,8 @@ fn field_schema_value(
         Property::File(f) => file_schema(f.multiple),
         Property::Computed(f) => computed_schema(f.returns),
         Property::Json(_) => Map::new(),
-        // Runtime-only payload from loader; keep intentionally permissive.
+        // The fields are known only at run time, so the record stays open.
+        Property::Dynamic(field) if field.loader.is_some() => primitive_schema("object"),
         Property::Dynamic(_) => Map::new(),
         // Display-only field in UI forms; no value contract.
         Property::Notice(_) => {

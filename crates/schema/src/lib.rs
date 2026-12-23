@@ -198,7 +198,6 @@ pub mod expression;
 /// Typed property definitions and wrappers.
 pub mod field;
 /// Internal schema tree traversal helpers.
-mod field_options;
 pub(crate) mod field_tree;
 /// Renderable form descriptions projected from admitted schemas.
 pub mod form;
@@ -258,6 +257,7 @@ pub use definition::{
 };
 
 mod collection_codec;
+mod source_request;
 mod type_schema;
 pub use definition::{
     DirectionalCommitment, InputContract, OutputContract, RecordedSchemaContract,
@@ -314,7 +314,6 @@ pub use field::{
     ListField, ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField, Property,
     SecretField, SelectField, StringField, UnknownField,
 };
-pub use field_options::FieldOptionsRequest;
 pub use form::{
     FORM_SCHEMA_VERSION, FormCondition, FormConstraints, FormExportError, FormField, FormFormat,
     FormInput, FormOptionSource, FormPolicy, FormRoot, FormSchema, FormVariant,
@@ -333,9 +332,9 @@ pub use input_hint::InputHint;
 pub use json_schema::JsonSchemaExportError;
 pub use key::FieldKey;
 pub use loader::{
-    Loader, LoaderContext, LoaderFuture, LoaderRegistry, LoaderResult, MAX_LOADER_ITEM_DEPTH,
-    MAX_LOADER_ITEMS, MAX_LOADER_PAGE_BYTES, OptionLoader, OptionSource, RecordLoader,
-    RedactedLoaderContext,
+    FieldSource, Loader, LoaderContext, LoaderFuture, LoaderRegistry, LoaderResult,
+    MAX_LOADER_ITEM_DEPTH, MAX_LOADER_ITEMS, MAX_LOADER_PAGE_BYTES, OptionLoader, OptionSource,
+    RecordLoader, RedactedLoaderContext, SourceField,
 };
 pub use mode::{ExpressionMode, RequiredMode, VisibilityMode};
 pub use nebula_schema_macros::{EnumSelect, PropertyType, Schema, field_key, schema_type};
@@ -348,6 +347,7 @@ pub use schema::{Schema, SchemaBuilder};
 pub use secret::{
     SECRET_REDACTED, SecretBytes, SecretInput, SecretString, SecretValue, SecretWire,
 };
+pub use source_request::SourceRequest;
 pub use transformer::{RegexCapture, Transformer};
 pub use validated::{
     FieldHandle, PathResolveError, PathWalk, PendingValidation, RecordShape, ResolvedLookup,

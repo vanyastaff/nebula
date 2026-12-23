@@ -2,9 +2,10 @@
 //! loading by the address a form knows.
 
 use nebula_schema::{
-    AuthoredValue, ExpressionMode, FieldOptionsRequest, FieldPath, HasSchema, LoaderContext,
-    LoaderRegistry, LoaderResult, OptionSource, Property, PropertyTypeContract, ScalarKind, Schema,
-    SchemaDirection, SecretInput, SelectOption, ValidSchema, ValidationError, field_key,
+    AuthoredValue, ExpressionMode, FieldPath, HasSchema, LoaderContext, LoaderRegistry,
+    LoaderResult, OptionSource, Property, PropertyTypeContract, ScalarKind, Schema,
+    SchemaDirection, SecretInput, SelectOption, SourceRequest, ValidSchema, ValidationError,
+    field_key,
 };
 use pretty_assertions::assert_eq;
 use serde::Deserialize;
@@ -95,7 +96,7 @@ fn loaders<T: HasSchema>() -> LoaderRegistry {
 }
 
 async fn seen<T: HasSchema>(field: &str, values: Value) -> Result<Value, ValidationError> {
-    let request = FieldOptionsRequest::new(field, values);
+    let request = SourceRequest::new(field, values);
     T::schema()
         .unwrap()
         .load_field_options(&loaders::<T>(), request)
@@ -230,7 +231,7 @@ async fn an_unknown_value_is_left_out() {
         );
     }
 
-    let literal = FieldOptionsRequest::new(
+    let literal = SourceRequest::new(
         "/channel",
         json!({"workspace": "{{ kept }}", "channel": null}),
     )
@@ -248,7 +249,7 @@ async fn an_unknown_value_is_left_out() {
 
 #[tokio::test]
 async fn filter_and_cursor_reach_the_loader() {
-    let request = FieldOptionsRequest::new("/channel", json!({}))
+    let request = SourceRequest::new("/channel", json!({}))
         .with_filter(Some("gen".to_owned()))
         .with_cursor(Some("page-2".to_owned()));
     let page = Target::schema()
@@ -267,7 +268,7 @@ async fn a_new_list_row_can_load_options_before_it_has_a_value() {
         .unwrap()
         .load_field_options(
             &loaders::<Message>(),
-            FieldOptionsRequest::new("/rows/3/region", json!({})),
+            SourceRequest::new("/rows/3/region", json!({})),
         )
         .await
         .unwrap();
@@ -303,7 +304,7 @@ async fn dependencies_with_one_name_are_told_apart_by_path() {
         .unwrap();
     let mut registry = LoaderRegistry::new();
     registry.add_option_source::<Echo>();
-    let request = FieldOptionsRequest::new("/pick", json!({"a": {"id": 1}, "b": {"id": 2}}));
+    let request = SourceRequest::new("/pick", json!({"a": {"id": 1}, "b": {"id": 2}}));
     let page = schema.load_field_options(&registry, request).await.unwrap();
     assert_eq!(page.items[0].value["values"], json!({"a.id": 1, "b.id": 2}));
 }

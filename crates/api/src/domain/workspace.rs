@@ -91,7 +91,7 @@ pub fn router() -> OpenApiRouter<AppState> {
             Permission::WorkflowExecute,
             routes!(workflow::execute_workflow),
         ))
-        // Options of form fields. They belong to a workspace, unlike the forms:
+        // What a form loads while it is filled in. It belongs to a workspace, unlike the form:
         // a source may answer differently for each tenant.
         .routes(access::protected(
             Permission::WorkflowWrite,
@@ -100,6 +100,14 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(access::protected(
             Permission::ResourceWrite,
             routes!(catalog::load_resource_type_options),
+        ))
+        .routes(access::protected(
+            Permission::WorkflowWrite,
+            routes!(catalog::load_action_fields),
+        ))
+        .routes(access::protected(
+            Permission::ResourceWrite,
+            routes!(catalog::load_resource_type_fields),
         ))
         // Executions
         .routes(access::protected(

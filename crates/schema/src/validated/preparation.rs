@@ -15,6 +15,9 @@ use crate::{
 pub(super) enum Scope<'a> {
     Root(&'a [Property]),
     Property(&'a Property),
+    /// Inside a record whose loader describes its fields: they exist only while
+    /// the form is open, so the record's own policy speaks for all of them.
+    Loaded,
     Opaque,
 }
 
@@ -22,6 +25,7 @@ pub(super) enum Scope<'a> {
 pub(super) enum Properties<'a> {
     Fields(&'a [Property]),
     Mode(Option<&'a Property>),
+    Loaded,
     Opaque,
 }
 
@@ -30,6 +34,14 @@ impl<'a> Scope<'a> {
         match self {
             Self::Property(field) => Some(field),
             _ => None,
+        }
+    }
+
+    fn permits_expression(self) -> bool {
+        match self {
+            Self::Property(field) => !matches!(field.expression(), ExpressionMode::Forbidden),
+            Self::Loaded => true,
+            Self::Root(_) | Self::Opaque => false,
         }
     }
 
@@ -59,7 +71,13 @@ impl<'a> Scope<'a> {
                     .map(|variant| variant.field.as_ref())
             }));
         }
-        Properties::Opaque
+        match self {
+            Self::Loaded => Properties::Loaded,
+            Self::Property(Property::Dynamic(field)) if field.loader.is_some() => {
+                Properties::Loaded
+            },
+            _ => Properties::Opaque,
+        }
     }
 
     pub(super) fn item(self) -> Self {
@@ -67,6 +85,7 @@ impl<'a> Scope<'a> {
             Self::Property(Property::List(list)) => {
                 list.item.as_deref().map_or(Self::Opaque, Self::Property)
             },
+            Self::Loaded => Self::Loaded,
             _ => Self::Opaque,
         }
     }
@@ -80,6 +99,7 @@ impl<'a> Properties<'a> {
                 .find(|field| field.key().as_str() == key)
                 .map_or(Scope::Opaque, Scope::Property),
             Self::Mode(Some(field)) if key == "value" => Scope::Property(field),
+            Self::Loaded => Scope::Loaded,
             _ => Scope::Opaque,
         }
     }
@@ -184,14 +204,7 @@ fn compile_node(
             .collect::<Result<_, _>>()
             .map(ValueTree::List),
         ValueTree::Expression(expression) => {
-            if expressions_forbidden
-                || !scope.field().is_some_and(|field| {
-                    matches!(
-                        field.expression(),
-                        ExpressionMode::Allowed | ExpressionMode::Required
-                    )
-                })
-            {
+            if expressions_forbidden || !scope.permits_expression() {
                 return Err(ValidationError::builder("expression.forbidden")
                     .at(path.clone())
                     .message("expression has no permitting field declaration")

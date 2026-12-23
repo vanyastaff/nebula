@@ -1,4 +1,4 @@
-//! An action whose form loads the options of a field.
+//! An action whose form loads the options of one field and the fields of another.
 
 use std::sync::{Arc, OnceLock};
 
@@ -6,13 +6,29 @@ use nebula_action::{Action, ActionMetadata, ActionResult, InstanceFactory, State
 use nebula_api::AppState;
 use nebula_engine::ActionRegistry;
 use nebula_schema::{
-    AuthoredValue, LoaderContext, LoaderResult, OptionSource, Schema, SelectOption, ValidationError,
+    AuthoredValue, FieldSource, LoaderContext, LoaderResult, OptionSource, Property, Schema,
+    SelectOption, SourceField, ValidationError,
 };
 
 /// What the source says when it fails. No response may repeat it.
 pub(crate) const PROVIDER_WORDS: &str = "invalid token xoxb-live-1";
 
-/// Lists the channels of `workspace`; for the workspace `down` it fails.
+/// The workspace that the form holds; `down` is one whose provider fails.
+fn workspace(context: &LoaderContext) -> Result<String, ValidationError> {
+    let workspace = context
+        .values
+        .get("workspace")
+        .and_then(AuthoredValue::as_str)
+        .unwrap_or("none");
+    if workspace == "down" {
+        return Err(ValidationError::builder("chat.unauthorized")
+            .message(PROVIDER_WORDS)
+            .build());
+    }
+    Ok(workspace.to_owned())
+}
+
+/// Lists the channels of a workspace.
 struct Channels;
 
 impl OptionSource for Channels {
@@ -20,16 +36,7 @@ impl OptionSource for Channels {
     const SEARCHABLE: bool = true;
 
     async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
-        let workspace = context
-            .values
-            .get("workspace")
-            .and_then(AuthoredValue::as_str)
-            .unwrap_or("none");
-        if workspace == "down" {
-            return Err(ValidationError::builder("chat.unauthorized")
-                .message(PROVIDER_WORDS)
-                .build());
-        }
+        let workspace = workspace(&context)?;
         let page = context.cursor.as_deref().unwrap_or("first");
         let filter = context.filter.as_deref().unwrap_or("all");
         let option = SelectOption::new("C1", format!("{workspace}/{filter}/{page}"))
@@ -41,11 +48,28 @@ impl OptionSource for Channels {
     }
 }
 
+/// The profile fields that a workspace has defined for its messages.
+struct Extras;
+
+impl FieldSource for Extras {
+    const KEY: &'static str = "chat.extras";
+
+    async fn load(context: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
+        let workspace = workspace(&context)?;
+        Ok(vec![
+            SourceField::new(format!("{workspace}: priority"), Property::integer),
+            SourceField::new("Topic", |key| Property::string(key).required()),
+        ])
+    }
+}
+
 #[derive(serde::Deserialize, Schema)]
 struct Message {
     workspace: String,
     #[property(options(source = Channels, depends_on(workspace)))]
     channel: String,
+    #[property(fields(source = Extras, depends_on(workspace)))]
+    extras: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 struct SendMessage;

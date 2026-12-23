@@ -213,7 +213,12 @@ async fn post_workflows_with_pat(state: AppState, pat: &str) -> Response<Body> {
     .expect("app must respond")
 }
 
-async fn load_options_with_pat(state: AppState, pat: &str) -> Response<Body> {
+async fn load_source_with_pat(
+    state: AppState,
+    pat: &str,
+    what: &str,
+    field: &str,
+) -> Response<Body> {
     app::build_app(
         form_fixture::with_form_action(state),
         &ApiConfig::for_test(),
@@ -221,10 +226,10 @@ async fn load_options_with_pat(state: AppState, pat: &str) -> Response<Body> {
     .oneshot(
         Request::builder()
             .method("POST")
-            .uri(ws_path("/actions/chat.send/options"))
+            .uri(ws_path(&format!("/actions/chat.send/{what}")))
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {pat}"))
-            .body(Body::from(r#"{"field":"/channel"}"#))
+            .body(Body::from(format!(r#"{{"field":"{field}"}}"#)))
             .unwrap(),
     )
     .await
@@ -297,7 +302,7 @@ async fn workspace_member_routes_require_both_pat_scope_and_tenant_role() {
 /// Loading reaches out to other systems for the workspace, so reading the form
 /// is not enough.
 #[tokio::test]
-async fn form_options_need_the_right_to_edit_workflows() {
+async fn form_sources_need_the_right_to_edit_workflows() {
     for (scope, role, status) in [
         (
             "workflows:write",
@@ -315,11 +320,13 @@ async fn form_options_need_the_right_to_edit_workflows() {
             StatusCode::FORBIDDEN,
         ),
     ] {
-        let (state, pat) = state_with_pat_and_workspace_role(vec![scope], role).await;
+        for (what, field) in [("options", "/channel"), ("fields", "/extras")] {
+            let (state, pat) = state_with_pat_and_workspace_role(vec![scope], role).await;
 
-        let response = load_options_with_pat(state, &pat).await;
+            let response = load_source_with_pat(state, &pat, what, field).await;
 
-        assert_eq!(response.status(), status, "{scope} as {role:?}");
+            assert_eq!(response.status(), status, "{what}: {scope} as {role:?}");
+        }
     }
 }
 

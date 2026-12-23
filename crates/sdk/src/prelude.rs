@@ -171,13 +171,13 @@ pub use nebula_resource::{
 // compatibility exports.
 pub use nebula_schema::{
     AuthoredValue, BooleanField, CodeField, ComputedField, DynamicField, EnumSelect, Expression,
-    ExpressionMode, FieldKey, FieldPath, FileField, HasSchema, HasSelectOptions, InputHint,
-    JsonField, ListField, LoaderContext, LoaderRegistry, LoaderResult, ModeField, NoticeField,
-    NumberField, ObjectField, OptionSource, Predicate, ProgramSyntax, Property, RecordShape,
-    RequiredMode, RootShape, Rule, ScalarKind, ScalarSchema, ScalarValue, SchemaBuilder,
-    SchemaKind, SecretField, SelectField, SelectOption, SerdeTagging, Severity, StringField,
-    Transformer, UnionShape, UnknownField, ValidSchema, ValidationError, ValidationReport,
-    ValuePath, VisibilityMode, schema_of,
+    ExpressionMode, FieldKey, FieldPath, FieldSource, FileField, HasSchema, HasSelectOptions,
+    InputHint, JsonField, ListField, LoaderContext, LoaderRegistry, LoaderResult, ModeField,
+    NoticeField, NumberField, ObjectField, OptionSource, Predicate, ProgramSyntax, Property,
+    RecordShape, RequiredMode, RootShape, Rule, ScalarKind, ScalarSchema, ScalarValue,
+    SchemaBuilder, SchemaKind, SecretField, SelectField, SelectOption, SerdeTagging, Severity,
+    SourceField, StringField, Transformer, UnionShape, UnknownField, ValidSchema, ValidationError,
+    ValidationReport, ValuePath, VisibilityMode, schema_of,
 };
 pub use nebula_validator::Validator;
 // Validator traits
