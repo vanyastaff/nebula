@@ -354,6 +354,100 @@ fn value_rules_and_predicates_use_different_views() {
     assert_sealed(&rejected);
 }
 
+/// `token` and `auth.password` are secrets, `login` is not.
+fn presence_schema(rule: Rule) -> ValidSchema {
+    Schema::builder()
+        .property(Property::secret(field_key!("token")))
+        .property(Property::string(field_key!("login")))
+        .property(
+            Property::object(field_key!("auth"))
+                .property(Property::string(field_key!("user")))
+                .property(Property::secret(field_key!("password"))),
+        )
+        .property(Property::list(field_key!("keys")).item(Property::secret(field_key!("key"))))
+        .root_rule(rule)
+        .build()
+        .unwrap()
+}
+
+fn set(path: &str) -> Rule {
+    predicate_rule(Predicate::Set(ValuePath::parse(path).unwrap()))
+}
+
+fn empty(path: &str) -> Rule {
+    predicate_rule(Predicate::Empty(ValuePath::parse(path).unwrap()))
+}
+
+#[rstest::rstest]
+#[case::token(json!({"token": SECRET}), true)]
+#[case::login(json!({"login": "ada"}), true)]
+#[case::neither(json!({}), false)]
+#[case::empty_token(json!({"token": ""}), false)]
+#[case::null_token(json!({"token": null}), false)]
+fn a_root_rule_knows_that_a_secret_is_given(#[case] input: Value, #[case] accepted: bool) {
+    let schema = presence_schema(any_rule([set("/token"), set("/login")]));
+    let result = resolve(&schema, AuthoredValue::from_data(input).unwrap());
+    assert_eq!(result.is_ok(), accepted, "{result:?}");
+}
+
+#[rstest::rstest]
+#[case::both(json!({"token": SECRET, "login": "ada"}), false)]
+#[case::only_the_secret(json!({"token": SECRET}), true)]
+#[case::only_the_login(json!({"login": "ada"}), true)]
+fn a_root_rule_refuses_a_secret_next_to_its_alternative(
+    #[case] input: Value,
+    #[case] accepted: bool,
+) {
+    let schema = presence_schema(any_rule([empty("/token"), empty("/login")]));
+    let result = resolve(&schema, AuthoredValue::from_data(input).unwrap());
+    assert_eq!(result.is_ok(), accepted, "{result:?}");
+    if let Err(report) = result {
+        assert_sealed(&report);
+    }
+}
+
+#[rstest::rstest]
+#[case::inside_an_object("/auth/password", json!({"auth": {"password": SECRET}}), true)]
+#[case::its_object("/auth", json!({"auth": {"password": SECRET}}), true)]
+#[case::its_neighbour("/auth/user", json!({"auth": {"password": SECRET}}), false)]
+#[case::no_object("/auth", json!({}), false)]
+#[case::its_list("/keys", json!({"keys": [SECRET]}), true)]
+#[case::an_empty_list("/keys", json!({"keys": []}), false)]
+fn a_rule_sees_a_secret_in_the_containers_around_it(
+    #[case] path: &str,
+    #[case] input: Value,
+    #[case] accepted: bool,
+) {
+    let result = resolve(
+        &presence_schema(set(path)),
+        AuthoredValue::from_data(input).unwrap(),
+    );
+    assert_eq!(result.is_ok(), accepted, "{path}: {result:?}");
+}
+
+#[test]
+fn a_field_can_be_required_when_a_secret_is_given() {
+    let schema = Schema::builder()
+        .property(Property::secret(field_key!("token")))
+        .property(Property::string(field_key!("user")).required_when(set("/token")))
+        .build()
+        .unwrap();
+    let missing = resolve(
+        &schema,
+        AuthoredValue::from_data(json!({"token": SECRET})).unwrap(),
+    )
+    .unwrap_err();
+    assert!(!format!("{missing} {missing:?}").contains(SECRET));
+    let missing = missing.errors().next().unwrap();
+    assert_eq!(
+        (missing.code(), missing.path().as_str()),
+        ("required", "/user")
+    );
+    for accepted in [json!({"token": SECRET, "user": "ada"}), json!({})] {
+        assert!(resolve(&schema, AuthoredValue::from_data(accepted).unwrap()).is_ok());
+    }
+}
+
 #[test]
 fn non_secret_predicate_diagnostics_keep_their_path_and_message() {
     let schema = Schema::builder()

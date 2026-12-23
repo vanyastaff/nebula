@@ -143,8 +143,8 @@ impl Predicate {
             Self::Lte(f, v) => cmp_number_predicate(ctx.get(f), v, std::cmp::Ordering::is_le),
             Self::IsTrue(f) => ctx.get(f).and_then(serde_json::Value::as_bool) == Some(true),
             Self::IsFalse(f) => ctx.get(f).and_then(serde_json::Value::as_bool) == Some(false),
-            Self::Set(f) => ctx.get(f).is_some_and(|v| !is_empty_value(v)),
-            Self::Empty(f) => ctx.get(f).is_none_or(is_empty_value),
+            Self::Set(f) => is_filled(ctx, f),
+            Self::Empty(f) => !is_filled(ctx, f),
             Self::Contains(f, v) => ctx.get(f).is_some_and(|x| match x {
                 serde_json::Value::String(s) => v.as_str().is_some_and(|needle| s.contains(needle)),
                 serde_json::Value::Array(items) => items.contains(v),
@@ -157,6 +157,11 @@ impl Predicate {
             Self::In(f, allowed) => ctx.get(f).is_some_and(|x| allowed.contains(x)),
         })
     }
+}
+
+/// Whether the field holds something, also when nobody may read what.
+fn is_filled(ctx: &PredicateContext, field: &FieldPath) -> bool {
+    ctx.get(field).is_some_and(|value| !is_empty_value(value)) || ctx.holds_withheld(field)
 }
 
 #[cfg(test)]
@@ -185,6 +190,34 @@ mod tests {
     fn ne_on_missing_field_is_true() {
         let p = Predicate::Ne(FieldPath::parse("status").unwrap(), json!("active"));
         assert!(p.evaluate(&ctx_from(json!({}))).unwrap());
+    }
+
+    #[test]
+    fn a_withheld_value_is_known_to_be_there_and_nothing_else() {
+        let at = |path: &str| FieldPath::parse(path).unwrap();
+        let ctx = ctx_from(json!({"auth": {}, "tokens": []}))
+            .with_withheld_paths([at("/auth/token"), at("/tokens/1")]);
+        for path in ["/auth/token", "/auth", "/tokens/1", "/tokens", ""] {
+            assert!(Predicate::Set(at(path)).evaluate(&ctx).unwrap(), "{path}");
+            assert!(
+                !Predicate::Empty(at(path)).evaluate(&ctx).unwrap(),
+                "{path}"
+            );
+        }
+        for path in ["/auth/tok", "/auth/token/part", "/tokens/0", "/other"] {
+            assert!(!Predicate::Set(at(path)).evaluate(&ctx).unwrap(), "{path}");
+            assert!(Predicate::Empty(at(path)).evaluate(&ctx).unwrap(), "{path}");
+        }
+        let token = at("/auth/token");
+        assert!(ctx.get(&token).is_none());
+        for reads_a_value in [
+            Predicate::Eq(token.clone(), json!("x")),
+            Predicate::Contains(token.clone(), json!("x")),
+            Predicate::IsTrue(token.clone()),
+            Predicate::IsFalse(token),
+        ] {
+            assert!(!reads_a_value.evaluate(&ctx).unwrap(), "{reads_a_value:?}");
+        }
     }
 
     #[test]

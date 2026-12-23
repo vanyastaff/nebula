@@ -596,6 +596,14 @@ changes are expected between minor releases — call them out here.
   for a node without parameters, which gets that output as its whole input.
   `validate_workflow_with_resolver` follows the same rule.
 
+- **A condition or a rule can ask whether a secret is given.** It used to see
+  every secret as absent, so "a token or a login" refused an input with only a
+  token, "not both" let both through, and a field required when a token is set
+  was never required. A condition still cannot read the secret. Activation also
+  accepts a node whose rule asks for a secret that an expression or a reference
+  supplies; the engine checks it before the action runs. An older build refuses
+  the plan of such a node.
+
 - **Branches, conditions and nodes that need a list work in an activated
   workflow.** Activation refused all three, although the engine could run them.
   - A connection may leave any main port of its source, such as `true` and

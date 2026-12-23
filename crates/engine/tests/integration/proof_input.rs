@@ -371,3 +371,41 @@ async fn a_root_rule_is_checked_on_what_the_expression_gave() {
         );
     }
 }
+
+#[derive(Serialize, Deserialize)]
+struct TokenOrLoginInput {
+    token: Option<Value>,
+    login: Option<String>,
+}
+
+impl HasSchema for TokenOrLoginInput {
+    fn schema() -> Result<ValidSchema, ValidationReport> {
+        let given = |field| {
+            Rule::predicate(nebula_schema::Predicate::Set(
+                nebula_schema::ValuePath::root().push(field),
+            ))
+            .expect("bounded fixture rule must admit")
+        };
+        Schema::builder()
+            .property(Property::secret(field_key!("token")))
+            .property(Property::string(field_key!("login")))
+            .root_rule(
+                Rule::any([given("token"), given("login")])
+                    .expect("bounded fixture rule must admit"),
+            )
+            .build()
+    }
+}
+
+#[tokio::test]
+async fn a_root_rule_knows_that_an_expression_gave_a_secret() {
+    for (token, accepted) in [(json!("private"), true), (json!(""), false)] {
+        let (result, calls) =
+            execute_parameters::<TokenOrLoginInput>(json!({"token": token}), |node| {
+                node.with_expression("token", "$input.token")
+            })
+            .await;
+        assert_eq!(result.is_success(), accepted, "{result:?}");
+        assert_eq!(calls, usize::from(accepted));
+    }
+}

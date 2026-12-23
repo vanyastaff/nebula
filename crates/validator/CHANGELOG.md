@@ -89,6 +89,9 @@ format, and the `Rule` wire encoding — are catalogued in
   64-bit integer or a UUID. The wire form is `{"format": "date"}` and the error code
   `invalid_format`. A reader from before this version refuses the rule.
 
+- `PredicateContext::with_withheld_paths` names the fields that hold a value the
+  rules must not read, such as a secret. `Set` and `Empty` see that they are
+  filled; every other predicate finds nothing there.
 - `Rule::moved(from, to)` moves the predicate references under one path to
   another, and `FieldPath::strip_prefix` gives the rest of a path below a prefix.
 - `Rule::rebased(prefix)` moves every predicate reference under a path, for a

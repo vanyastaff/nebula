@@ -14,6 +14,7 @@ pub struct PredicateContext {
     values: ContextValues,
     binding_count: usize,
     pending_paths: Vec<FieldPath>,
+    withheld_paths: Vec<FieldPath>,
 }
 
 #[derive(Clone, Default)]
@@ -30,6 +31,7 @@ impl std::fmt::Debug for PredicateContext {
         f.debug_struct("PredicateContext")
             .field("field_count", &self.len())
             .field("pending_count", &self.pending_paths.len())
+            .field("withheld_count", &self.withheld_paths.len())
             .finish_non_exhaustive()
     }
 }
@@ -48,6 +50,7 @@ impl PredicateContext {
             values: ContextValues::Fields(fields),
             binding_count,
             pending_paths: Vec::new(),
+            withheld_paths: Vec::new(),
         }
     }
 
@@ -81,6 +84,7 @@ impl PredicateContext {
             values: ContextValues::Root(root),
             binding_count,
             pending_paths: Vec::new(),
+            withheld_paths: Vec::new(),
         }
     }
 
@@ -102,6 +106,35 @@ impl PredicateContext {
     pub fn with_pending_paths(mut self, paths: impl IntoIterator<Item = FieldPath>) -> Self {
         self.pending_paths.extend(paths);
         self
+    }
+
+    /// Adds fields that hold a value the rules must not read, such as a secret.
+    ///
+    /// `Set` and `Empty` see that such a field, and each container around it, is
+    /// filled. Every other predicate finds no value there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nebula_validator::{Predicate, PredicateContext, foundation::FieldPath};
+    /// let token = FieldPath::from_segments(["auth", "token"]);
+    /// let ctx = PredicateContext::new().with_withheld_paths([token.clone()]);
+    /// assert!(Predicate::Set(FieldPath::single("auth")).evaluate(&ctx).unwrap());
+    /// assert!(Predicate::Set(token.clone()).evaluate(&ctx).unwrap());
+    /// assert!(ctx.get(&token).is_none());
+    /// ```
+    #[must_use = "withheld paths must be attached to the evaluation context"]
+    pub fn with_withheld_paths(mut self, paths: impl IntoIterator<Item = FieldPath>) -> Self {
+        self.withheld_paths.extend(paths);
+        self
+    }
+
+    /// Whether a withheld value stands at this path or inside it.
+    #[must_use]
+    pub fn holds_withheld(&self, path: &FieldPath) -> bool {
+        self.withheld_paths
+            .iter()
+            .any(|withheld| withheld.starts_with(path))
     }
 
     /// Whether this path overlaps an unresolved root by complete path segments.
