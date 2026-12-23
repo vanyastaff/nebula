@@ -303,6 +303,13 @@ changes are expected between minor releases — call them out here.
   defaults. The first tells the framework how many leases a row hands out at
   once; the second that it must never have two instances open.
 
+- **Dates, times and exact numbers in forms.** A `NaiveDate`, `NaiveTime` or
+  `DateTime` member of a derived schema is a text that the server checks, and
+  `#[property(validate(format = decimal))]` does the same for a `String`, also
+  with `date`, `time`, `date_time`, `duration`, `int64` and `uuid`
+  ([formats](crates/schema/docs/FORM_SCHEMA.md#dates-times-and-exact-numbers)).
+  `core.delay` now refuses a wrong `datetime` before the node runs.
+
 - **Forms for credentials, actions and resources.** `ValidSchema::form()`
   describes a configuration as ordered fields with labels, groups, widgets,
   constraints and visibility conditions

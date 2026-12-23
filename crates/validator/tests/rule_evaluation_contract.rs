@@ -1,6 +1,6 @@
 use nebula_validator::{
     DeferredReason, DiagnosticDisclosure, EvaluationOutcome, ExecutionMode, Predicate,
-    PredicateContext, Rule, RulePattern, ValidationErrorKind, ValueRule,
+    PredicateContext, Rule, RulePattern, TextFormat, ValidationErrorKind, ValueRule,
     foundation::{FieldPath, Validate, ValidateExt},
     validate_rules,
 };
@@ -537,4 +537,24 @@ fn max_bytes_counts_utf8_and_survives_the_wire() {
     let wire = serde_json::to_value(&rule).unwrap();
     assert_eq!(wire, json!({"max_bytes": 4}));
     assert_eq!(serde_json::from_value::<Rule>(wire).unwrap(), rule);
+}
+
+#[test]
+fn a_text_format_is_checked_and_survives_the_wire() {
+    let rule = Rule::format(TextFormat::DateTime);
+    assert!(rule.validate_into(json!("2026-12-23T09:30:00Z")).is_ok());
+    let error = rule
+        .validate_into(json!("2026-12-23T09:30:00"))
+        .unwrap_err();
+    assert_eq!(error.code, "invalid_format");
+    assert_eq!(
+        rule.validate_into(json!(1_798_018_200)).unwrap_err().code,
+        "type_mismatch"
+    );
+
+    let wire = serde_json::to_value(&rule).unwrap();
+    assert_eq!(wire, json!({"format": "date_time"}));
+    assert_eq!(serde_json::from_value::<Rule>(wire).unwrap(), rule);
+    // An unknown format must not turn into a rule that checks nothing.
+    assert!(serde_json::from_value::<Rule>(json!({"format": "easter"})).is_err());
 }

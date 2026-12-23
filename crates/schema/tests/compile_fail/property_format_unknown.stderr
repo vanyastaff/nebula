@@ -1,0 +1,5 @@
+error: unknown format `datetime`; expected one of: date, time, date_time, duration, decimal, int64, uuid
+ --> tests/compile_fail/property_format_unknown.rs:5:34
+  |
+5 |     #[property(validate(format = datetime))]
+  |                                  ^^^^^^^^

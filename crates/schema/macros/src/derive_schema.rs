@@ -409,10 +409,9 @@ fn nested_field_expr(
                     let #binding = #mode;
                     #field_property
                 }
-                #crate_path::RootShape::Scalar(_) => {
-                    return ::core::result::Result::Err(#crate_path::ValidationError::builder("derive.unsupported_nested_root")
-                        .message("a nested scalar root cannot be represented by record field derivation")
-                        .build().into());
+                #crate_path::RootShape::Scalar(scalar) => {
+                    let #binding = #crate_path::__private::embedded_text(nested_key, scalar)?;
+                    #field_property
                 }
             }
         }
@@ -897,6 +896,16 @@ fn apply_validation_decorators(
             quote! { #property_builder.with_rule(#crate_path::Rule::max_bytes(#max)) };
     }
 
+    if let Some(format) = &validate.format {
+        let format = quote! { #crate_path::TextFormat::#format };
+        // Only a plain text has inputs to choose from.
+        property_builder = if field_attr.secret {
+            quote! { #property_builder.with_rule(#crate_path::Rule::format(#format)) }
+        } else {
+            quote! { #property_builder.format(#format) }
+        };
+    }
+
     // Range rules apply to Number.
     if let Some(min) = validate.min
         && matches!(
@@ -1315,6 +1324,11 @@ fn ensure_value_rule_applicability(
             "max_bytes validation applies only to string or secret-string properties",
         ),
         (
+            validate.format.is_some() && !text,
+            "format validation applies only to string or secret-string properties; a date type has \
+             its format already",
+        ),
+        (
             validate.each.is_some()
                 && (field.options.is_some() || !matches!(kind, FieldKind::List(_))),
             "each validation applies only to list properties",
@@ -1359,6 +1373,7 @@ fn ensure_enum_select_validate_attrs(
     if validate.min_length.is_some()
         || validate.max_length.is_some()
         || validate.max_bytes.is_some()
+        || validate.format.is_some()
         || validate.pattern.is_some()
         || validate.url
         || validate.email
@@ -1425,6 +1440,7 @@ fn ensure_options_applicability(
         email: false,
         file: None,
         max_bytes: None,
+        format: None,
         each: None,
     } = validate
     else {

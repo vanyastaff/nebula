@@ -197,12 +197,9 @@ impl Validate<str> for DateTime {
             .with_param("actual", input.to_string())
         };
 
-        if input.len() < 19 {
-            return Err(err());
-        }
-
-        // Date part
-        parse_date_parts(&input[..10]).map_err(|_| err())?;
+        // Date part; `get` because byte 10 may fall inside a character.
+        let date = input.get(..10).ok_or_else(err)?;
+        parse_date_parts(date).map_err(|_| err())?;
 
         // Separator T/t/space
         let sep = input.as_bytes().get(10).copied();

@@ -76,12 +76,18 @@ format, and the `Rule` wire encoding — are catalogued in
   `unavailable` diagnostic instead of a panic.
 - Removed `unwrap`/`expect` panic paths from `MultiField`, `CollectJsonFields`, and
   `Rule::all` single-error handling.
+- `validators::DateTime` refuses a text in which a character outside ASCII spans the
+  tenth byte. It used to panic on it.
 
 ### Added
 
 - **`ValueRule::MaxBytes` and `Rule::max_bytes`.** They limit a string in bytes of UTF-8,
   where `max_length` counts characters. The wire form is `{"max_bytes": 4096}` and the error
   code `max_bytes`; error registry 1.4.0.
+- **`TextFormat`, `ValueRule::Format` and `Rule::format`.** They require one strict
+  spelling of a string: a date, a time, an instant, a duration, an exact decimal, a
+  64-bit integer or a UUID. The wire form is `{"format": "date"}` and the error code
+  `invalid_format`. A reader from before this version refuses the rule.
 
 - `Rule::moved(from, to)` moves the predicate references under one path to
   another, and `FieldPath::strip_prefix` gives the rest of a path below a prefix.

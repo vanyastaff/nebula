@@ -374,6 +374,7 @@ impl Rule {
     pub fn max_length(n: usize) -> Self;
     pub fn max_bytes(n: usize) -> Self;
     pub fn pattern(pattern: &str) -> Result<Self, RuleBuildError>;
+    pub fn format(format: TextFormat) -> Self;
     pub fn min_value(n: i64) -> Self;
     pub fn max_value(n: i64) -> Self;
     pub fn one_of(values: impl Into<RuleOperands>) -> Result<Self, RuleBuildError>;
@@ -397,6 +398,7 @@ impl Rule {
 | `ValueRule::MaxLength(usize)` | `max_length` |
 | `ValueRule::MaxBytes(usize)` | `max_bytes` |
 | `ValueRule::Pattern(RulePattern)` | `invalid_format` |
+| `ValueRule::Format(TextFormat)` | `invalid_format` |
 | `ValueRule::Min(Number)` | `min` |
 | `ValueRule::Max(Number)` | `max` |
 | `ValueRule::GreaterThan(Number)` | `greater_than` |
@@ -482,7 +484,7 @@ entire rule tree.
 | `min_length` | `MinLength`, `ValidationError::min_length` |
 | `max_length` | `MaxLength`, `ValidationError::max_length` |
 | `max_bytes` | `ValueRule::MaxBytes` |
-| `invalid_format` | `MatchesRegex`, `Email`, `Url`, `ValidationError::invalid_format` |
+| `invalid_format` | `MatchesRegex`, `Email`, `Url`, `ValueRule::Format`, `ValidationError::invalid_format` |
 | `type_mismatch` | JSON bridge, `ValidationError::type_mismatch` |
 | `out_of_range` | `InRange`, `ValidationError::out_of_range` |
 | `exact_length` | `ExactLength`, `ValidationError::exact_length` |

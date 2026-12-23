@@ -176,7 +176,7 @@ pub use nebula_schema::{
     NumberField, ObjectField, OptionSource, Predicate, ProgramSyntax, Property, RecordShape,
     RequiredMode, RootShape, Rule, ScalarKind, ScalarSchema, ScalarValue, SchemaBuilder,
     SchemaKind, SecretField, SelectField, SelectOption, SerdeTagging, Severity, SourceField,
-    StringField, Transformer, UnionShape, UnknownField, ValidSchema, ValidationError,
+    StringField, TextFormat, Transformer, UnionShape, UnknownField, ValidSchema, ValidationError,
     ValidationReport, ValuePath, VisibilityMode, schema_of,
 };
 pub use nebula_validator::Validator;

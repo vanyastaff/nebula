@@ -1209,6 +1209,7 @@ fn lint_single_compat_new(
                 | ValueRule::MinLength(_)
                 | ValueRule::MaxLength(_)
                 | ValueRule::MaxBytes(_)
+                | ValueRule::Format(_)
                 | ValueRule::Email
                 | ValueRule::Url => supports_string_rules(field),
                 ValueRule::Min(_)
@@ -1332,6 +1333,7 @@ fn rule_ref_name(mut rule: RuleRef<'_>) -> &'static str {
                 ValueRule::MinLength(_) => "min_length",
                 ValueRule::MaxLength(_) => "max_length",
                 ValueRule::MaxBytes(_) => "max_bytes",
+                ValueRule::Format(_) => "format",
                 ValueRule::Min(_) => "min",
                 ValueRule::Max(_) => "max",
                 ValueRule::GreaterThan(_) => "greater_than",

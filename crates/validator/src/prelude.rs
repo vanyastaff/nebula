@@ -38,9 +38,10 @@ pub use crate::{
     },
     proof::Validated,
     rule::{
-        Condition, ConditionOutcome, DeferredRule, MAX_RULE_DEPTH, MAX_RULE_JSON_DEPTH,
-        MAX_RULE_JSON_NODES, MAX_RULE_NODES, MAX_RULE_OPERANDS, MAX_RULE_TEXT_BYTES, Predicate,
-        PredicateContext, Rule, RuleBudget, RuleBuildError, RuleChildren, RuleKind, RuleOperands,
-        RulePattern, RuleRef, RuleView, ValueRule,
+        Condition, ConditionOutcome, DeferredRule, MAX_DECIMAL_DIGITS, MAX_RULE_DEPTH,
+        MAX_RULE_JSON_DEPTH, MAX_RULE_JSON_NODES, MAX_RULE_NODES, MAX_RULE_OPERANDS,
+        MAX_RULE_TEXT_BYTES, Predicate, PredicateContext, Rule, RuleBudget, RuleBuildError,
+        RuleChildren, RuleKind, RuleOperands, RulePattern, RuleRef, RuleView, TextFormat,
+        ValueRule,
     },
 };

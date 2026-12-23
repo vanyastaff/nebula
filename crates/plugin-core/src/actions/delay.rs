@@ -52,7 +52,7 @@ use nebula_action::{
     ActionContext, ActionError, ActionOutput, ActionResult, StatelessAction, result::WaitCondition,
 };
 use nebula_schema::{
-    HasSchema, InputHint, Predicate, Property, Rule, Schema, ValidSchema, ValidationReport,
+    HasSchema, Predicate, Property, Rule, Schema, TextFormat, ValidSchema, ValidationReport,
     ValuePath, field_key,
 };
 use serde::{Deserialize, Serialize};
@@ -158,7 +158,7 @@ fn build_delay_input_schema() -> Result<ValidSchema, ValidationReport> {
             Property::string(field_key!("datetime"))
                 .label("Resume at")
                 .placeholder("2026-06-19T00:00:00Z")
-                .hint(InputHint::DateTime)
+                .format(TextFormat::DateTime)
                 .active_when(requires_until),
         )
         .property(

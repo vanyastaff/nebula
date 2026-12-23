@@ -12,7 +12,7 @@
 use serde::Serialize;
 
 use super::{
-    RulePattern,
+    RulePattern, TextFormat,
     helpers::{format_json_number, json_number_cmp},
 };
 use crate::{
@@ -37,6 +37,8 @@ pub enum ValueRule {
     MaxLength(usize),
     /// String must take at most `n` bytes in UTF-8.
     MaxBytes(usize),
+    /// String must have the spelling of the format.
+    Format(TextFormat),
     /// String must match the regex.
     Pattern(RulePattern),
     /// Number must be >= bound.
@@ -65,6 +67,7 @@ impl std::fmt::Debug for ValueRule {
             Self::MinLength(_) => "ValueRule::MinLength(<protected>)",
             Self::MaxLength(_) => "ValueRule::MaxLength(<protected>)",
             Self::MaxBytes(_) => "ValueRule::MaxBytes(<protected>)",
+            Self::Format(_) => "ValueRule::Format(<protected>)",
             Self::Pattern(_) => "ValueRule::Pattern(<protected>)",
             Self::Min(_) => "ValueRule::Min(<protected>)",
             Self::Max(_) => "ValueRule::Max(<protected>)",
@@ -107,7 +110,8 @@ fn type_mismatch(
 impl ValueRule {
     /// Validates a JSON value against this rule.
     ///
-    /// Kind-bound rules (`MinLength`, `MaxLength`, `MaxBytes`, `Pattern`, `Email`, `Url`
+    /// Kind-bound rules (`MinLength`, `MaxLength`, `MaxBytes`, `Pattern`, `Format`,
+    /// `Email`, `Url`
     /// → string; `Min`, `Max`, `GreaterThan`, `LessThan` → number;
     /// `MinItems`, `MaxItems` → array) return `ValidationError::type_mismatch`
     /// (code `type_mismatch`, params `expected` / `actual` / `value`) when
@@ -156,6 +160,19 @@ impl ValueRule {
                         ValidationError::new("max_bytes", "Must be at most {max} bytes")
                             .with_param("max", n.to_string())
                             .with_param("actual", s.len().to_string()),
+                        value,
+                        disclosure,
+                    ));
+                }
+                Ok(())
+            },
+            Self::Format(format) => {
+                let s = value
+                    .as_str()
+                    .ok_or_else(|| type_mismatch(value, "string", disclosure))?;
+                if !format.accepts(s) {
+                    return Err(with_input_value(
+                        ValidationError::invalid_format("", format.as_str()),
                         value,
                         disclosure,
                     ));

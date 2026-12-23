@@ -9,6 +9,7 @@ mod condition;
 pub mod context;
 pub mod deferred;
 mod deserialize;
+mod format;
 mod limits;
 mod logic;
 mod pattern;
@@ -25,6 +26,7 @@ pub use condition::{Condition, ConditionOutcome};
 pub use constructors::RuleOperands;
 pub use context::PredicateContext;
 pub use deferred::DeferredRule;
+pub use format::{MAX_DECIMAL_DIGITS, TextFormat};
 pub use limits::{
     MAX_RULE_DEPTH, MAX_RULE_JSON_DEPTH, MAX_RULE_JSON_NODES, MAX_RULE_NODES, MAX_RULE_OPERANDS,
     MAX_RULE_TEXT_BYTES, RuleBudget, RuleBuildError,
