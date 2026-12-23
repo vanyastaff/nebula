@@ -93,7 +93,10 @@ use crate::{
 ///         _properties: &Self::Config,
 ///         _ctx: &CredentialContext,
 ///     ) -> Result<ResolveResult<SecretToken, OAuth2Pending>, CredentialError> {
-///         Ok(ResolveResult::Complete(SecretToken::new(SecretString::new("access-token"))))
+///         Ok(ResolveResult::Complete {
+///             state: SecretToken::new(SecretString::new("access-token")),
+///             account: None,
+///         })
 ///     }
 ///
 ///     async fn continue_resolve(
@@ -104,7 +107,10 @@ use crate::{
 ///         // Validate the callback against the stored anti-CSRF state, then
 ///         // exchange the authorization code for an access token.
 ///         let _ = (pending, input);
-///         Ok(ResolveResult::Complete(SecretToken::new(SecretString::new("access-token"))))
+///         Ok(ResolveResult::Complete {
+///             state: SecretToken::new(SecretString::new("access-token")),
+///             account: None,
+///         })
 ///     }
 /// }
 ///

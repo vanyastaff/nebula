@@ -24,9 +24,9 @@ use crate::runtime::executor::{execute_begin_with_intent, execute_continue_with_
 use crate::runtime::{ResolveResponse, dispatch_revoke, dispatch_test, execute_resolve};
 use crate::state_envelope::{StateEnvelopeError, decode_state_payload, encode_state_payload};
 use crate::{
-    Capabilities, Credential, CredentialContext, CredentialState, ErasedPendingStore, Interactive,
-    PendingToken, ReauthReason, RefreshAttempt, RefreshNotAppliedContext, Refreshable, Revocable,
-    StateWireFingerprint, Testable,
+    AccountName, Capabilities, Credential, CredentialContext, CredentialState, ErasedPendingStore,
+    Interactive, PendingToken, ReauthReason, RefreshAttempt, RefreshNotAppliedContext, Refreshable,
+    Revocable, StateWireFingerprint, Testable,
     contract::{RefreshReauthPhase, RefreshReportKind},
 };
 
@@ -192,6 +192,16 @@ impl<'a> From<&'a crate::StoredLiveCredential> for StoredState<'a> {
     }
 }
 
+impl<'a> From<&'a ResolvedState> for StoredState<'a> {
+    fn from(resolved: &'a ResolvedState) -> Self {
+        Self {
+            data: &resolved.data,
+            kind: &resolved.state_kind,
+            version: resolved.state_version,
+        }
+    }
+}
+
 /// [`CredentialOperations`] without the type they came from.
 #[derive(Clone, Copy)]
 pub struct ErasedOperations {
@@ -312,6 +322,8 @@ pub(crate) struct ResolvedState {
     pub(crate) state_version: u32,
     /// `C::State::expires_at()` at resolve time, if any.
     pub(crate) expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Whose account it is, if the provider said so.
+    pub(crate) account: Option<AccountName>,
     /// Evidence governing whether a failed durable write may be replayed.
     pub(crate) completion_evidence: AcquisitionCompletionEvidence,
 }
@@ -660,8 +672,8 @@ where
     C: Credential,
 {
     match response {
-        ResolveResponse::Complete(state) => {
-            serialize_state(&state, evidence).map(AcquireOutcome::Complete)
+        ResolveResponse::Complete { state, account } => {
+            serialize_state(&state, account, evidence).map(AcquireOutcome::Complete)
         },
         ResolveResponse::Pending { token, interaction } => {
             Ok(AcquireOutcome::Pending { token, interaction })
@@ -706,6 +718,7 @@ fn map_state_envelope_error_internal(error: StateEnvelopeError) -> CredentialSer
 #[tracing::instrument(name = "credential.state.serialize", skip_all, fields(state_kind = S::KIND))]
 fn serialize_state<S: CredentialState + StateWireFingerprint>(
     state: &S,
+    account: Option<AccountName>,
     completion_evidence: AcquisitionCompletionEvidence,
 ) -> Result<ResolvedState, CredentialServiceError> {
     // Bytes cross directly into the owned encryption boundary. A provider's
@@ -725,6 +738,7 @@ fn serialize_state<S: CredentialState + StateWireFingerprint>(
         state_kind: S::KIND.to_owned(),
         state_version: S::VERSION,
         expires_at: state.expires_at(),
+        account,
         completion_evidence,
     })
 }

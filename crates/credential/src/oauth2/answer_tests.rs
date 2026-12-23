@@ -2,8 +2,8 @@ use nebula_storage_port::SecretBytes;
 
 use super::*;
 
-fn response(status: u16, body: &[u8]) -> TokenPostResponse {
-    TokenPostResponse::try_new(status, SecretBytes::new(body.to_vec()))
+fn response(status: u16, body: &[u8]) -> OAuthResponse {
+    OAuthResponse::try_new(status, SecretBytes::new(body.to_vec()))
         .expect("test response is policy-valid")
 }
 
@@ -268,6 +268,62 @@ fn an_answer_that_is_not_a_clear_refusal_proves_nothing() {
         assert_unclear(status, "");
         assert_unclear(status, r#"{"error":"invalid_client"}"#);
     }
+}
+
+/// An answer with an ID token whose claims are `claims`.
+fn account(claims: &str) -> Option<String> {
+    let claims = URL_SAFE_NO_PAD.encode(claims);
+    let body = format!(r#"{{"access_token":"tok","id_token":"e30.{claims}.sig"}}"#);
+    issued(&body).account.map(String::from)
+}
+
+#[test]
+fn an_id_token_names_the_account() {
+    for (claims, expected) in [
+        // Google.
+        (
+            r#"{"iss":"https://accounts.google.com","sub":"1","email":"ann@acme.example"}"#,
+            "ann@acme.example",
+        ),
+        // Microsoft; the claim is the one it keeps for display.
+        (
+            r#"{"preferred_username":"ann@contoso.example","email":"a@b.example","name":"Ann"}"#,
+            "ann@contoso.example",
+        ),
+        (r#"{"preferred_username":"","name":"Анна"}"#, "Анна"),
+        (
+            r#"{"preferred_username":7,"email":"a@b.example"}"#,
+            "a@b.example",
+        ),
+    ] {
+        assert_eq!(account(claims).as_deref(), Some(expected), "{claims}");
+    }
+}
+
+#[test]
+fn an_id_token_without_a_name_does_not_fail_the_login() {
+    for claims in [
+        "{}",
+        r#"{"sub":"1"}"#,
+        "[]",
+        "no json",
+        r#"{"name":"\u0007"}"#,
+    ] {
+        assert_eq!(account(claims), None, "{claims}");
+    }
+    for id_token in [
+        r#""""#,
+        r#""one part""#,
+        r#""a.%%%.c""#,
+        "null",
+        "7",
+        "[1]",
+        r#"{"a":1}"#,
+    ] {
+        let body = format!(r#"{{"access_token":"tok","id_token":{id_token}}}"#);
+        assert!(issued(&body).account.is_none(), "{id_token}");
+    }
+    assert!(issued(r#"{"access_token":"tok"}"#).account.is_none());
 }
 
 #[test]

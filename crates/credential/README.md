@@ -246,6 +246,18 @@ address: GitHub, Google, Microsoft and Slack in
 service sends the browser back to the callback address of the deployment
 (`CredentialService::with_callback_url`).
 
+A credential remembers whose account it is: `CredentialHead::account`, the `account` of a
+credential in the HTTP API. It is there for people, who tell two credentials of one service apart
+by it, and nothing is decided by it. It comes from the login:
+
+- An answer with an ID token has it, which the scope `openid` asks for. The claims
+  `preferred_username`, `email` and `name` are read, in this order.
+- Otherwise a type that implements `Testable` is asked once the login is complete. The question
+  gets five seconds, and no answer to it fails the login. GitHub and Slack are asked this way, with
+  an `OAuth2Whoami`, which serves the check of a stored credential as well.
+
+Renames and renewals keep the name. New material brings its own or none.
+
 For every other provider there is `oauth2`. Its form takes the addresses, which stand in the
 documentation of the provider. For Atlassian, for example, they are
 `https://auth.atlassian.com/authorize?audience=api.atlassian.com&prompt=consent` and

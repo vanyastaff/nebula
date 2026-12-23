@@ -2,8 +2,8 @@ use nebula_api_contract::v1::{
     auth::{LoginRequest, LoginResponse, OAuthCallbackParams, OAuthProvider},
     credential::{
         CredentialLifecycleState, CredentialReconcileDecisionV1, CredentialReconcileOperationV1,
-        CredentialResponse, ReconcileCredentialRequest, ReconcileCredentialResponse,
-        TestCredentialResponse,
+        CredentialResponse, CredentialSummary, ReconcileCredentialRequest,
+        ReconcileCredentialResponse, TestCredentialResponse,
     },
     execution::{ExecutionDetailResponse, ExecutionResponse, StartExecutionRequest},
     problem::ProblemDetails,
@@ -79,6 +79,21 @@ fn responses_omitting_empty_collections_decode_from_their_own_output() {
         "created_at":"2026-10-05T00:00:00Z", "updated_at":"2026-10-05T00:00:00Z",
         "version":1, "lifecycle":{"status":"ready"}
     }));
+    round_trip::<CredentialSummary>(json!({
+        "id":"cred_01", "credential_key":"github.oauth2", "name":"Work",
+        "auth_pattern":"OAuth2", "version":1, "lifecycle":{"status":"ready"},
+        "account":"octocat"
+    }));
+    for account in [json!({}), json!({"account":"octocat"})] {
+        let mut checked = json!({
+            "status":"success", "message":"accepted", "tested_at":"2026-10-05T00:00:00Z"
+        });
+        checked
+            .as_object_mut()
+            .expect("an object")
+            .extend(account.as_object().expect("an object").clone());
+        round_trip::<TestCredentialResponse>(checked);
+    }
     // A problem body without extension members must not decode as `Some({})`.
     let problem: ProblemDetails = serde_json::from_value(json!({
         "type":"about:blank", "title":"Not Found", "status":404

@@ -1,6 +1,7 @@
 //! `google.oauth2`.
 //!
-//! Facts: <https://developers.google.com/identity/protocols/oauth2/web-server>.
+//! Facts: <https://developers.google.com/identity/protocols/oauth2/web-server>,
+//! <https://developers.google.com/identity/openid-connect/openid-connect>.
 
 use nebula_credential::{
     AuthStyle, CredentialContext, CredentialError, Metadata, OAuth2Pending, OAuth2Service,
@@ -10,6 +11,8 @@ use nebula_credential::{
 use nebula_schema::Schema;
 use serde::Deserialize;
 
+use crate::scopes::with_scopes;
+
 /// Google issues a refresh token for `access_type=offline`, and to a user who
 /// agreed before only if they are asked again, which `prompt=consent` does.
 const GOOGLE: OAuth2Service<'static> = OAuth2Service::new(
@@ -18,6 +21,9 @@ const GOOGLE: OAuth2Service<'static> = OAuth2Service::new(
 )
 // The only place the documentation names for the two.
 .with_auth_style(AuthStyle::PostBody);
+
+/// With these Google adds an ID token that has the address of the account.
+const IDENTITY: [&str; 2] = ["openid", "email"];
 
 /// Setup form of `google.oauth2`: the client registered in a Google Cloud
 /// project.
@@ -37,10 +43,10 @@ pub struct GoogleOAuth2Properties {
     #[property(
         display(
             label = "Scopes",
-            description = "What the token may do, for example https://www.googleapis.com/auth/drive.readonly."
+            description = "What the token may do, for example https://www.googleapis.com/auth/drive.readonly. Nebula adds openid and email, so that it can show whose account it is."
         ),
         input(required),
-        validate(items(min = 1, max = 64), unique, each(length(min = 1, max = 256)))
+        validate(items(min = 1, max = 62), unique, each(length(min = 1, max = 256)))
     )]
     pub scopes: Vec<String>,
 }
@@ -84,7 +90,7 @@ impl GoogleOAuth2Credential {
         GOOGLE.begin_login(
             &properties.client_id,
             &properties.client_secret,
-            &properties.scopes,
+            &with_scopes(&properties.scopes, &IDENTITY),
             ctx,
         )
     }

@@ -421,7 +421,7 @@ mod tests {
 
     use super::*;
     use crate::runtime::refresh::transport::{
-        RefreshTransportError, TokenPostRequest, TokenPostResponse,
+        OAuthResponse, RefreshTransportError, TokenPostRequest,
     };
 
     struct CanaryTransport {
@@ -433,7 +433,7 @@ mod tests {
             &'a self,
             _request: TokenPostRequest,
         ) -> std::pin::Pin<
-            Box<dyn Future<Output = Result<TokenPostResponse, RefreshTransportError>> + Send + 'a>,
+            Box<dyn Future<Output = Result<OAuthResponse, RefreshTransportError>> + Send + 'a>,
         > {
             Box::pin(async { Err(RefreshTransportError::Send) })
         }

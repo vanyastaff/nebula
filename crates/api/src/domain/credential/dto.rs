@@ -152,6 +152,7 @@ mod tests {
             version: 42,
             lifecycle: CredentialLifecycleState::Ready,
             tags: HashMap::from([(SECRET_CANARY.to_owned(), SECRET_CANARY.to_owned())]),
+            account: Some(SECRET_CANARY.to_owned()),
         };
         let summary = CredentialSummary {
             id: "cred-123".to_owned(),
@@ -161,6 +162,7 @@ mod tests {
             expires_at: None,
             version: 42,
             lifecycle: CredentialLifecycleState::Ready,
+            account: Some(SECRET_CANARY.to_owned()),
         };
 
         for debug in [format!("{response:?}"), format!("{summary:?}")] {
@@ -250,6 +252,7 @@ mod tests {
             TestCredentialResponse::Success {
                 message: SECRET_CANARY.to_owned(),
                 tested_at: "2026-07-21T12:34:56Z".to_owned(),
+                account: Some(SECRET_CANARY.to_owned()),
             },
             TestCredentialResponse::Failed {
                 code: CredentialTestFailureCodeV1::Other,

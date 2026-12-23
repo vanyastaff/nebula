@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU64};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use nebula_credential::AccountName;
 use nebula_storage_port::{
     Scope,
     store::{
@@ -157,6 +158,8 @@ pub struct CredentialGatewayRecord {
     pub description: Option<String>,
     /// Deterministically ordered user tags.
     pub tags: BTreeMap<String, String>,
+    /// Whose account at the provider it is, when the provider said so.
+    pub account: Option<AccountName>,
 }
 
 impl fmt::Debug for CredentialGatewayRecord {
@@ -173,6 +176,7 @@ impl fmt::Debug for CredentialGatewayRecord {
             .field("display_name_present", &self.display_name.is_some())
             .field("description_present", &self.description.is_some())
             .field("tag_count", &self.tags.len())
+            .field("account_present", &self.account.is_some())
             .finish()
     }
 }
@@ -223,11 +227,14 @@ pub enum CredentialGatewayTestFailure {
 }
 
 /// Provider connectivity result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CredentialGatewayTestResult {
     /// Provider accepted the credential.
-    Success,
+    Success {
+        /// Whose account it is, when the provider said so.
+        account: Option<AccountName>,
+    },
     /// Provider rejected the credential with a payload-free classification.
     Failed(CredentialGatewayTestFailure),
 }
@@ -744,6 +751,7 @@ mod tests {
             display_name: Some(CANARY.to_owned()),
             description: Some(CANARY.to_owned()),
             tags: BTreeMap::from([(CANARY.to_owned(), CANARY.to_owned())]),
+            account: AccountName::new(CANARY),
         };
 
         let debug = format!("{record:?}");

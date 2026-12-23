@@ -121,6 +121,7 @@ const CHILD_PROXY_MARKER: &str = "NEBULA_CREDENTIAL_REFRESH_PROXY_CHILD";
 enum ServerBehavior {
     Success,
     RefreshableSuccess,
+    Account,
     Redirect(u16),
     AbortAfterRequest,
     OversizedContentLength,
@@ -144,6 +145,11 @@ impl TlsFixture {
 
     pub(crate) async fn refreshable_success() -> Self {
         Self::spawn(ServerBehavior::RefreshableSuccess).await
+    }
+
+    /// Answers with the account behind a token.
+    pub(crate) async fn account() -> Self {
+        Self::spawn(ServerBehavior::Account).await
     }
 
     pub(crate) fn request_count(&self) -> usize {
@@ -371,6 +377,7 @@ async fn write_response(
         },
         ServerBehavior::Success
         | ServerBehavior::RefreshableSuccess
+        | ServerBehavior::Account
         | ServerBehavior::Redirect(_) => {},
     }
 
@@ -384,6 +391,11 @@ async fn write_response(
             "200 OK",
             String::new(),
             br#"{"access_token":"new-access","refresh_token":"rotating-refresh","token_type":"Bearer","scope":"read","expires_in":60}"#.as_slice(),
+        ),
+        ServerBehavior::Account => (
+            "200 OK",
+            String::new(),
+            br#"{"login":"octocat"}"#.as_slice(),
         ),
         ServerBehavior::Redirect(status) => (
             if status == 307 {

@@ -8,6 +8,7 @@
 //! This submodule is `pub` for escape hatches. Prefer flat root re-exports:
 //! `use nebula_credential::Credential;` (not `nebula_credential::contract::Credential`).
 
+mod account;
 pub(crate) mod any;
 mod capabilities;
 mod credential;
@@ -23,6 +24,7 @@ mod revocable;
 mod state;
 mod testable;
 
+pub use account::AccountName;
 pub use any::AnyCredential;
 pub use capabilities::Capabilities;
 pub use credential::Credential;

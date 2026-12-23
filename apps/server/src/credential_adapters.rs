@@ -12,8 +12,8 @@ use nebula_api::ports::credential_schema::{
 use nebula_credential::{
     Capabilities, CredentialRegistry,
     runtime::{
-        AcquisitionTransport, AcquisitionTransportError, RefreshTransport, RefreshTransportError,
-        TokenPostRequest, TokenPostResponse,
+        AccountRequest, AcquisitionTransport, AcquisitionTransportError, OAuthResponse,
+        RefreshTransport, RefreshTransportError, TokenPostRequest,
     },
 };
 use nebula_schema::{JsonSchemaExportError, ValidSchema};
@@ -56,7 +56,7 @@ impl RefreshTransport for ReqwestOAuthTransport {
         &'a self,
         request: TokenPostRequest,
     ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<TokenPostResponse, RefreshTransportError>> + Send + 'a>,
+        Box<dyn Future<Output = Result<OAuthResponse, RefreshTransportError>> + Send + 'a>,
     > {
         Box::pin(async move {
             post_token(&self.client, request)
@@ -74,15 +74,25 @@ impl AcquisitionTransport for ReqwestOAuthTransport {
         &'a self,
         request: TokenPostRequest,
     ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<TokenPostResponse, AcquisitionTransportError>> + Send + 'a>,
+        Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + 'a>,
     > {
         Box::pin(async move {
             post_token(&self.client, request)
                 .await
-                .map_err(|error| match error {
-                    OAuthHttpError::Send => AcquisitionTransportError::Send,
-                    OAuthHttpError::ReadBody => AcquisitionTransportError::ReadBody,
-                })
+                .map_err(AcquisitionTransportError::from)
+        })
+    }
+
+    fn ask_account<'a>(
+        &'a self,
+        request: AccountRequest,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            ask_account(&self.client, request)
+                .await
+                .map_err(AcquisitionTransportError::from)
         })
     }
 }
@@ -93,10 +103,19 @@ enum OAuthHttpError {
     ReadBody,
 }
 
+impl From<OAuthHttpError> for AcquisitionTransportError {
+    fn from(error: OAuthHttpError) -> Self {
+        match error {
+            OAuthHttpError::Send => Self::Send,
+            OAuthHttpError::ReadBody => Self::ReadBody,
+        }
+    }
+}
+
 async fn post_token(
     client: &reqwest::Client,
     request: TokenPostRequest,
-) -> Result<TokenPostResponse, OAuthHttpError> {
+) -> Result<OAuthResponse, OAuthHttpError> {
     let form_pairs: Vec<(&str, &str)> = request
         .form()
         .iter()
@@ -113,13 +132,37 @@ async fn post_token(
     }
     drop(form_pairs);
     drop(request);
+    send_bounded(builder, max_response_bytes).await
+}
 
-    let response = builder.send().await.map_err(|_| OAuthHttpError::Send)?;
+async fn ask_account(
+    client: &reqwest::Client,
+    request: AccountRequest,
+) -> Result<OAuthResponse, OAuthHttpError> {
+    let url = request.endpoint().expose_url().clone();
+    let builder = if request.posts() {
+        client.post(url)
+    } else {
+        client.get(url)
+    };
+    let builder = builder
+        .header(reqwest::header::ACCEPT, "application/json")
+        .bearer_auth(request.access_token().expose_secret());
+    let max_response_bytes = request.max_response_bytes();
+    drop(request);
+    send_bounded(builder, max_response_bytes).await
+}
+
+async fn send_bounded(
+    request: reqwest::RequestBuilder,
+    max_response_bytes: usize,
+) -> Result<OAuthResponse, OAuthHttpError> {
+    let response = request.send().await.map_err(|_| OAuthHttpError::Send)?;
     let status = response.status().as_u16();
     let body = read_bounded(response, max_response_bytes)
         .await
         .map_err(|_| OAuthHttpError::ReadBody)?;
-    TokenPostResponse::try_new(status, body).map_err(|_| OAuthHttpError::ReadBody)
+    OAuthResponse::try_new(status, body).map_err(|_| OAuthHttpError::ReadBody)
 }
 
 async fn read_bounded(

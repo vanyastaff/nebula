@@ -99,6 +99,7 @@ impl CredentialService {
             Value::String(scope.owner_id().to_owned()),
         );
         Self::set_display(&mut metadata, &display);
+        Self::set_account(&mut metadata, resolved.account.as_ref());
 
         let now = chrono::Utc::now();
         // Creation resolved the credential against its provider → stamp the
@@ -132,6 +133,7 @@ impl CredentialService {
             lifecycle: crate::CredentialLifecycleState::Ready,
             reauth_required: false,
             display,
+            account: resolved.account,
         })
     }
 
@@ -297,6 +299,7 @@ impl CredentialService {
                     LAST_VALIDATED_AT_METADATA_KEY.to_owned(),
                     Value::String(now.to_rfc3339()),
                 );
+                Self::set_account(&mut metadata, resolved.account.as_ref());
                 (
                     crate::CredentialMaterialTransition::advance(crate::MaterialUpdate::Replace(
                         crate::CredentialMaterial::new(
@@ -326,6 +329,8 @@ impl CredentialService {
                     .map(|instant| instant.with_timezone(&chrono::Utc)),
             ),
         };
+
+        let account = Self::account_from_metadata(&metadata);
 
         // No blind-overwrite path: when the caller supplied no version,
         // CAS on the version loaded above. A display-only rename racing a
@@ -380,6 +385,7 @@ impl CredentialService {
             lifecycle,
             reauth_required,
             display,
+            account,
         }
         .with_operation_status(operation_status))
     }

@@ -134,7 +134,11 @@ impl OAuth2Credential {
         match properties {
             OAuth2Properties::AuthorizationCode(form) => form.begin_login(),
             OAuth2Properties::ClientCredentials(form) => {
-                form.token(ctx).await.map(ResolveResult::Complete)
+                form.token(ctx).await.map(|state| ResolveResult::Complete {
+                    state,
+                    // The token is the application's own.
+                    account: None,
+                })
             },
         }
     }

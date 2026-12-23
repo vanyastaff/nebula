@@ -8,6 +8,7 @@ fn tokens(refresh_token: Option<&str>, scopes: Option<&[&str]>) -> IssuedTokens 
         refresh_token: refresh_token.map(SecretString::new),
         expires_at: None,
         scopes: scopes.map(owned),
+        account: None,
     }
 }
 

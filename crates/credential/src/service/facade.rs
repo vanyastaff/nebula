@@ -36,9 +36,9 @@ use crate::contract::registry::RegisteredCredential;
 use crate::resolve::InteractionRequest;
 use crate::runtime::{AcquisitionTransport, RefreshCoordinator, RefreshTransport};
 use crate::{
-    AuthPattern, CredentialAlreadyExistsKey, CredentialContext, CredentialDisplay, CredentialId,
-    CredentialPersistence, CredentialPersistenceError, CredentialRegistry, ErasedPendingStore,
-    StoredCredential, StoredCredentialHead, StoredLiveCredential,
+    AccountName, AuthPattern, CredentialAlreadyExistsKey, CredentialContext, CredentialDisplay,
+    CredentialId, CredentialPersistence, CredentialPersistenceError, CredentialRegistry,
+    ErasedPendingStore, StoredCredential, StoredCredentialHead, StoredLiveCredential,
 };
 
 use super::error::CredentialServiceError;
@@ -50,6 +50,11 @@ use crate::TenantScope;
 /// Single-writer: only the facade reads or writes it, so the multi-writer shape
 /// conflict that affected the api's old top-level metadata layout cannot recur.
 const DISPLAY_KEY: &str = "display";
+
+/// Reserved metadata key for the [`AccountName`] the provider gave at the last
+/// login. It belongs to the material: it changes with a login and with nothing
+/// else.
+const ACCOUNT_KEY: &str = "account";
 
 /// Outcome of [`CredentialCommand::Refresh`](crate::CredentialCommand::Refresh).
 /// `refreshed` distinguishes a
@@ -287,7 +292,11 @@ impl CredentialService {
     /// Project a persistence head to the public management head without
     /// touching credential material.
     pub(crate) fn head_from_projection(stored: &StoredCredentialHead) -> CredentialHead {
-        CredentialHead::from_stored(stored, Self::display_from_metadata(stored.metadata()))
+        CredentialHead::from_stored(
+            stored,
+            Self::display_from_metadata(stored.metadata()),
+            Self::account_from_metadata(stored.metadata()),
+        )
     }
 
     /// Write `display` into `metadata[DISPLAY_KEY]`, or remove the key when
@@ -324,6 +333,33 @@ impl CredentialService {
             .get(DISPLAY_KEY)
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default()
+    }
+
+    /// Write the account of new material into `metadata`, or remove the account
+    /// of the material before it. Sole writer of the reserved key.
+    pub(crate) fn set_account(
+        metadata: &mut serde_json::Map<String, Value>,
+        account: Option<&AccountName>,
+    ) {
+        match account {
+            Some(account) => {
+                metadata.insert(ACCOUNT_KEY.to_owned(), account.as_str().into());
+            },
+            None => {
+                metadata.remove(ACCOUNT_KEY);
+            },
+        }
+    }
+
+    /// Read the account back from a stored row. A malformed entry is as good as
+    /// none: a name for people must never fail a credential read.
+    pub(crate) fn account_from_metadata(
+        metadata: &serde_json::Map<String, Value>,
+    ) -> Option<AccountName> {
+        metadata
+            .get(ACCOUNT_KEY)
+            .and_then(Value::as_str)
+            .and_then(AccountName::new)
     }
 
     /// Build the minimal owner-scoped [`CredentialContext`] the resolve
@@ -421,6 +457,7 @@ mod tests {
                     display_name: Some(SECRET_CANARY.to_owned()),
                     ..CredentialDisplay::default()
                 },
+                account: AccountName::new(SECRET_CANARY),
             },
         };
         let pending = Acquisition::Pending {

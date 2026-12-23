@@ -103,6 +103,16 @@ changes are expected between minor releases — call them out here.
   A `RefreshTransport` or `AcquisitionTransport` of your own must send
   `Accept: application/json`.
 
+- **A login and a check can name the account.** Both results have a place for the
+  name, which is `None` for a provider that does not tell.
+
+  | Before | After |
+  |---|---|
+  | `ResolveResult::Complete(state)`, `ResolveResponse::Complete(state)` | `Complete { state, account }` |
+  | `TestResult::Success`, `CredentialGatewayTestResult::Success` | `Success { account }` |
+  | `TokenPostResponse`, `TokenPostResponseError` | `OAuthResponse`, `OAuthResponseError` |
+  | an `AcquisitionTransport` of your own | add `ask_account`, which sends the question with the token |
+
 - **`Provider::on_credential_refresh` says what it did with the instance.** It
   returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
   `Applied` when the instance works with the new credential, `Replace` when it
@@ -448,6 +458,18 @@ changes are expected between minor releases — call them out here.
     `oauth.callback_url_not_configured`.
   - Integration authors describe a service with `OAuth2Service`, now in
     `nebula_sdk::integration::credential` with an example.
+
+- **A credential shows whose account it is.** A user with two GitHub credentials
+  could tell them apart only by the names they gave them. A credential in the API
+  now has `account`, such as the login at GitHub, the workspace at Slack and the
+  address at Google and Microsoft. It is read at the login; credentials stored
+  earlier have it after the next one.
+  - `github.oauth2` and `slack.oauth2` can be tested:
+    `POST .../credentials/{cred}/test` asks the service whether it still takes the
+    token, and answers with `account`.
+  - Google and Microsoft are now also asked for the identity of the user, with
+    `openid email` and `openid profile`. Their consent page says so.
+  - Integration authors describe the question with `OAuth2Whoami`.
 
 - **The catalog says which credentials a resource type takes.**
   `GET /resource-types/{key}/credential-slots` lists the slots with the

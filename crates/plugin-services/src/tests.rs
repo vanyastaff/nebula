@@ -77,7 +77,7 @@ async fn google_signs_in_for_a_token_that_can_be_renewed() {
     assert_eq!(address, "https://accounts.google.com/o/oauth2/v2/auth");
     assert_eq!(query["access_type"], "offline");
     assert_eq!(query["prompt"], "consent");
-    assert_eq!(query["scope"], format!("{scope} email"));
+    assert_eq!(query["scope"], format!("{scope} email openid"));
     assert_eq!(query["code_challenge_method"], "S256");
     assert_eq!(pending.token_url, "https://oauth2.googleapis.com/token");
     assert_eq!(pending.auth_style, AuthStyle::PostBody);
@@ -89,7 +89,7 @@ async fn microsoft_signs_in_to_a_tenant_for_a_token_that_can_be_renewed() {
     let (address, query, pending) = login::<MicrosoftOAuth2Credential>(app).await;
     let common = "https://login.microsoftonline.com/common/oauth2/v2.0";
     assert_eq!(address, format!("{common}/authorize"));
-    assert_eq!(query["scope"], "Mail.Read offline_access");
+    assert_eq!(query["scope"], "Mail.Read offline_access openid profile");
     assert_eq!(query["code_challenge_method"], "S256");
     assert_eq!(pending.token_url, format!("{common}/token"));
     assert_eq!(pending.auth_style, AuthStyle::PostBody);
@@ -103,7 +103,7 @@ async fn microsoft_signs_in_to_a_tenant_for_a_token_that_can_be_renewed() {
     let (address, query, pending) = login::<MicrosoftOAuth2Credential>(app).await;
     let contoso = "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0";
     assert_eq!(address, format!("{contoso}/authorize"));
-    assert_eq!(query["scope"], "offline_access Mail.Read");
+    assert_eq!(query["scope"], "offline_access Mail.Read openid profile");
     assert_eq!(pending.token_url, format!("{contoso}/token"));
 }
 
@@ -135,6 +135,21 @@ async fn slack_signs_in_as_the_bot_of_an_app() {
     assert_eq!(pending.token_url, "https://slack.com/api/oauth.v2.access");
     assert_eq!(pending.auth_style, AuthStyle::Header);
     assert!(pending.pkce_verifier.is_none());
+}
+
+/// The form leaves room for the added scopes.
+#[tokio::test]
+async fn a_form_with_every_scope_it_takes_can_log_in() {
+    fn app(scopes: usize) -> Value {
+        let scopes: Vec<_> = (0..scopes).map(|index| format!("scope{index}")).collect();
+        json!({"client_id": "app", "client_secret": "secret", "scopes": scopes})
+    }
+    let (_, query, _) = login::<GoogleOAuth2Credential>(app(62)).await;
+    assert!(query["scope"].ends_with(" openid email"));
+    assert!(form::<GoogleOAuth2Credential>(app(63)).is_err());
+    let (_, query, _) = login::<MicrosoftOAuth2Credential>(app(61)).await;
+    assert!(query["scope"].ends_with(" offline_access openid profile"));
+    assert!(form::<MicrosoftOAuth2Credential>(app(62)).is_err());
 }
 
 /// Google, Microsoft and Slack refuse a login that asks for nothing.
@@ -190,19 +205,18 @@ fn every_service_registers_a_type_that_logs_in_and_renews() {
             nebula_plugin::RuntimeContractVersion::current(),
         )
         .expect("the set is closed");
-    for key in [
-        "github.oauth2",
-        "google.oauth2",
-        "microsoft.oauth2",
-        "slack.oauth2",
+    let renews = Capabilities::INTERACTIVE | Capabilities::REFRESHABLE;
+    // The login at Google and at Microsoft names the account itself.
+    for (key, expected) in [
+        ("github.oauth2", renews | Capabilities::TESTABLE),
+        ("google.oauth2", renews),
+        ("microsoft.oauth2", renews),
+        ("slack.oauth2", renews | Capabilities::TESTABLE),
     ] {
         let capabilities = frozen
             .credential_registry()
             .capabilities_of(key)
             .unwrap_or_else(|| panic!("{key} is registered"));
-        assert!(
-            capabilities.contains(Capabilities::INTERACTIVE | Capabilities::REFRESHABLE),
-            "{key}"
-        );
+        assert_eq!(capabilities, expected, "{key}");
     }
 }

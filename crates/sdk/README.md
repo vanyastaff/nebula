@@ -44,7 +44,7 @@ Integration authors consume credential contracts through curated SDK personas:
 
 | Surface | What you use |
 |--------|----------------|
-| **Curated integration contract** | `nebula_sdk::integration::credential::{TestFailureCode, TestResult}` for provider credential-test outcomes. This is the supported SDK path for this contract. |
+| **Curated integration contract** | `nebula_sdk::integration::credential::{AccountName, TestFailureCode, TestResult}` for provider credential-test outcomes. This is the supported SDK path for this contract. |
 | **Prelude** | `nebula_sdk::prelude::*` re-exports the common credential and OAuth2 types used in actions (`Credential`, `OAuth2Credential`, `OAuth2Token`, `CredentialContext`, `CredentialHandle`, …) — see `prelude.rs`. |
 | **Remote credential client contract** | `nebula_sdk::client::credential::v1` provides transport-neutral request/response models for credential operations, lifecycle state, RFC 9457 problems, and `Retry-After`. Optional feature `http` provides credential metadata and acquisition methods in `client::http`. Claims, leases, generations, fencing tokens, tenant proofs, and persistence tombstones are not client state. |
 
@@ -103,7 +103,7 @@ selected workspace. The response uses the universal acquisition shape. Pending r
 continue through the existing continuation contract; the server-bound intent preserves
 the original ID and determines whether completion creates or replaces material.
 
-**Migration:** Provider tests import `TestFailureCode` and `TestResult` only from the curated integration path above and construct `TestResult::Failed { code }`; the removed `reason` field is not accepted. Old `nebula_sdk::nebula_*` paths are intentionally gone. If a needed contract has no curated path, open an SDK gap instead of adding a direct implementation-crate dependency.
+**Migration:** Provider tests import `TestFailureCode` and `TestResult` only from the curated integration path above and construct `TestResult::Success { account }` or `TestResult::Failed { code }`; the removed `reason` field is not accepted. Old `nebula_sdk::nebula_*` paths are intentionally gone. If a needed contract has no curated path, open an SDK gap instead of adding a direct implementation-crate dependency.
 
 ### Procedural derive status
 

@@ -33,7 +33,7 @@ fn response(status: u16, content_type: &str, extra: &str, body: &str) -> Reply {
 }
 
 fn credential() -> String {
-    json!({"id":"cred_1","credential_key":"token","name":"Example","description":null,"auth_pattern":"bearer","capabilities":{"interactive":false,"refreshable":false,"testable":false,"revocable":false},"created_at":"2026-09-23T00:00:00Z","updated_at":"2026-09-23T00:00:00Z","expires_at":null,"version":3,"lifecycle":{"status":"ready"},"tags":{}}).to_string()
+    json!({"id":"cred_1","credential_key":"token","name":"Example","description":null,"auth_pattern":"bearer","capabilities":{"interactive":false,"refreshable":false,"testable":false,"revocable":false},"created_at":"2026-09-23T00:00:00Z","updated_at":"2026-09-23T00:00:00Z","expires_at":null,"version":3,"lifecycle":{"status":"ready"},"tags":{},"account":"octocat"}).to_string()
 }
 
 fn create_request() -> CreateCredentialRequest {
@@ -85,7 +85,7 @@ async fn crud_sends_exact_wire_contract_without_idempotency_keys() {
             200,
             "application/json",
             "",
-            r#"{"credentials":[],"total":0,"page":2,"page_size":7}"#,
+            r#"{"credentials":[{"id":"cred_2","credential_key":"token","name":"Older server","auth_pattern":"bearer","version":1,"lifecycle":{"status":"ready"}}],"total":8,"page":2,"page_size":7}"#,
         ),
         response(200, "application/json", "", &credential()),
         response(200, "application/json", "", &credential()),
@@ -94,21 +94,22 @@ async fn crud_sends_exact_wire_contract_without_idempotency_keys() {
     ])
     .await;
     let client = server.client();
-    assert_eq!(
-        client
-            .list(&ListCredentialsRequest {
-                page: Some(2),
-                page_size: Some(7),
-                credential_key: Some("a&b=?".into()),
-                auth_pattern: None
-            })
-            .await
-            .unwrap()
-            .total,
-        0
-    );
+    let page = client
+        .list(&ListCredentialsRequest {
+            page: Some(2),
+            page_size: Some(7),
+            credential_key: Some("a&b=?".into()),
+            auth_pattern: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 8);
+    assert_eq!(page.credentials[0].account, None);
     assert_eq!(client.create(&create_request()).await.unwrap().id, "cred_1");
-    assert_eq!(client.get("cred_1").await.unwrap().id, "cred_1");
+    let credential = client.get("cred_1").await.unwrap();
+    assert_eq!(credential.id, "cred_1");
+    assert_eq!(credential.account.as_deref(), Some("octocat"));
+    assert!(!format!("{credential:?}").contains("octocat"));
     assert_eq!(
         client
             .update("cred_1", &update_request())

@@ -14,7 +14,7 @@ pub mod oauth_egress;
 pub(crate) mod projection;
 pub mod refresh;
 
-pub use acquisition::{AcquisitionTransport, AcquisitionTransportError};
+pub use acquisition::{AccountRequest, AcquisitionTransport, AcquisitionTransportError};
 pub use dispatchers::{dispatch_revoke, dispatch_test};
 pub use executor::{
     ExecutorError, ResolveResponse, execute_begin, execute_continue, execute_resolve,
@@ -26,8 +26,8 @@ pub use oauth_egress::{
 };
 pub use refresh::{
     ConfigError, CredentialRefreshSchedulerConfig, CredentialRefreshSchedulerConfigError,
-    ReclaimSweepHandle, RefreshCoordConfig, RefreshCoordMetrics, RefreshCoordinator,
-    RefreshDisposition, RefreshError, RefreshRecheck, RefreshRecheckError, RefreshTransport,
-    RefreshTransportError, SentinelEscalationPolicy, SentinelEscalationPolicyError,
-    TokenPostRequest, TokenPostResponse, TokenPostResponseError,
+    OAuthResponse, OAuthResponseError, ReclaimSweepHandle, RefreshCoordConfig, RefreshCoordMetrics,
+    RefreshCoordinator, RefreshDisposition, RefreshError, RefreshRecheck, RefreshRecheckError,
+    RefreshTransport, RefreshTransportError, SentinelEscalationPolicy,
+    SentinelEscalationPolicyError, TokenPostRequest,
 };

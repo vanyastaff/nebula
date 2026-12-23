@@ -95,9 +95,10 @@ impl SdkInteractiveCredential {
         _input: &UserInput,
         _ctx: &CredentialContext,
     ) -> Result<ResolveResult<SecretToken, SdkPending>, CredentialError> {
-        Ok(ResolveResult::Complete(SecretToken::new(
-            SecretString::new(pending.secret.clone()),
-        )))
+        Ok(ResolveResult::Complete {
+            state: SecretToken::new(SecretString::new(pending.secret.clone())),
+            account: None,
+        })
     }
 }
 
