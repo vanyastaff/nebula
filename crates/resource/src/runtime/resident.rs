@@ -267,6 +267,35 @@ where
         if state.closed {
             return Err(Error::cancelled().with_resource_key(crate::key_of::<R>()));
         }
+        loop {
+            let entry = self
+                .keep_or_create(
+                    &mut state,
+                    resource,
+                    resource_config,
+                    ctx,
+                    retained,
+                    (config_fingerprint, failures_seen),
+                )
+                .await?;
+            if let Some(entry) = entry {
+                return Ok(entry);
+            }
+        }
+    }
+
+    /// Keeps the master in `state` if it may serve this acquire, or creates
+    /// the next one. `None` when a refresh landed during that create: the new
+    /// master may be on either credential and has to pass the same check.
+    async fn keep_or_create(
+        &self,
+        state: &mut ResidentState,
+        resource: &R,
+        resource_config: &R::Config,
+        ctx: &ResourceContext,
+        retained: &crate::RetainedStore<Arc<R::Instance>>,
+        (config_fingerprint, failures_seen): (u64, u64),
+    ) -> Result<Option<CreatedEntry<Arc<R::Instance>>>, Error> {
         if let Some(existing) = state.master.and_then(|id| retained.lease(id)) {
             let config_unchanged = state.built_fingerprint == config_fingerprint;
             let alive = resource.is_alive_sync(&existing);
@@ -289,7 +318,7 @@ where
                         "resident: displaced masters are still leased; serving the current master until they are released"
                     );
                 }
-                return Ok(CreatedEntry::new(Arc::clone(&existing)));
+                return Ok(Some(CreatedEntry::new(Arc::clone(&existing))));
             }
             if !may_replace {
                 return Err(Error::backpressure(format!(
@@ -349,16 +378,14 @@ where
                 },
             }
         }
-        // The create may have read the slot before or after a refresh that
-        // landed while it ran.
-        let built_epoch = resource.credential_slot_epoch();
-        state.credentials = if built_epoch == slot_epoch {
-            CredentialSync::new(built_epoch)
-        } else {
-            CredentialSync::unconfirmed(built_epoch)
-        };
         state.built_fingerprint = config_fingerprint;
-        Ok(CreatedEntry::new(entry))
+        let built_epoch = resource.credential_slot_epoch();
+        if built_epoch != slot_epoch {
+            state.credentials = CredentialSync::unconfirmed(built_epoch);
+            return Ok(None);
+        }
+        state.credentials = CredentialSync::new(built_epoch);
+        Ok(Some(CreatedEntry::new(entry)))
     }
 }
 

@@ -200,7 +200,7 @@ where
             .admitted_config_fingerprint()
             .unwrap_or_else(|| config.fingerprint());
         // Read before the create: an instance built while a refresh landed is
-        // stamped older than the slot and caught up at its next checkout.
+        // stamped older than the slot, so `accept` catches it up.
         let slot_epoch = resource.credential_slot_epoch();
         let instance = resource.create(config, ctx).await?;
         self.credentials.restart(slot_epoch);
@@ -227,12 +227,18 @@ where
     /// Decides whether the reused `Exclusive` instance may serve another
     /// lease; `false` makes the framework destroy it and build the next one.
     ///
-    /// `accept` runs only for a pooling topology, here `Exclusive`. The
-    /// instance is kept when it was built from the live config (a reload
-    /// changes the live fingerprint through
+    /// An `Exclusive` instance is kept when it was built from the live config
+    /// (a reload changes the live fingerprint through
     /// [`set_fingerprint`](Self::set_fingerprint)) and works with the live
-    /// credentials, or its refresh hook brings it to them now.
+    /// credentials, or its refresh hook brings it to them now. The other modes
+    /// reuse none and remember nothing about each: `accept` is only asked
+    /// there when a refresh landed during the create, so the hook decides.
     async fn accept(&self, entry: &mut R::Instance, resource: &R, _ctx: &ResourceContext) -> bool {
+        if !matches!(self.mode, BoundedMode::Exclusive) {
+            return CredentialSync::unconfirmed(resource.credential_slot_epoch())
+                .catch_up(resource, entry)
+                .await;
+        }
         self.built_fingerprint.load(Ordering::Acquire)
             == self.current_fingerprint.load(Ordering::Acquire)
             && self.credentials.catch_up(resource, entry).await

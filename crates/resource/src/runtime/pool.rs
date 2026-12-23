@@ -477,8 +477,9 @@ where
         };
 
         // Read before the create: a rotation landing while it runs leaves the
-        // entry stamped older than the material it may have used, so a
-        // connection-bound session evicts it rather than trusting it.
+        // entry stamped older than the material it may have used, so `accept`
+        // catches it up, and a connection-bound session evicts it rather than
+        // trusting it.
         let built_slot_epoch = resource.credential_slot_epoch();
         // The fingerprint of the config this create receives, never the live
         // one: a reload landing while the create runs moves the live

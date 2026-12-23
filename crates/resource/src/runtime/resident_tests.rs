@@ -302,7 +302,24 @@ struct SlotReadResident {
     slot: StdArc<SlotCell<FakeCred>>,
     entered_before_read: StdArc<Notify>,
     release_read: StdArc<Notify>,
+    /// Whether the next create parks before it reads the slot.
     park_before_read: StdArc<AtomicBool>,
+    creates: StdArc<AtomicU32>,
+}
+
+impl SlotReadResident {
+    /// A resource bound to [`CRED_OLD`].
+    fn new(parks_first_create: bool) -> Self {
+        let slot = SlotCell::empty();
+        slot.store(StdArc::new(FakeCred(CRED_OLD)));
+        Self {
+            slot: StdArc::new(slot),
+            entered_before_read: StdArc::default(),
+            release_read: StdArc::default(),
+            park_before_read: StdArc::new(AtomicBool::new(parks_first_create)),
+            creates: StdArc::default(),
+        }
+    }
 }
 
 impl crate::Component for SlotReadResident {
@@ -322,8 +339,9 @@ impl Provider for SlotReadResident {
     type Topology = Resident<Self>;
 
     async fn create(&self, _config: &bool, _ctx: &ResourceContext) -> Result<u32, Error> {
+        self.creates.fetch_add(1, Ordering::SeqCst);
         self.entered_before_read.notify_one();
-        if self.park_before_read.load(Ordering::SeqCst) {
+        if self.park_before_read.swap(false, Ordering::SeqCst) {
             self.release_read.notified().await;
         }
         let cred = self
@@ -369,17 +387,9 @@ const CRED_NEW: u32 = 99;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn built_epoch_records_post_create_slot_epoch_not_presample() {
-    let slot: SlotCell<FakeCred> = SlotCell::empty();
-    slot.store(StdArc::new(FakeCred(CRED_OLD)));
-    let slot = StdArc::new(slot);
+    let resource = SlotReadResident::new(true);
+    let slot = StdArc::clone(&resource.slot);
     let gen_old = slot.generation();
-
-    let resource = SlotReadResident {
-        slot: StdArc::clone(&slot),
-        entered_before_read: StdArc::new(Notify::new()),
-        release_read: StdArc::new(Notify::new()),
-        park_before_read: StdArc::new(AtomicBool::new(true)),
-    };
     let rt = Arc::new(Resident::<SlotReadResident>::new(Config::default()));
     let ctx = Arc::new(test_ctx());
     let retained = Arc::new(crate::RetainedStore::for_test());
@@ -427,17 +437,10 @@ async fn built_epoch_records_post_create_slot_epoch_not_presample() {
 }
 
 /// The create read one of two credentials and nobody can tell which, so the
-/// master is asked before a second caller gets it.
+/// master is asked before anyone gets it.
 #[tokio::test]
 async fn a_master_created_while_the_slot_changed_is_not_shared_unasked() {
-    let slot: SlotCell<FakeCred> = SlotCell::empty();
-    slot.store(StdArc::new(FakeCred(CRED_OLD)));
-    let resource = SlotReadResident {
-        slot: StdArc::new(slot),
-        entered_before_read: StdArc::new(Notify::new()),
-        release_read: StdArc::new(Notify::new()),
-        park_before_read: StdArc::new(AtomicBool::new(true)),
-    };
+    let resource = SlotReadResident::new(true);
     let rt = Resident::<SlotReadResident>::new(Config::default());
     let ctx = test_ctx();
     let retained = crate::RetainedStore::for_test();
@@ -451,33 +454,20 @@ async fn a_master_created_while_the_slot_changed_is_not_shared_unasked() {
         }
     );
     let first = first.expect("create");
-    resource.park_before_read.store(false, Ordering::SeqCst);
-
-    // Its hook is the default one, so asking means replacing.
+    // Its hook is the default one, so asking means replacing: the lease shares
+    // the second master, and so does the next one.
+    assert_eq!(resource.creates.load(Ordering::SeqCst), 2);
     let second = rt
         .clone_or_create(&resource, &true, &ctx, &retained)
         .await
-        .expect("create again");
-    assert!(!Arc::ptr_eq(first.entry(), second.entry()));
-    let third = rt
-        .clone_or_create(&resource, &true, &ctx, &retained)
-        .await
         .expect("share");
-    assert!(Arc::ptr_eq(second.entry(), third.entry()));
+    assert!(Arc::ptr_eq(first.entry(), second.entry()));
+    assert_eq!(resource.creates.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
 async fn built_epoch_matches_slot_epoch_with_no_race() {
-    let slot: SlotCell<FakeCred> = SlotCell::empty();
-    slot.store(StdArc::new(FakeCred(CRED_OLD)));
-    let slot = StdArc::new(slot);
-
-    let resource = SlotReadResident {
-        slot: StdArc::clone(&slot),
-        entered_before_read: StdArc::new(Notify::new()),
-        release_read: StdArc::new(Notify::new()),
-        park_before_read: StdArc::new(AtomicBool::new(false)),
-    };
+    let resource = SlotReadResident::new(false);
     let rt = Resident::<SlotReadResident>::new(Config::default());
     let ctx = test_ctx();
     let retained = Arc::new(crate::RetainedStore::for_test());
@@ -490,7 +480,7 @@ async fn built_epoch_matches_slot_epoch_with_no_race() {
     assert!(rt.is_initialized().await);
     assert_eq!(
         rt.built_epoch_for_test().await,
-        slot.generation(),
+        resource.slot.generation(),
         "with no racing store, built_epoch is exactly the live slot epoch"
     );
 }

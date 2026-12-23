@@ -165,15 +165,22 @@ Each built-in topology that reuses an instance remembers the slot epoch the
 instance is known to work with, and compares it with the live one before it hands
 the instance out:
 
-- **`Pooled`.** The fan-out hooks the idle instances. One that was leased meanwhile,
-  was being created, or whose hook failed gets the hooks of every declared slot when
-  it is returned or checked out. A failure there, or `Replace`, destroys it.
+- **`Pooled`.** The fan-out hooks the idle instances. One that was leased meanwhile
+  or whose hook failed gets the hooks of every declared slot when it is returned or
+  checked out. A failure there, or `Replace`, destroys it.
 - **`Resident`.** The shared instance is hooked in place. When it has to be replaced,
   the next acquire builds the new one. Leases of the old one keep it until they end.
 - **`Bounded`.** The one instance of an exclusive row is treated like a pooled one.
   The other modes build an instance for each lease, so the next lease uses the new guard.
+- **An instance being created** while the refresh lands may have read either
+  credential. In every built-in topology it gets the hooks before its first lease, or
+  another one is created in its place.
 - **A custom topology** does this itself, in `Topology::accept` and
-  `Topology::dispatch_credential_hook`.
+  `Topology::dispatch_credential_hook`. `accept` is also asked about an entry that a
+  refresh overtook while it was being created.
+
+An instance caught up this way is not hooked a second time when the fan-out's own
+delivery of that refresh arrives.
 
 A lease that already holds an instance is not interrupted: a refresh does not make
 the old secret invalid. Revoke does, and closes leases (below).

@@ -262,10 +262,11 @@ fn build(park: bool) -> (Arc<Manager>, ResourceKey, RaceResource) {
 /// credential and parks (still holding `create_lock`). While parked, the
 /// credential is rotated (`slot.store(NEW)`) and `refresh_slot` is
 /// dispatched — the dispatch must block on `create_lock`. When the build is
-/// released, the dispatch observes the freshly-stored runtime as *stale*
-/// (built epoch < slot epoch) and delivers `on_credential_refresh`, so the
-/// runtime the caller holds ends up bound to the NEW credential and the
-/// hook fired exactly once. Pre-fix the dispatch saw `current() == None`,
+/// released, the acquire observes the freshly-stored runtime as *stale*
+/// (built epoch < slot epoch) and delivers `on_credential_refresh` before it
+/// hands the runtime out; the dispatch that follows has nothing left to
+/// deliver. So the runtime the caller holds is bound to the NEW credential and
+/// the hook fired exactly once. Pre-fix the dispatch saw `current() == None`,
 /// returned `Ok(())` (false success), and the runtime served `CRED_OLD`
 /// forever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -314,9 +315,9 @@ async fn resident_create_during_rotation_delivers_hook_not_false_success() {
          is in flight (serialised create-vs-rotate)"
     );
 
-    // Release the parked build → it stores the (OLD-bound) runtime and its
-    // build epoch, releases `create_lock`; the refresh dispatch then runs
-    // and must reconcile.
+    // Release the parked build → the acquire stores the (OLD-bound) runtime,
+    // reconciles it and releases `create_lock`; the refresh dispatch then runs
+    // and finds it reconciled.
     resource.gate.release_create.notify_one();
 
     let guard = acquire_task
@@ -387,6 +388,9 @@ async fn resident_create_during_rotation_delivers_hook_not_false_success() {
 async fn refresh_slot_lock_wait_does_not_consume_the_hook_ceiling() {
     let (mgr, key, resource) = build(true);
     resource.gate.park_in_refresh.store(true, Ordering::SeqCst);
+    resource
+        .db
+        .store(Arc::new(CredentialGuard::new(FakeCred(CRED_NEW))));
 
     let acquire_task = {
         let mgr = Arc::clone(&mgr);
@@ -396,12 +400,11 @@ async fn refresh_slot_lock_wait_does_not_consume_the_hook_ceiling() {
         })
     };
 
-    // Deterministic: `create()` has read the OLD credential and is now
-    // parked, still holding `create_lock`.
+    // Deterministic: `create()` has read the credential and is now parked,
+    // still holding `create_lock`. It read the NEW one, so the hook is the
+    // dispatch's to deliver: a runtime built on the old credential would get it
+    // from the acquire (`resident_create_during_rotation_…` covers that).
     resource.gate.slot_read.notified().await;
-    resource
-        .db
-        .store(Arc::new(CredentialGuard::new(FakeCred(CRED_NEW))));
 
     let refresh_task = {
         let mgr = Arc::clone(&mgr);

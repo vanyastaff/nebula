@@ -298,7 +298,8 @@ mod checkout {
     use crate::{
         AcquireOptions, Manager, Pooled, ReleaseOutcome, ResourceGuard,
         manager::strict_fixtures::{
-            StrictPooled, bind, config, context, credential_id, pool_config, register, tenant,
+            StrictPooled, StrictPooledSession, bind, config, context, credential_id, pool_config,
+            register, tenant,
         },
         resource::ResourceConfig as _,
         runtime::lease_budget::LeaseBudget,
@@ -344,14 +345,31 @@ mod checkout {
     #[tokio::test]
     async fn the_built_slot_epoch_is_read_before_the_create() {
         let manager = Arc::new(Manager::new());
-        let resource = pooled(&manager);
+        // Its refresh hook answers `Applied`, so the acquire keeps the
+        // instance the rotation overtook.
+        let resource = register(
+            &manager,
+            StrictPooledSession::new(),
+            Pooled::new(pool_config(), config(1).fingerprint()),
+        )
+        .expect("register");
+        bind(&resource.db, credential_id(), 1, 1);
         let before = resource.db.generation();
         resource.probe.park_next_create();
         let entered = resource.probe.create_entered.notified();
 
         let acquire = tokio::spawn({
             let manager = Arc::clone(&manager);
-            async move { checkout(&manager).await }
+            async move {
+                manager
+                    .acquire_for_identity::<StrictPooledSession>(
+                        &context(),
+                        &AcquireOptions::default(),
+                        &tenant(),
+                    )
+                    .await
+                    .expect("acquire")
+            }
         });
         entered.await;
         // A rotation lands while the instance is being built.
@@ -365,6 +383,7 @@ mod checkout {
             Some(before),
             "stamped with the epoch read before the create"
         );
+        assert_eq!(resource.probe.creates(), 1);
     }
 
     #[tokio::test]

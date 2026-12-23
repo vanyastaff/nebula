@@ -69,6 +69,9 @@ struct Backend {
     opened: Arc<AtomicU32>,
     closed: Arc<Mutex<Vec<u32>>>,
     is_down: Arc<AtomicBool>,
+    /// A secret that lands in the first slot while the next session is being
+    /// opened, after the login has read the one before it.
+    landing: Arc<Mutex<Option<u32>>>,
 }
 
 impl Backend {
@@ -100,10 +103,14 @@ impl Backend {
         if self.is_down.load(Ordering::SeqCst) {
             return Err(Error::transient("connection refused"));
         }
-        Ok(Session {
+        let session = Session {
             id: self.opened.fetch_add(1, Ordering::SeqCst),
             secrets: [self.secret(0).into(), self.secret(1).into()],
-        })
+        };
+        if let Some(secret) = self.landing.lock().expect("landing").take() {
+            self.put(0, secret);
+        }
+        Ok(session)
     }
 
     async fn refresh(&self, slot: &str, session: &Session) -> Result<CredentialRefresh, Error> {
@@ -244,6 +251,14 @@ provider!(
     ["db", "cache"]
 );
 
+provider!(
+    Seats,
+    "refresh.seats",
+    Bounded<Self>,
+    Bounded::capped(2).expect("a cap"),
+    ["db"]
+);
+
 impl ResidentProvider for Shared {}
 impl ResidentProvider for TwoLoginsShared {}
 
@@ -260,6 +275,7 @@ impl PoolProvider for TwoLogins {
 }
 
 impl BoundedProvider for Device {}
+impl BoundedProvider for Seats {}
 
 /// Returns a lease and waits until its instance is back in its place.
 async fn give_back<R: Provider>(guard: ResourceGuard<R>) {
@@ -499,6 +515,45 @@ where
         1,
         "the old instance is not asked again"
     );
+}
+
+/// A refresh lands while the instance is being created, after it logged in
+/// with the credential before: not even its first lease may get it like that.
+async fn never_leases_a_login_a_refresh_overtook<R>()
+where
+    R: Tested + Component<Config = NoConfig>,
+    R::Topology: Topology<R>,
+{
+    // The hook moves the new instance.
+    let row = Row::<R>::new();
+    *row.backend.landing.lock().expect("landing") = Some(NEW);
+    let guard = row.acquire().await;
+    assert_eq!((guard.id, guard.secret()), (0, NEW), "{}", R::KEY);
+    give_back(guard).await;
+    // The fan-out comes last: the hook has already run for this refresh.
+    row.deliver("db").await.expect("deliver");
+    assert_eq!(row.backend.hooks(), [("db".to_owned(), 0)], "{}", R::KEY);
+
+    // The hook cannot: the next one logs in with the new credential.
+    let row = Row::<R>::new();
+    row.backend.answer_with(&[Answer::Replace]);
+    *row.backend.landing.lock().expect("landing") = Some(NEW);
+    let guard = row.acquire().await;
+    assert_eq!((guard.id, guard.secret()), (1, NEW), "{}", R::KEY);
+    give_back(guard).await;
+    assert!(
+        row.backend.closed.lock().expect("closed").contains(&0),
+        "{}: the overtaken instance is closed",
+        R::KEY
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_instance_created_during_a_refresh_is_not_leased_on_the_old_credential() {
+    never_leases_a_login_a_refresh_overtook::<Shared>().await;
+    never_leases_a_login_a_refresh_overtook::<Pool>().await;
+    never_leases_a_login_a_refresh_overtook::<Device>().await;
+    never_leases_a_login_a_refresh_overtook::<Seats>().await;
 }
 
 #[tokio::test]

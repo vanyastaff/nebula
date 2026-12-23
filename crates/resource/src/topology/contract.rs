@@ -563,7 +563,10 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     /// [`credential_slot_epoch`](crate::HasCredentialSlots::credential_slot_epoch)
     /// with the live one, and bring it up to date with
     /// [`Provider::on_credential_refresh`] or return `false`. The built-in
-    /// topologies do this.
+    /// topologies do this. For the same reason the framework asks about an
+    /// entry it has just created when a slot changed during
+    /// [`create_entry`](Topology::create_entry), which may have used either
+    /// credential; also on a topology that does not [pool](Topology::pools).
     fn accept(
         &self,
         _entry: &mut Self::Entry,

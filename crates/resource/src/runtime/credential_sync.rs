@@ -10,7 +10,8 @@
 //!    instances it can reach ([`CredentialSync::deliver`]);
 //! 2. before an instance is handed out (or pooled again), one the refresh did
 //!    not reach, or whose hook failed, gets the hooks now
-//!    ([`CredentialSync::catch_up`]);
+//!    ([`CredentialSync::catch_up`]). That includes an instance a refresh
+//!    overtook while it was being created, before its first lease;
 //! 3. an instance the hook answered [`CredentialRefresh::Replace`] for, or
 //!    could not bring up to date, is replaced.
 //!
@@ -32,6 +33,10 @@ const CONFIRMED: u8 = 0;
 const UNCONFIRMED: u8 = 1;
 /// The instance stays on an old credential for good.
 const REPLACE: u8 = 2;
+/// Like [`CONFIRMED`], by the refresh hooks of every slot at this epoch: the
+/// fan-out's delivery of the same refresh, which may still be on its way, has
+/// nothing left to do.
+const CAUGHT_UP: u8 = 3;
 
 /// How far one instance follows the credential slots of its resource.
 ///
@@ -69,7 +74,7 @@ impl CredentialSync {
     /// Starts over for the next instance in the same place, created when the
     /// slots were at `built_epoch`.
     pub(crate) fn restart(&self, built_epoch: u64) {
-        self.confirm(built_epoch);
+        self.confirm(built_epoch, CONFIRMED);
     }
 
     /// The slot epoch the instance is known to work with.
@@ -79,7 +84,14 @@ impl CredentialSync {
 
     /// Whether the instance works with the credentials at `live_epoch`.
     pub(crate) fn is_current(&self, live_epoch: u64) -> bool {
-        self.state.load(Ordering::Acquire) == CONFIRMED && self.epoch() == live_epoch
+        let is_confirmed = matches!(self.state.load(Ordering::Acquire), CONFIRMED | CAUGHT_UP);
+        is_confirmed && self.epoch() == live_epoch
+    }
+
+    /// Whether [`catch_up`](Self::catch_up) already ran the refresh hooks for
+    /// the credentials at `live_epoch`.
+    fn is_caught_up(&self, live_epoch: u64) -> bool {
+        self.state.load(Ordering::Acquire) == CAUGHT_UP && self.epoch() == live_epoch
     }
 
     /// Whether the instance is only waiting to be replaced.
@@ -88,7 +100,9 @@ impl CredentialSync {
     }
 
     /// Delivers the fan-out's hook for `slot` to `instance`: the refresh hook,
-    /// or the revoke hook when `refresh` is `false`.
+    /// or the revoke hook when `refresh` is `false`. An acquire that came first
+    /// and [caught the instance up](Self::catch_up) leaves no refresh to
+    /// deliver.
     ///
     /// # Errors
     ///
@@ -115,6 +129,9 @@ impl CredentialSync {
         // Read before the hook: a refresh landing while it runs moves the live
         // epoch past this one, and the instance is caught up again.
         let live_epoch = resource.credential_slot_epoch();
+        if self.is_caught_up(live_epoch) {
+            return Ok(());
+        }
         let before = self.state.swap(UNCONFIRMED, Ordering::AcqRel);
         let answer = bounded_hook::<R, _>(
             "on_credential_refresh",
@@ -128,7 +145,7 @@ impl CredentialSync {
             CredentialRefresh::Applied if R::credential_slot_names().len() > 1 => {
                 self.state.store(before, Ordering::Release);
             },
-            CredentialRefresh::Applied => self.confirm(live_epoch),
+            CredentialRefresh::Applied => self.confirm(live_epoch, CONFIRMED),
         }
         Ok(())
     }
@@ -170,13 +187,13 @@ impl CredentialSync {
             self.state.store(REPLACE, Ordering::Release);
             return false;
         }
-        self.confirm(live_epoch);
+        self.confirm(live_epoch, CAUGHT_UP);
         true
     }
 
-    fn confirm(&self, live_epoch: u64) {
+    fn confirm(&self, live_epoch: u64, state: u8) {
         self.epoch.store(live_epoch, Ordering::Release);
-        self.state.store(CONFIRMED, Ordering::Release);
+        self.state.store(state, Ordering::Release);
     }
 }
 
