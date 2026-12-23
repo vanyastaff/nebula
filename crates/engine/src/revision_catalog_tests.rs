@@ -23,7 +23,6 @@ use super::*;
 #[derive(Debug, serde::Deserialize, nebula_schema::Schema)]
 struct EmptyRecordInput {
     #[serde(skip)]
-    #[field(skip)]
     _object_shape: (),
 }
 

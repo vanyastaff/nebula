@@ -8,8 +8,7 @@ enum Color {
 #[derive(Schema)]
 #[allow(dead_code)]
 struct Bad {
-    #[field(enum_select)]
-    #[validate(url)]
+    #[property(validate(url))]
     c: Color,
 }
 

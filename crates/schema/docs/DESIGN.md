@@ -136,10 +136,14 @@ Derived authoring accepts structured `#[property(...)]` on data fields.
 `display(...)` records presentation annotations, `input(...)` records
 requiredness, expression policy and secret protection, and `validate(...)`
 records value rules. The macro lowers these sections to the existing `Property`
-runtime representation and rejects unimplemented Phase-5 sections such as
-`options(...)` rather than silently treating them as hints. Legacy `#[field]`
-and `#[validate]` remain for current in-workspace declarations, but new code
-should use the property grammar.
+runtime representation. It is the only grammar: what the Rust type or serde says
+already (the key, a skipped field, the options of an enum) has no key in it, so
+the two cannot disagree. `#[validate]` belongs to the `Validator` derive of
+`nebula-validator` alone, and this derive does not read it.
+
+Whether a named type is a choice, a file, a record or a union is known only to
+the compiler, so the generated code asks the type: `HasSchema::CHOICES`, set by
+`#[derive(EnumSelect)]`, and then the shape of its schema.
 
 Duplicate settings, conflicting expression modes, inapplicable validation rules,
 arguments on boolean flags and property attributes on unsupported locations are
@@ -278,7 +282,7 @@ protected text rather than constructing an ordinary plaintext JSON string. The
 tree recursively applies field output aliases and active mode payload schemas before
 the root union's serde tagging. Its decode error erases visitor diagnostics before
 they can enter a public error chain.
-For derived schemas, every `#[field(secret)]` leaf (including the `T` in `Option<T>`)
+For derived schemas, every `input(secret)` leaf (including the `T` in `Option<T>`)
 must explicitly implement `SecretInput`, whose supertraits require owned
 deserialization and zeroization on drop. `get_secret`, `expose`, and `SecretWire`
 are explicit lower-level disclosure paths. The `audit-secret-expose` feature changes
@@ -306,8 +310,7 @@ execution stays centralized at `validate_rules_with_ctx` and
   action, credential or resource used it, and each rule had to be written twice.
   What it checked about serde options and defaults is now in `#[derive(Schema)]`.
   Separate `#[slot(...)]` dependencies stay outside `HasSchema` and persisted values.
-  Current `#[field(...)]` / `#[validate(...)]` helpers remain accepted for
-  existing declarations. Presentation must not affect value requiredness or
+  Presentation must not affect value requiredness or
   grant slot authority. Full schema equality remains conservative and includes
   UI fields; root shapes and exact-schema proof boundaries are unchanged.
 - `schema.rs`, `field.rs`, `builder/`, and `lint/mod.rs`: definitions, construction,

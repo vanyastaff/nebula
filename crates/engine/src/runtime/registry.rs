@@ -391,7 +391,7 @@ mod tests {
 
     #[derive(serde::Deserialize, nebula_schema::Schema)]
     struct InvalidPatternInput {
-        #[validate(pattern = "[")]
+        #[property(validate(pattern = "["))]
         value: String,
     }
 

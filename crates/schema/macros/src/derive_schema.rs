@@ -3,7 +3,7 @@
 //! Generates a fallible `HasSchema` implementation whose schema or construction
 //! report is computed once and cached behind a `OnceLock`.
 
-use proc_macro2::{Span, TokenStream as TokenStream2};
+use proc_macro2::{Literal, Span, TokenStream as TokenStream2};
 use quote::{quote, quote_spanned};
 use syn::{
     Data, DataStruct, DeriveInput, Field, Fields, Ident, Token, Type, ext::IdentExt,
@@ -21,10 +21,9 @@ use crate::{
     type_infer::{FieldKind, classify, secret_leaf_type},
 };
 
-/// One alias use (a read-alias or an `emit_as` output key) tagged with the
-/// canonical key of the field that declares it, so compile-time collision checks
-/// can distinguish a same-field read+emit_as reuse (allowed) from a cross-field
-/// collision (rejected), mirroring the runtime `lint_alias_collisions_in_scope`.
+/// One read-alias tagged with the canonical key of the field that declares it,
+/// so the compile-time collision checks mirror the runtime
+/// `lint_alias_collisions_in_scope`.
 struct AliasUse {
     value: String,
     owner_key: String,
@@ -41,31 +40,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     reject_field_attributes(&input.attrs, "schema containers")?;
     let crate_path = crate::crate_path();
     let ty_name = &input.ident;
-    let generics = &input.generics;
-
-    // Reject generic type/const parameters (lifetimes are fine — a schema does not
-    // depend on one). The generated `schema()` caches its result in a single
-    // `static OnceLock`, which is shared across ALL monomorphizations of a generic
-    // type: the first-instantiated `T` would populate it and every other `T` would
-    // get that wrong schema (a silent wire-key drift). Refuse to emit an impl we
-    // cannot make correct, rather than ship the footgun. (Covers the enum/union
-    // path too: it is reached from the dispatch below.)
-    if let Some(param) = generics.type_params().next() {
-        return Err(syn::Error::new_spanned(
-            param,
-            "#[derive(Schema)] does not support generic type parameters: the generated `schema()` \
-             caches one `OnceLock` shared across every monomorphization, so all but the first `T` \
-             would get the wrong schema. Implement `HasSchema` by hand for generic types.",
-        ));
-    }
-    if let Some(param) = generics.const_params().next() {
-        return Err(syn::Error::new_spanned(
-            param,
-            "#[derive(Schema)] does not support const generic parameters: the generated `schema()` \
-             caches one `OnceLock` shared across every monomorphization. Implement `HasSchema` by \
-             hand instead.",
-        ));
-    }
+    refuse_type_parameters(&input.generics, "Schema")?;
 
     ensure_not_recursive(&input)?;
 
@@ -91,9 +66,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             },
         },
         // `#[derive(Schema)]` on an enum means "this enum IS a schema" — a tagged
-        // union (`SchemaKind::Union`), one variant per enum variant. (To embed an
-        // enum as a select *field* inside a struct, use `#[field(enum_select)]` +
-        // `#[derive(EnumSelect)]` instead — that is a `SelectField`, not a union.)
+        // union (`SchemaKind::Union`), one variant per enum variant. (A choice
+        // among names without payloads is `#[derive(EnumSelect)]` instead: that is
+        // a `SelectField`, not a union.)
         // Borrowing `&input` here while the match borrows `&input.data` is fine:
         // both are shared borrows.
         Data::Enum(_) => return crate::derive_enum_union::expand(&input),
@@ -126,13 +101,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     let mut default_checks = Vec::new();
     let mut loaders = Vec::new();
     let mut field_keys: Vec<(String, Span)> = Vec::with_capacity(fields.len());
-    // Read-aliases (from `#[serde(alias)]`) and emit-as output keys (from
-    // `#[field(emit_as)]`), each tagged with the owning field's canonical key
-    // so the collision checks can mirror the runtime `lint_alias_collisions_in_scope`
-    // (same-field read+emit_as reuse stays allowed) and so a reserved-key collision
-    // can name the alias as the culprit.
+    // Read-aliases (from `#[serde(alias)]`), each tagged with the owning field's
+    // canonical key so a reserved-key collision can name the alias as the culprit.
     let mut read_aliases: Vec<AliasUse> = Vec::new();
-    let mut emit_aliases: Vec<AliasUse> = Vec::new();
     for f in fields {
         let field_name = f
             .ident
@@ -149,7 +120,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         }
         serde.ensure_supported()?;
         // A field serde skips never reaches the wire, so it has no schema entry.
-        if field_attr.skip || serde.skip {
+        if serde.skip {
             check_skipped_attributes(&f.attrs)?;
             continue;
         }
@@ -161,8 +132,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         // Read-aliases are exactly the `#[serde(alias)]` keys — serde deserializes
         // them into this field, so the schema accepting them keeps schema and wire
         // in sync. (A schema-only alias serde would not deserialize is the very
-        // desync the serde-aware derive exists to prevent, so there is no
-        // `#[field(read_alias)]`.) serde tolerates the same alias repeated on one
+        // desync the serde-aware derive exists to prevent, so `#[property]` has no
+        // key for one.) serde tolerates the same alias repeated on one
         // field (`#[serde(alias="x", alias="x")]`), so dedup per field — emitting a
         // duplicate read-alias would make the runtime `scope_duplicate` lint reject
         // the generated schema. Each is validated as a `FieldKey` here so an
@@ -176,14 +147,6 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             field_read_aliases.push(alias.clone());
             read_aliases.push(AliasUse {
                 value: alias.clone(),
-                owner_key: key_str.clone(),
-                span: field_name.span(),
-            });
-        }
-        if let Some(emit_as) = &field_attr.emit_as {
-            check_field_key(emit_as, field_name.span())?;
-            emit_aliases.push(AliasUse {
-                value: emit_as.clone(),
                 owner_key: key_str.clone(),
                 span: field_name.span(),
             });
@@ -205,13 +168,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         loaders.extend(loader_registration(&kind, &field_attr, &crate_path));
     }
 
-    enforce_reserved_keys(
-        &schema_attrs.reserved,
-        &field_keys,
-        &read_aliases,
-        &emit_aliases,
-    )?;
-    enforce_alias_constraints(&field_keys, &read_aliases, &emit_aliases)?;
+    enforce_reserved_keys(&schema_attrs.reserved, &field_keys, &read_aliases)?;
+    enforce_alias_constraints(&field_keys, &read_aliases)?;
 
     Ok(cached_schema_impl(
         &input,
@@ -223,6 +181,37 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         },
         &loaders,
     ))
+}
+
+/// Refuse generic type and const parameters; a lifetime is fine, because a schema
+/// does not depend on one.
+///
+/// The generated `schema()` caches its result in one `static OnceLock`, which all
+/// monomorphizations of a generic type share: the first `T` would populate it and
+/// every other `T` would get that wrong schema (a silent wire-key drift).
+pub(crate) fn refuse_type_parameters(generics: &syn::Generics, derive: &str) -> syn::Result<()> {
+    if let Some(param) = generics.type_params().next() {
+        return Err(syn::Error::new_spanned(
+            param,
+            format!(
+                "#[derive({derive})] does not support generic type parameters: the generated \
+                 `schema()` caches one `OnceLock` shared across every monomorphization, so all but \
+                 the first `T` would get the wrong schema. Implement `HasSchema` by hand for generic \
+                 types."
+            ),
+        ));
+    }
+    if let Some(param) = generics.const_params().next() {
+        return Err(syn::Error::new_spanned(
+            param,
+            format!(
+                "#[derive({derive})] does not support const generic parameters: the generated \
+                 `schema()` caches one `OnceLock` shared across every monomorphization. Implement \
+                 `HasSchema` by hand instead."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Register every inbound field, so that a condition can refer to a field that is
@@ -258,20 +247,11 @@ pub(crate) fn loader_registration(
         let source = &fields.source;
         return Some(quote! { __registry.add_field_source::<#source>(); });
     }
-    if field_attr.secret || field_attr.enum_select {
-        return None;
-    }
-    let embedded = match kind.inner() {
-        FieldKind::List(item) => item,
-        other => other,
-    };
-    let FieldKind::UserDefined(ty) = embedded else {
-        return None;
-    };
+    let ty = named_type(kind.inner(), field_attr)?;
     Some(quote! { <#ty as #crate_path::HasSchema>::register_loaders(__registry); })
 }
 
-/// Cache the complete checked construction result for either derive shape.
+/// `HasSchema` with the complete checked construction result behind a cache.
 pub(crate) fn cached_schema_impl(
     input: &DeriveInput,
     build: TokenStream2,
@@ -279,7 +259,6 @@ pub(crate) fn cached_schema_impl(
 ) -> TokenStream2 {
     let crate_path = crate::crate_path();
     let ty_name = &input.ident;
-    let ty_name_str = ty_name.to_string();
     let (impl_g, ty_g, where_g) = input.generics.split_for_impl();
     let register_loaders = (!loaders.is_empty()).then(|| {
         quote! {
@@ -288,41 +267,50 @@ pub(crate) fn cached_schema_impl(
             }
         }
     });
+    let schema = cached_schema_body(&ty_name.to_string(), build);
     quote! {
         #[automatically_derived]
         impl #impl_g #crate_path::HasSchema for #ty_name #ty_g #where_g {
             #register_loaders
 
-            fn schema() -> ::core::result::Result<
+            #schema
+        }
+    }
+}
+
+/// The function `HasSchema::schema`, which builds once per type.
+pub(crate) fn cached_schema_body(type_name: &str, build: TokenStream2) -> TokenStream2 {
+    let crate_path = crate::crate_path();
+    quote! {
+        fn schema() -> ::core::result::Result<
+            #crate_path::ValidSchema,
+            #crate_path::ValidationReport,
+        > {
+            static __CACHE: ::std::sync::OnceLock<::core::result::Result<
                 #crate_path::ValidSchema,
                 #crate_path::ValidationReport,
-            > {
-                static __CACHE: ::std::sync::OnceLock<::core::result::Result<
-                    #crate_path::ValidSchema,
-                    #crate_path::ValidationReport,
-                >> = ::std::sync::OnceLock::new();
-                __CACHE
-                    .get_or_init(|| {
-                        let __span = #crate_path::__private::tracing::debug_span!(
+            >> = ::std::sync::OnceLock::new();
+            __CACHE
+                .get_or_init(|| {
+                    let __span = #crate_path::__private::tracing::debug_span!(
+                        target: "nebula_schema::derive",
+                        "schema.construct",
+                        type_name = #type_name,
+                    ).entered();
+                    let __build = || -> ::core::result::Result<
+                        #crate_path::ValidSchema,
+                        #crate_path::ValidationReport,
+                    > { #build };
+                    __build().inspect_err(|report| {
+                        #crate_path::__private::tracing::error!(
                             target: "nebula_schema::derive",
-                            "schema.construct",
-                            type_name = #ty_name_str,
-                        ).entered();
-                        let __build = || -> ::core::result::Result<
-                            #crate_path::ValidSchema,
-                            #crate_path::ValidationReport,
-                        > { #build };
-                        __build().inspect_err(|report| {
-                            #crate_path::__private::tracing::error!(
-                                target: "nebula_schema::derive",
-                                type_name = #ty_name_str,
-                                error_count = report.errors().count(),
-                                "derived schema construction failed"
-                            );
-                        })
+                            type_name = #type_name,
+                            error_count = report.errors().count(),
+                            "derived schema construction failed"
+                        );
                     })
-                    .clone()
-            }
+                })
+                .clone()
         }
     }
 }
@@ -330,7 +318,7 @@ pub(crate) fn cached_schema_impl(
 fn expand_unit(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let crate_path = crate::crate_path();
     let schema_attrs = SchemaStructAttrs::from_attrs(&input.attrs)?;
-    enforce_reserved_keys(&schema_attrs.reserved, &[], &[], &[])?;
+    enforce_reserved_keys(&schema_attrs.reserved, &[], &[])?;
     ensure_no_conditions(&schema_attrs)?;
     ensure_plain_container(input, &SerdeAttrs::from_attrs(&input.attrs)?)?;
     Ok(cached_schema_impl(
@@ -379,6 +367,9 @@ fn expand_newtype(input: &DeriveInput, payload: &Field) -> syn::Result<TokenStre
         #[automatically_derived]
         impl #impl_generics #crate_path::HasSchema for #name #type_generics #where_clause {
             const IS_FILE: bool = <#ty as #crate_path::HasSchema>::IS_FILE;
+            const CHOICES: ::core::option::Option<
+                fn() -> ::std::vec::Vec<#crate_path::SelectOption>,
+            > = <#ty as #crate_path::HasSchema>::CHOICES;
 
             fn schema() -> ::core::result::Result<
                 #crate_path::ValidSchema,
@@ -449,7 +440,7 @@ fn ensure_not_recursive(input: &DeriveInput) -> syn::Result<()> {
 
 /// Whether the field is absent from the wire, and so from the schema.
 fn is_skipped(field: &Field) -> syn::Result<bool> {
-    Ok(SerdeAttrs::from_attrs(&field.attrs)?.skip || FieldAttrs::from_attrs(&field.attrs)?.skip)
+    Ok(SerdeAttrs::from_attrs(&field.attrs)?.skip)
 }
 
 /// Whether the type names its owner, directly or as a type argument.
@@ -601,7 +592,6 @@ fn enforce_reserved_keys(
     reserved: &[syn::LitStr],
     field_keys: &[(String, Span)],
     read_aliases: &[AliasUse],
-    emit_aliases: &[AliasUse],
 ) -> syn::Result<()> {
     let mut seen = std::collections::HashSet::with_capacity(reserved.len());
     for lit in reserved {
@@ -640,19 +630,6 @@ fn enforce_reserved_keys(
                 ),
             ));
         }
-        // An emit_as re-emits the reserved key on output — reusing a reserved
-        // wire key for a different field's projected value is the output-side
-        // mirror of the input misread the reservation guards against.
-        if let Some(alias) = emit_aliases.iter().find(|a| a.value == reserved_key) {
-            return Err(syn::Error::new(
-                alias.span,
-                format!(
-                    "key `{reserved_key}` is reserved by `#[schema(reserved(..))]` but a \
-                     `#[field(emit_as = \"{reserved_key}\")]` emits it on projection output \
-                     — remove the emit_as or the reservation"
-                ),
-            ));
-        }
     }
     Ok(())
 }
@@ -662,12 +639,10 @@ fn enforce_reserved_keys(
 /// `schema()` first builds. The runtime lint remains the authoritative backstop
 /// (and covers nested scopes the derive flattens via `HasSchema`); this only
 /// covers the struct's own field scope, where a clear compile error is far better
-/// DX. Same-field read+write reuse is allowed (round-trip stable), matching the
-/// runtime.
+/// DX.
 fn enforce_alias_constraints(
     field_keys: &[(String, Span)],
     read_aliases: &[AliasUse],
-    emit_aliases: &[AliasUse],
 ) -> syn::Result<()> {
     let key_set: std::collections::HashSet<&str> =
         field_keys.iter().map(|(k, _)| k.as_str()).collect();
@@ -713,64 +688,17 @@ fn enforce_alias_constraints(
         }
     }
 
-    // alias.emit_collision: an emit_as key equals a field's canonical key.
-    // alias.emit_scope_duplicate: two fields share an emit_as key.
-    let mut seen_emit: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-    for alias in emit_aliases {
-        if key_set.contains(alias.value.as_str()) {
-            return Err(syn::Error::new(
-                alias.span,
-                format!(
-                    "emit_as key `{}` collides with a canonical field key — two fields would emit \
-                     under the same output key",
-                    alias.value
-                ),
-            ));
-        }
-        if let Some(prior) = seen_emit.insert(&alias.value, &alias.owner_key)
-            && prior != alias.owner_key
-        {
-            return Err(syn::Error::new(
-                alias.span,
-                format!(
-                    "emit_as key `{}` is already used by field `{prior}` — two fields cannot emit \
-                     under the same output key",
-                    alias.value
-                ),
-            ));
-        }
-    }
-
-    // alias.read_emit_collision: one field's read-alias equals another field's
-    // emit_as key — a wire round-trip would move data between the two fields.
-    // Same-field reuse (read + emit_as under one key) is round-trip stable, allowed.
-    for emit in emit_aliases {
-        if let Some(read) = read_aliases
-            .iter()
-            .find(|r| r.value == emit.value && r.owner_key != emit.owner_key)
-        {
-            return Err(syn::Error::new(
-                emit.span,
-                format!(
-                    "emit_as key `{}` collides with the read-alias on field `{}` — a wire \
-                     round-trip would move data between the two fields",
-                    emit.value, read.owner_key
-                ),
-            ));
-        }
-    }
-
     Ok(())
 }
 
 /// Build the token-stream expression that produces a `Field` for one struct field.
 ///
-/// The derive parses `#[field]` into a struct, so source-attribute order is lost;
+/// The derive parses `#[property]` into a struct, so source-attribute order is lost;
 /// decorators are emitted in this fixed pipeline order, matching the base derive:
 ///
 /// attribute-compatibility gauntlet -> base property -> presentation
 /// (`label` / `description` / `placeholder`) -> default -> display
-/// (`hint` / `group` / `hidden` / `widget` / `multiline`) -> expression policy ->
+/// (`hint` / `group` / `hidden` / `widget`) -> expression policy ->
 /// validation -> aliases -> finalize (secret assert / nested dispatch).
 pub(crate) fn build_field_expr(
     field: FieldContext<'_>,
@@ -789,13 +717,74 @@ pub(crate) fn build_field_expr(
     let key = quote! {
         #crate_path::FieldKey::new(#key_str)?
     };
-    let optional = kind.is_optional();
     let inner = kind.inner();
     let nested_binding = Ident::new("__nebula_nested_field", Span::mixed_site());
 
     ensure_field_attr_combinations(field_name, kind, field_attr, validate)?;
 
-    let mut property_builder = base_property_expr(
+    let decorate = |base: TokenStream2, shape: FieldShape| -> syn::Result<TokenStream2> {
+        let mut property_builder = apply_presentation_decorators(base, field_attr);
+        property_builder =
+            apply_default_decorator(property_builder, field_attr, inner, field_name, crate_path)?;
+        property_builder = apply_display_decorators(
+            property_builder,
+            field_attr,
+            inner,
+            shape,
+            field_name,
+            crate_path,
+        )?;
+        property_builder = apply_expression_policy(property_builder, field_attr, crate_path);
+        property_builder = apply_validation_decorators(
+            property_builder,
+            field_attr,
+            validate,
+            inner,
+            shape,
+            validate.required || !kind.is_optional(),
+            crate_path,
+        );
+        property_builder = apply_conditions(property_builder, field_attr, conditions)?;
+        property_builder = apply_dependencies(
+            property_builder,
+            field_name,
+            field_attr,
+            conditions,
+            crate_path,
+        )?;
+        property_builder = apply_alias_decorators(property_builder, read_aliases);
+        Ok(quote! { #property_builder.into_property() })
+    };
+    let choice = |options: TokenStream2| {
+        let multiple = matches!(inner, FieldKind::List(_)).then(|| quote! { .multiple() });
+        decorate(
+            quote! { #crate_path::Property::select(#key).extend_options(#options) #multiple },
+            FieldShape::Select,
+        )
+    };
+
+    let named_type = named_type(inner, field_attr);
+    if let Some(ty) = named_type
+        && let Some(setting) = setting_of_choice(field_attr)
+    {
+        let message = format!("`{setting}` needs an enum that derives `EnumSelect` here");
+        let choice = choice(quote! { __CHOICES() })?;
+        return Ok(quote_spanned! {ty.span()=> {
+            const __CHOICES: fn() -> ::std::vec::Vec<#crate_path::SelectOption> =
+                match <#ty as #crate_path::HasSchema>::CHOICES {
+                    ::core::option::Option::Some(__choices) => __choices,
+                    ::core::option::Option::None => ::core::panic!(#message),
+                };
+            #choice
+        }});
+    }
+
+    let shape = if field_attr.options.is_some() {
+        FieldShape::Select
+    } else {
+        FieldShape::OfType
+    };
+    let base = base_property_expr(
         &key,
         field,
         inner,
@@ -804,39 +793,7 @@ pub(crate) fn build_field_expr(
         &nested_binding,
         crate_path,
     )?;
-
-    property_builder = apply_presentation_decorators(property_builder, field_attr);
-
-    property_builder =
-        apply_default_decorator(property_builder, field_attr, inner, field_name, crate_path)?;
-
-    property_builder =
-        apply_display_decorators(property_builder, field_attr, inner, field_name, crate_path)?;
-
-    property_builder = apply_expression_policy(property_builder, field_attr, crate_path);
-
-    let required = validate.required || !optional;
-    property_builder = apply_validation_decorators(
-        property_builder,
-        field_attr,
-        validate,
-        inner,
-        required,
-        crate_path,
-    );
-
-    property_builder = apply_conditions(property_builder, field_attr, conditions)?;
-    property_builder = apply_dependencies(
-        property_builder,
-        field_name,
-        field_attr,
-        conditions,
-        crate_path,
-    )?;
-
-    property_builder = apply_alias_decorators(property_builder, field_attr, read_aliases);
-
-    let field_property = quote! { #property_builder.into_property() };
+    let field_property = decorate(base, shape)?;
     if field_attr.secret {
         let secret_type = secret_leaf_type(field_type);
         return Ok(quote! {{
@@ -845,12 +802,14 @@ pub(crate) fn build_field_expr(
             #field_property
         }});
     }
-    if let FieldKind::UserDefined(ty) = inner
-        && !field_attr.enum_select
-        && field_attr.fields.is_none()
-    {
+    let Some(ty) = named_type else {
+        return Ok(field_property);
+    };
+    let of_type = if matches!(inner, FieldKind::List(_)) {
+        field_property
+    } else {
         // Each branch finishes its concrete builder before joining as a Field.
-        return Ok(nested_field_expr(
+        nested_field_expr(
             ty,
             &key,
             &nested_binding,
@@ -858,37 +817,102 @@ pub(crate) fn build_field_expr(
             NestedPosition::Member,
             validate.file.as_ref(),
             crate_path,
-        ));
+        )
+    };
+    // Only the compiler knows whether the type is a choice among its variants.
+    if let Some(setting) = setting_without_choice(field_attr, validate) {
+        let message =
+            format!("`{setting}` does not apply to a choice among the variants of an enum");
+        return Ok(quote_spanned! {ty.span()=> {
+            const _: () = ::core::assert!(
+                <#ty as #crate_path::HasSchema>::CHOICES.is_none(),
+                #message
+            );
+            #of_type
+        }});
     }
-    Ok(field_property)
+    let choice = choice(quote! { __choices() })?;
+    Ok(quote! {
+        if let ::core::option::Option::Some(__choices) =
+            <#ty as #crate_path::HasSchema>::CHOICES
+        {
+            #choice
+        } else {
+            #of_type
+        }
+    })
 }
 
-/// Expression-policy stage: apply the `no_expression`, `expression_required`,
-/// and `expressions = ..` decorators, in the fixed pipeline order. Infallible.
+/// Which builder the decorators of a field are written for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldShape {
+    /// The one that belongs to the Rust type.
+    OfType,
+    /// A select, whatever the type of its values.
+    Select,
+}
+
+/// The type of the field, or of the items of its list, when only the compiler
+/// knows what it is: a choice, a file, a record, a union or a text.
+fn named_type<'a>(inner: &'a FieldKind, field_attr: &FieldAttrs) -> Option<&'a Type> {
+    if field_attr.secret || field_attr.source().is_some() {
+        return None;
+    }
+    let value = match inner {
+        FieldKind::List(item) => item,
+        value => value,
+    };
+    match value {
+        FieldKind::UserDefined(ty) => Some(ty),
+        _ => None,
+    }
+}
+
+/// The setting that only a choice among variants has.
+fn setting_of_choice(field_attr: &FieldAttrs) -> Option<&'static str> {
+    match (field_attr.widget, &field_attr.default) {
+        (Some(PropertyWidget::Select), _) => Some("display(widget = select)"),
+        (Some(PropertyWidget::Radio), _) => Some("display(widget = radio)"),
+        (_, Some(DefaultLit::Str(_))) => Some("input(default = \"..\")"),
+        _ => None,
+    }
+}
+
+/// The first setting that a choice among variants does not have.
+fn setting_without_choice(
+    field_attr: &FieldAttrs,
+    validate: &ValidateAttrs,
+) -> Option<&'static str> {
+    [
+        (field_attr.hint.is_some(), "display(hint = ..)"),
+        (
+            field_attr
+                .widget
+                .is_some_and(|widget| !matches!(widget, PropertyWidget::Auto)),
+            "display(widget = ..)",
+        ),
+        (validate.unique, "validate(unique)"),
+        (validate.unique_by.is_some(), "validate(unique_by(..))"),
+        (validate.each.is_some(), "validate(each(..))"),
+        (validate.file.is_some(), "validate(file(..))"),
+    ]
+    .into_iter()
+    .find_map(|(present, name)| present.then_some(name))
+}
+
+/// Expression-policy stage: apply `input(expressions = ..)`. Infallible.
 fn apply_expression_policy(
     property_builder: TokenStream2,
     field_attr: &FieldAttrs,
     crate_path: &TokenStream2,
 ) -> TokenStream2 {
-    let mut property_builder = property_builder;
-    if field_attr.no_expression {
-        property_builder = quote! { #property_builder.no_expression() };
-    }
-    if field_attr.expression_required {
-        property_builder = quote! {
-            #property_builder.expression_mode(#crate_path::ExpressionMode::Required)
-        };
-    }
-    if let Some(mode) = field_attr.expressions {
-        let mode = match mode {
-            PropertyExpressionMode::Allowed => quote! { Allowed },
-            PropertyExpressionMode::Forbidden => quote! { Forbidden },
-            PropertyExpressionMode::Required => quote! { Required },
-        };
-        property_builder =
-            quote! { #property_builder.expression_mode(#crate_path::ExpressionMode::#mode) };
-    }
-    property_builder
+    let mode = match field_attr.expressions {
+        None => return property_builder,
+        Some(PropertyExpressionMode::Allowed) => quote! { Allowed },
+        Some(PropertyExpressionMode::Forbidden) => quote! { Forbidden },
+        Some(PropertyExpressionMode::Required) => quote! { Required },
+    };
+    quote! { #property_builder.expression_mode(#crate_path::ExpressionMode::#mode) }
 }
 
 /// Validation stage: layer the required-mark, item/length/range rules, and the
@@ -900,20 +924,31 @@ fn apply_validation_decorators(
     field_attr: &FieldAttrs,
     validate: &ValidateAttrs,
     inner: &FieldKind,
+    shape: FieldShape,
     required: bool,
     crate_path: &TokenStream2,
 ) -> TokenStream2 {
     let mut property_builder = property_builder;
-    // Required: mark when `#[validate(required)]` or the Rust type is not Option.
+    // Required: mark when `input(required)` or the Rust type is not Option.
     if required {
         property_builder = quote! { #property_builder.required() };
     }
 
-    if let Some(min) = validate.min_items {
-        property_builder = quote! { #property_builder.min_items(#min) };
-    }
-    if let Some(max) = validate.max_items {
-        property_builder = quote! { #property_builder.max_items(#max) };
+    // A list states its counts itself; a select with several answers has rules.
+    for (name, count) in [
+        ("min_items", validate.min_items),
+        ("max_items", validate.max_items),
+    ] {
+        let Some(count) = count.map(Literal::u32_unsuffixed) else {
+            continue;
+        };
+        let name = Ident::new(name, Span::call_site());
+        property_builder = match shape {
+            FieldShape::OfType => quote! { #property_builder.#name(#count) },
+            FieldShape::Select => quote! {
+                #property_builder.with_rule(#crate_path::Rule::#name(#count))
+            },
+        };
     }
     if validate.unique {
         property_builder = quote! { #property_builder.unique() };
@@ -1047,23 +1082,14 @@ fn apply_dependencies(
     Ok(property_builder)
 }
 
-/// Alias stage: chain the field's read-aliases and its `emit_as` output key.
+/// Alias stage: chain the field's read-aliases.
 /// The trailing `?` in the quoted tokens is generated-code fallibility inside
 /// the emitted property constructor, not macro control flow. Infallible.
-fn apply_alias_decorators(
-    property_builder: TokenStream2,
-    field_attr: &FieldAttrs,
-    read_aliases: &[String],
-) -> TokenStream2 {
+fn apply_alias_decorators(property_builder: TokenStream2, read_aliases: &[String]) -> TokenStream2 {
     let mut property_builder = property_builder;
     for alias in read_aliases {
         property_builder = quote! {
             #property_builder.read_alias(#alias)?
-        };
-    }
-    if let Some(emit_as) = &field_attr.emit_as {
-        property_builder = quote! {
-            #property_builder.emit_as(#emit_as)?
         };
     }
     property_builder
@@ -1134,11 +1160,6 @@ fn base_property_expr(
                 "nested `Option<Option<..>>` is not supported",
             ));
         },
-        FieldKind::UserDefined(ty) if field_attr.enum_select => quote! {
-            #crate_path::Property::select(#key).extend_options(
-                <#ty as #crate_path::HasSelectOptions>::select_options(),
-            )
-        },
         FieldKind::UserDefined(_) => quote! { #nested_binding },
         FieldKind::UnsupportedInteger(name) => {
             return Err(syn::Error::new_spanned(
@@ -1178,14 +1199,18 @@ fn apply_property_widget(
     property_builder: TokenStream2,
     widget: PropertyWidget,
     inner: &FieldKind,
-    select: bool,
+    shape: FieldShape,
     secret: bool,
     field_name: &Ident,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     let unsupported = |message: &str| syn::Error::new_spanned(field_name, message);
+    let select = shape == FieldShape::Select;
     match widget {
         PropertyWidget::Auto => Ok(property_builder),
+        PropertyWidget::Radio if select && matches!(inner, FieldKind::List(_)) => Err(unsupported(
+            "`display(widget = radio)` takes one answer, and a `Vec` holds several; use `select`",
+        )),
         PropertyWidget::Select if select => {
             Ok(quote! { #property_builder.widget(#crate_path::SelectWidget::Dropdown) })
         },
@@ -1237,7 +1262,8 @@ fn apply_property_widget(
             "`display(widget = checkbox)` applies only to boolean properties",
         )),
         PropertyWidget::Select | PropertyWidget::Radio => Err(unsupported(
-            "`display(widget = select|radio)` applies only to enum-select or boolean properties",
+            "`display(widget = select)` applies only to a type with `#[derive(EnumSelect)]` or a \
+             field with `options(..)`, and `radio` also to a boolean property",
         )),
         PropertyWidget::Object => Err(unsupported(
             "`display(widget = object)` requires nested-object widget storage and is not implemented by this derive yet",
@@ -1248,9 +1274,8 @@ fn apply_property_widget(
     }
 }
 
-/// Default stage: apply `#[field(default = ..)]`. On `#[field(enum_select)]`
-/// fields the default must be a wire-variant string; otherwise the literal is
-/// lowered per the field kind.
+/// Default stage: apply `input(default = ..)`, a literal lowered per the field
+/// kind.
 fn apply_default_decorator(
     property_builder: TokenStream2,
     field_attr: &FieldAttrs,
@@ -1262,9 +1287,6 @@ fn apply_default_decorator(
     if let Some(default) = &field_attr.default {
         if matches!(default, DefaultLit::Null) {
             property_builder = quote! { #property_builder.default(#crate_path::__private::serde_json::Value::Null) };
-        } else if field_attr.enum_select {
-            property_builder =
-                apply_enum_select_default(property_builder, default, field_name, crate_path)?;
         } else {
             let default_tokens = default_lit_tokens(default, inner, field_name, crate_path)?;
             property_builder = quote! { #property_builder.default(#default_tokens) };
@@ -1273,42 +1295,22 @@ fn apply_default_decorator(
     Ok(property_builder)
 }
 
-/// `#[field(enum_select)]` default: only a string literal matching the wire
-/// JSON of one variant is accepted.
-fn apply_enum_select_default(
-    property_builder: TokenStream2,
-    default: &DefaultLit,
-    field_name: &Ident,
-    crate_path: &TokenStream2,
-) -> syn::Result<TokenStream2> {
-    match default {
-        DefaultLit::Str(s) => Ok(quote! {
-            #property_builder.default(
-                #crate_path::__private::serde_json::Value::String(#s.to_owned())
-            )
-        }),
-        _ => Err(syn::Error::new_spanned(
-            field_name,
-            "#[field(default = ..)] on `#[field(enum_select)]` fields expects a string literal matching the wire JSON for one variant (for example `\"get\"` for `HttpMethod::Get`).",
-        )),
-    }
-}
-
-/// Display stage: apply the `hint`, `group`, `hidden`, `widget`, and `multiline`
-/// decorators, in the fixed pipeline order.
+/// Display stage: apply the `hint`, `group`, `hidden` and `widget` decorators, in
+/// the fixed pipeline order.
 fn apply_display_decorators(
     property_builder: TokenStream2,
     field_attr: &FieldAttrs,
     inner: &FieldKind,
+    shape: FieldShape,
     field_name: &Ident,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     let mut property_builder = property_builder;
     if let Some(hint) = &field_attr.hint {
-        if field_attr.enum_select {
+        if shape == FieldShape::Select {
             return Err(syn::Error::new_spanned(
                 field_name,
-                "`#[field(hint = ...)]` is not applicable to `#[field(enum_select)]` fields",
+                "`display(hint = ..)` describes a text input, not a field with options",
             ));
         }
         let hint_ident = input_hint_ident(hint, field_name)?;
@@ -1325,15 +1327,11 @@ fn apply_display_decorators(
             property_builder,
             widget,
             inner,
-            field_attr.enum_select || field_attr.options.is_some(),
+            shape,
             field_attr.secret,
             field_name,
             crate_path,
         )?;
-    }
-    if field_attr.multiline && matches!(inner, FieldKind::String) && !field_attr.secret {
-        property_builder =
-            quote! { #property_builder.widget(#crate_path::StringWidget::Multiline) };
     }
     Ok(property_builder)
 }
@@ -1391,14 +1389,9 @@ fn ensure_value_rule_applicability(
         (
             validate.file.is_some()
                 && (field.secret
-                    || field.enum_select
                     || field.fields.is_some()
                     || !matches!(value, FieldKind::UserDefined(_))),
             "file validation applies only to `File` properties and lists of them",
-        ),
-        (
-            field.multiline && !matches!(kind, FieldKind::String),
-            "multiline applies only to non-secret string properties",
         ),
     ] {
         if invalid {
@@ -1407,31 +1400,6 @@ fn ensure_value_rule_applicability(
     }
     if let (Some(each), FieldKind::List(item)) = (&validate.each, kind) {
         ensure_value_rule_applicability(field_name, item, &FieldAttrs::default(), each)?;
-    }
-    Ok(())
-}
-
-/// `#[field(enum_select)]` maps to a `SelectField`; only `#[validate(required)]` is meaningful
-/// there.
-fn ensure_enum_select_validate_attrs(
-    field_name: &Ident,
-    validate: &ValidateAttrs,
-) -> syn::Result<()> {
-    if validate.min_length.is_some()
-        || validate.max_length.is_some()
-        || validate.max_bytes.is_some()
-        || validate.format.is_some()
-        || validate.pattern.is_some()
-        || validate.url
-        || validate.email
-        || validate.min.is_some()
-        || validate.max.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "on `#[field(enum_select)]` fields, `#[validate(...)]` supports only `required`; \
-             URL, email, pattern, length, and range rules apply to string or number fields",
-        ));
     }
     Ok(())
 }
@@ -1454,22 +1422,10 @@ fn ensure_options_applicability(
             "`options(..)` cannot be combined with `input(secret)`: an option list is public",
         ));
     }
-    if field_attr.enum_select {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "`options(..)` cannot be combined with `enum_select`, which already lists the options",
-        ));
-    }
     if !matches!(value, FieldKind::String | FieldKind::IntegerNumber(_)) {
         return Err(syn::Error::new_spanned(
             field_name,
             "`options(..)` applies to string and integer fields, and to `Option` or `Vec` of one",
-        ));
-    }
-    if field_attr.hint.is_some() || field_attr.multiline {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "`hint` and `multiline` describe a text input, not a field with `options(..)`",
         ));
     }
     let ValidateAttrs {
@@ -1508,7 +1464,7 @@ fn ensure_fields_applicability(
     inner: &FieldKind,
     field_attr: &FieldAttrs,
 ) -> syn::Result<()> {
-    if field_attr.options.is_some() || field_attr.enum_select {
+    if field_attr.options.is_some() {
         return Err(syn::Error::new_spanned(
             field_name,
             "`fields(..)` describes a record and cannot be combined with a list of options",
@@ -1538,7 +1494,7 @@ fn ensure_fields_applicability(
 }
 
 /// The attribute-compatibility gauntlet: every early-return pairing/exclusivity check
-/// on `#[field]`/`#[validate]` combinations, run before any field expression is built.
+/// on one field's settings, run before any field expression is built.
 fn ensure_field_attr_combinations(
     field_name: &Ident,
     kind: &FieldKind,
@@ -1597,66 +1553,17 @@ fn ensure_field_attr_combinations(
     if field_attr.fields.is_some() {
         ensure_fields_applicability(field_name, inner, field_attr)?;
     }
-    if field_attr.enum_select && field_attr.secret {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "`#[field(enum_select)]` cannot be combined with `#[field(secret)]`",
-        ));
-    }
-    if field_attr.no_expression && field_attr.expression_required {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "`#[field(no_expression)]` and `#[field(expression_required)]` are contradictory: \
-             pick exactly one expression-mode attribute",
-        ));
-    }
-    if field_attr.secret && field_attr.multiline {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "`#[field(multiline)]` does not apply to secret fields — secret values are always \
-             rendered as masked single-line input",
-        ));
-    }
     if field_attr.secret && field_attr.default.is_some() {
         return Err(syn::Error::new_spanned(
             field_name,
-            "`#[field(default = ..)]` on a secret field hard-codes plaintext into the schema; \
+            "`input(default = ..)` on a secret field hard-codes plaintext into the schema; \
              configure the value via the credential setup form instead",
         ));
     }
-    if field_attr.secret && field_attr.emit_as.is_some() {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "`#[field(emit_as = ..)]` cannot be set on a secret field — a secret is never \
-             emitted on projection output, so an `emit_as` for it would never apply",
-        ));
-    }
-    if field_attr.enum_select && matches!(kind, FieldKind::List(_)) {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "`#[field(enum_select)]` on `Vec<...>` is not supported yet — build the list field manually or omit `enum_select`",
-        ));
-    }
-    if field_attr.enum_select && !matches!(inner, FieldKind::UserDefined(_)) {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "`#[field(enum_select)]` only applies to enums (or `Option<Enum>`) that implement `HasSelectOptions` via `#[derive(EnumSelect)]`",
-        ));
-    }
-    if field_attr.enum_select {
-        ensure_enum_select_validate_attrs(field_name, validate)?;
-    }
-    if field_attr.enum_select && field_attr.multiline {
-        return Err(syn::Error::new_spanned(
-            field_name,
-            "`#[field(multiline)]` applies only to string fields, not to `#[field(enum_select)]`",
-        ));
-    }
-
     if field_attr.secret && !matches!(inner, FieldKind::String | FieldKind::UserDefined(_)) {
         return Err(syn::Error::new_spanned(
             field_name,
-            "`#[field(secret)]` requires a string-like type implementing `SecretInput`, or `Option` of one",
+            "`input(secret)` requires a string-like type implementing `SecretInput`, or `Option` of one",
         ));
     }
 
@@ -1739,6 +1646,7 @@ fn list_field_expr(
             &FieldAttrs::default(),
             each,
             item_kind,
+            FieldShape::OfType,
             false,
             crate_path,
         ),
@@ -1761,7 +1669,7 @@ fn default_lit_tokens(
     let mismatch = |expected: &str, got: &str| {
         syn::Error::new_spanned(
             field_name,
-            format!("#[field(default = ..)]: field expects {expected}, got {got}"),
+            format!("`input(default = ..)`: field expects {expected}, got {got}"),
         )
     };
     match (inner, lit) {
@@ -1795,7 +1703,7 @@ fn default_lit_tokens(
             if !f.is_finite() {
                 return Err(syn::Error::new_spanned(
                     field_name,
-                    "#[field(default = ..)]: float default must be finite (NaN / infinity are not valid JSON numbers)",
+                    "`input(default = ..)`: a float default must be finite (NaN / infinity are not valid JSON numbers)",
                 ));
             }
             // `Value::from(f64)` yields `Value::Number` for a finite value (and
@@ -1816,19 +1724,22 @@ fn default_lit_tokens(
         }),
         (FieldKind::Boolean, _) => Err(mismatch("a bool literal", "non-bool literal")),
 
-        // List / Optional / UserDefined / UnsupportedInteger defaults are
-        // explicitly out of scope — container defaults need JSON literals,
-        // which aren't expressible through the simple-literal attribute
-        // surface. Callers should drop `#[field(default = ..)]` for those.
+        // The value of a variant; construction checks that the enum has it.
+        (FieldKind::UserDefined(_), DefaultLit::Str(s)) => Ok(quote! {
+            #crate_path::__private::serde_json::Value::String(#s.to_owned())
+        }),
+
+        // Other defaults of a container need a JSON literal, which the attribute
+        // does not have.
         _ => Err(syn::Error::new_spanned(
             field_name,
-            "#[field(default = ..)] is only supported on String / Number / Boolean fields; \
-             Vec / nested object / Option fields cannot carry a literal default",
+            "`input(default = ..)` takes a literal on a string, number, boolean or enum field, `[]` \
+             on `Vec<T>` and `null` on `Option<T>`",
         )),
     }
 }
 
-/// Map `#[field(hint = "...")]` string to the corresponding `InputHint` variant.
+/// Map the `display(hint = "...")` string to the corresponding `InputHint` variant.
 fn input_hint_ident(hint: &str, span_source: &Ident) -> syn::Result<Ident> {
     let variant = match hint {
         "text" => "Text",
@@ -1850,7 +1761,7 @@ fn input_hint_ident(hint: &str, span_source: &Ident) -> syn::Result<Ident> {
             return Err(syn::Error::new(
                 span_source.span(),
                 format!(
-                    "unknown #[field(hint = \"{other}\")]; expected one of: \
+                    "unknown `display(hint = \"{other}\")`; expected one of: \
                      text, url, email, password, phone, ip, regex, markdown, cron, \
                      date, date_time, time, color, duration, uuid"
                 ),

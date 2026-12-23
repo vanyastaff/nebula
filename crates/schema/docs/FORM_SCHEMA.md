@@ -48,7 +48,36 @@ struct Delivery {
   address and a list has one value per row. Construction fails with
   `schema.condition.list_item`.
 
-A choice that brings its own fields is an enum:
+A choice from a fixed list is an enum whose variants carry nothing:
+
+```rust
+#[derive(EnumSelect, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Priority {
+    #[property(display(label = "Can wait", description = "Within a week"))]
+    Low,
+    Urgent,
+}
+
+#[derive(Schema, Deserialize)]
+struct Ticket {
+    priority: Priority,
+    #[property(display(widget = radio), input(default = "low"))]
+    escalate_to: Priority,
+    #[property(validate(items(max = 2)))]
+    notify_on: Vec<Priority>,
+}
+```
+
+- The type says that the field is a `select`, so it needs no attribute. A `Vec` is
+  a select with several answers, `Option<Priority>` one without an answer.
+- An option has the value that serde writes for the variant: `rename`,
+  `rename_all`, else the name as it stands. `#[serde(skip)]` leaves a variant out.
+- The server refuses any other value with `option.invalid`. Expressions are
+  forbidden unless the field says `input(expressions = allowed)`.
+- A type with a `HasSchema` written by hand is a choice when it sets `CHOICES`.
+
+A choice that brings its own fields is an enum too:
 
 ```rust
 #[derive(Schema, Deserialize)]
@@ -195,7 +224,7 @@ struct Message {
   options have values of that same type.
 - The options are suggestions. The server accepts a value that is not among
   them, because the list may span pages or change after the choice was made. A
-  fixed list of values is `#[field(enum_select)]`.
+  fixed list of values is an enum with `EnumSelect`.
 - `depends_on` names fields of the same record. The source receives those values
   and no others, under their field names, also when the record is embedded in
   another one. A value that is missing or is an expression is left out.

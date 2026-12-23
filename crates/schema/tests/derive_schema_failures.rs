@@ -21,7 +21,7 @@ enum Choice {
     reason = "schema construction inspects the declared default"
 )]
 struct InvalidDefault {
-    #[field(enum_select, default = "missing")]
+    #[property(input(default = "missing"))]
     choice: Choice,
 }
 
@@ -110,7 +110,7 @@ fn union_struct_variant_propagates_nested_failure() {
 #[derive(Schema)]
 #[expect(dead_code, reason = "only checked pattern construction is exercised")]
 struct InvalidPattern {
-    #[validate(pattern = "[")]
+    #[property(validate(pattern = "["))]
     value: String,
 }
 
@@ -118,7 +118,7 @@ struct InvalidPattern {
 #[expect(dead_code, reason = "only checked pattern construction is exercised")]
 enum InvalidVariantPattern {
     Item {
-        #[validate(pattern = "[")]
+        #[property(validate(pattern = "["))]
         value: String,
     },
 }

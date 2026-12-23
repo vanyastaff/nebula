@@ -1,9 +1,9 @@
 //! Integration tests for `#[derive(Schema)]` and `#[derive(EnumSelect)]`.
 
 use nebula_schema::{
-    AuthoredValue, BooleanWidget, EnumSelect, FieldKey, HasSchema, HasSelectOptions, InputHint,
-    Property, RequiredMode, Schema, SchemaKind, SecretInput, SecretWidget, StringWidget,
-    VisibilityMode, schema_of,
+    AuthoredValue, BooleanWidget, EnumSelect, ExpressionMode, FieldKey, HasSchema,
+    HasSelectOptions, InputHint, Property, RequiredMode, Schema, SchemaKind, SecretInput,
+    SecretWidget, SelectWidget, StringWidget, ValidationError, VisibilityMode, schema_of,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -19,26 +19,28 @@ impl SecretInput for TestSecret {}
 #[derive(Schema)]
 #[expect(dead_code, reason = "fields are exercised via HasSchema::schema")]
 struct HttpInput {
-    #[field(label = "URL", hint = "url")]
-    #[validate(required, url, length(max = 8192))]
+    #[property(
+        display(label = "URL", hint = "url"),
+        validate(url, length(max = 8192))
+    )]
     url: String,
 
-    #[field(label = "Method", description = "HTTP method", default = "GET")]
+    #[property(
+        display(label = "Method", description = "HTTP method"),
+        input(default = "GET")
+    )]
     method: String,
 
-    #[field(label = "Body", multiline)]
-    #[validate(length(max = 1024))]
+    #[property(display(label = "Body", widget = textarea), validate(length(max = 1024)))]
     body: Option<String>,
 
-    #[field(label = "Timeout (seconds)")]
-    #[validate(range(1..=300))]
+    #[property(display(label = "Timeout (seconds)"), validate(range(1..=300)))]
     timeout: Option<u32>,
 
-    #[field(label = "Verbose", no_expression)]
+    #[property(display(label = "Verbose"), input(expressions = forbidden))]
     verbose: bool,
 
-    #[field(secret, label = "API Key")]
-    #[validate(required)]
+    #[property(display(label = "API Key"), input(secret))]
     api_key: TestSecret,
 }
 
@@ -94,15 +96,12 @@ fn derive_schema_matches_hand_written_schema() {
     match &derived.properties()[4] {
         Property::Boolean(b) => {
             assert_eq!(b.key.as_str(), "verbose");
-            assert!(matches!(
-                b.expression,
-                nebula_schema::ExpressionMode::Forbidden
-            ));
+            assert!(matches!(b.expression, ExpressionMode::Forbidden));
         },
         other => panic!("expected BooleanField, got {other:?}"),
     }
 
-    // api_key — secret, because #[field(secret)] switched String → SecretField.
+    // api_key — secret, because input(secret) switched String → SecretField.
     match &derived.properties()[5] {
         Property::Secret(s) => {
             assert_eq!(s.key.as_str(), "api_key");
@@ -157,10 +156,7 @@ fn property_attribute_maps_to_schema_semantics_without_ui_authority() {
             assert_eq!(field.hint, InputHint::Url);
             assert_eq!(field.widget, StringWidget::Plain);
             assert!(matches!(field.required, RequiredMode::Always));
-            assert!(matches!(
-                field.expression,
-                nebula_schema::ExpressionMode::Forbidden
-            ));
+            assert!(matches!(field.expression, ExpressionMode::Forbidden));
             assert!(
                 field.rules.len() >= 3,
                 "non_empty, url, and max-length rules must all survive"
@@ -182,10 +178,7 @@ fn property_attribute_maps_to_schema_semantics_without_ui_authority() {
         Property::Boolean(field) => {
             assert_eq!(field.key.as_str(), "enabled");
             assert_eq!(field.widget, BooleanWidget::Checkbox);
-            assert!(matches!(
-                field.expression,
-                nebula_schema::ExpressionMode::Forbidden
-            ));
+            assert!(matches!(field.expression, ExpressionMode::Forbidden));
         },
         other => panic!("expected BooleanField, got {other:?}"),
     }
@@ -266,7 +259,7 @@ fn derive_handles_vec_and_nested_user_type() {
 #[expect(dead_code)]
 struct WithSkip {
     keep: String,
-    #[field(skip)]
+    #[serde(skip)]
     _internal: u64,
 }
 
@@ -303,7 +296,7 @@ struct ReservedMatchesSkippedField {
     keep: String,
     // A skipped field has no wire key, so reserving its name is not a collision —
     // this pins the skip-before-key-collection ordering in the derive.
-    #[field(skip)]
+    #[serde(skip)]
     dropped: u64,
 }
 
@@ -337,13 +330,14 @@ fn derive_reserved_allows_a_non_colliding_serde_alias() {
 
 // ── #[derive(EnumSelect)] ──────────────────────────────────────────────────
 
-#[derive(EnumSelect, Clone, Copy)]
+#[derive(EnumSelect, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 #[expect(dead_code, reason = "variants exercised via derive")]
 enum HttpMethod {
     Get,
     Post,
     Put,
-    #[field(label = "HTTP DELETE")]
+    #[property(display(label = "HTTP DELETE"))]
     Delete,
 }
 
@@ -361,16 +355,24 @@ fn derive_enum_select_generates_options() {
 #[derive(Schema)]
 #[expect(dead_code, reason = "fields exercised via HasSchema::schema")]
 struct RequestLine {
-    #[field(label = "HTTP method", enum_select, default = "get")]
+    #[property(display(label = "HTTP method"), input(default = "get"))]
     method: HttpMethod,
-    #[field(label = "Optional override", enum_select)]
+    #[property(display(label = "Optional override"))]
     alt: Option<HttpMethod>,
+    #[property(
+        display(label = "Allowed", group = "limits"),
+        input(default = []),
+        validate(items(max = 3))
+    )]
+    allowed: Vec<HttpMethod>,
+    #[property(display(widget = radio), input(expressions = allowed))]
+    shown_as_radio: HttpMethod,
 }
 
 #[test]
 fn derive_enum_select_field_becomes_select() {
     let schema = RequestLine::schema().unwrap();
-    assert_eq!(schema.properties().len(), 2);
+    assert_eq!(schema.properties().len(), 4);
 
     match &schema.properties()[0] {
         Property::Select(s) => {
@@ -379,7 +381,7 @@ fn derive_enum_select_field_becomes_select() {
             assert_eq!(s.default.as_ref(), Some(&json!("get")));
             assert!(matches!(s.required, RequiredMode::Always));
         },
-        other => panic!("expected SelectField for enum_select, got {other:?}"),
+        other => panic!("expected SelectField for an enum, got {other:?}"),
     }
 
     match &schema.properties()[1] {
@@ -390,12 +392,104 @@ fn derive_enum_select_field_becomes_select() {
         },
         other => panic!("expected SelectField for optional enum, got {other:?}"),
     }
+
+    match &schema.properties()[2] {
+        Property::Select(s) => {
+            assert_eq!(s.key.as_str(), "allowed");
+            assert_eq!(s.options.len(), 4);
+            assert!(s.multiple);
+            assert_eq!(s.default.as_ref(), Some(&json!([])));
+            assert_eq!(s.group.as_deref(), Some("limits"));
+            assert_eq!(s.rules.len(), 1);
+        },
+        other => panic!("expected SelectField for a list of an enum, got {other:?}"),
+    }
+
+    match &schema.properties()[3] {
+        Property::Select(s) => {
+            assert_eq!(s.options.len(), 4);
+            assert_eq!(s.widget, SelectWidget::Radio);
+            assert_eq!(s.expression, ExpressionMode::Allowed);
+        },
+        other => panic!("expected SelectField for a radio group, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_list_of_an_enum_takes_several_answers_of_the_declared_ones() {
+    let schema = RequestLine::schema().unwrap();
+    let check = |allowed: serde_json::Value| {
+        let values = json!({"method": "get", "shown_as_radio": "post", "allowed": allowed});
+        schema
+            .validate(AuthoredValue::from_data(values).unwrap())
+            .map(drop)
+            .map_err(|report| report.errors().next().unwrap().code().to_owned())
+    };
+    assert_eq!(check(json!(["get", "put"])), Ok(()));
+    assert_eq!(
+        check(json!(["get", "patch"])),
+        Err("option.invalid".to_owned())
+    );
+    assert_eq!(
+        check(json!(["get", "put", "post", "delete"])),
+        Err("max_size".to_owned())
+    );
+}
+
+/// A name for the enum, which serde writes as the enum itself.
+#[derive(Schema, serde::Serialize)]
+struct Verb(HttpMethod);
+
+#[derive(Schema, serde::Serialize)]
+#[expect(dead_code, reason = "exercised via HasSchema::schema")]
+enum Trigger {
+    Any,
+    On(HttpMethod),
+}
+
+#[test]
+fn an_enum_stays_a_choice_wherever_it_stands() {
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "exercised via HasSchema::schema")]
+    struct Outer {
+        verb: Verb,
+    }
+
+    let options = HttpMethod::select_options();
+    let schema = Outer::schema().unwrap();
+    let Property::Select(verb) = &schema.properties()[0] else {
+        panic!("a newtype over an enum is a select");
+    };
+    assert_eq!(verb.options, options);
+
+    let schema = Trigger::schema().unwrap();
+    let Property::Mode(trigger) = &schema.properties()[0] else {
+        panic!("an enum with a payload is a union");
+    };
+    let Property::Select(on) = trigger.variants[1].field.as_ref() else {
+        panic!("the payload is a select");
+    };
+    assert_eq!(on.options, options);
+
+    // As a whole value it is a text that is one of the options.
+    let schema = schema_of::<HttpMethod>().unwrap();
+    assert_eq!(schema.kind(), SchemaKind::Scalar);
+    assert!(
+        schema
+            .validate(AuthoredValue::from_data(json!("put")).unwrap())
+            .is_ok()
+    );
+    assert!(
+        schema
+            .validate(AuthoredValue::from_data(json!("patch")).unwrap())
+            .is_err()
+    );
 }
 
 #[derive(Schema)]
 #[expect(dead_code)]
 struct Uses {
-    #[field(label = "Plain string")]
+    #[property(display(label = "Plain string"))]
     value: String,
 }
 
@@ -430,24 +524,6 @@ fn derive_schema_strips_raw_identifier_prefix() {
         .map(|f| f.key().as_str())
         .collect();
     assert_eq!(keys, ["type", "async"]);
-}
-
-// ── acronym-aware snake_case for enum option values ────────────────────────
-
-#[derive(EnumSelect, Clone, Copy)]
-#[expect(dead_code, reason = "variants exercised via derive")]
-enum AcronymMethod {
-    HTTPProxy,
-    PostBody,
-}
-
-#[test]
-fn derive_enum_select_uses_heck_for_acronyms() {
-    let options = AcronymMethod::select_options();
-    // `heck` splits the leading acronym run: `HTTPProxy` → `http_proxy`
-    // (the previous hand-rolled pass produced `httpproxy`).
-    assert_eq!(options[0].value, json!("http_proxy"));
-    assert_eq!(options[1].value, json!("post_body"));
 }
 
 // ── serde key alignment (C1 keystone) ──────────────────────────────────────
@@ -541,7 +617,7 @@ enum AcronymRenamed {
 #[test]
 fn derive_enum_select_value_matches_serde_for_acronym_rename_all() {
     // serde's variant `snake_case` is naive — `_` before every capital — so
-    // `HTTPProxy` becomes `h_t_t_p_proxy`, NOT heck's `http_proxy`. The catalog
+    // `HTTPProxy` becomes `h_t_t_p_proxy`, NOT `http_proxy`. The catalog
     // value must equal serde's wire name exactly or the option cannot round-trip.
     let catalog = AcronymRenamed::select_options()[0].value.clone();
     let wire = serde_json::to_value(AcronymRenamed::HTTPProxy).expect("serializes");
@@ -581,20 +657,16 @@ fn derive_serde_alias_becomes_read_alias() {
     assert!(valid.values().get("displayName").is_none());
 }
 
-#[derive(Schema)]
-#[expect(dead_code, reason = "exercised via HasSchema::schema")]
-struct RemappedOutput {
-    #[field(emit_as = "externalId")]
-    internal_id: String,
-}
-
 #[test]
-fn derive_field_emit_as_emits_on_projection() {
-    let schema = RemappedOutput::schema().unwrap();
-    assert_eq!(
-        schema.properties()[0].emit_as().map(FieldKey::as_str),
-        Some("externalId")
-    );
+fn a_hand_written_field_emits_under_its_own_output_key() {
+    let schema = Schema::builder()
+        .property(
+            Property::string(FieldKey::new("internal_id").unwrap())
+                .emit_as("externalId")
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
 
     // Projection emits the field under the emit_as key, not the canonical key.
     let projected = schema
@@ -604,19 +676,20 @@ fn derive_field_emit_as_emits_on_projection() {
     assert!(projected.get("internal_id").is_none());
 }
 
-#[derive(Schema, serde::Deserialize)]
-#[expect(dead_code, reason = "exercised via HasSchema::schema")]
-struct RoundTripField {
-    #[serde(alias = "wire")]
-    #[field(emit_as = "wire")]
-    internal: String,
-}
-
 #[test]
-fn derive_same_field_read_and_emit_as_reuse_builds() {
+fn a_field_may_read_from_and_emit_to_one_key() {
     // Reading from and emitting to the SAME wire key on one field is round-trip
-    // stable, so it must build (cross-field reuse would be rejected at compile time).
-    let schema = RoundTripField::schema().unwrap();
+    // stable, so it must build; two fields that share a key do not.
+    let schema = Schema::builder()
+        .property(
+            Property::string(FieldKey::new("internal").unwrap())
+                .read_alias("wire")
+                .unwrap()
+                .emit_as("wire")
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
     let field = &schema.properties()[0];
     assert_eq!(field.read_aliases()[0].as_str(), "wire");
     assert_eq!(field.emit_as().map(FieldKey::as_str), Some("wire"));
@@ -629,19 +702,18 @@ fn derive_same_field_read_and_emit_as_reuse_builds() {
 )]
 struct PatternAlias {
     #[serde(alias = "legacy")]
-    #[field(emit_as = "wire")]
-    #[validate(pattern = "^[a-z]+$")]
+    #[property(validate(pattern = "^[a-z]+$"))]
     value: String,
 }
 
 #[test]
-fn checked_pattern_and_alias_builders_preserve_validation_and_projection() {
+fn checked_pattern_and_alias_builders_preserve_validation() {
     let schema = PatternAlias::schema().unwrap();
     let valid = schema
         .validate(AuthoredValue::from_data(json!({"legacy": "valid"})).unwrap())
         .unwrap();
     assert_eq!(valid.values().to_json(), json!({"value": "valid"}));
-    assert_eq!(valid.to_wire_json(), json!({"wire": "valid"}));
+    assert_eq!(valid.to_wire_json(), json!({"value": "valid"}));
     let report = schema
         .validate(AuthoredValue::from_data(json!({"legacy": "INVALID"})).unwrap())
         .unwrap_err();
@@ -710,50 +782,27 @@ fn derive_duplicate_serde_alias_is_deduped_not_rejected() {
     assert_eq!(aliases, ["alt"]);
 }
 
-// ── EnumSelect / serde divergence contract ─────────────────────────────────
-//
-// Without `#[serde(rename_all = ...)]` the catalog value produced by
-// `#[derive(EnumSelect)]` defaults to `heck`-based snake_case. This is an
-// explicit UI convention — it diverges from serde's verbatim default (the
-// variant name as written). The tests below pin that contract and prove a
-// caller must opt in to exact serde alignment by adding
-// `#[serde(rename_all = "snake_case")]`.
+// ── EnumSelect values are serde's ──────────────────────────────────────────
 
-/// An enum with no `rename_all` annotation: serde keeps variant names verbatim
-/// but EnumSelect converts them to heck snake_case.
+/// Without `rename_all` serde writes a variant's name as it stands.
 #[derive(EnumSelect, serde::Serialize, Clone, Copy)]
-#[expect(dead_code)] // AnotherOne is exercised only via select_options(), not direct construction
-enum NoPolicyEnum {
+enum PlainNames {
     SimpleVariant,
+    #[serde(rename = "other")]
     AnotherOne,
 }
 
 #[test]
-fn enum_select_without_rename_all_defaults_to_heck_snake_case() {
-    // Contract: catalog values are heck snake_case, NOT serde verbatim.
-    // This is intentional — callers must set `#[serde(rename_all = "snake_case")]`
-    // to align catalog values with serde's wire names.
-    let options = NoPolicyEnum::select_options();
-    assert_eq!(
-        options[0].value,
-        json!("simple_variant"),
-        "EnumSelect default is heck snake_case, not verbatim"
-    );
-    assert_eq!(options[1].value, json!("another_one"));
-}
-
-#[test]
-fn enum_select_without_rename_all_diverges_from_serde_verbatim() {
-    // Deliberately assert the divergence so any future change to the default
-    // (e.g. switching to verbatim) is caught by a red test, not a silent data-desync.
-    let serde_wire_0 = serde_json::to_value(NoPolicyEnum::SimpleVariant).expect("serializes");
-    let catalog_value_0 = NoPolicyEnum::select_options()[0].value.clone();
-    // serde verbatim = "SimpleVariant"; catalog (heck) = "simple_variant" — they differ.
-    assert_ne!(
-        catalog_value_0, serde_wire_0,
-        "without rename_all, catalog value must diverge from serde verbatim; \
-         if they match the default changed — update the derive_enum.rs doc"
-    );
+fn enum_select_without_rename_all_takes_the_variant_name() {
+    let options = PlainNames::select_options();
+    for (option, variant) in options
+        .iter()
+        .zip([PlainNames::SimpleVariant, PlainNames::AnotherOne])
+    {
+        assert_eq!(option.value, serde_json::to_value(variant).unwrap());
+    }
+    assert_eq!(options[0].value, json!("SimpleVariant"));
+    assert_eq!(options[1].value, json!("other"));
 }
 
 /// Same enum but with `#[serde(rename_all = "snake_case")]` explicitly set:
@@ -783,4 +832,64 @@ fn enum_select_with_snake_case_rename_all_matches_serde_wire() {
             "catalog value must equal serde wire name when rename_all = snake_case is set"
         );
     }
+}
+
+// ── Defaults ───────────────────────────────────────────────────────────────
+
+#[test]
+fn a_default_is_checked_against_the_options() {
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "exercised via HasSchema::schema")]
+    struct WrongVariant {
+        #[property(input(default = "patch"))]
+        method: HttpMethod,
+    }
+    let report = WrongVariant::schema().expect_err("the enum has no such variant");
+    let codes: Vec<_> = report.errors().map(ValidationError::code).collect();
+    assert_eq!(codes, ["default.type_mismatch"]);
+}
+
+#[test]
+fn a_negative_default_and_a_negative_range_are_literals() {
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "exercised via HasSchema::schema")]
+    struct Zone {
+        #[property(input(default = -5), validate(range(-12..=14)))]
+        offset: i32,
+    }
+    let schema = Zone::schema().unwrap();
+    let Property::Number(offset) = &schema.properties()[0] else {
+        panic!("an integer is a number field");
+    };
+    assert_eq!(offset.default, Some(json!(-5)));
+    let check = |offset: i32| {
+        let values = AuthoredValue::from_data(json!({ "offset": offset })).unwrap();
+        schema.validate(values).is_ok()
+    };
+    assert!(check(-12) && check(14));
+    assert!(!check(-13) && !check(15));
+}
+
+// ── `#[validate(..)]` belongs to the other derive ──────────────────────────
+
+#[derive(Schema, nebula_validator::Validator)]
+struct FormAndValue {
+    #[property(validate(length(max = 5)))]
+    #[validate(min_length = 2)]
+    name: String,
+}
+
+#[test]
+fn a_type_that_derives_both_keeps_the_two_sets_of_rules_apart() {
+    let schema = FormAndValue::schema().unwrap();
+    let form_takes = |name: &str| {
+        let values = AuthoredValue::from_data(json!({ "name": name })).unwrap();
+        schema.validate(values).is_ok()
+    };
+    let value_takes = |name: &str| {
+        let name = name.to_owned();
+        FormAndValue { name }.validate_fields().is_ok()
+    };
+    assert!(form_takes("a") && !value_takes("a"));
+    assert!(!form_takes("abcdef") && value_takes("abcdef"));
 }

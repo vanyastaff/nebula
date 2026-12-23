@@ -1170,8 +1170,7 @@ mod probe_credential {
     #[derive(Schema, Deserialize)]
     pub(super) struct ProbeProperties {
         /// Probe token.
-        #[field(secret, label = "Token")]
-        #[validate(required)]
+        #[property(display(label = "Token"), input(secret))]
         token: SecretString,
     }
 

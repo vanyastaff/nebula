@@ -1,4 +1,4 @@
-error: `#[field(multiline)]` applies only to string fields, not to `#[field(enum_select)]`
+error: `display(widget = text|textarea)` applies only to non-secret text properties
   --> tests/compile_fail/derive_enum_select_multiline.rs:12:5
    |
 12 |     c: Color,

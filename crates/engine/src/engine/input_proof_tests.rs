@@ -11,9 +11,9 @@ use super::*;
 
 #[derive(serde::Deserialize, nebula_schema::Schema)]
 struct CancelInput {
-    #[field(expression_required)]
+    #[property(input(expressions = required))]
     first: i64,
-    #[field(expression_required)]
+    #[property(input(expressions = required))]
     second: i64,
 }
 

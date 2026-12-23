@@ -1,0 +1,5 @@
+error: an option has one value, so the schema would refuse a #[serde(alias = ..)] that serde reads; remove the alias or make it the name with #[serde(rename = ..)]
+ --> tests/compile_fail/derive_enum_alias.rs:7:5
+  |
+7 |     Get,
+  |     ^^^

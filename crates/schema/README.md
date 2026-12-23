@@ -90,8 +90,8 @@ when the current node is a list.
 
 ## Construction APIs
 
-- `#[derive(Schema)]` now accepts the Phase-5 `#[property(...)]` grammar on
-  value fields. `display(...)` maps labels, descriptions, placeholders, hints,
+- `#[property(...)]` is the only attribute of a field in `#[derive(Schema)]`.
+  `display(...)` maps labels, descriptions, placeholders, hints,
   groups, widgets and hidden-state annotations; `input(...)` maps requiredness,
   expression policy and secret protection; `validate(...)` maps non-empty,
   length, range, pattern, URL and email rules, `format = date` and the other
@@ -107,9 +107,10 @@ when the current node is a list.
   a compile error. `#[serde(default = "five")]` needs the same literal in
   `input(default = 5)`; `schema()` calls the function and reports
   `derive.default_mismatch` when the two differ.
-- Legacy `#[field(...)]` and `#[validate(...)]` remain accepted for current
-  in-workspace declarations, but new authoring should prefer structured
-  `#[property]`.
+- What the Rust type or serde says already has no key of its own: serde names and
+  skips a field, `Option<T>` makes it optional, and a type that derives
+  `EnumSelect` makes it a select (`Vec` of the type: a select with several
+  answers). The value of an option is what serde writes for the variant.
 - `#[property(options(source = S, depends_on(field, ...)))]` offers options that
   `S: OptionSource` loads at run time. They are suggestions and never decide
   whether a value is valid. `ValidSchema::load_field_options` serves a form's
@@ -227,7 +228,7 @@ Old empty record snapshots remain records, never implicitly become `null`.
   it borrows protected text directly during deserialization instead of constructing
   a plaintext `serde_json::Value::String`. Its sensitive projection recursively
   applies schema output aliases and mode payload schemas before root union tagging.
-  A derived `#[field(secret)]` property must use a leaf type implementing the
+  A derived `input(secret)` property must use a leaf type implementing the
   explicit `SecretInput: DeserializeOwned + ZeroizeOnDrop` contract; `Option<T>` is
   supported when `T: SecretInput`, while bare `String` is rejected. `get_secret`,
   `expose`, and `SecretWire` are likewise explicit access, not ordinary JSON

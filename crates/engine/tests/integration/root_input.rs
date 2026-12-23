@@ -75,7 +75,7 @@ struct EmptyRecordInput {}
 
 #[derive(Serialize, Deserialize, nebula_schema::Schema)]
 struct RequiredExpressionInput {
-    #[field(expression_required)]
+    #[property(input(expressions = required))]
     value: i64,
 }
 

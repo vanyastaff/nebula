@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: `display(widget = select)` needs an enum that derives `EnumSelect` here
+  --> tests/compile_fail/derive_choice_setting_on_another_type.rs:14:14
+   |
+14 |     address: Address,
+   |              ^^^^^^^ evaluation of `<Shown as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::__CHOICES` failed here
+
+error[E0080]: evaluation panicked: `input(default = "..")` needs an enum that derives `EnumSelect` here
+  --> tests/compile_fail/derive_choice_setting_on_another_type.rs:20:14
+   |
+20 |     address: Address,
+   |              ^^^^^^^ evaluation of `<Filled as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::__CHOICES` failed here

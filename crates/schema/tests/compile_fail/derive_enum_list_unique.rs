@@ -8,7 +8,8 @@ enum Method {
 
 #[derive(Schema)]
 struct Bad {
-    #[field(enum_select)]
+    // A list of an enum is one select; what a list of rows has does not apply.
+    #[property(validate(unique))]
     items: Vec<Method>,
 }
 

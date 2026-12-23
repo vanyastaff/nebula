@@ -33,6 +33,13 @@ pub trait HasSchema {
     #[doc(hidden)]
     const IS_FILE: bool = false;
 
+    /// The options that a member of this type is chosen from, if it is a choice.
+    ///
+    /// `#[derive(EnumSelect)]` sets it; an impl by hand passes
+    /// [`HasSelectOptions::select_options`]. A field of such a type is a select, and
+    /// a list of them a select with several answers.
+    const CHOICES: Option<fn() -> Vec<SelectOption>> = None;
+
     /// Return the canonical schema for this type.
     ///
     /// # Errors
@@ -92,7 +99,8 @@ pub fn loaders_of<T: HasSchema>() -> LoaderRegistry {
 
 /// Types that expose an ordered list of [`SelectOption`] values.
 ///
-/// Typically derived on `enum` types via `#[derive(EnumSelect)]`.
+/// Typically derived on `enum` types via `#[derive(EnumSelect)]`, which makes
+/// them the [`HasSchema::CHOICES`] of the type too.
 pub trait HasSelectOptions {
     /// Return the options for this type.
     fn select_options() -> Vec<SelectOption>;
@@ -107,6 +115,24 @@ impl HasSchema for serde_json::Value {
     fn schema() -> Result<ValidSchema, ValidationReport> {
         Ok(ValidSchema::any())
     }
+}
+
+/// The schema of a choice as a whole value: a text that is one of the options.
+///
+/// # Errors
+///
+/// Returns `schema.choice` when the options exceed the budget of a rule.
+#[doc(hidden)]
+#[tracing::instrument(name = "schema.choice", level = "trace", skip_all, fields(options = options.len()))]
+pub fn choice_schema(options: Vec<SelectOption>) -> Result<ValidSchema, ValidationReport> {
+    let values: Vec<_> = options.into_iter().map(|option| option.value).collect();
+    let rule = Rule::one_of(values).map_err(|error| {
+        ValidationError::builder("schema.choice")
+            .message("the options of the enum do not fit into one rule")
+            .source(error)
+            .build()
+    })?;
+    ValidSchema::scalar(ScalarSchema::string().root_rule(rule))
 }
 
 // One cache per concrete primitive, including checked construction failures.

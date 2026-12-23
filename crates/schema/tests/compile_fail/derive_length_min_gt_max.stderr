@@ -1,8 +1,8 @@
-error: #[validate(length(..))]: min (100) cannot exceed max (50)
- --> tests/compile_fail/derive_length_min_gt_max.rs:6:23
+error: `length(..)`: min (100) cannot exceed max (50)
+ --> tests/compile_fail/derive_length_min_gt_max.rs:6:32
   |
-6 |     #[validate(length(min = 100, max = 50))]
-  |                       ^^^
+6 |     #[property(validate(length(min = 100, max = 50)))]
+  |                                ^^^
 
 error[E0599]: no associated function or constant named `schema` found for struct `Bad` in the current scope
   --> tests/compile_fail/derive_length_min_gt_max.rs:11:18

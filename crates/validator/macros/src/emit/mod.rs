@@ -72,7 +72,7 @@ pub(crate) fn emit(input: &ValidatorInput) -> TokenStream2 {
 
         impl #impl_generics ::nebula_validator::combinators::SelfValidating for #struct_name #ty_generics #where_clause {
             fn check(&self) -> ::std::result::Result<(), ::nebula_validator::foundation::ValidationError> {
-                self.validate(self)
+                ::nebula_validator::foundation::Validate::validate(self, self)
             }
         }
     }

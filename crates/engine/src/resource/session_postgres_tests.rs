@@ -45,16 +45,16 @@ const PASSWORD_2: &str = "row-password-2";
 #[derive(Clone, Debug, serde::Deserialize, nebula_schema::Schema)]
 struct PgConfig {
     #[serde(default = "String::new")]
-    #[field(default = "")]
+    #[property(input(default = ""))]
     host: String,
     #[serde(default = "String::new")]
-    #[field(default = "")]
+    #[property(input(default = ""))]
     port: String,
     #[serde(default = "String::new")]
-    #[field(default = "")]
+    #[property(input(default = ""))]
     database: String,
     #[serde(default = "String::new")]
-    #[field(default = "")]
+    #[property(input(default = ""))]
     schema: String,
 }
 

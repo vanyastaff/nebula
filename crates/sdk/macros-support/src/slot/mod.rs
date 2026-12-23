@@ -234,7 +234,7 @@ pub fn parse_slot(field: &Field, receiver: ReceiverKind) -> Result<Option<SlotFi
 }
 
 fn conflicts_with_slot(attribute: &Attribute) -> bool {
-    ["property", "field", "validate", "credential", "resource"]
+    ["property", "validate", "credential", "resource"]
         .iter()
         .any(|name| attribute.path().is_ident(name))
 }

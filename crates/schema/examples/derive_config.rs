@@ -16,7 +16,7 @@ use serde_json::json;
 #[derive(Schema, Deserialize, Debug)]
 struct DemoConfig {
     /// Shown in generated schema metadata.
-    #[field(label = "Display title")]
+    #[property(display(label = "Display title"))]
     title: String,
 }
 

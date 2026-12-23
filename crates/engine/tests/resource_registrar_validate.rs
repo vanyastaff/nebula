@@ -42,18 +42,16 @@ use serde::Deserialize;
 use serde_json::json;
 
 // ── A resource with a REAL schema (so the closed-set guard + schema
-//    `#[validate]` rules are exercised, unlike `impl_empty_has_schema!`) ──
+//    `validate(..)` rules are exercised, unlike `impl_empty_has_schema!`) ──
 
 #[derive(Clone, Debug, Deserialize, Schema)]
 struct HttpPoolConfig {
     /// Required, must be a non-empty URL ≤ 256 chars.
-    #[field(label = "Base URL", hint = "url")]
-    #[validate(required, length(max = 256))]
+    #[property(display(label = "Base URL", hint = "url"), validate(length(max = 256)))]
     base_url: String,
 
     /// Optional pool size in 1..=128.
-    #[field(label = "Max connections")]
-    #[validate(range(1..=128))]
+    #[property(display(label = "Max connections"), validate(range(1..=128)))]
     max_connections: Option<u32>,
 }
 
@@ -303,7 +301,7 @@ fn known_kind_schema_invalid_config_is_register_error() {
 }
 
 /// An out-of-range field value (`max_connections` outside `1..=128`)
-/// fails the schema's `#[validate(range)]` rule.
+/// fails the schema's `validate(range(..))` rule.
 #[test]
 fn known_kind_out_of_range_value_is_register_error() {
     let registry = registry_with_http_pool();

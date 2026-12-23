@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: `validate(unique)` does not apply to a choice among the variants of an enum
+  --> tests/compile_fail/derive_enum_list_unique.rs:13:16
+   |
+13 |     items: Vec<Method>,
+   |                ^^^^^^ evaluation of `<Bad as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here

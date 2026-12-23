@@ -92,11 +92,6 @@ pub struct OAuth2AuthorizationCodeProperties {
     #[property(input(required), validate(url, length(max = 8192)))]
     pub redirect_uri: String,
     /// Explicit client-authentication placement.
-    // The property grammar has no enum-select equivalent: `PropertyAttrs::apply_to`
-    // never writes `enum_select`, and `#[property(options(...))]` is rejected at
-    // apply time, so this site keeps the legacy `#[field(enum_select)]` until the
-    // schema-side follow-up grows one.
-    #[field(enum_select)]
     pub auth_style: AuthStyle,
 }
 
@@ -111,9 +106,6 @@ pub struct OAuth2ClientCredentialsProperties {
     /// Requested scopes.
     pub scopes: Option<Vec<String>>,
     /// Explicit client-authentication placement.
-    // Same enum-select residue as `OAuth2AuthorizationCodeProperties::auth_style`:
-    // the property grammar has no equivalent yet.
-    #[field(enum_select)]
     pub auth_style: AuthStyle,
 }
 

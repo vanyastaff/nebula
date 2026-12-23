@@ -143,6 +143,30 @@ changes are expected between minor releases — call them out here.
   contains itself no longer derives a schema; use `serde_json::Value` for the
   nested part ([details](crates/schema/CHANGELOG.md)).
 
+- **A form field has one attribute, `#[property(..)]`.** `#[derive(Schema)]` and
+  `#[derive(EnumSelect)]` no longer read `#[field(..)]`, and `#[validate(..)]`
+  belongs to the `Validator` derive alone. A declaration that still has one of
+  them does not compile, unless the type also derives `Validator`: then
+  `#[validate(..)]` compiles and the form does not have that rule.
+
+  | Before | After |
+  |---|---|
+  | `field(label, description, placeholder, hint, group)` | `property(display(..))` |
+  | `field(multiline)` | `property(display(widget = textarea))` |
+  | `field(secret)`, `field(default = 5)` | `property(input(secret))`, `property(input(default = 5))` |
+  | `field(no_expression)`, `field(expression_required)` | `property(input(expressions = forbidden))`, `property(input(expressions = required))` |
+  | `validate(required)` | nothing, or `property(input(required))` on `Option<T>` |
+  | `validate(url, length(..), ..)` | `property(validate(url, length(..), ..))` |
+  | `field(enum_select)` | nothing: a type that derives `EnumSelect` is a select |
+  | `field(skip)` | `#[serde(skip)]` |
+  | `field(emit_as = "..")` | a field built by hand with `.emit_as("..")` |
+
+  A `Vec` of an enum that derives `EnumSelect` is now a select with several
+  answers. An option has the value that serde writes: an enum without
+  `rename_all` had `simple_variant` in the form and `SimpleVariant` in serde, so
+  the chosen value could not be read. Add `#[serde(rename_all = "snake_case")]`
+  to keep the old values ([details](crates/schema/CHANGELOG.md)).
+
 - **The parameters of a node are data plus sources.** A parameter used to be a
   tagged value (`ParamValue`), so an expression or a reference could only fill a
   whole parameter. Now `NodeParameters` holds plain `data` and a list of
@@ -1859,7 +1883,7 @@ never tagged, so every change up to 0.33.0 is collected here.
   Authored serde and tree canonical identities use version 2; the separate
   durable `canonical_json_v1` plan contract is unchanged.
 - **Typed secret extraction is explicit and cannot stage plaintext in an
-  ordinary `serde_json::Value`.** A `#[field(secret)]` property must use an
+  ordinary `serde_json::Value`.** A `#[property(input(secret))]` field must use an
   owned, zeroizing type that implements `SecretInput` (for example the
   credential `SecretString`). Normal `into_typed` rejects protected leaves;
   `into_typed_exposing_secrets` is the audited trusted boundary and feeds the

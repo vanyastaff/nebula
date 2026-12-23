@@ -1,18 +1,16 @@
 //! Attribute parsers for `#[derive(Schema)]` / `#[derive(EnumSelect)]`.
 //!
-//! Three namespaces are recognised today:
-//!
-//! - `#[property(...)]` — structured Phase-5 property sections
-//! - `#[field(...)]` — UI / metadata options (label, hint, default, secret, multiline,
-//!   `enum_select`, …); retained for existing in-workspace declarations
-//! - `#[validate(...)]`  — value rules (required, length, range, pattern, url, email)
+//! `#[property(...)]` is the only attribute of a field: its sections are
+//! `display`, `input`, `validate`, `options` and `fields`. What the Rust type or
+//! serde already says has no key here: the wire name, a skipped field, the list
+//! of values of an enum.
 //!
 //! Struct-level `#[schema(...)]` on `#[derive(Schema)]` supports `reserved("...")` and
 //! `condition(name, expression)`.
 //!
 //! The parsers are intentionally forgiving on ordering and strict on
-//! semantics: unknown keys inside a namespace produce a compile error at
-//! the offending token, not a silent skip.
+//! semantics: an unknown key produces a compile error at the offending token,
+//! not a silent skip.
 
 use std::collections::HashSet;
 
@@ -25,37 +23,27 @@ use syn::{
     spanned::Spanned,
 };
 
-/// Options gathered from `#[field(...)]` on a struct field or enum variant.
+/// How a field is shown and entered, from `#[property(...)]`. Its rules are in
+/// [`ValidateAttrs`].
 #[derive(Default, Debug)]
 pub(crate) struct FieldAttrs {
     pub label: Option<String>,
     pub description: Option<String>,
     pub placeholder: Option<String>,
+    pub hint: Option<String>,
+    pub group: Option<String>,
+    pub widget: Option<PropertyWidget>,
+    pub hidden: bool,
+    /// `display(visible_when(..))`, already checked as condition syntax.
+    pub visible_when: Option<Expr>,
+    /// `input(required_when(..))`, already checked as condition syntax.
+    pub required_when: Option<Expr>,
+    pub secret: bool,
+    pub expressions: Option<PropertyExpressionMode>,
     /// Default value — stored as a typed literal so the derive can emit
     /// a correctly-typed `serde_json::Value` for the target field kind
     /// (number → `Value::Number`, bool → `Value::Bool`, string → `Value::String`).
     pub default: Option<DefaultLit>,
-    pub hint: Option<String>,
-    pub secret: bool,
-    pub multiline: bool,
-    pub hidden: bool,
-    /// `#[property(display(visible_when(..)))]`, already checked as condition syntax.
-    pub visible_when: Option<Expr>,
-    /// `#[property(input(required_when(..)))]`, already checked as condition syntax.
-    pub required_when: Option<Expr>,
-    pub widget: Option<PropertyWidget>,
-    pub no_expression: bool,
-    pub expression_required: bool,
-    pub expressions: Option<PropertyExpressionMode>,
-    /// When true, a user-defined field type is emitted as a static `Select` field whose options
-    /// come from `HasSelectOptions` (typically `#[derive(EnumSelect)]` on an enum).
-    pub enum_select: bool,
-    pub group: Option<String>,
-    pub skip: bool,
-    /// `#[field(emit_as = "..")]` — the key this field is emitted under on
-    /// projection output (`to_wire_json`). Read-aliases come from `#[serde(alias)]`
-    /// instead (so serde and the schema stay in sync on accepted input keys).
-    pub emit_as: Option<String>,
     /// Where a select gets its options, a type that implements `OptionSource`.
     pub options: Option<PropertySource>,
     /// Where a dynamic record gets its fields, a type that implements
@@ -95,7 +83,7 @@ pub(crate) enum PropertyWidget {
     KeyValue,
 }
 
-/// Typed literal carried by `#[field(default = ...)]`.
+/// Typed literal carried by `input(default = ...)`.
 #[derive(Debug, Clone)]
 pub(crate) enum DefaultLit {
     Str(String),
@@ -113,9 +101,16 @@ impl DefaultLit {
                 Ok(Self::Null)
             },
             Expr::Array(array) if array.elems.is_empty() => Ok(Self::EmptyArray),
+            Expr::Unary(negative) if is_negative_number(negative) => match &*negative.expr {
+                Expr::Lit(ExprLit {
+                    lit: Lit::Float(value),
+                    ..
+                }) => Ok(Self::Float(-value.base10_parse::<f64>()?)),
+                _ => integer_literal(expression).map(Self::Int),
+            },
             Expr::Lit(value) => match &value.lit {
                 Lit::Str(value) => Ok(Self::Str(value.value())),
-                Lit::Int(value) => Ok(Self::Int(value.base10_parse::<i64>()?)),
+                Lit::Int(_) => integer_literal(expression).map(Self::Int),
                 Lit::Float(value) => Ok(Self::Float(value.base10_parse::<f64>()?)),
                 Lit::Bool(value) => Ok(Self::Bool(value.value)),
                 _ => Err(syn::Error::new_spanned(
@@ -131,7 +126,7 @@ impl DefaultLit {
     }
 }
 
-/// Options gathered from `#[validate(...)]`.
+/// The rules of `validate(..)`, and `input(required)`.
 #[derive(Default, Debug)]
 pub(crate) struct ValidateAttrs {
     pub required: bool,
@@ -169,40 +164,56 @@ pub(crate) enum RangeUpperBound {
 
 impl FieldAttrs {
     pub(crate) fn from_attrs(attrs: &[Attribute]) -> syn::Result<Self> {
-        let mut out = Self::default();
-        let mut seen = HashSet::new();
-        for attr in attrs.iter().filter(|a| a.path().is_ident("field")) {
-            let entries: Punctuated<FieldEntry, Token![,]> =
-                attr.parse_args_with(Punctuated::parse_terminated)?;
-            for entry in entries {
-                let name = match &entry {
-                    FieldEntry::KeyValue { name, .. } | FieldEntry::Flag(name) => name,
-                };
-                record_setting(&mut seen, &name.to_string(), name.span())?;
-                entry.apply(&mut out)?;
-            }
-        }
-        let property = PropertyAttrs::from_attrs(attrs)?;
-        property.apply_to(&mut out)?;
-        Ok(out)
+        let PropertyAttrs {
+            display,
+            input,
+            validate: _,
+            options,
+            fields,
+        } = PropertyAttrs::from_attrs(attrs)?;
+        let PropertyDisplay {
+            label,
+            description,
+            placeholder,
+            hint,
+            group,
+            widget,
+            hidden,
+            visible_when,
+        } = display.unwrap_or_default();
+        let PropertyInput {
+            required: _,
+            required_when,
+            secret,
+            expressions,
+            default,
+        } = input.unwrap_or_default();
+        Ok(Self {
+            label,
+            description,
+            placeholder,
+            hint,
+            group,
+            widget,
+            hidden,
+            visible_when,
+            required_when,
+            secret,
+            expressions,
+            default,
+            options,
+            fields,
+        })
     }
 }
 
 impl ValidateAttrs {
     pub(crate) fn from_attrs(attrs: &[Attribute]) -> syn::Result<Self> {
-        let mut out = Self::default();
-        let mut seen = HashSet::new();
-        for attr in attrs.iter().filter(|a| a.path().is_ident("validate")) {
-            let entries: Punctuated<SpannedEntry<ValidateEntry>, Token![,]> =
-                attr.parse_args_with(Punctuated::parse_terminated)?;
-            for entry in entries {
-                record_setting(&mut seen, &entry.value.setting(), entry.span)?;
-                entry.value.apply(&mut out)?;
-            }
-        }
         let property = PropertyAttrs::from_attrs(attrs)?;
-        property.apply_validation_to(&mut out)?;
-        Ok(out)
+        Ok(Self {
+            required: property.input.is_some_and(|input| input.required),
+            ..property.validate.unwrap_or_default()
+        })
     }
 }
 
@@ -231,26 +242,9 @@ fn record_setting(seen: &mut HashSet<String>, name: &str, span: Span) -> syn::Re
     Ok(())
 }
 
-fn merge_flag(slot: &mut bool, value: bool, name: &str) -> syn::Result<()> {
-    if value {
-        if *slot {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                format!("duplicate property setting `{name}`"),
-            ));
-        }
-        *slot = true;
-    }
-    Ok(())
-}
-
 /// Reject field-only helpers before an unsupported location can discard them.
 pub(crate) fn reject_field_attributes(attrs: &[Attribute], location: &str) -> syn::Result<()> {
-    if let Some(attr) = attrs.iter().find(|attr| {
-        ["property", "field", "validate"]
-            .iter()
-            .any(|name| attr.path().is_ident(name))
-    }) {
+    if let Some(attr) = attrs.iter().find(|attr| attr.path().is_ident("property")) {
         return Err(syn::Error::new_spanned(
             attr,
             format!("property attributes are not supported on {location}"),
@@ -261,74 +255,58 @@ pub(crate) fn reject_field_attributes(attrs: &[Attribute], location: &str) -> sy
 
 /// A skipped declaration cannot retain semantic or presentation intent.
 pub(crate) fn check_skipped_attributes(attrs: &[Attribute]) -> syn::Result<()> {
-    for attr in attrs {
-        if attr.path().is_ident("property") || attr.path().is_ident("validate") {
-            return Err(syn::Error::new_spanned(
-                attr,
-                "property attributes cannot be applied to a skipped declaration",
-            ));
-        }
-        if attr.path().is_ident("field") {
-            let entries =
-                attr.parse_args_with(Punctuated::<FieldEntry, Token![,]>::parse_terminated)?;
-            for entry in entries {
-                if !matches!(entry, FieldEntry::Flag(ref name) if name == "skip") {
-                    return Err(syn::Error::new_spanned(
-                        attr,
-                        "field attributes cannot be applied to a skipped declaration",
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
+    reject_field_attributes(attrs, "a skipped declaration")
 }
 
-impl FieldAttrs {
-    pub(crate) fn from_variant_attrs(
-        attrs: &[Attribute],
-        allow_description: bool,
-    ) -> syn::Result<Self> {
+/// How a variant of an enum is shown.
+pub(crate) struct VariantAttrs {
+    pub label: Option<String>,
+    pub description: Option<String>,
+}
+
+impl VariantAttrs {
+    pub(crate) fn from_attrs(attrs: &[Attribute], allow_description: bool) -> syn::Result<Self> {
         let property = PropertyAttrs::from_attrs(attrs)?;
-        let field = Self::from_attrs(attrs)?;
-        if property.input.is_some()
-            || property.validate.is_some()
-            || attrs.iter().any(|attr| attr.path().is_ident("validate"))
-            || (!allow_description && field.description.is_some())
-            || field.placeholder.is_some()
-            || field.default.is_some()
-            || field.hint.is_some()
-            || field.secret
-            || field.multiline
-            || field.hidden
-            || field.visible_when.is_some()
-            || field.required_when.is_some()
-            || field.widget.is_some()
-            || field.no_expression
-            || field.expression_required
-            || field.expressions.is_some()
-            || field.enum_select
-            || field.group.is_some()
-            || field.skip
-            || field.emit_as.is_some()
-            || field.source().is_some()
-        {
+        let only_display = property.input.is_none()
+            && property.validate.is_none()
+            && property.options.is_none()
+            && property.fields.is_none();
+        let shown = property.display.unwrap_or_default();
+        let supported = only_display
+            && (allow_description || shown.description.is_none())
+            && matches!(
+                shown,
+                PropertyDisplay {
+                    label: _,
+                    description: _,
+                    placeholder: None,
+                    hint: None,
+                    group: None,
+                    widget: None,
+                    hidden: false,
+                    visible_when: None,
+                }
+            );
+        if !supported {
             reject_field_attributes(
                 attrs,
                 "this enum variant (only supported display labels and descriptions may be used)",
             )?;
         }
-        Ok(field)
+        Ok(Self {
+            label: shown.label,
+            description: shown.description,
+        })
     }
 }
 
-// ── Phase-5 #[property(...)] ────────────────────────────────────────────────
+// ── #[property(...)] ────────────────────────────────────────────────
 
 #[derive(Default, Debug)]
 struct PropertyAttrs {
     display: Option<PropertyDisplay>,
     input: Option<PropertyInput>,
-    validate: Option<PropertyValidate>,
+    validate: Option<ValidateAttrs>,
     options: Option<PropertySource>,
     fields: Option<PropertySource>,
 }
@@ -361,26 +339,6 @@ pub(crate) enum PropertyExpressionMode {
     Required,
 }
 
-#[derive(Default, Debug)]
-struct PropertyValidate {
-    non_empty: bool,
-    min_length: Option<usize>,
-    max_length: Option<usize>,
-    min_items: Option<u32>,
-    max_items: Option<u32>,
-    unique: bool,
-    unique_by: Option<String>,
-    min: Option<i64>,
-    max: Option<RangeUpperBound>,
-    pattern: Option<String>,
-    url: bool,
-    email: bool,
-    file: Option<FileLimits>,
-    max_bytes: Option<usize>,
-    format: Option<syn::Ident>,
-    each: Option<Box<PropertyValidate>>,
-}
-
 impl PropertyAttrs {
     fn from_attrs(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut out = Self::default();
@@ -393,156 +351,12 @@ impl PropertyAttrs {
         }
         Ok(out)
     }
-
-    fn apply_to(self, out: &mut FieldAttrs) -> syn::Result<()> {
-        if let Some(display) = self.display {
-            merge_opt(&mut out.label, display.label, "display(label)")?;
-            merge_opt(
-                &mut out.description,
-                display.description,
-                "display(description)",
-            )?;
-            merge_opt(
-                &mut out.placeholder,
-                display.placeholder,
-                "display(placeholder)",
-            )?;
-            merge_opt(&mut out.hint, display.hint, "display(hint)")?;
-            merge_opt(&mut out.group, display.group, "display(group)")?;
-            if display.hidden {
-                out.hidden = true;
-            }
-            out.visible_when = display.visible_when;
-            if display.widget.is_some() && out.multiline {
-                return Err(syn::Error::new(
-                    Span::call_site(),
-                    "`display(widget)` conflicts with `field(multiline)`",
-                ));
-            }
-            merge_opt(&mut out.widget, display.widget, "display(widget)")?;
-        }
-        if let Some(input) = self.input {
-            merge_flag(&mut out.secret, input.secret, "input(secret)")?;
-            merge_opt(&mut out.default, input.default, "input(default)")?;
-            out.required_when = input.required_when;
-            if input.expressions.is_some() && (out.no_expression || out.expression_required) {
-                return Err(syn::Error::new(
-                    Span::call_site(),
-                    "`input(expressions)` conflicts with a legacy expression-mode setting",
-                ));
-            }
-            out.expressions = input.expressions;
-        }
-        out.options = self.options;
-        out.fields = self.fields;
-        Ok(())
-    }
-
-    fn apply_validation_to(self, out: &mut ValidateAttrs) -> syn::Result<()> {
-        if let Some(input) = self.input {
-            merge_flag(&mut out.required, input.required, "input(required)")?;
-        }
-        if let Some(validate) = self.validate {
-            validate.apply_to(out)?;
-        }
-        Ok(())
-    }
-}
-
-impl PropertyValidate {
-    fn apply_to(self, out: &mut ValidateAttrs) -> syn::Result<()> {
-        let validate = self;
-        if (validate.min_length.is_some() || validate.max_length.is_some())
-            && (out.min_length.is_some() || out.max_length.is_some())
-        {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "duplicate property setting `length`",
-            ));
-        }
-        if (validate.min.is_some() || validate.max.is_some())
-            && (out.min.is_some() || out.max.is_some())
-        {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "duplicate property setting `range`",
-            ));
-        }
-        merge_opt(
-            &mut out.min_length,
-            validate.min_length,
-            "validate(length.min)",
-        )?;
-        merge_opt(
-            &mut out.max_length,
-            validate.max_length,
-            "validate(length.max)",
-        )?;
-        merge_opt(&mut out.min, validate.min, "validate(range.min)")?;
-        merge_opt(&mut out.max, validate.max, "validate(range.max)")?;
-        merge_opt(&mut out.pattern, validate.pattern, "validate(pattern)")?;
-        merge_flag(&mut out.url, validate.url, "validate(url)")?;
-        merge_flag(&mut out.email, validate.email, "validate(email)")?;
-        merge_opt(
-            &mut out.min_items,
-            validate.min_items,
-            "validate(items.min)",
-        )?;
-        merge_opt(
-            &mut out.max_items,
-            validate.max_items,
-            "validate(items.max)",
-        )?;
-        merge_flag(&mut out.unique, validate.unique, "validate(unique)")?;
-        merge_opt(
-            &mut out.unique_by,
-            validate.unique_by,
-            "validate(unique_by)",
-        )?;
-        merge_opt(&mut out.file, validate.file, "validate(file)")?;
-        merge_opt(&mut out.format, validate.format, "validate(format)")?;
-        if validate.non_empty {
-            out.min_length = Some(out.min_length.unwrap_or(0).max(1));
-        }
-        merge_opt(
-            &mut out.max_bytes,
-            validate.max_bytes,
-            "validate(max_bytes)",
-        )?;
-        if let Some(each) = validate.each {
-            let mut rules = ValidateAttrs::default();
-            each.apply_to(&mut rules)?;
-            merge_opt(&mut out.each, Some(Box::new(rules)), "validate(each)")?;
-        }
-        if let (Some(min), Some(max)) = (out.min_length, out.max_length)
-            && min > max
-        {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "length minimum exceeds maximum after combining non_empty and length bounds",
-            ));
-        }
-        Ok(())
-    }
-}
-
-fn merge_opt<T>(slot: &mut Option<T>, value: Option<T>, name: &str) -> syn::Result<()> {
-    if let Some(value) = value {
-        if slot.is_some() {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                format!("duplicate property setting `{name}`"),
-            ));
-        }
-        *slot = Some(value);
-    }
-    Ok(())
 }
 
 enum PropertySection {
     Display(PropertyDisplay),
     Input(PropertyInput),
-    Validate(PropertyValidate),
+    Validate(ValidateAttrs),
     Options(PropertySource),
     Fields(PropertySource),
 }
@@ -854,7 +668,7 @@ impl Parse for InputEntry {
     }
 }
 
-enum PropertyValidateEntry {
+enum ValidateEntry {
     Flag(syn::Ident),
     Length {
         min: Option<usize>,
@@ -873,32 +687,34 @@ enum PropertyValidateEntry {
     File(FileLimits),
     MaxBytes(usize),
     Format(syn::Ident),
-    Each(Box<PropertyValidate>),
+    Each(Box<ValidateAttrs>),
 }
 
-impl Parse for PropertyValidate {
+impl Parse for ValidateAttrs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
+        let span = input.span();
         let mut out = Self::default();
+        let mut non_empty = false;
         let mut seen = HashSet::new();
-        let entries: Punctuated<SpannedEntry<PropertyValidateEntry>, Token![,]> =
+        let entries: Punctuated<SpannedEntry<ValidateEntry>, Token![,]> =
             Punctuated::parse_terminated(input)?;
         for entry in entries {
             let name = match &entry.value {
-                PropertyValidateEntry::Flag(name) => name.to_string(),
-                PropertyValidateEntry::Length { .. } => "length".to_owned(),
-                PropertyValidateEntry::Items { .. } => "items".to_owned(),
-                PropertyValidateEntry::Range { .. } => "range".to_owned(),
-                PropertyValidateEntry::Pattern(_) => "pattern".to_owned(),
-                PropertyValidateEntry::UniqueBy(_) => "unique_by".to_owned(),
-                PropertyValidateEntry::File(_) => "file".to_owned(),
-                PropertyValidateEntry::MaxBytes(_) => "max_bytes".to_owned(),
-                PropertyValidateEntry::Format(_) => "format".to_owned(),
-                PropertyValidateEntry::Each(_) => "each".to_owned(),
+                ValidateEntry::Flag(name) => name.to_string(),
+                ValidateEntry::Length { .. } => "length".to_owned(),
+                ValidateEntry::Items { .. } => "items".to_owned(),
+                ValidateEntry::Range { .. } => "range".to_owned(),
+                ValidateEntry::Pattern(_) => "pattern".to_owned(),
+                ValidateEntry::UniqueBy(_) => "unique_by".to_owned(),
+                ValidateEntry::File(_) => "file".to_owned(),
+                ValidateEntry::MaxBytes(_) => "max_bytes".to_owned(),
+                ValidateEntry::Format(_) => "format".to_owned(),
+                ValidateEntry::Each(_) => "each".to_owned(),
             };
             record_setting(&mut seen, &name, entry.span)?;
             match entry.value {
-                PropertyValidateEntry::Flag(name) => match name.to_string().as_str() {
-                    "non_empty" => out.non_empty = true,
+                ValidateEntry::Flag(name) => match name.to_string().as_str() {
+                    "non_empty" => non_empty = true,
                     "unique" => out.unique = true,
                     "url" => out.url = true,
                     "email" => out.email = true,
@@ -909,25 +725,36 @@ impl Parse for PropertyValidate {
                         ));
                     },
                 },
-                PropertyValidateEntry::Length { min, max } => {
+                ValidateEntry::Length { min, max } => {
                     out.min_length = min;
                     out.max_length = max;
                 },
-                PropertyValidateEntry::Items { min, max } => {
+                ValidateEntry::Items { min, max } => {
                     out.min_items = min;
                     out.max_items = max;
                 },
-                PropertyValidateEntry::Range { min, max } => {
+                ValidateEntry::Range { min, max } => {
                     out.min = min;
                     out.max = max;
                 },
-                PropertyValidateEntry::Pattern(pattern) => out.pattern = Some(pattern),
-                PropertyValidateEntry::UniqueBy(key) => out.unique_by = Some(key),
-                PropertyValidateEntry::File(limits) => out.file = Some(limits),
-                PropertyValidateEntry::MaxBytes(count) => out.max_bytes = Some(count),
-                PropertyValidateEntry::Format(format) => out.format = Some(format),
-                PropertyValidateEntry::Each(rules) => out.each = Some(rules),
+                ValidateEntry::Pattern(pattern) => out.pattern = Some(pattern),
+                ValidateEntry::UniqueBy(key) => out.unique_by = Some(key),
+                ValidateEntry::File(limits) => out.file = Some(limits),
+                ValidateEntry::MaxBytes(count) => out.max_bytes = Some(count),
+                ValidateEntry::Format(format) => out.format = Some(format),
+                ValidateEntry::Each(rules) => out.each = Some(rules),
             }
+        }
+        if non_empty {
+            out.min_length = Some(out.min_length.unwrap_or(0).max(1));
+        }
+        if let (Some(min), Some(max)) = (out.min_length, out.max_length)
+            && min > max
+        {
+            return Err(syn::Error::new(
+                span,
+                "length minimum exceeds maximum after combining non_empty and length bounds",
+            ));
         }
         Ok(out)
     }
@@ -956,7 +783,7 @@ fn text_format(name: &syn::Ident) -> syn::Result<syn::Ident> {
     Ok(syn::Ident::new(variant, name.span()))
 }
 
-impl Parse for PropertyValidateEntry {
+impl Parse for ValidateEntry {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let name: syn::Ident = input.parse()?;
         let key = name.to_string();
@@ -973,7 +800,7 @@ impl Parse for PropertyValidateEntry {
                             "each requires at least one rule",
                         ));
                     }
-                    let rules: PropertyValidate = content.parse()?;
+                    let rules: ValidateAttrs = content.parse()?;
                     if rules.file.is_some() {
                         return Err(syn::Error::new(
                             name.span(),
@@ -994,20 +821,8 @@ impl Parse for PropertyValidateEntry {
                     }
                     Ok(Self::UniqueBy(key.unraw().to_string()))
                 },
-                "length" => match parse_length(&content)? {
-                    ValidateEntry::Length { min, max } => Ok(Self::Length { min, max }),
-                    _ => Err(syn::Error::new(
-                        name.span(),
-                        "internal property parser invariant failed for length",
-                    )),
-                },
-                "range" => match parse_range(&content)? {
-                    ValidateEntry::Range { min, max } => Ok(Self::Range { min, max }),
-                    _ => Err(syn::Error::new(
-                        name.span(),
-                        "internal property parser invariant failed for range",
-                    )),
-                },
+                "length" => parse_length(&content),
+                "range" => parse_range(&content),
                 other => Err(syn::Error::new(
                     name.span(),
                     format!("unknown #[property(validate(..))] function `{other}`"),
@@ -1041,7 +856,7 @@ impl Parse for PropertyValidateEntry {
     }
 }
 
-fn parse_file(input: ParseStream) -> syn::Result<PropertyValidateEntry> {
+fn parse_file(input: ParseStream) -> syn::Result<ValidateEntry> {
     let span = input.span();
     let mut limits = FileLimits::default();
     let mut seen = HashSet::new();
@@ -1072,10 +887,10 @@ fn parse_file(input: ParseStream) -> syn::Result<PropertyValidateEntry> {
             "file requires `accept` or `max_size`",
         ));
     }
-    Ok(PropertyValidateEntry::File(limits))
+    Ok(ValidateEntry::File(limits))
 }
 
-fn parse_items(input: ParseStream) -> syn::Result<PropertyValidateEntry> {
+fn parse_items(input: ParseStream) -> syn::Result<ValidateEntry> {
     let span = input.span();
     let entries: Punctuated<(syn::Ident, u32), Token![,]> = input.parse_terminated(
         |entry| {
@@ -1122,7 +937,7 @@ fn parse_items(input: ParseStream) -> syn::Result<PropertyValidateEntry> {
     {
         return Err(syn::Error::new(span, "items minimum exceeds maximum"));
     }
-    Ok(PropertyValidateEntry::Items { min, max })
+    Ok(ValidateEntry::Items { min, max })
 }
 
 fn parse_widget(value: &Expr, span: Span) -> syn::Result<PropertyWidget> {
@@ -1190,183 +1005,6 @@ fn string_lit(value: &Lit, name: &syn::Ident, field: &str) -> syn::Result<String
     }
 }
 
-// ── Per-namespace entry enums ─────────────────────────────────────────────
-
-enum FieldEntry {
-    KeyValue { name: syn::Ident, value: Lit },
-    Flag(syn::Ident),
-}
-
-impl FieldEntry {
-    fn apply(self, out: &mut FieldAttrs) -> syn::Result<()> {
-        match self {
-            FieldEntry::KeyValue { name, value } => {
-                let key = name.to_string();
-                let string_lit = |lit: &Lit, field: &str| -> syn::Result<String> {
-                    if let Lit::Str(s) = lit {
-                        Ok(s.value())
-                    } else {
-                        Err(syn::Error::new(
-                            name.span(),
-                            format!("`{field}` expects a string literal"),
-                        ))
-                    }
-                };
-                match key.as_str() {
-                    "label" => out.label = Some(string_lit(&value, "label")?),
-                    "description" => out.description = Some(string_lit(&value, "description")?),
-                    "placeholder" => out.placeholder = Some(string_lit(&value, "placeholder")?),
-                    "default" => {
-                        out.default = Some(match &value {
-                            Lit::Str(s) => DefaultLit::Str(s.value()),
-                            Lit::Int(i) => DefaultLit::Int(i.base10_parse::<i64>()?),
-                            Lit::Float(f) => DefaultLit::Float(f.base10_parse::<f64>()?),
-                            Lit::Bool(b) => DefaultLit::Bool(b.value),
-                            other => {
-                                return Err(syn::Error::new_spanned(
-                                    other,
-                                    "#[field(default = ..)] expects a string, integer, \
-                                     float, or bool literal",
-                                ));
-                            },
-                        });
-                    },
-                    "hint" => out.hint = Some(string_lit(&value, "hint")?),
-                    "group" => out.group = Some(string_lit(&value, "group")?),
-                    "emit_as" => out.emit_as = Some(string_lit(&value, "emit_as")?),
-                    other => {
-                        return Err(syn::Error::new(
-                            name.span(),
-                            format!("unknown #[field(..)] option `{other}`"),
-                        ));
-                    },
-                }
-            },
-            FieldEntry::Flag(name) => match name.to_string().as_str() {
-                "secret" => out.secret = true,
-                "multiline" => out.multiline = true,
-                "no_expression" => out.no_expression = true,
-                "expression_required" => out.expression_required = true,
-                "enum_select" => out.enum_select = true,
-                "skip" => out.skip = true,
-                other => {
-                    return Err(syn::Error::new(
-                        name.span(),
-                        format!("unknown #[field(..)] flag `{other}`"),
-                    ));
-                },
-            },
-        }
-        Ok(())
-    }
-}
-
-impl Parse for FieldEntry {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        let name: syn::Ident = input.parse()?;
-        if input.peek(Token![=]) {
-            input.parse::<Token![=]>()?;
-            let value: Lit = input.parse()?;
-            Ok(FieldEntry::KeyValue { name, value })
-        } else {
-            Ok(FieldEntry::Flag(name))
-        }
-    }
-}
-
-enum ValidateEntry {
-    Flag(syn::Ident),
-    Length {
-        min: Option<usize>,
-        max: Option<usize>,
-    },
-    Range {
-        min: Option<i64>,
-        max: Option<RangeUpperBound>,
-    },
-    Pattern(String),
-}
-
-impl ValidateEntry {
-    fn setting(&self) -> String {
-        match self {
-            Self::Flag(name) => name.to_string(),
-            Self::Length { .. } => "length".to_owned(),
-            Self::Range { .. } => "range".to_owned(),
-            Self::Pattern(_) => "pattern".to_owned(),
-        }
-    }
-
-    fn apply(self, out: &mut ValidateAttrs) -> syn::Result<()> {
-        match self {
-            ValidateEntry::Flag(name) => match name.to_string().as_str() {
-                "required" => out.required = true,
-                "url" => out.url = true,
-                "email" => out.email = true,
-                other => {
-                    return Err(syn::Error::new(
-                        name.span(),
-                        format!("unknown #[validate(..)] flag `{other}`"),
-                    ));
-                },
-            },
-            ValidateEntry::Length { min, max } => {
-                out.min_length = min;
-                out.max_length = max;
-            },
-            ValidateEntry::Range { min, max } => {
-                out.min = min;
-                out.max = max;
-            },
-            ValidateEntry::Pattern(pat) => {
-                out.pattern = Some(pat);
-            },
-        }
-        Ok(())
-    }
-}
-
-impl Parse for ValidateEntry {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        let name: syn::Ident = input.parse()?;
-        let key = name.to_string();
-        if input.peek(syn::token::Paren) {
-            // e.g. `length(min = 1, max = 100)` or `range(1..=300)`
-            let content;
-            syn::parenthesized!(content in input);
-            match key.as_str() {
-                "length" => parse_length(&content),
-                "range" => parse_range(&content),
-                other => Err(syn::Error::new(
-                    name.span(),
-                    format!("unknown #[validate(..)] function `{other}`"),
-                )),
-            }
-        } else if input.peek(Token![=]) {
-            input.parse::<Token![=]>()?;
-            let lit: Lit = input.parse()?;
-            if key == "pattern" {
-                if let Lit::Str(s) = &lit {
-                    let _ = name;
-                    Ok(ValidateEntry::Pattern(s.value()))
-                } else {
-                    Err(syn::Error::new(
-                        name.span(),
-                        "#[validate(pattern = ..)] expects a string literal",
-                    ))
-                }
-            } else {
-                Err(syn::Error::new(
-                    name.span(),
-                    format!("unknown #[validate(..)] option `{key}`"),
-                ))
-            }
-        } else {
-            Ok(ValidateEntry::Flag(name))
-        }
-    }
-}
-
 fn parse_length(input: ParseStream) -> syn::Result<ValidateEntry> {
     let span = input.span();
     let mut min = None;
@@ -1393,7 +1031,7 @@ fn parse_length(input: ParseStream) -> syn::Result<ValidateEntry> {
     {
         return Err(syn::Error::new(
             span,
-            format!("#[validate(length(..))]: min ({min_v}) cannot exceed max ({max_v})"),
+            format!("`length(..)`: min ({min_v}) cannot exceed max ({max_v})"),
         ));
     }
     Ok(ValidateEntry::Length { min, max })
@@ -1415,7 +1053,7 @@ impl Parse for LengthEntry {
             "max" => Ok(LengthEntry::Max(v, name.span())),
             other => Err(syn::Error::new(
                 name.span(),
-                format!("#[validate(length(..))] key must be `min` or `max`, got `{other}`"),
+                format!("`length(..)` key must be `min` or `max`, got `{other}`"),
             )),
         }
     }
@@ -1428,15 +1066,15 @@ fn parse_range(input: ParseStream) -> syn::Result<ValidateEntry> {
     let (min, max) = match expr {
         Expr::Range(r) => {
             let min = match r.start.as_deref() {
-                Some(start) => Some(lit_to_i64(start)?),
+                Some(start) => Some(integer_literal(start)?),
                 None => None,
             };
             let max = match (r.end.as_deref(), r.limits) {
                 (Some(end), syn::RangeLimits::Closed(_)) => {
-                    Some(RangeUpperBound::Included(lit_to_i64(end)?))
+                    Some(RangeUpperBound::Included(integer_literal(end)?))
                 },
                 (Some(end), syn::RangeLimits::HalfOpen(_)) => {
-                    Some(RangeUpperBound::Excluded(lit_to_i64(end)?))
+                    Some(RangeUpperBound::Excluded(integer_literal(end)?))
                 },
                 (None, _) => None,
             };
@@ -1445,7 +1083,7 @@ fn parse_range(input: ParseStream) -> syn::Result<ValidateEntry> {
         other => {
             return Err(syn::Error::new_spanned(
                 other,
-                "#[validate(range(..))] expects a range expression",
+                "`range(..)` expects a range expression",
             ));
         },
     };
@@ -1457,7 +1095,7 @@ fn parse_range(input: ParseStream) -> syn::Result<ValidateEntry> {
     {
         return Err(syn::Error::new(
             span,
-            format!("#[validate(range(..))]: min ({min_v}) cannot exceed max ({max_v})"),
+            format!("`range(..)`: min ({min_v}) cannot exceed max ({max_v})"),
         ));
     }
     if let (Some(min_v), Some(RangeUpperBound::Excluded(max_v))) = (min, max)
@@ -1465,30 +1103,46 @@ fn parse_range(input: ParseStream) -> syn::Result<ValidateEntry> {
     {
         return Err(syn::Error::new(
             span,
-            format!(
-                "#[validate(range(..))]: min ({min_v}) must be less than exclusive max ({max_v})"
-            ),
+            format!("`range(..)`: min ({min_v}) must be less than exclusive max ({max_v})"),
         ));
     }
     Ok(ValidateEntry::Range { min, max })
 }
 
-/// Parse an integer literal bound for `#[validate(range(..))]`.
+/// Whether the expression is a number with a minus sign.
+fn is_negative_number(expression: &syn::ExprUnary) -> bool {
+    matches!(expression.op, syn::UnOp::Neg(_))
+        && matches!(
+            &*expression.expr,
+            Expr::Lit(ExprLit {
+                lit: Lit::Int(_) | Lit::Float(_),
+                ..
+            })
+        )
+}
+
+/// An integer literal, with a minus sign or without.
 ///
-/// Returns a `syn::Error` anchored at the offending expression when the
-/// bound is not an integer literal or does not fit in `i64`; this is
-/// strictly better than the earlier `Option` signature, which silently
-/// dropped invalid bounds and weakened the enforced range.
-fn lit_to_i64(expr: &Expr) -> syn::Result<i64> {
+/// The error stands at the expression when it is not one or does not fit in
+/// `i64`, so a bound is never dropped.
+fn integer_literal(expression: &Expr) -> syn::Result<i64> {
+    let (sign, literal) = match expression {
+        Expr::Unary(negative) if is_negative_number(negative) => ("-", &*negative.expr),
+        literal => ("", literal),
+    };
     if let Expr::Lit(ExprLit {
-        lit: Lit::Int(i), ..
-    }) = expr
+        lit: Lit::Int(digits),
+        ..
+    }) = literal
     {
-        i.base10_parse::<i64>()
+        // The sign belongs to the number: the smallest i64 has no positive twin.
+        format!("{sign}{}", digits.base10_digits())
+            .parse()
+            .map_err(|error| syn::Error::new_spanned(expression, error))
     } else {
         Err(syn::Error::new_spanned(
-            expr,
-            "#[validate(range(..))]: bounds must be integer literals",
+            expression,
+            "expected an integer literal",
         ))
     }
 }

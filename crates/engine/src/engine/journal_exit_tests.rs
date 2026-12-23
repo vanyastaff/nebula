@@ -33,7 +33,7 @@ use super::*;
 
 #[derive(serde::Deserialize, nebula_schema::Schema)]
 struct ProbeInput {
-    #[field(expression_required)]
+    #[property(input(expressions = required))]
     amount: i64,
 }
 

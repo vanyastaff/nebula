@@ -215,6 +215,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Option<T>` only ever reported that, so it is removed too; as members of a
   struct both work as before.
 
+### Breaking Changes: One Field Attribute
+
+- `#[property(..)]` is the only attribute that `#[derive(Schema)]` and
+  `#[derive(EnumSelect)]` read. `#[field(..)]` is an unknown attribute now.
+  `#[validate(..)]` is the attribute of `nebula_validator::Validator`: a type that
+  derives both states the rules of its form in `property(validate(..))`.
+- Migration, `field` first:
+  - `label`, `description`, `placeholder`, `hint`, `group` go into `display(..)`,
+    and `multiline` is `display(widget = textarea)`;
+  - `secret` and `default` go into `input(..)`; `no_expression` is
+    `input(expressions = forbidden)` and `expression_required` is
+    `input(expressions = required)`;
+  - `enum_select` goes away, see below; `skip` is `#[serde(skip)]`;
+  - `emit_as` has no key, because serde does not read a field under its output
+    name; the builder method `emit_as(..)` stays;
+  - `validate(required)` goes away on a field that is not an `Option`, which is
+    required anyway, and is `input(required)` on an `Option`; the other rules go
+    into `property(validate(..))`.
+- `#[derive(EnumSelect)]` implements `HasSchema` too, with the new
+  `HasSchema::CHOICES`. A field of such a type is a select without any attribute,
+  a `Vec` of it a select with several answers, and so are a newtype over it and
+  the payload of an enum variant. A type that derives `Schema` and `EnumSelect`
+  has two `HasSchema` impls: keep `EnumSelect`. A type with a `HasSelectOptions`
+  impl by hand needs a `HasSchema` impl that sets `CHOICES`.
+- The value of an option is the one serde writes for the variant, so an enum
+  without `rename_all` has the variant's name and no longer its snake_case form.
+  Add `#[serde(rename_all = "snake_case")]` to keep the old values. An enum with
+  `tag`, `untagged`, an alias or a converting serde option is refused, because
+  the schema would accept other values than serde.
+- `display(widget = radio)` on a `Vec` is refused: it takes one answer.
+- Negative numbers are literals in `default = -5` and `range(-10..=10)`.
+
 ### Breaking Changes: Serde Options of a Derived Schema
 
 - `#[derive(Schema)]` refuses a serde option that changes the value on the wire
@@ -225,7 +257,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fields, where serde already reads a missing key as `None`; otherwise pair a
   literal schema default with a named serde default, for example
   `#[property(input(default = []))]` plus `#[serde(default = "Vec::new")]`, or
-  `#[field(default = "")]` plus `#[serde(default = "String::new")]`. `schema()`
+  `#[property(input(default = ""))]` plus `#[serde(default = "String::new")]`. `schema()`
   calls that function and reports `derive.default_mismatch` unless it yields the
   literal default.
 - `skip_serializing_if` accepts only `Option::is_none`.
@@ -339,7 +371,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plaintext to a trusted target while preserving union wire tagging, without an
   intermediate plaintext `serde_json::Value::String`; sensitive projection applies
   aliases and nested field/mode schemas recursively, and target decode failures retain
-  only a redacted cause. Derived `#[field(secret)]` leaves must explicitly implement
+  only a redacted cause. Derived `input(secret)` leaves must explicitly implement
   `SecretInput: DeserializeOwned + ZeroizeOnDrop`, including the inner leaf of
   `Option<T>`; bare `String` and unmarked wrappers fail to compile. Predicate and
   schema-bound loader contexts scrub nested secrets, alias inputs, unknown mode

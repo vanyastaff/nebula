@@ -7,7 +7,7 @@ struct UnmarkedSecret(String);
 
 #[derive(Deserialize, Schema)]
 struct CredentialInput {
-    #[field(secret)]
+    #[property(input(secret))]
     token: UnmarkedSecret,
 }
 

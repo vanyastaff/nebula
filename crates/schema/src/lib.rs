@@ -113,6 +113,37 @@
 //! assert!(schema.validate(values).is_ok());
 //! ```
 //!
+//! `#[property(..)]` is the only attribute of a field, and most of a field needs
+//! none: its type says whether it is a text, a number, a list or a choice, and
+//! serde says its key. An enum that derives [`EnumSelect`] is a select, a `Vec`
+//! of it a select with several answers.
+//!
+//! ```rust
+//! use nebula_schema::{AuthoredValue, EnumSelect, HasSchema, Property, Schema};
+//! use serde::Deserialize;
+//! use serde_json::json;
+//!
+//! #[derive(EnumSelect, Deserialize)]
+//! #[serde(rename_all = "snake_case")]
+//! enum Plan {
+//!     #[property(display(label = "Free of charge"))]
+//!     Free,
+//!     Team,
+//! }
+//!
+//! #[derive(Schema, Deserialize)]
+//! struct Signup {
+//!     #[property(display(label = "E-mail"), validate(email))]
+//!     contact: String,
+//!     plan: Plan,
+//! }
+//!
+//! let schema = Signup::schema().unwrap();
+//! assert!(matches!(schema.properties()[1], Property::Select(_)));
+//! let values = json!({"contact": "a@example.com", "plan": "gold"});
+//! assert!(schema.validate(AuthoredValue::from_data(values).unwrap()).is_err());
+//! ```
+//!
 //! `#[schema(reserved("old_key"))]` forbids any field from using a key — reusing
 //! a removed field's key would misread documents written before the removal
 //! (Protobuf-style reservation). It is enforced at compile time on this struct's
@@ -134,9 +165,8 @@
 //! `#[serde(alias = "..")]` keys become **read-aliases**: serde deserializes them
 //! and the schema accepts them as input, folding each onto the canonical key (so
 //! schema and wire stay in sync — there is no schema-only `read_alias` attribute,
-//! which would accept a key serde rejects). `#[field(emit_as = "..")]` remaps a
-//! field's **output** key on projection. An `emit_as` on a secret field, an invalid
-//! key, or a key colliding with another field's key/alias is a compile error.
+//! which would accept a key serde rejects). A field that is written under another
+//! key than the one it is read from is built by hand with `emit_as(..)`.
 //!
 //! ```rust
 //! use nebula_schema::{AuthoredValue, HasSchema, Schema};
@@ -146,7 +176,6 @@
 //! #[derive(Schema, Deserialize)]
 //! struct Payload {
 //!     #[serde(alias = "userName")]
-//!     #[field(emit_as = "user_name_out")]
 //!     user_name: String,
 //! }
 //!
@@ -155,8 +184,7 @@
 //! let valid = schema
 //!     .validate(AuthoredValue::from_data(json!({"userName": "alice"})).unwrap())
 //!     .unwrap();
-//! // Emitted under the emit_as key on projection.
-//! assert_eq!(valid.to_wire_json()["user_name_out"], json!("alice"));
+//! assert_eq!(valid.to_wire_json()["user_name"], json!("alice"));
 //! ```
 
 #![forbid(unsafe_code)]
@@ -366,6 +394,7 @@ pub mod __private {
         embedded_record_fields, embedded_text, embedded_union, list_item_fields, list_item_union,
         union_payload_fields,
     };
+    pub use crate::has_schema::choice_schema;
     pub use crate::key::LiteralFieldKey;
     pub use nebula_validator as validator;
     pub use {serde_json, tracing};

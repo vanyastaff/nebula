@@ -3,7 +3,7 @@ use nebula_schema::Schema;
 #[derive(Schema)]
 #[allow(dead_code)]
 struct Bad {
-    #[field(secret, multiline)]
+    #[property(input(secret), display(widget = textarea))]
     api_key: String,
 }
 

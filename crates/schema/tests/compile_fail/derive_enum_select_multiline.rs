@@ -8,7 +8,7 @@ enum Color {
 #[derive(Schema)]
 #[allow(dead_code)]
 struct Bad {
-    #[field(enum_select, multiline)]
+    #[property(display(widget = textarea))]
     c: Color,
 }
 

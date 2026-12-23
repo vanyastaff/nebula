@@ -204,7 +204,7 @@ fn full_completion_runs_deferred_rules() {
 #[derive(Debug, Deserialize, Schema, PartialEq)]
 enum Authentication {
     Token {
-        #[field(secret)]
+        #[property(input(secret))]
         #[serde(alias = "legacy_token")]
         token: TestSecret,
     },

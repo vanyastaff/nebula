@@ -22,7 +22,7 @@ use super::{make_engine, make_workflow, root_input::registry};
 
 #[derive(Serialize, Deserialize, nebula_schema::Schema)]
 struct RequiredInput {
-    #[field(expression_required)]
+    #[property(input(expressions = required))]
     value: i64,
 }
 
