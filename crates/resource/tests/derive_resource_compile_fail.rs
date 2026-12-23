@@ -8,6 +8,7 @@
 //! - `#[credential]` field with wrong type rejected naming both accepted shapes
 //! - `#[credential(key = "...")]` invalid key literal rejected at the literal span
 //! - `Option<SlotCell<CredentialGuard<C>>>` rejected (must be the bare shape)
+//! - `#[credential(optional = ...)]` rejected (`optional` is a flag)
 //! - nonempty or tuple configs cannot publish an automatic empty-record schema
 //! - a fingerprinted config field naming a hash-ordered set (`HashSet`) is
 //!   rejected at the type segment; `HashMap` and skipped sets are accepted
@@ -53,6 +54,12 @@ fn resource_slots_rejects_bad_key_literal() {
 fn resource_slots_rejects_option_wrapped_slot() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/probes/derive_slot_option_wrapped.rs");
+}
+
+#[test]
+fn resource_slots_rejects_a_value_for_optional() {
+    let t = trybuild::TestCases::new();
+    t.compile_fail("tests/probes/credential_optional_takes_no_value.rs");
 }
 
 #[test]

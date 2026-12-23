@@ -2,8 +2,9 @@
 //!
 //! First-party **core** plugin for Nebula.
 //!
-//! Provides foundational utility actions available in every deployment without
-//! any external dependencies or credentials.
+//! Provides foundational utility actions available in every deployment, none of
+//! which needs an external service or a credential, and the built-in credential
+//! types.
 //!
 //! ## Actions
 //!
@@ -20,6 +21,14 @@
 //! | `core.map`             | Reshape each element of an array (per-element pick/omit/rename) |
 //! | `core.sort`            | Sort an array of objects by one or more fields (asc/desc)           |
 //! | `core.switch`          | N-way branch: route to the first matching case port, or `"default"` |
+//!
+//! ## Credential types
+//!
+//! `api_key`, `basic_auth`, `bearer_token`, `oauth2` and `signing_key`: the types
+//! `nebula-credential` ships and a deployment can store. A workflow plan finds a
+//! credential type through the plugin that contributes it, so a plugin whose
+//! action or resource declares a slot of one of these depends on `core` in its
+//! manifest.
 //!
 //! ## Usage
 //!

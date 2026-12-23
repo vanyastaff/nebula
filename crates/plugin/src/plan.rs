@@ -1923,9 +1923,11 @@ fn validate_credentials<'a>(
     for credential in credentials {
         if credential.key.parse::<CredentialKey>().is_err()
             || credential.plugin_key.parse::<PluginKey>().is_err()
-            || !credential
+            // A built-in credential type belongs to no plugin's namespace.
+            || !(credential
                 .key
                 .starts_with(&format!("{}.", credential.plugin_key))
+                || nebula_credential::credentials::is_builtin_key(&credential.key))
             || !plugins.contains_key(credential.plugin_key.as_str())
         {
             return Err(noncanonical("credentials.identity"));

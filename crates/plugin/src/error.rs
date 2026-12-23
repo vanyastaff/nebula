@@ -63,6 +63,7 @@ pub enum PluginError {
 
     /// Plugin declared an action/credential/resource whose full key does not
     /// start with the plugin's own prefix. Caught at `ResolvedPlugin::from`.
+    /// Built-in credential types have no prefix and pass.
     #[classify(category = "validation", code = "PLUGIN:NAMESPACE_MISMATCH")]
     #[error(
         "plugin '{plugin}' declared {kind} key '{offending_key}' outside its namespace '{plugin}.*'"
