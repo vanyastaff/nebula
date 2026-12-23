@@ -438,6 +438,11 @@ changes are expected between minor releases — call them out here.
   resource was saved is left out and listed in `withheld`, and a config that no
   longer fits the kind is returned to be repaired.
 
+- **The catalog says which credentials a resource type takes.**
+  `GET /resource-types/{key}/credential-slots` lists the slots with the
+  credential type of each, whether it is required, and whether the slots are
+  alternatives, so an editor can offer the credentials that fit.
+
 - **The first ready resource: an HTTP API.** The new `http` plugin
   (`nebula-plugin-http`) is linked into the server and the worker.
   - `http.api` is the resource: a base URL, limits of a request and at most one
@@ -545,6 +550,11 @@ changes are expected between minor releases — call them out here.
   migration 0016 indexes terminal executions by `finished_at`.
 
 ### Fixed
+
+- **A pooled resource can hold credentials.** `Pooled` asked its resource to be
+  `Clone`, and a `#[credential]` slot is not, so a pool of database connections
+  that log in could not be written with `#[derive(Resource)]`. The bound is gone,
+  also from sessions, `Manager::warmup_pool` and `Manager::pool_stats`.
 
 - **An OAuth2 login works with answers real providers give.** Only the answer of
   the RFC was accepted, letter by letter, so these failed after the user had

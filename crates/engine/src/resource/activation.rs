@@ -50,7 +50,7 @@
 use std::{sync::Arc, time::Duration};
 
 use dashmap::DashMap;
-use nebula_core::{CredentialId, ResourceId, ResourceKey, ScopeLevel, SlotKind, WorkspaceId};
+use nebula_core::{CredentialId, ResourceId, ResourceKey, ScopeLevel, WorkspaceId};
 use nebula_credential::{
     Capabilities, CredentialAvailability, CredentialAvailabilityObserver, CredentialBlock,
     CredentialObserveError, CredentialSlotResolveError, CredentialSlotResolver, TenantScope,
@@ -1055,12 +1055,8 @@ async fn register_row(
     })?;
     let declared: Vec<_> = factory
         .dependencies()
-        .slot_fields()
-        .iter()
-        .filter_map(|field| match &field.kind {
-            SlotKind::Credential { key, .. } => Some((field.slot_key, key.clone(), field.required)),
-            SlotKind::Resource { .. } => None,
-        })
+        .credential_slots()
+        .map(|(field, key)| (field.slot_key, key.clone(), field.required))
         .collect();
     if let Some(slot) = row
         .credential_bindings

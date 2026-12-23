@@ -624,12 +624,7 @@ impl Manager {
     /// Returns `None` if the resource is not registered or does not use Pool topology.
     pub async fn pool_stats<R>(&self, scope: &ScopeLevel) -> Option<crate::PoolStats>
     where
-        R: PoolProvider
-            + Provider<Topology = crate::topology::Pooled<R>>
-            + Clone
-            + Send
-            + Sync
-            + 'static,
+        R: PoolProvider + Provider<Topology = crate::topology::Pooled<R>> + Send + Sync + 'static,
     {
         let managed = self.lookup::<R>(scope).ok()?;
         Some(managed.topology.stats(&managed.store).await)
@@ -669,12 +664,7 @@ impl Manager {
     /// never learns how many slots were admitted.
     pub async fn warmup_pool<R>(&self, ctx: &ResourceContext) -> Result<usize, Error>
     where
-        R: PoolProvider
-            + Provider<Topology = crate::topology::Pooled<R>>
-            + Clone
-            + Send
-            + Sync
-            + 'static,
+        R: PoolProvider + Provider<Topology = crate::topology::Pooled<R>> + Send + Sync + 'static,
     {
         let managed = self.lookup_for_acquire_scope::<R>(ctx)?;
         // `warmup` runs `R::create` against the resolved credential to

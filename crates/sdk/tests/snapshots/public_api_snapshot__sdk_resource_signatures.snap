@@ -570,7 +570,7 @@ impl<R: Provider> ResourceHandle<R> {
 impl<R: Provider + PinSlots> ResourceHandle<R> {
     pub fn submit<O: Operation<R>>(&self, operation: O) -> Submission<O::Output>;
 }
-impl<R> ResourceHandle<R> where R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>> + Clone {
+impl<R> ResourceHandle<R> where R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>> {
     pub fn session<T, F>(&self, spec: SessionSpec, body: F) -> Submission<T> where T: Serialize + DeserializeOwned + Send + 'static, F: for<'c, 's> FnOnce(&'s mut R::Session<'c>, &'s SessionCx) -> SessionFuture<'s, T> + Send + 'static;
 }
 impl<R: Provider + PinSlots> ResourceHandle<R> {
@@ -821,8 +821,8 @@ impl<R: Provider> Pooled<R> {
     pub async fn stats(&self, store: &InstanceStore<PoolEntry<R>>) -> PoolStats;
 }
 impl<R: Provider> std::fmt::Debug for Pooled<R>
-impl<R> ConfigurableTopology<R> for Pooled<R> where R: Provider<Topology = Pooled<R>> + PoolProvider + Clone + Send + Sync + 'static
-impl<R> Topology<R> for Pooled<R> where R: Provider<Topology = Pooled<R>> + PoolProvider + Clone + Send + Sync + 'static
+impl<R> ConfigurableTopology<R> for Pooled<R> where R: Provider<Topology = Pooled<R>> + PoolProvider + Send + Sync + 'static
+impl<R> Topology<R> for Pooled<R> where R: Provider<Topology = Pooled<R>> + PoolProvider + Send + Sync + 'static
 
 ## struct nebula_resource::runtime::resident::Resident
 exported as nebula_sdk::integration::resource::Resident

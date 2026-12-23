@@ -15,7 +15,7 @@
 //!
 //! fn smuggle<R>(row: &ResourceHandle<R>)
 //! where
-//!     R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>> + Clone,
+//!     R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>>,
 //! {
 //!     let mut escaped = None;
 //!     let _unit = row.session(SessionSpec::read("smuggle").cost(Cost::ONE), |tx, _cx| {
@@ -105,7 +105,7 @@ pub type SessionFuture<'s, T> =
 ///     }
 /// }
 ///
-/// #[derive(Resource, Clone)]
+/// #[derive(Resource)]
 /// struct Ledger;
 ///
 /// impl Component for Ledger {
@@ -508,7 +508,7 @@ impl<R, F, T> Sessioned<R, F, T> {
 
 impl<R, F, T> UnitWork<R> for Sessioned<R, F, T>
 where
-    R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>> + Clone,
+    R: SessionProvider + PoolProvider + Provider<Topology = Pooled<R>>,
     T: Serialize + DeserializeOwned + Send + 'static,
     F: for<'c, 's> FnOnce(&'s mut R::Session<'c>, &'s SessionCx) -> SessionFuture<'s, T>
         + Send
