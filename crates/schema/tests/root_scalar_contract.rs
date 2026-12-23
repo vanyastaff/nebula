@@ -3,9 +3,9 @@
 use std::{assert_matches, fmt::Debug};
 
 use nebula_schema::{
-    AuthoredValue, HasSchema, PathResolveError, PathWalk, Predicate, Property, PropertyType,
-    RootShape, Rule, ScalarKind, ScalarSchema, Schema, SchemaKind, SchemaTypeBuilder,
-    SchemaTypeUse, ValidSchema, ValidationReport, ValuePath, field_key, schema_of,
+    AuthoredValue, HasSchema, PathResolveError, PathWalk, Predicate, Property, RootShape, Rule,
+    ScalarKind, ScalarSchema, Schema, SchemaKind, ValidSchema, ValidationReport, ValuePath,
+    field_key, schema_of,
 };
 use nebula_validator::ValueRule;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -306,21 +306,6 @@ impl HasSchema for GuardedPayload {
             .property(Property::string(field_key!("label")))
             .root_rule(Rule::predicate(Predicate::eq("/label", "ready").unwrap()).unwrap())
             .build()
-    }
-}
-
-impl PropertyType for GuardedPayload {
-    fn define_schema_type(
-        builder: &mut SchemaTypeBuilder,
-    ) -> Result<SchemaTypeUse, ValidationReport> {
-        builder.define::<Self>(|builder| {
-            let string = String::define_schema_type(builder)?;
-            let label = builder.property(
-                string,
-                Property::string(field_key!("label")).required().into(),
-            )?;
-            Ok(json!({"kind":"record","properties":[label],"additional_properties":"closed"}))
-        })
     }
 }
 

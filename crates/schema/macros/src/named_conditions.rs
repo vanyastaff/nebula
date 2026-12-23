@@ -1,79 +1,12 @@
-//! Lower the shared checked DSL in a data record's named-condition scope.
+//! Lower the condition language of `#[property(..)]` and `#[schema(condition(..))]`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Expr, ExprCall, Fields, Lit, ext::IdentExt};
+use syn::{Expr, ExprCall, ext::IdentExt};
 
-use crate::{attrs::SchemaStructAttrs, codec_attrs::CodecAttrs};
-
-pub(crate) fn declarations(
-    input: &DeriveInput,
-    attributes: &SchemaStructAttrs,
-    projection: &CodecAttrs,
-) -> syn::Result<TokenStream> {
-    if attributes.conditions.is_empty() {
-        return Ok(TokenStream::new());
-    }
-    let Data::Struct(data) = &input.data else {
-        return Err(syn::Error::new_spanned(
-            input,
-            "named conditions require a data record",
-        ));
-    };
-    let Fields::Named(fields) = &data.fields else {
-        return Err(syn::Error::new_spanned(
-            input,
-            "named conditions require named data fields",
-        ));
-    };
-    if projection.transparent {
-        return Err(syn::Error::new_spanned(
-            input,
-            "transparent roots cannot declare record-local conditions",
-        ));
-    }
-    let mut keys = BTreeMap::new();
-    for field in &fields.named {
-        let Some(name) = &field.ident else { continue };
-        let own = CodecAttrs::parse(&field.attrs)?;
-        if own.skip_input || crate::attrs::FieldAttrs::from_attrs(&field.attrs)?.skip {
-            continue;
-        }
-        let (key, _) = crate::derive_property_type::keys(name, &own, projection, false)?;
-        keys.insert(name.unraw().to_string(), key);
-    }
-    let definitions = attributes
-        .conditions
-        .iter()
-        .map(|(name, expression)| (name.unraw().to_string(), expression))
-        .collect::<BTreeMap<_, _>>();
-    let schema = crate::crate_path();
-    let mut declarations = Vec::new();
-    for (name, expression) in &attributes.conditions {
-        let key = name.unraw().to_string();
-        let mut expansion = Expansion {
-            definitions: &definitions,
-            keys: &keys,
-            active: BTreeSet::new(),
-            nodes: 0,
-            root_references: true,
-        };
-        expansion.active.insert(key.clone());
-        let rule = expansion.rule(expression, 1)?;
-        declarations.push(quote! {
-            let __condition = #schema::__private::validator::Condition::try_from(#rule)
-                .map_err(|_| #schema::ValidationError::builder("schema.condition.invalid_grammar").build())?;
-            __builder.named_condition(#key, __condition)?;
-        });
-    }
-    Ok(quote! {
-        if __builder.direction() == #schema::SchemaDirection::Input {
-            #(#declarations)*
-        }
-    })
-}
+use crate::attrs::SchemaStructAttrs;
 
 /// Names a field-level condition can refer to: the record's own inbound fields
 /// and its named conditions.
@@ -109,17 +42,25 @@ impl<'a> FieldConditionScope<'a> {
             })
     }
 
+    /// Check the named conditions that no field uses, so that a mistake in one
+    /// does not wait for its first use.
+    pub(crate) fn check_declarations(&self) -> syn::Result<()> {
+        for expression in self.definitions.values() {
+            self.lower(expression)?;
+        }
+        Ok(())
+    }
+
     /// Lower a condition to a `Rule` expression relative to the record.
     ///
-    /// `root("..")` is refused, also through a named condition: the record can be
-    /// embedded in another one, which moves every reference with it.
+    /// `root("..")` is refused: the record can be embedded in another one, which
+    /// moves every reference with it.
     pub(crate) fn lower(&self, expression: &Expr) -> syn::Result<TokenStream> {
         Expansion {
             definitions: &self.definitions,
             keys: &self.keys,
             active: BTreeSet::new(),
             nodes: 0,
-            root_references: false,
         }
         .rule(expression, 1)
     }
@@ -130,7 +71,6 @@ struct Expansion<'a> {
     keys: &'a BTreeMap<String, String>,
     active: BTreeSet<String>,
     nodes: usize,
-    root_references: bool,
 }
 
 impl Expansion<'_> {
@@ -261,20 +201,13 @@ impl Expansion<'_> {
                         )
                     })
             },
-            ("root", _) if !self.root_references => Err(syn::Error::new_spanned(
+            ("root", _) => Err(syn::Error::new_spanned(
                 expression,
                 "field conditions address the record's own fields; use field(name) instead of root(\"..\")",
             )),
-            ("root", Expr::Lit(value)) => match &value.lit {
-                Lit::Str(pointer) => Ok(pointer.value()),
-                _ => Err(syn::Error::new_spanned(
-                    value,
-                    "expected root pointer literal",
-                )),
-            },
             _ => Err(syn::Error::new_spanned(
                 expression,
-                "expected checked field or root reference",
+                "expected checked field reference",
             )),
         }
     }

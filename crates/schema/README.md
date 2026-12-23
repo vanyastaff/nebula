@@ -24,48 +24,9 @@ supported downstream API.
 
 ## Role
 
-The directional codec path uses the admitted wire-v3 definition graph:
-
-```text
-PropertyType::definition(direction) -> AdmittedSchemaGraph
-InputContract::for_type::<T>() -> InputContract
-InputContract::validate(AuthoredValue) -> ValidInputValues
-ValidInputValues::resolve(context) -> ResolvedInputValues
-ResolvedInputValues::into_typed::<T>(&retained_contract) -> T
-OutputContract::for_type::<T>() -> OutputContract
-OutputContract::validate_data(&serialized_value) -> ()
-```
-
-`#[schema_type(input)]`, `#[schema_type(output)]`, and `#[schema_type(both)]`
-own the corresponding Serde derives and codec fidelity declarations. Structural
-`PropertyType` alone grants neither codec provenance nor execution admission.
-The graph preserves native nullable roots, arrays, recursive definitions, and
-directional names. `ValidSchema::from_graph` is an exact legacy projection and
-returns an error for shapes the legacy model cannot represent.
-
-Factories compile the typed inbound contract once. Its private runtime type
-identity binds each prepared and resolved token to the retained codec; that
-identity is never persisted. Recorded contracts contain graph evidence,
-direction, codec epoch, and commitments, and require fresh admission before use.
-Static symbolic references retain pending obligations and cannot be resolved or
-decoded into runtime values. Outbound validation checks the serialized literal
-without input preparation and rejects every reachable protected declaration,
-including absent optional fields and inactive union variants.
-
-Root expression authorization is local to the root occurrence: a forbidden root
-rejects a whole-value expression while each field or array element follows its
-declared mode. A forbidden nested property occurrence also forbids expressions
-in its descendants. Input wire decoding never infers expression syntax.
-
-Named condition declarations use canonical prepared inbound paths. Root
-`x-nebula-conditions` and per-definition `x-nebula-local-conditions` carry
-behavior and belong to directional contract identity; presentation extensions
-do not. Every declared condition must pass domain and protection checks, even
-when no slot refers to it.
-Outbound contracts reject these condition tables; owned output definitions omit
-them because output codecs do not execute inbound or slot policies.
-
-The following pipeline describes the retained legacy property model:
+`ValidSchema` is the one model of a type: a record, a union or one value. A type
+that contains itself has none, and neither does a bare `Vec` or `Option`; use
+`serde_json::Value` for such a part.
 
 The proof pipeline has two distinct kinds of state: the expression capability
 of a tree and the schema checks certified by its wrapper.
@@ -141,6 +102,11 @@ when the current node is a list.
   Rust type's bounds before typed decoding. These attributes describe data
   properties only. Slots, bindings, tenant authority, file scanning and runtime
   capability checks remain outside `ValidSchema`.
+- A newtype and a `#[serde(transparent)]` struct have the schema of their payload.
+- A serde option that changes the value on the wire (`with`, `from`, `flatten`) is
+  a compile error. `#[serde(default = "five")]` needs the same literal in
+  `input(default = 5)`; `schema()` calls the function and reports
+  `derive.default_mismatch` when the two differ.
 - Legacy `#[field(...)]` and `#[validate(...)]` remain accepted for current
   in-workspace declarations, but new authoring should prefer structured
   `#[property]`.
@@ -158,7 +124,8 @@ when the current node is a list.
   Kind, declarations, and root rules are derived views, not independent state.
   Unit types and unit structs describe JSON `null`; empty braced structs describe
   objects. Primitive schemas retain their concrete type and numeric bounds.
-  Integral JSON numbers are normalized losslessly before typed integer decoding.
+  Integral JSON numbers are normalized losslessly before typed integer decoding,
+  in a scalar root and in every integer property: `{{ 10 / 2 }}` is `5`.
 - `ValidSchema::scalar(ScalarSchema)` builds a checked scalar root without a
   synthetic field key. Scalar roots admit data only, and their rules still run
   through the same staged validation pipeline.
@@ -297,7 +264,7 @@ every family already has complete derive support.
 | Text | String shape, checked patterns, length, URL and email rules, and the text formats date, time, date and time, duration, decimal, 64-bit integer and UUID. An input hint alone, a temporal one included, checks nothing. |
 | Numbers and boolean | Integer/number/boolean shapes and checked numeric bounds. Currency and step-oriented widgets carry no financial semantics. |
 | Choice and modes | Static single/multiple selection, mode payloads, root externally/adjacently tagged unions. An enum field of a derived struct is a mode when the enum is tagged with `#[serde(tag = "mode", content = "value")]`; another tagging fails construction. An enum inside a newtype variant is still refused. |
-| Collections | Property-level lists, item rules, uniqueness and nested objects. `#[property(validate(items(min = 1, max = 8), unique))]` constrains supplied lists without changing optional absence. Graph documents describe arrays and typed dictionaries; unsupported lowering rejects them. Root arrays never acquire synthetic wrapper fields. |
+| Collections | Property-level lists, item rules, uniqueness and nested objects. `#[property(validate(items(min = 1, max = 8), unique))]` constrains supplied lists without changing optional absence. A dictionary with typed values and an array as the whole input have no declaration. |
 | Secrets | Protected value storage, redacted diagnostics, explicit trusted decoding through `SecretInput`. A password widget alone provides no protection. |
 | Defaults and conditions | Existing defaults are annotations, not automatic input materialization; construction checks cover only supported field kinds and literal rules. Conditions use checked validator rules; `#[property]` declares them with `visible_when` and `required_when` on `Option<T>` fields of the same record. |
 | Files | A `FileField` holds a [`File`](src/file.rs): a name, a content type, and up to 512 KiB of content or an `http(s)` URL. `#[derive(Schema)]` makes one from a `File` member. A plain URL string is accepted; a path is not. `accept` and `max_size`, in a derived schema `validate(file(accept = ".pdf,image/*", max_size = 65_536))`, limit the type and the size. A file that passes as a PNG, JPEG, GIF, WebP, PDF, ZIP, gzip or Office document has to begin like one; other formats are taken at their word. Nothing reads the content behind a URL. There is no storage for larger files yet. |
@@ -315,8 +282,8 @@ every family already has complete derive support.
 
 The internal API remains `frontier` while the complete property contract is being
 implemented. The proof pipeline and the new admission guards have focused tests;
-that evidence does not complete the input-family coverage above or the
-directional codec, condition, options-provider and slot contracts. Issue #995
+that evidence does not complete the input-family coverage above or the slot
+contracts. Issue #995
 must not be closed by relabeling a partial implementation as stable. Supported
 downstream contracts remain curated through `nebula-sdk`.
 

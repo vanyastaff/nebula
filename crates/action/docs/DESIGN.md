@@ -202,14 +202,13 @@ Dev: `nebula-credential-macros`, `nebula-expression`, `trybuild`, `insta`, `rste
   `execute(&self, input, ...)`, `FromWorkflowNode` и существующие behavior families.
   Value-only `#[property(...)]` живёт на data-типе; отдельные `#[slot(credential, ...)]` /
   `#[slot(resource, ...)]` — на action. Slots остаются вне `HasSchema` и persisted parameters.
-  Target `schema_type(input)` / `schema_type(output)` owns real Serde and Schema
-  derives on the associated DTO; require recursive InputCodec / OutputCodec bounds.
-  Schema-only supplies no codec witness. Every behavior family rejects protected
+  The associated DTO derives Serde and `Schema`; there are no separate codecs per
+  direction. Every behavior family rejects protected
   output domains at admission before handlers/serializers, even absent/inactive
   nested or external branches. Serialize actual ordinary output once and validate
   literal payloads under the exact admitted outbound schema before publish/persist,
   without inbound aliases/transforms/defaults; codec errors are payload-free.
-  Target trigger output is also `Action::Output: OutputCodec` (including HasSchema):
+  Target trigger output is also `Action::Output` (with `HasSchema`):
   remove independent `PollAction::Event`, return `PollResult<Self::Output>`, and use
   public `TriggerEventOutcome<Self::Output>` with `Skip`, `Emit(T)`, `EmitMany(Vec<T>)`.
   Propagate this through `WebhookResponse<Self::Output>`; raw inbound `TriggerEvent`

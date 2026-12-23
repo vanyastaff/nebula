@@ -185,8 +185,6 @@ pub mod commitment;
 pub mod compat;
 /// Builds the validator predicate context (visibility/required) from schema fields + values.
 pub mod context;
-/// Lossless semantic graph documents, admission, addresses, and commitments.
-pub mod definition;
 /// Directional schema newtypes (`InputSchema`/`OutputSchema`) — polarity-typed.
 pub mod directed;
 /// Embedding admitted records into larger schemas without losing conditions.
@@ -251,25 +249,7 @@ pub use compat::{
     Assignability, SchemaIncompat, UnknownReason, explain_assignable, explain_field_assignable,
     explain_root_field_assignable,
 };
-pub use definition::{
-    AddressSpaceCommitment, AdmittedDeclarationAddress, AdmittedSchemaGraph, DeclarationAddress,
-    DeclarationUse, DefinitionKey, DefinitionMemberKey, MAX_GRAPH_CANONICAL_BYTES,
-    MAX_GRAPH_DEFINITIONS, MAX_GRAPH_DIAGNOSTICS, MAX_GRAPH_DOCUMENT_BYTES,
-    MAX_GRAPH_IDENTIFIER_BYTES, MAX_GRAPH_REFERENCES, SCHEMA_GRAPH_WIRE_VERSION,
-    SchemaAdmissionError, SchemaGraphDocument, SemanticCommitment,
-};
-
-mod collection_codec;
 mod source_request;
-mod type_schema;
-pub use definition::{
-    DirectionalCommitment, InputContract, OutputContract, RecordedSchemaContract,
-};
-pub use definition::{
-    GraphReference, GraphReferenceError, GraphRootKind, MAX_GRAPH_COMPARISON_STEPS,
-    explain_graph_assignable, explain_graph_successor,
-};
-pub use definition::{ResolvedInputValues, ValidInputValues};
 pub use directed::{DirectedSchema, Input, InputSchema, Output, OutputSchema, Polarity};
 pub use error::{
     STANDARD_CODES, Severity, ValidationError, ValidationErrorBuilder, ValidationReport,
@@ -322,10 +302,6 @@ pub use form::{
     FORM_SCHEMA_VERSION, FormCondition, FormConstraints, FormExportError, FormField, FormFormat,
     FormInput, FormOptionSource, FormPolicy, FormRoot, FormSchema, FormVariant,
 };
-pub use type_schema::PropertyType as PropertyTypeContract;
-pub use type_schema::{
-    InputCodec, OutputCodec, PropertyType, SchemaDirection, SchemaTypeBuilder, SchemaTypeUse,
-};
 /// Typed reference to a declared property location.
 ///
 /// This is a schema-declaration address, not a runtime JSON value path.
@@ -341,7 +317,7 @@ pub use loader::{
     RecordLoader, RedactedLoaderContext, SourceField,
 };
 pub use mode::{ExpressionMode, RequiredMode, VisibilityMode};
-pub use nebula_schema_macros::{EnumSelect, PropertyType, Schema, field_key, schema_type};
+pub use nebula_schema_macros::{EnumSelect, Schema, field_key};
 /// Re-exported for `#[derive(Schema)]` expansion and schema authors who build
 /// [`Rule`] / [`Predicate`] without importing `nebula-validator` directly.
 pub use nebula_validator::{Predicate, Rule, TextFormat};
@@ -391,7 +367,7 @@ pub mod __private {
     };
     pub use crate::key::LiteralFieldKey;
     pub use nebula_validator as validator;
-    pub use {serde, serde_json, tracing};
+    pub use {serde_json, tracing};
 
     /// Build a [`FieldKey`](crate::FieldKey) from a string literal already
     /// checked by `nebula-schema-macros`.

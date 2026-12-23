@@ -47,9 +47,6 @@ struct Delivery {
 - A record with conditions cannot be a `Vec<T>` item: one condition has one
   address and a list has one value per row. Construction fails with
   `schema.condition.list_item`.
-- The definition graph shares a record between use sites, so it cannot hold a
-  record-local condition. An inbound graph of such a type fails with
-  `schema.type.conditional_field` instead of publishing the field as optional.
 
 A choice that brings its own fields is an enum:
 
