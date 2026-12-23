@@ -404,6 +404,11 @@ the resource takes. Lay `config` over the form of its `kind`:
    `credential_bindings`, `topology` and `resilience_override` back unchanged
    when the form does not edit them: a `PUT` replaces them all.
 
+A credential of a resource is not a field of its form.
+`GET /resource-types/{key}/credential-slots` lists the slots of the kind: offer
+the stored credentials whose `credential_key` is the one of the slot, and submit
+the choice in `credential_bindings` under the slot's `name`.
+
 ## Client rules
 
 1. Keep the order of `fields` and `variants`.
