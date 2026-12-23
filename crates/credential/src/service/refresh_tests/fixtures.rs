@@ -281,6 +281,8 @@ pub(super) enum ClaimRefusal {
     Unreconciled(CredentialOperationKind),
     /// The row no longer carries the material epoch a revoke names.
     MaterialMoved,
+    /// The row was revoked or deleted since it was read.
+    RowGone,
 }
 
 /// Durable claim double. A claim stays held until it is released, so a
@@ -382,6 +384,9 @@ impl RefreshClaimStore for ScriptedClaims {
                     expired_at: acquired_at,
                     operation,
                 });
+            },
+            Some(ClaimRefusal::RowGone) => {
+                return Err(RefreshClaimError::AggregateUnavailable);
             },
             Some(ClaimRefusal::MaterialMoved) => {
                 return Err(RefreshClaimError::MaterialEpochConflict {

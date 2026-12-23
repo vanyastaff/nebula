@@ -201,6 +201,28 @@ async fn an_unreconciled_claim_blocks_the_refresh_and_is_reported() {
     }
 }
 
+/// The head this caller read first still looks usable, but there is nothing
+/// left to refresh, and trying again later cannot help.
+#[tokio::test]
+async fn a_row_gone_before_the_claim_is_not_served_from_the_earlier_read() {
+    let store = Arc::new(ScriptedStore::new(usable_oauth2_row()));
+    let claims = Arc::new(ScriptedClaims::refusing(ClaimRefusal::RowGone));
+    let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
+
+    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+        .refresh()
+        .await
+        .expect_err("the credential is gone");
+
+    assert_classified(
+        &error,
+        "CREDENTIAL_SERVICE:NOT_FOUND",
+        ErrorCategory::Validation,
+        false,
+    );
+    assert_eq!(provider.call_count(), 0);
+}
+
 /// A damaged row is not an outage that passes, so it is reported even while
 /// the head still reads as usable.
 #[tokio::test]

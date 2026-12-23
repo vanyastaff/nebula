@@ -246,6 +246,12 @@ async fn a_revoke_that_gets_no_claim_is_reported_as_a_failure() {
             ErrorCategory::Internal,
             false,
         ),
+        (
+            ClaimRefusal::RowGone,
+            "CREDENTIAL_SERVICE:NOT_FOUND",
+            ErrorCategory::Validation,
+            false,
+        ),
     ] {
         let store = Arc::new(ScriptedStore::new(revocable_row("live")));
         let claims = Arc::new(ScriptedClaims::refusing(refusal));
@@ -262,6 +268,32 @@ async fn a_revoke_that_gets_no_claim_is_reported_as_a_failure() {
         assert_eq!(provider.call_count(), 0, "{refusal:?}");
         assert!(store.snapshot().as_live().is_some(), "{refusal:?}");
     }
+}
+
+/// This process still reads the old material from a cache. The conflict must be
+/// explained by the row itself, or the caller could not tell that a refresh
+/// won and that revoking again is safe.
+#[tokio::test]
+async fn a_revoke_that_lost_to_a_refresh_is_explained_past_a_stale_cache() {
+    let store = Arc::new(ScriptedStore::new(revocable_row("live")).caching_material());
+    store.replace_material();
+    let claims = Arc::new(ScriptedClaims::refusing(ClaimRefusal::MaterialMoved));
+    let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
+
+    let error = Replica::revocable(&store, &claims, &provider)
+        .revoke()
+        .await
+        .expect_err("the material to revoke was replaced");
+
+    assert!(matches!(
+        error,
+        CredentialServiceError::VersionConflict {
+            expected: 1,
+            actual: 2,
+            ..
+        }
+    ));
+    assert_eq!(provider.call_count(), 0);
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use nebula_storage_port::store::RefreshClaimError;
 use serde_json::Value;
 
 use crate::resolve::TestResult;
@@ -628,6 +629,10 @@ impl CredentialService {
             Err(RefreshError::RetrySuppressed(context)) => {
                 Err(CredentialServiceError::RefreshNotApplied(context))
             },
+            // The row was revoked or deleted after this caller read it.
+            Err(RefreshError::Repo(RefreshClaimError::AggregateUnavailable)) => {
+                Err(CredentialServiceError::NotFound { id: id.to_owned() })
+            },
             Err(
                 RefreshError::ContentionExhausted
                 | RefreshError::Repo(_)
@@ -849,9 +854,7 @@ impl CredentialService {
             },
             Err(
                 RefreshError::CoalescedByOtherReplica
-                | RefreshError::Repo(
-                    nebula_storage_port::store::RefreshClaimError::MaterialEpochConflict { .. },
-                ),
+                | RefreshError::Repo(RefreshClaimError::MaterialEpochConflict { .. }),
             ) => {
                 // A completed winner makes revoke idempotent for concurrent
                 // callers. A live row with different material authority means
@@ -882,6 +885,10 @@ impl CredentialService {
             },
             Err(RefreshError::ReconciliationRequired) => {
                 Err(CredentialServiceError::RevokePostProviderPersistence)
+            },
+            // The row was revoked or deleted after this caller read it.
+            Err(RefreshError::Repo(RefreshClaimError::AggregateUnavailable)) => {
+                Err(CredentialServiceError::NotFound { id: id.to_owned() })
             },
             Err(RefreshError::PriorAttemptNoProgress) => Err(CredentialServiceError::Internal(
                 "concurrent credential revoke completed without changing authoritative state"
