@@ -6047,6 +6047,28 @@ fn durable_failure_record_keeps_the_actions_own_text_out_of_every_surface() {
     );
 }
 
+/// What a resource failed the action with is on the record: its code as the
+/// source, and its text, which no provider can have written.
+#[test]
+fn durable_record_says_what_a_resource_failed_the_action_with() {
+    let call = nebula_resource::call::OperationError::rejected("404 Not Found");
+    let error = EngineError::Runtime(crate::runtime::RuntimeError::ActionError(call.into()));
+
+    let envelope = durable_error_envelope(&error);
+
+    assert_eq!(envelope.code().as_str(), "ACTION:FATAL");
+    assert_eq!(
+        envelope.source_codes(),
+        [nebula_error::ErrorCode::new("RESOURCE:PERMANENT")]
+    );
+    assert!(
+        envelope
+            .redacted_message()
+            .is_some_and(|message| message.contains("404 Not Found")),
+        "{envelope:?}"
+    );
+}
+
 /// A `RuntimeError::ActionError`-wrapped failure must be recorded under the
 /// wrapped action's own classification, not `RuntimeError::ActionError`'s
 /// constant `#[classify(category = "external", code = "RUNTIME:ACTION_ERROR",
@@ -7470,7 +7492,8 @@ impl StatelessAction for ReadStoredHandler {
 }
 
 /// A node whose resource could not be activated gets the reason as a retryable
-/// error, and the retry its policy allows gets the resource.
+/// error, and the retry its policy allows gets the resource. Without a retry
+/// the reason is what the node's record says.
 #[tokio::test]
 async fn a_node_learns_why_and_its_retry_gets_the_resource() {
     let inner = Arc::new(nebula_storage::inmem::InMemoryResourceStore::new());
@@ -7516,27 +7539,32 @@ async fn a_node_learns_why_and_its_retry_gets_the_resource() {
         kind: ResourceKey::new("activation.plain").unwrap(),
         refusals: std::sync::Mutex::default(),
     });
-    let workflow = make_workflow(
-        vec![
-            NodeDefinition::new(bind.clone(), "bind", "core", "bind_stored").unwrap(),
-            NodeDefinition::new(read.clone(), "read", "core", "read_stored")
-                .unwrap()
-                .with_retry(nebula_workflow::RetryConfig::fixed(3, 1)),
-        ],
-        vec![Connection::new(bind, read)],
-    );
+    let run = async |reader: NodeDefinition| {
+        let workflow = make_workflow(
+            vec![
+                NodeDefinition::new(bind.clone(), "bind", "core", "bind_stored").unwrap(),
+                reader,
+            ],
+            vec![Connection::new(bind.clone(), read.clone())],
+        );
+        probe
+            .engine
+            .execute_workflow_with_acquire_scope(
+                &scope,
+                &workflow,
+                serde_json::json!({}),
+                ExecutionBudget::default(),
+                Some(resource_acquire_scope_for(&scope)),
+            )
+            .await
+            .expect("the workflow runs")
+    };
+    let reader = NodeDefinition::new(read.clone(), "read", "core", "read_stored").unwrap();
 
-    let result = probe
-        .engine
-        .execute_workflow_with_acquire_scope(
-            &scope,
-            &workflow,
-            serde_json::json!({}),
-            ExecutionBudget::default(),
-            Some(resource_acquire_scope_for(&scope)),
-        )
-        .await
-        .expect("the workflow runs");
+    let result = run(reader
+        .clone()
+        .with_retry(nebula_workflow::RetryConfig::fixed(3, 1)))
+    .await;
 
     assert_eq!(
         *probe.refusals.lock().expect("refusals lock"),
@@ -7546,6 +7574,15 @@ async fn a_node_learns_why_and_its_retry_gets_the_resource() {
     assert!(
         result.is_success(),
         "the retry got the resource: {result:?}"
+    );
+
+    probe.store.down.store(true, Ordering::SeqCst);
+    let result = run(reader).await;
+    let shown = result.node_errors.get(&read).expect("the node failed");
+    assert!(
+        shown.contains("activation.plain: resource storage read failed")
+            && !shown.contains("db.internal"),
+        "{shown}"
     );
 }
 

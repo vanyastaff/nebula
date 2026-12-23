@@ -48,6 +48,61 @@ impl Head {
     }
 }
 
+macro_rules! status_lines {
+    ($($code:literal $reason:literal,)*) => {
+        /// The status and its reason phrase, for a status that has one. A
+        /// static text, so an error can carry it to the workflow's user.
+        const fn status_line(status: u16) -> Option<&'static str> {
+            match status {
+                $($code => Some(concat!($code, " ", $reason)),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+status_lines! {
+    400 "Bad Request",
+    401 "Unauthorized",
+    402 "Payment Required",
+    403 "Forbidden",
+    404 "Not Found",
+    405 "Method Not Allowed",
+    406 "Not Acceptable",
+    407 "Proxy Authentication Required",
+    408 "Request Timeout",
+    409 "Conflict",
+    410 "Gone",
+    411 "Length Required",
+    412 "Precondition Failed",
+    413 "Payload Too Large",
+    414 "URI Too Long",
+    415 "Unsupported Media Type",
+    416 "Range Not Satisfiable",
+    417 "Expectation Failed",
+    418 "I'm a teapot",
+    421 "Misdirected Request",
+    422 "Unprocessable Entity",
+    423 "Locked",
+    424 "Failed Dependency",
+    425 "Too Early",
+    426 "Upgrade Required",
+    428 "Precondition Required",
+    431 "Request Header Fields Too Large",
+    451 "Unavailable For Legal Reasons",
+    500 "Internal Server Error",
+    501 "Not Implemented",
+    502 "Bad Gateway",
+    503 "Service Unavailable",
+    504 "Gateway Timeout",
+    505 "HTTP Version Not Supported",
+    506 "Variant Also Negotiates",
+    507 "Insufficient Storage",
+    508 "Loop Detected",
+    510 "Not Extended",
+    511 "Network Authentication Required",
+}
+
 /// Classifies a response head. Redirects are answers: following one would
 /// be a new unit, so the caller decides.
 pub(super) fn classify(status: StatusCode, headers: &HeaderMap, accepted: bool) -> Head {
@@ -61,18 +116,14 @@ pub(super) fn classify(status: StatusCode, headers: &HeaderMap, accepted: bool) 
         429 => Head::Throttled(retry_after.flatten()),
         503 => match retry_after {
             Some(after) => Head::Throttled(after),
-            None => Head::Transient("service unavailable"),
+            None => Head::Transient("503 Service Unavailable"),
         },
-        408 | 425 | 500..=599 => Head::Transient(
-            status
-                .canonical_reason()
-                .unwrap_or("provider failed the request"),
-        ),
-        400..=499 => Head::Permanent(
-            status
-                .canonical_reason()
-                .unwrap_or("provider refused the request"),
-        ),
+        code @ (408 | 425 | 500..=599) => {
+            Head::Transient(status_line(code).unwrap_or("provider failed the request"))
+        },
+        code @ 400..=499 => {
+            Head::Permanent(status_line(code).unwrap_or("provider refused the request"))
+        },
         _ => Head::Permanent("unexpected response status"),
     }
 }
@@ -296,7 +347,7 @@ where
 /// | `2xx`, `3xx`, an accepted status | success | `Sent` | — (a [`Response`]) |
 /// | `429`, or `503` with `Retry-After` | `throttled` (the quota pauses) | `Sent` | `Exhausted { retry_after }` |
 /// | `408`, `425`, other `5xx` | `interrupted` | `MaybeSent` | `Transient` |
-/// | other `4xx` (`401` / `403` included), unless [`Request::accept_rejections`] | `rejected` | `Sent` | `Permanent`, detail the reason phrase |
+/// | other `4xx` (`401` / `403` included), unless [`Request::accept_rejections`] | `rejected` | `Sent` | `Permanent`, detail the status and its reason phrase |
 /// | body over its budget | success: the provider applied the request, and an execution journal records it without output | `Sent` | `Permanent` |
 /// | body read failed | `interrupted` | `MaybeSent` | `Transient` |
 ///
@@ -457,16 +508,31 @@ mod tests {
     }
 
     #[rstest]
-    #[case(400, "Bad Request")]
-    #[case(401, "Unauthorized")]
-    #[case(403, "Forbidden")]
-    #[case(404, "Not Found")]
-    #[case(422, "Unprocessable Entity")]
-    fn other_client_errors_are_permanent_with_the_reason(
-        #[case] status: u16,
-        #[case] reason: &str,
-    ) {
-        assert!(matches!(head(status, None), Head::Permanent(detail) if detail == reason));
+    #[case(400, "400 Bad Request")]
+    #[case(401, "401 Unauthorized")]
+    #[case(403, "403 Forbidden")]
+    #[case(404, "404 Not Found")]
+    #[case(422, "422 Unprocessable Entity")]
+    #[case(499, "provider refused the request")]
+    fn other_client_errors_are_permanent_with_the_status(#[case] status: u16, #[case] line: &str) {
+        assert!(matches!(head(status, None), Head::Permanent(detail) if detail == line));
+    }
+
+    #[test]
+    fn a_status_line_is_the_one_the_http_crate_writes() {
+        for code in 400..600 {
+            let status = StatusCode::from_u16(code).expect("status");
+            // `429` is throttled and never needs one.
+            if code == 429 {
+                continue;
+            }
+            assert_eq!(
+                status_line(code).map(str::to_owned),
+                status
+                    .canonical_reason()
+                    .map(|reason| format!("{code} {reason}")),
+            );
+        }
     }
 
     #[test]
@@ -509,7 +575,7 @@ mod tests {
             );
         }
         let (error, _) = head(404, None).error().expect("an error head");
-        assert_eq!(error.detail(), "Not Found", "the reason phrase");
+        assert_eq!(error.detail(), "404 Not Found", "the status line");
     }
 
     #[test]

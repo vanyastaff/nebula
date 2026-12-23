@@ -259,7 +259,8 @@ pub async fn get_resource(
 ///   `RegistrarError::UnknownKind`);
 /// - schema / closed-set failure ⇒ **422** with a generic detail. The
 ///   validator's raw report can restate submitted field values, so it is
-///   logged server-side and never echoed to the client (no secret echo).
+///   logged server-side and never echoed to the client (no secret echo). The
+///   detail the kind's author gave a refusal is static, so it is added.
 fn validate_resource_config(
     state: &AppState,
     kind: &str,
@@ -282,9 +283,11 @@ fn validate_resource_config(
                 error = %source,
                 "resource config rejected by schema/closed-set validation"
             );
-            ApiError::Unprocessable(format!(
-                "resource configuration is invalid for kind `{kind}`"
-            ))
+            let refused = format!("resource configuration is invalid for kind `{kind}`");
+            ApiError::Unprocessable(match source.detail() {
+                Some(detail) => format!("{refused}: {detail}"),
+                None => refused,
+            })
         },
         // `RegistrarError` is `#[non_exhaustive]`. Any future variant
         // means validation did not conclusively succeed, so fail closed

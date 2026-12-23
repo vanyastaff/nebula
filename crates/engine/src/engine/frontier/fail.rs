@@ -9,7 +9,7 @@
 //! own node; every other loop phase stays in `super`, which awaits it inline
 //! — never spawned or raced (it holds only borrows).
 
-use std::{cmp::Reverse, collections::HashMap};
+use std::{cmp::Reverse, collections::HashMap, sync::Arc};
 
 use nebula_action::ActionError;
 use nebula_core::NodeKey;
@@ -25,7 +25,9 @@ use crate::engine::outcome::{
     compute_retry_decision, effective_retry_policy, error_is_terminal, error_retry_hint,
     next_retry_at, route_failure_edges,
 };
-use crate::engine::{WorkflowEngine, drain_pending_to_cancelled, mark_node_failed};
+use crate::engine::{
+    WorkflowEngine, drain_pending_to_cancelled, durable_error_envelope_for, mark_node_failed_as,
+};
 use crate::error::EngineError;
 use crate::event::{ExecutionEvent, NodeFailedDetails};
 
@@ -165,7 +167,7 @@ impl WorkflowEngine {
         // review by Copilot — route stages OnError payload
         // that checkpoint must capture so resume can read
         // it from `load_all_outputs`):
-        //   1. `mark_node_failed`      — in-memory Failed
+        //   1. `mark_node_failed_as`   — in-memory Failed
         //   2. `record_node_attempt(failure)` — push the attempt to history so
         // `idempotency_key_for_node` differentiates future retries.
         // 3. **retry decision** — T4. If the per-node /
@@ -191,10 +193,14 @@ impl WorkflowEngine {
         // Phase 1 of the next loop iteration; that runs
         // after checkpoint. Nothing external observes a
         // state the store has not committed.
-        // `mark_node_failed` builds the envelope once; reuse its
-        // return below instead of a second `durable_error_envelope`
-        // build over the same message.
-        let err_envelope = mark_node_failed(ctx.exec_state, node_key.clone(), err);
+        // The envelope is built once and reused below.
+        let rows = self
+            .resource_rows_by_execution
+            .get(&execution_id)
+            .map(|rows| Arc::clone(rows.value()));
+        let err_envelope =
+            durable_error_envelope_for(err, rows.as_deref().and_then(|rows| rows.get(&node_key)));
+        let err_envelope = mark_node_failed_as(ctx.exec_state, node_key.clone(), err, err_envelope);
         // In-process projection for the event, retry, and OnError-payload
         // surfaces, which are plain strings by contract.
         let err_str = err_envelope.to_string();

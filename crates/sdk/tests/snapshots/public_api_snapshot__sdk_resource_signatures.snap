@@ -511,6 +511,7 @@ impl OperationError {
     pub fn is_retryable(&self) -> bool;
     pub fn retry_after(&self) -> Option<Duration>;
 }
+impl Classify for OperationError
 impl From<ConsumerGone> for OperationError
 impl From<Error> for OperationError
 impl fmt::Display for OperationError
@@ -686,10 +687,12 @@ pub struct Error {
 impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self;
     pub fn kind(&self) -> &ErrorKind;
+    pub fn detail(&self) -> Option<&'static str>;
     pub fn resource_key(&self) -> Option<&ResourceKey>;
     pub fn is_retryable(&self) -> bool;
     pub fn retry_after(&self) -> Option<Duration>;
     pub fn with_resource_key(mut self, key: ResourceKey) -> Self;
+    pub fn with_detail(mut self, detail: &'static str) -> Self;
     pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self;
     pub fn transient(message: impl Into<String>) -> Self;
     pub fn permanent(message: impl Into<String>) -> Self;

@@ -378,23 +378,10 @@ impl From<nebula_core::CoreError> for ActionError {
                 action_id,
             },
             nebula_core::CoreError::ResourceUnavailable {
-                key,
-                detail,
                 retryable: true,
-                retry_after: Some(backoff),
-            } => ActionError::retryable_with_backoff(format!("{key}: {detail}"), backoff),
-            nebula_core::CoreError::ResourceUnavailable {
-                key,
-                detail,
-                retryable: true,
-                retry_after: None,
-            } => ActionError::retryable(format!("{key}: {detail}")),
-            nebula_core::CoreError::ResourceUnavailable {
-                key,
-                detail,
-                retryable: false,
+                retry_after,
                 ..
-            } => ActionError::fatal(format!("{key}: {detail}")),
+            } => ActionError::retryable_after(err, retry_after),
             other => ActionError::fatal_from(other),
         }
     }
@@ -407,12 +394,33 @@ impl From<nebula_resource::call::OperationError> for ActionError {
     /// without being replay safe
     /// ([`OutcomeUnknown`](nebula_resource::ErrorKind::OutcomeUnknown)) is
     /// fatal, so the engine never retries it blindly.
+    ///
+    /// The typed error stays the source. Its text is static, so the engine
+    /// quotes it on the execution's record.
     fn from(err: nebula_resource::call::OperationError) -> Self {
-        nebula_resource::Error::from(err).to_core_error().into()
+        if err.is_retryable() {
+            let retry_after = err.retry_after();
+            Self::retryable_after(err, retry_after)
+        } else {
+            Self::fatal_from(err)
+        }
     }
 }
 
 impl ActionError {
+    /// A retryable error from a typed one, with the delay it names.
+    fn retryable_after(
+        error: impl std::error::Error + Send + Sync + 'static,
+        backoff_hint: Option<Duration>,
+    ) -> Self {
+        Self::Retryable {
+            error: ActionErrorSource::new(error),
+            code: None,
+            backoff_hint,
+            partial_output: None,
+        }
+    }
+
     /// Create a retryable error with no backoff hint.
     ///
     /// Accepts any type that implements `Display + Debug + Send + Sync`.
