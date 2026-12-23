@@ -2,174 +2,221 @@ use std::{
     collections::HashMap,
     future::Future,
     pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+    sync::{Arc, Mutex},
+};
+
+use chrono::{DateTime, Utc};
+use nebula_storage_port::SecretBytes;
+
+use super::*;
+// Only the tests name these traits: `#[credential]` generates the impls via
+// absolute paths.
+use crate::{
+    AuthPattern, Component, Credential, Interactive, RefreshExecutionMode, RefreshNotAppliedPhase,
+    Refreshable,
+    contract::{RefreshReauthPhase, RefreshReportKind},
+    resolve::ReauthReason,
+    runtime::{
+        AcquisitionTransport, AcquisitionTransportError, RefreshTransport, RefreshTransportError,
+        TokenPostResponse,
     },
 };
 
-use nebula_storage_port::SecretBytes;
+const CALLBACK: &str = "https://app.example.com/oauth2/callback";
+const TOKEN_URL: &str = "https://idp.example.com/token";
+const PENDING_STATE: &str = "expected-state-of-this-login";
 
-// Only the tests name these traits: `#[credential]` generates the impls via
-// absolute paths.
-use crate::{AuthPattern, Component, Credential, Interactive, Refreshable};
-
-use super::*;
-
-struct FixedAcquisitionTransport {
+/// A token endpoint with one scripted answer that remembers what it was asked.
+struct TokenEndpoint {
     status: u16,
-    body: &'static [u8],
+    body: &'static str,
+    seen: Mutex<Vec<Vec<(String, String)>>>,
+    answered_at: Mutex<Option<DateTime<Utc>>>,
 }
 
-impl crate::runtime::AcquisitionTransport for FixedAcquisitionTransport {
-    fn post_token<'a>(
-        &'a self,
-        _request: TokenPostRequest,
-    ) -> Pin<
-        Box<
-            dyn Future<
-                    Output = Result<TokenPostResponse, crate::runtime::AcquisitionTransportError>,
-                > + Send
-                + 'a,
-        >,
-    > {
-        Box::pin(async move {
-            TokenPostResponse::try_new(self.status, SecretBytes::new(self.body.to_vec()))
-                .map_err(|_| crate::runtime::AcquisitionTransportError::ReadBody)
+type Answer<'a, E> = Pin<Box<dyn Future<Output = Result<TokenPostResponse, E>> + Send + 'a>>;
+
+impl TokenEndpoint {
+    fn answers(status: u16, body: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            status,
+            body,
+            seen: Mutex::default(),
+            answered_at: Mutex::default(),
         })
+    }
+
+    /// The form of the only request, with the Basic client in front.
+    fn request(&self) -> Vec<(String, String)> {
+        let mut seen = self.seen.lock().expect("no test panics with this lock");
+        assert_eq!(seen.len(), 1, "exactly one request is expected");
+        seen.remove(0)
+    }
+
+    fn assert_not_asked(&self) {
+        let seen = self.seen.lock().expect("no test panics with this lock");
+        assert!(seen.is_empty(), "the provider must not have been asked");
+    }
+
+    async fn answer(&self, request: TokenPostRequest) -> TokenPostResponse {
+        assert_eq!(request.endpoint().expose_url().as_str(), TOKEN_URL);
+        let client = request.basic_auth().map(|(id, secret)| {
+            let client = format!("{}:{}", id.expose_secret(), secret.expose_secret());
+            ("basic".to_owned(), client)
+        });
+        let form = request
+            .form()
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()));
+        self.seen
+            .lock()
+            .expect("no test panics with this lock")
+            .push(client.into_iter().chain(form).collect());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        *self
+            .answered_at
+            .lock()
+            .expect("no test panics with this lock") = Some(Utc::now());
+        TokenPostResponse::try_new(self.status, SecretBytes::new(self.body.as_bytes().to_vec()))
+            .expect("a scripted answer is within the bounds")
     }
 }
 
-struct InspectingClientCredentialsRefresh {
-    saw_saved_material: Arc<AtomicBool>,
-}
-
-struct FixedRefreshTransport {
-    status: u16,
-    body: &'static [u8],
-}
-
-struct CompletionTimestampTransport {
-    completed_at: Arc<Mutex<Option<DateTime<Utc>>>>,
-}
-
-impl crate::runtime::RefreshTransport for CompletionTimestampTransport {
-    fn post_token<'a>(
-        &'a self,
-        _request: TokenPostRequest,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<TokenPostResponse, crate::runtime::RefreshTransportError>>
-                + Send
-                + 'a,
-        >,
-    > {
-        let completed_at = Arc::clone(&self.completed_at);
-        Box::pin(async move {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            let response_completed_at = Utc::now();
-            *completed_at.lock().expect("completion timestamp lock") = Some(response_completed_at);
-            TokenPostResponse::try_new(
-                200,
-                SecretBytes::new(
-                    br#"{"access_token":"renewed-access","token_type":"Bearer","expires_in":0}"#
-                        .to_vec(),
-                ),
-            )
-            .map_err(|_| crate::runtime::RefreshTransportError::ReadBody)
-        })
+impl AcquisitionTransport for TokenEndpoint {
+    fn post_token(&self, request: TokenPostRequest) -> Answer<'_, AcquisitionTransportError> {
+        Box::pin(async move { Ok(self.answer(request).await) })
     }
 }
 
-impl crate::runtime::RefreshTransport for FixedRefreshTransport {
-    fn post_token<'a>(
-        &'a self,
-        _request: TokenPostRequest,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<TokenPostResponse, crate::runtime::RefreshTransportError>>
-                + Send
-                + 'a,
-        >,
-    > {
-        Box::pin(async move {
-            TokenPostResponse::try_new(self.status, SecretBytes::new(self.body.to_vec()))
-                .map_err(|_| crate::runtime::RefreshTransportError::ReadBody)
-        })
+impl RefreshTransport for TokenEndpoint {
+    fn post_token(&self, request: TokenPostRequest) -> Answer<'_, RefreshTransportError> {
+        Box::pin(async move { Ok(self.answer(request).await) })
     }
 }
 
-impl crate::runtime::RefreshTransport for InspectingClientCredentialsRefresh {
-    fn post_token<'a>(
-        &'a self,
-        request: TokenPostRequest,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<TokenPostResponse, crate::runtime::RefreshTransportError>>
-                + Send
-                + 'a,
-        >,
-    > {
-        let saw_saved_material = Arc::clone(&self.saw_saved_material);
-        Box::pin(async move {
-            let form_matches = request.form().iter().any(|(key, value)| {
-                key == "grant_type" && value.expose_secret() == "client_credentials"
-            }) && request
-                .form()
-                .iter()
-                .any(|(key, value)| key == "scope" && value.expose_secret() == "read write")
-                && request.form().iter().all(|(key, value)| {
-                    key != "refresh_token"
-                        && value.expose_secret() != CLIENT_CREDENTIALS_REFRESH_MARKER
-                });
-            let basic_matches = request.basic_auth().is_some_and(|(client_id, secret)| {
-                client_id.expose_secret() == "test_client_id"
-                    && secret.expose_secret() == "test_client_secret"
-            });
-            let endpoint_matches =
-                request.endpoint().expose_url().as_str() == "https://idp.example.com/token";
-            saw_saved_material.store(
-                form_matches && basic_matches && endpoint_matches,
-                Ordering::SeqCst,
-            );
-            TokenPostResponse::try_new(
-                200,
-                SecretBytes::new(
-                    br#"{"access_token":"renewed-access","token_type":"Bearer","expires_in":3600,"scope":"read write"}"#
-                        .to_vec(),
-                ),
-            )
-            .map_err(|_| crate::runtime::RefreshTransportError::ReadBody)
-        })
-    }
-}
-
-fn acquisition_context(status: u16, body: &'static [u8]) -> CredentialContext {
+fn context() -> CredentialContext {
     CredentialContext::for_owner("test-user")
-        .for_acquisition(Arc::new(FixedAcquisitionTransport { status, body }))
 }
 
-fn make_state() -> OAuth2State {
-    OAuth2State {
-        access_token: SecretString::new("tok_abc"),
-        token_type: "Bearer".into(),
-        refresh_token: Some(SecretString::new("ref_xyz")),
-        expires_at: Some(Utc::now() + chrono::Duration::seconds(3600)),
-        scopes: vec!["read".into(), "write".into()],
-        client_id: SecretString::new("cid"),
-        client_secret: SecretString::new("csecret"),
-        token_url: "https://example.com/token?routing=state-url-canary".into(),
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+fn client() -> OAuth2ClientProperties {
+    OAuth2ClientProperties {
+        client_id: "cid".to_owned(),
+        client_secret: SecretString::new("client-secret-canary"),
+    }
+}
+
+fn login_properties() -> OAuth2AuthorizationCodeProperties {
+    OAuth2AuthorizationCodeProperties {
+        client: client(),
+        auth_url: "https://idp.example.com/authorize".to_owned(),
+        token_url: TOKEN_URL.to_owned(),
+        scopes: Some(vec!["read".to_owned(), "write".to_owned()]),
+        redirect_uri: CALLBACK.to_owned(),
         auth_style: AuthStyle::Header,
     }
 }
 
-#[test]
-fn key_is_oauth2() {
-    assert_eq!(OAuth2Credential::KEY, "oauth2");
+fn machine_properties() -> OAuth2Properties {
+    OAuth2Properties::ClientCredentials(OAuth2ClientCredentialsProperties {
+        client: client(),
+        token_url: TOKEN_URL.to_owned(),
+        scopes: Some(vec!["read".to_owned(), "write".to_owned()]),
+        auth_style: AuthStyle::Header,
+    })
 }
 
+fn pending() -> OAuth2Pending {
+    OAuth2Pending {
+        token_url: TOKEN_URL.to_owned(),
+        scopes: vec!["read".to_owned()],
+        client_id: "cid".to_owned(),
+        client_secret: SecretString::new("client-secret-canary"),
+        auth_style: AuthStyle::Header,
+        pkce_verifier: SecretString::new("verifier"),
+        state: PENDING_STATE.to_owned(),
+        redirect_uri: CALLBACK.to_owned(),
+    }
+}
+
+fn callback(params: &[(&str, &str)]) -> UserInput {
+    UserInput::Callback {
+        params: pairs(params).into_iter().collect::<HashMap<_, _>>(),
+    }
+}
+
+fn valid_callback() -> UserInput {
+    callback(&[("code", "the-code"), ("state", PENDING_STATE)])
+}
+
+fn stored(refresh_token: Option<&str>) -> OAuth2State {
+    OAuth2State {
+        access_token: SecretString::new("old-access"),
+        token_type: "Bearer".to_owned(),
+        refresh_token: refresh_token.map(SecretString::new),
+        expires_at: Some(Utc::now()),
+        scopes: vec!["read".to_owned()],
+        client_id: SecretString::new("cid"),
+        client_secret: SecretString::new("client-secret-canary"),
+        token_url: TOKEN_URL.to_owned(),
+        auth_style: AuthStyle::Header,
+    }
+}
+
+async fn acquire(status: u16, body: &'static str) -> Result<OAuth2State, CredentialError> {
+    let context = context().for_acquisition(TokenEndpoint::answers(status, body));
+    match OAuth2Credential::resolve(&machine_properties(), &context).await? {
+        StaticResolveResult::Complete(state) => Ok(state),
+        _ => panic!("client credentials complete in one exchange"),
+    }
+}
+
+async fn finish_login(input: &UserInput, provider: Arc<TokenEndpoint>) -> ResolveOutcome {
+    OAuth2Credential::continue_resolve(&pending(), input, &context().for_acquisition(provider))
+        .await
+}
+
+type ResolveOutcome = Result<ResolveResult<OAuth2State, OAuth2Pending>, CredentialError>;
+
+fn completed(outcome: ResolveOutcome) -> OAuth2State {
+    match outcome {
+        Ok(ResolveResult::Complete(state)) => state,
+        Ok(_) => panic!("the login must be complete"),
+        Err(error) => panic!("the login must succeed: {error}"),
+    }
+}
+
+async fn refresh(state: &mut OAuth2State, context: &CredentialContext) -> RefreshReportKind {
+    OAuth2Credential::refresh(
+        state,
+        RefreshAttempt::new(context, RefreshExecutionMode::Provider),
+    )
+    .await
+    .into_kind()
+}
+
+async fn refresh_with(state: &mut OAuth2State, provider: Arc<TokenEndpoint>) -> RefreshReportKind {
+    refresh(state, &context().for_refresh_critical_section(provider)).await
+}
+
+#[track_caller]
+fn assert_code(error: &CredentialError, expected: &str) {
+    let CredentialError::Provider(context) = error else {
+        panic!("{expected} must be a provider error, got {error:?}");
+    };
+    assert_eq!(context.code(), Some(expected));
+}
+
+// ── Contract ───────────────────────────────────────────────────────────
+
 // Capability membership names only the implemented provider paths.
-#[expect(dead_code)]
+#[expect(dead_code, reason = "the bound is the test")]
 fn assert_oauth2_capabilities()
 where
     OAuth2Credential: Credential + Interactive + Refreshable,
@@ -177,814 +224,528 @@ where
 }
 
 #[test]
-fn project_extracts_oauth2_token() {
-    let state = make_state();
-    let token = OAuth2Credential::project(&state);
-
-    let header = token.bearer_header();
-    // bearer_header returns SecretString per §15.5 — exposure happens at
-    // the assertion site (test scope), never in production logs.
-    assert!(header.expose_secret().contains("tok_abc"));
-    assert_eq!(token.scopes, vec!["read", "write"]);
-    assert!(token.expires_at.is_some());
-}
-
-#[test]
-fn project_excludes_refresh_internals() {
-    let state = make_state();
-    let token = OAuth2Credential::project(&state);
-
-    // OAuth2Token should not expose refresh_token, client_id, client_secret
-    let serialized = serde_json::to_value(&token).unwrap();
-    assert!(serialized.get("refresh_token").is_none());
-    assert!(serialized.get("client_id").is_none());
-    assert!(serialized.get("client_secret").is_none());
-}
-
-#[test]
-fn metadata_has_correct_fields() {
+fn the_type_registers_with_a_usable_form() {
     let mut registry = crate::CredentialRegistry::new();
     registry
         .register(&OAuth2Credential)
         .expect("valid OAuth2 definition");
-    let meta = registry
-        .definition(OAuth2Credential::KEY)
+    let metadata = registry
+        .definition("oauth2")
         .expect("registered OAuth2 metadata");
-    assert_eq!(meta.pattern(), AuthPattern::OAuth2);
+    assert_eq!(metadata.pattern(), AuthPattern::OAuth2);
+
+    let form = nebula_schema::schema_of::<<OAuth2Credential as Component>::Config>()
+        .expect("valid OAuth2 schema");
+    assert!(!form.properties().is_empty());
 }
 
 #[test]
-fn properties_schema_is_admissible() {
-    let params = nebula_schema::schema_of::<<OAuth2Credential as Component>::Config>()
-        .expect("valid OAuth2 schema");
-    assert!(!params.properties().is_empty());
-}
+fn an_action_gets_the_token_and_nothing_that_renews_it() {
+    let token = OAuth2Credential::project(&stored(Some("refresh-canary")));
 
-const TEST_CALLBACK: &str = "https://app.example.com/oauth2/callback";
-
-fn auth_code_pending() -> OAuth2Pending {
-    OAuth2Pending {
-        config: OAuth2Config::authorization_code(TEST_CALLBACK)
-            .auth_url("https://a.com/auth")
-            .token_url("https://a.com/token")
-            .build(),
-        client_id: "cid".into(),
-        client_secret: SecretString::new("cs"),
-        auth_style: AuthStyle::Header,
-        pkce_verifier: SecretString::new("verifier_value"),
-        state: "expected_state".into(),
-        redirect_uri: TEST_CALLBACK.into(),
+    assert_eq!(token.bearer_header().expose_secret(), "Bearer old-access");
+    assert_eq!(token.scopes, ["read"]);
+    assert!(token.expires_at.is_some());
+    let serialized = serde_json::to_value(&token).expect("the token serializes");
+    for internal in ["refresh_token", "client_id", "client_secret", "token_url"] {
+        assert!(serialized.get(internal).is_none(), "{internal}");
     }
 }
 
-#[tokio::test]
-async fn continue_resolve_rejects_wrong_input_for_auth_code() {
-    let pending = auth_code_pending();
-    let ctx = CredentialContext::for_owner("test-user");
-    let result = OAuth2Credential::continue_resolve(&pending, &UserInput::Poll, &ctx).await;
-    assert!(result.is_err());
-}
+// ── Start of a login ───────────────────────────────────────────────────
 
 #[tokio::test]
-async fn continue_resolve_rejects_callback_without_code() {
-    let pending = auth_code_pending();
-    let ctx = CredentialContext::for_owner("test-user");
-    let input = UserInput::Callback {
-        params: HashMap::new(),
-    };
-    let result = OAuth2Credential::continue_resolve(&pending, &input, &ctx).await;
-    assert!(result.is_err());
-}
-
-#[tokio::test]
-async fn continue_resolve_rejects_callback_missing_state_param() {
-    let pending = auth_code_pending();
-    let ctx = CredentialContext::for_owner("test-user");
-    let mut params = HashMap::new();
-    params.insert("code".to_owned(), "the_code".to_owned());
-    let input = UserInput::Callback { params };
-    let result = OAuth2Credential::continue_resolve(&pending, &input, &ctx).await;
-    assert!(matches!(result, Err(CredentialError::InvalidInput)));
-}
-
-#[tokio::test]
-async fn continue_resolve_rejects_wrong_state() {
-    let pending = auth_code_pending();
-    let ctx = CredentialContext::for_owner("test-user");
-    let mut params = HashMap::new();
-    params.insert("code".to_owned(), "the_code".to_owned());
-    params.insert("state".to_owned(), "attacker_state".to_owned());
-    let input = UserInput::Callback { params };
-    let result = OAuth2Credential::continue_resolve(&pending, &input, &ctx).await;
-    assert!(matches!(result, Err(CredentialError::InvalidInput)));
-}
-
-#[tokio::test]
-async fn continue_resolve_rejects_length_mismatched_state() {
-    let mut pending = auth_code_pending();
-    pending.state = "aaa".into();
-    let ctx = CredentialContext::for_owner("test-user");
-    let mut params = HashMap::new();
-    params.insert("code".to_owned(), "c".to_owned());
-    params.insert("state".to_owned(), "aaaa".to_owned()); // longer
-    let input = UserInput::Callback { params };
-    let result = OAuth2Credential::continue_resolve(&pending, &input, &ctx).await;
-    assert!(matches!(result, Err(CredentialError::InvalidInput)));
-}
-
-#[tokio::test]
-async fn continue_resolve_rejects_oversized_callback_before_dispatch() {
-    let mut pending = auth_code_pending();
-    pending.state = "A".repeat(43);
-    let ctx = CredentialContext::for_owner("test-user");
-    let input = UserInput::Callback {
-        params: [
-            ("code".to_owned(), "A".repeat(16 * 1024 + 1)),
-            ("state".to_owned(), pending.state.clone()),
-        ]
-        .into(),
-    };
-
-    let result = OAuth2Credential::continue_resolve(&pending, &input, &ctx).await;
-
-    assert!(matches!(result, Err(CredentialError::InvalidInput)));
-}
-
-// ── Authorization-code kickoff coverage ────────────────────────────
-
-fn auth_code_properties() -> OAuth2AuthorizationCodeProperties {
-    OAuth2AuthorizationCodeProperties {
-        client: OAuth2ClientProperties {
-            client_id: "test_client_id".to_owned(),
-            client_secret: SecretString::new("test_client_secret"),
-        },
-        auth_url: "https://idp.example.com/authorize".to_owned(),
-        token_url: "https://idp.example.com/token".to_owned(),
-        scopes: Some(vec!["read".to_owned(), "write".to_owned()]),
-        redirect_uri: TEST_CALLBACK.to_owned(),
-        auth_style: AuthStyle::Header,
-    }
-}
-
-fn client_credentials_properties() -> OAuth2ClientCredentialsProperties {
-    OAuth2ClientCredentialsProperties {
-        client: OAuth2ClientProperties {
-            client_id: "test_client_id".to_owned(),
-            client_secret: SecretString::new("test_client_secret"),
-        },
-        token_url: "https://idp.example.com/token".to_owned(),
-        scopes: Some(vec!["read".to_owned(), "write".to_owned()]),
-        auth_style: AuthStyle::Header,
-    }
-}
-
-#[tokio::test]
-async fn client_credentials_resolve_completes_through_acquisition_transport() {
-    let properties = OAuth2Properties::ClientCredentials(client_credentials_properties());
-    let ctx = acquisition_context(
-        200,
-        br#"{"access_token":"access-canary","token_type":"Bearer","expires_in":3600,"scope":"read write"}"#,
-    );
-
-    let result = OAuth2Credential::resolve(&properties, &ctx)
+async fn a_login_starts_with_an_address_and_what_finishes_it() {
+    let properties = OAuth2Properties::AuthorizationCode(login_properties());
+    let ResolveResult::Pending {
+        state: pending,
+        interaction: InteractionRequest::Redirect { url },
+    } = OAuth2Credential::begin(&properties, &context())
         .await
-        .expect("client credentials exchange should succeed");
-    let StaticResolveResult::Complete(state) = result else {
-        panic!("client credentials must complete in one exchange");
+        .expect("a valid form starts a login")
+    else {
+        panic!("a login must wait for the browser");
     };
-    assert_eq!(state.access_token.expose_secret(), "access-canary");
-    assert_eq!(state.scopes, ["read", "write"]);
-    assert!(!format!("{state:?}").contains("access-canary"));
+
+    let url = url::Url::parse(&url).expect("an absolute URL");
+    let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(query["response_type"], "code");
+    assert_eq!(query["client_id"], "cid");
+    assert_eq!(query["redirect_uri"], CALLBACK);
+    assert_eq!(query["scope"], "read write");
+    assert_eq!(query["state"], pending.state);
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(
+        query["code_challenge"],
+        crate::generate_code_challenge(pending.pkce_verifier.expose_secret())
+    );
+    assert!(!url.as_str().contains("client-secret-canary"));
+    assert_eq!(pending.redirect_uri, CALLBACK);
+    assert_eq!(pending.token_url, TOKEN_URL);
+    // 128 bits in base64 take 22 characters.
+    assert!(pending.state.len() >= 22);
+
+    let (again, _) = begin_login(&login_properties()).expect("a second login starts");
+    assert_ne!(pending.state, again.state);
+    assert_ne!(
+        pending.pkce_verifier.expose_secret(),
+        again.pkce_verifier.expose_secret()
+    );
 }
 
-#[tokio::test]
-async fn client_credentials_ignores_provider_refresh_token_and_repeats_its_grant() {
-    let properties = OAuth2Properties::ClientCredentials(client_credentials_properties());
-    let acquired = OAuth2Credential::resolve(
-        &properties,
-        &acquisition_context(
-            200,
-            br#"{"access_token":"first-access","token_type":"Bearer","refresh_token":"provider-extension-token","expires_in":1,"scope":"read write"}"#,
+/// The user must not learn about these after they came back from the provider.
+#[test]
+fn a_login_that_cannot_finish_does_not_start() {
+    let valid = login_properties;
+    let no_secret = OAuth2ClientProperties {
+        client_secret: SecretString::new(""),
+        ..client()
+    };
+    for (properties, code) in [
+        (
+            OAuth2AuthorizationCodeProperties {
+                client: no_secret,
+                ..valid()
+            },
+            "oauth.invalid_client",
         ),
-    )
-    .await
-    .expect("initial client credentials exchange succeeds");
-    let StaticResolveResult::Complete(mut state) = acquired else {
-        panic!("client credentials resolve must complete");
-    };
-    assert!(has_client_credentials_marker(&state));
-
-    let saw_saved_material = Arc::new(AtomicBool::new(false));
-    let transport = Arc::new(InspectingClientCredentialsRefresh {
-        saw_saved_material: Arc::clone(&saw_saved_material),
-    });
-    let ctx = CredentialContext::for_owner("test-user").for_refresh_critical_section(transport);
-    let report = OAuth2Credential::refresh(
-        &mut state,
-        RefreshAttempt::new(&ctx, crate::RefreshExecutionMode::Provider),
-    )
-    .await
-    .into_kind();
-
-    assert!(matches!(
-        report,
-        crate::contract::RefreshReportKind::ProviderRefreshed
-    ));
-    assert!(saw_saved_material.load(Ordering::SeqCst));
-    assert!(has_client_credentials_marker(&state));
-}
-
-#[tokio::test]
-async fn expired_client_credentials_without_refresh_token_repeat_exchange() {
-    let properties = OAuth2Properties::ClientCredentials(client_credentials_properties());
-    let acquired = OAuth2Credential::resolve(
-        &properties,
-        &acquisition_context(
-            200,
-            br#"{"access_token":"first-access","token_type":"Bearer","expires_in":1,"scope":"read write"}"#,
+        (
+            OAuth2AuthorizationCodeProperties {
+                token_url: "https://127.0.0.1/token".to_owned(),
+                ..valid()
+            },
+            "oauth.invalid_endpoint",
         ),
-    )
-    .await
-    .expect("initial client credentials exchange succeeds");
-    let StaticResolveResult::Complete(mut state) = acquired else {
-        panic!("client credentials resolve must complete");
-    };
-    assert!(has_client_credentials_marker(&state));
-    let projected = OAuth2Credential::project(&state);
-    assert!(!format!("{projected:?}").contains("client_credentials.v1"));
-    assert!(!format!("{state:?}").contains("client_credentials.v1"));
-
-    let saw_saved_material = Arc::new(AtomicBool::new(false));
-    let transport = Arc::new(InspectingClientCredentialsRefresh {
-        saw_saved_material: Arc::clone(&saw_saved_material),
-    });
-    let ctx = CredentialContext::for_owner("test-user").for_refresh_critical_section(transport);
-    let report = OAuth2Credential::refresh(
-        &mut state,
-        RefreshAttempt::new(&ctx, crate::RefreshExecutionMode::Provider),
-    )
-    .await
-    .into_kind();
-
-    assert!(matches!(
-        report,
-        crate::contract::RefreshReportKind::ProviderRefreshed
-    ));
-    assert_eq!(state.access_token.expose_secret(), "renewed-access");
-    assert!(has_client_credentials_marker(&state));
-    assert!(saw_saved_material.load(Ordering::SeqCst));
-    assert!(!format!("{state:?}").contains("renewed-access"));
-    assert!(!format!("{state:?}").contains("test_client_secret"));
-}
-
-#[tokio::test]
-async fn client_credentials_transient_or_malformed_400_does_not_require_reauth() {
-    for body in [
-        br#"{"error":"temporarily_unavailable"}"#.as_slice(),
-        b"gateway generated a malformed response".as_slice(),
+        (
+            OAuth2AuthorizationCodeProperties {
+                auth_url: "http://idp.example.com/authorize".to_owned(),
+                ..valid()
+            },
+            "oauth.invalid_endpoint",
+        ),
+        (
+            OAuth2AuthorizationCodeProperties {
+                scopes: Some(vec!["read write".to_owned()]),
+                ..valid()
+            },
+            "oauth.invalid_scopes",
+        ),
     ] {
-        let mut state = make_state();
-        state.refresh_token = Some(SecretString::new(CLIENT_CREDENTIALS_REFRESH_MARKER));
-        let transport = Arc::new(FixedRefreshTransport { status: 400, body });
-        let ctx = CredentialContext::for_owner("test-user").for_refresh_critical_section(transport);
-
-        let report = OAuth2Credential::refresh(
-            &mut state,
-            RefreshAttempt::new(&ctx, crate::RefreshExecutionMode::Provider),
-        )
-        .await
-        .into_kind();
-
-        assert!(matches!(
-            report,
-            crate::contract::RefreshReportKind::OutcomeUnknown
-        ));
-        assert!(has_client_credentials_marker(&state));
+        let Err(error) = begin_login(&properties) else {
+            panic!("{code} must stop the login");
+        };
+        assert_code(&error, code);
     }
 }
 
-#[tokio::test]
-async fn client_credentials_invalid_client_is_definitive_reauth() {
-    let mut state = make_state();
-    state.refresh_token = Some(SecretString::new(CLIENT_CREDENTIALS_REFRESH_MARKER));
-    let transport = Arc::new(FixedRefreshTransport {
-        status: 400,
-        body: br#"{"error":"invalid_client"}"#,
-    });
-    let ctx = CredentialContext::for_owner("test-user").for_refresh_critical_section(transport);
-
-    let report = OAuth2Credential::refresh(
-        &mut state,
-        RefreshAttempt::new(&ctx, crate::RefreshExecutionMode::Provider),
-    )
-    .await
-    .into_kind();
-
-    assert!(matches!(
-        report,
-        crate::contract::RefreshReportKind::ReauthRequired {
-            reason: crate::resolve::ReauthReason::ProviderRejected,
-            phase: crate::contract::RefreshReauthPhase::ProviderConfirmed,
-        }
-    ));
-    assert!(has_client_credentials_marker(&state));
-}
+// ── End of a login ─────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn client_credentials_expiry_starts_after_completed_response() {
-    let mut state = make_state();
-    state.refresh_token = Some(SecretString::new(CLIENT_CREDENTIALS_REFRESH_MARKER));
-    let completed_at = Arc::new(Mutex::new(None));
-    let transport = Arc::new(CompletionTimestampTransport {
-        completed_at: Arc::clone(&completed_at),
-    });
-    let ctx = CredentialContext::for_owner("test-user").for_refresh_critical_section(transport);
-
-    let report = OAuth2Credential::refresh(
-        &mut state,
-        RefreshAttempt::new(&ctx, crate::RefreshExecutionMode::Provider),
-    )
-    .await
-    .into_kind();
-
-    assert!(matches!(
-        report,
-        crate::contract::RefreshReportKind::ProviderRefreshed
-    ));
-    let response_completed_at = completed_at
-        .lock()
-        .expect("completion timestamp lock")
-        .expect("transport records completed response time");
-    assert!(
-        state.expires_at.expect("provider returned expires_in") >= response_completed_at,
-        "token lifetime must start after the completed response"
-    );
-}
-
-#[tokio::test]
-async fn authorization_code_begin_and_callback_complete_through_acquisition_transport() {
-    let properties = OAuth2Properties::AuthorizationCode(auth_code_properties());
-    let begin = OAuth2Credential::begin(&properties, &CredentialContext::for_owner("test-user"))
-        .await
-        .expect("authorization kickoff should succeed");
-    let ResolveResult::Pending { state: pending, .. } = begin else {
-        panic!("authorization code must begin with pending state");
-    };
-    let input = UserInput::Callback {
-        params: HashMap::from([
-            ("code".to_owned(), "authorization-code".to_owned()),
-            ("state".to_owned(), pending.state.clone()),
-        ]),
-    };
-    let ctx = acquisition_context(
+async fn a_callback_is_exchanged_for_tokens() {
+    let provider = TokenEndpoint::answers(
         200,
-        br#"{"access_token":"callback-access","token_type":"bearer","refresh_token":"callback-refresh","scope":"read"}"#,
+        r#"{"access_token":"new-access","token_type":"bearer","refresh_token":"new-refresh","scope":"read,extra"}"#,
     );
+    let state = completed(finish_login(&valid_callback(), Arc::clone(&provider)).await);
 
-    let completed = OAuth2Credential::continue_resolve(&pending, &input, &ctx)
-        .await
-        .expect("authorization code exchange should succeed");
-    let ResolveResult::Complete(state) = completed else {
-        panic!("valid callback must complete acquisition");
-    };
-    assert_eq!(state.access_token.expose_secret(), "callback-access");
+    assert_eq!(
+        provider.request(),
+        pairs(&[
+            ("basic", "cid:client-secret-canary"),
+            ("grant_type", "authorization_code"),
+            ("code", "the-code"),
+            ("redirect_uri", CALLBACK),
+            ("code_verifier", "verifier"),
+        ])
+    );
+    assert_eq!(state.access_token.expose_secret(), "new-access");
     assert_eq!(
         state
             .refresh_token
             .as_ref()
-            .expect("provider supplied a refresh token")
+            .expect("the provider sent a refresh token")
             .expose_secret(),
-        "callback-refresh"
+        "new-refresh"
+    );
+    assert_eq!(state.scopes, ["read", "extra"]);
+    assert_eq!(state.token_url, TOKEN_URL);
+}
+
+#[tokio::test]
+async fn a_callback_of_another_login_is_refused_unasked() {
+    let too_long = "A".repeat(MAX_AUTHORIZATION_CODE_BYTES + 1);
+    let padding = "A".repeat(MAX_CALLBACK_BYTES);
+    let names: Vec<String> = (0..MAX_CALLBACK_PARAMETERS)
+        .map(|n| format!("p{n}"))
+        .collect();
+    let mut crowded = vec![("code", "the-code"), ("state", PENDING_STATE)];
+    crowded.extend(names.iter().map(|name| (name.as_str(), "")));
+
+    for input in [
+        UserInput::Poll,
+        callback(&[]),
+        callback(&[("code", "the-code")]),
+        callback(&[("state", PENDING_STATE)]),
+        callback(&[("code", "the-code"), ("state", "another-login")]),
+        callback(&[
+            ("code", "the-code"),
+            ("state", "expected-state-of-this-logi"),
+        ]),
+        callback(&[("code", ""), ("state", PENDING_STATE)]),
+        callback(&[("code", "has space"), ("state", PENDING_STATE)]),
+        callback(&[("code", &too_long), ("state", PENDING_STATE)]),
+        callback(&[
+            ("code", "the-code"),
+            ("state", PENDING_STATE),
+            ("padding", &padding),
+        ]),
+        callback(&crowded),
+        // An error is only believed with the state of this login.
+        callback(&[("error", "access_denied"), ("state", "another-login")]),
+        callback(&[("error", "access_denied")]),
+    ] {
+        let provider = TokenEndpoint::answers(200, r#"{"access_token":"at"}"#);
+        let outcome = finish_login(&input, Arc::clone(&provider)).await;
+        assert!(matches!(outcome, Err(CredentialError::InvalidInput)));
+        provider.assert_not_asked();
+    }
+
+    // An empty stored state would match an empty parameter.
+    let mut empty = pending();
+    empty.state.clear();
+    let input = callback(&[("code", "the-code"), ("state", "")]);
+    assert!(matches!(
+        callback_code(&empty, &input),
+        Err(CredentialError::InvalidInput)
+    ));
+}
+
+#[tokio::test]
+async fn a_user_who_declines_is_told_so() {
+    for (error, code) in [
+        ("access_denied", "oauth.access_denied"),
+        ("redirect_uri_mismatch", "oauth.redirect_uri_mismatch"),
+        ("something-canary", "oauth.refused"),
+    ] {
+        let provider = TokenEndpoint::answers(200, r#"{"access_token":"at"}"#);
+        let input = callback(&[
+            ("error", error),
+            ("error_description", "text-canary"),
+            ("state", PENDING_STATE),
+        ]);
+        let Err(failure) = finish_login(&input, Arc::clone(&provider)).await else {
+            panic!("{error} must end the login");
+        };
+        assert_code(&failure, code);
+        assert!(!format!("{failure:?} {failure}").contains("canary"));
+        provider.assert_not_asked();
+    }
+}
+
+// ── Exchange ───────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn client_credentials_take_one_request() {
+    let provider = TokenEndpoint::answers(
+        200,
+        r#"{"access_token":"access-canary","token_type":"Bearer","expires_in":3600,"scope":"read write"}"#,
+    );
+    let context = context().for_acquisition(Arc::clone(&provider) as Arc<dyn AcquisitionTransport>);
+    let StaticResolveResult::Complete(state) =
+        OAuth2Credential::resolve(&machine_properties(), &context)
+            .await
+            .expect("the grant succeeds")
+    else {
+        panic!("client credentials complete in one exchange");
+    };
+    assert_eq!(
+        provider.request(),
+        pairs(&[
+            ("basic", "cid:client-secret-canary"),
+            ("grant_type", "client_credentials"),
+            ("scope", "read write"),
+        ])
+    );
+    assert_eq!(state.access_token.expose_secret(), "access-canary");
+    assert_eq!(state.scopes, ["read", "write"]);
+    assert!(state.expires_at.is_some());
+    assert!(!format!("{state:?}").contains("canary"));
+}
+
+#[tokio::test]
+async fn a_login_in_the_browser_cannot_be_resolved_at_once() {
+    let properties = OAuth2Properties::AuthorizationCode(login_properties());
+    assert!(matches!(
+        OAuth2Credential::resolve(&properties, &context()).await,
+        Err(CredentialError::InteractiveRequired)
+    ));
+}
+
+#[tokio::test]
+async fn acquisition_without_a_transport_says_so() {
+    assert!(matches!(
+        OAuth2Credential::resolve(&machine_properties(), &context()).await,
+        Err(CredentialError::AcquisitionTransportUnavailable)
+    ));
+}
+
+#[tokio::test]
+async fn a_refused_exchange_names_what_to_change() {
+    for (status, body, code) in [
+        (
+            200,
+            r#"{"error":"incorrect_client_credentials","error_description":"canary"}"#,
+            "oauth.invalid_client",
+        ),
+        (401, r#"{"error":"invalid_client"}"#, "oauth.invalid_client"),
+        (400, r#"{"error":"invalid_grant"}"#, "oauth.invalid_grant"),
+        (400, r#"{"error":"invalid_scope"}"#, "oauth.invalid_scopes"),
+        (403, r#"{"error":"access_denied"}"#, "oauth.access_denied"),
+        (
+            400,
+            r#"{"error":"redirect_uri_mismatch"}"#,
+            "oauth.redirect_uri_mismatch",
+        ),
+        (
+            400,
+            r#"{"error":"unauthorized_client"}"#,
+            "oauth.grant_not_allowed",
+        ),
+        (
+            400,
+            r#"{"error":"unsupported_grant_type"}"#,
+            "oauth.grant_not_allowed",
+        ),
+        (400, r#"{"error":"invalid_request"}"#, "oauth.refused"),
+        (400, r#"{"error":"code-canary"}"#, "oauth.refused"),
+        (401, "body-canary", "oauth.refused"),
+        (404, "body-canary", "oauth.refused"),
+    ] {
+        let error = acquire(status, body)
+            .await
+            .expect_err("a refusal is a failure");
+        assert_code(&error, code);
+        assert!(!format!("{error:?} {error}").contains("canary"));
+    }
+}
+
+#[tokio::test]
+async fn an_exchange_without_a_clear_answer_is_not_a_refusal() {
+    // A success that cannot be read may have issued tokens.
+    for body in ["body-canary", r#"{"access_token":"at","token_type":"mac"}"#] {
+        let error = acquire(200, body).await.expect_err("no token can be read");
+        assert!(matches!(error, CredentialError::OutcomeUnknown));
+    }
+    for (status, kind) in [
+        (429, ProviderErrorKind::RateLimit),
+        (500, ProviderErrorKind::ServerError),
+        (503, ProviderErrorKind::ServerError),
+    ] {
+        let error = acquire(status, r#"{"error":"invalid_client"}"#)
+            .await
+            .expect_err("the provider failed");
+        let CredentialError::Provider(context) = &error else {
+            panic!("{status} is an error of the provider, got {error:?}");
+        };
+        assert_eq!((context.kind(), context.code()), (kind, None), "{status}");
+    }
+}
+
+// ── Renewal ────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_login_is_renewed_with_its_refresh_token() {
+    let provider = TokenEndpoint::answers(
+        200,
+        r#"{"access_token":"renewed","expires_in":3600,"refresh_token":"refresh-2"}"#,
+    );
+    let mut state = stored(Some("refresh-1"));
+    let report = refresh_with(&mut state, Arc::clone(&provider)).await;
+
+    assert!(matches!(report, RefreshReportKind::ProviderRefreshed));
+    assert_eq!(
+        provider.request(),
+        pairs(&[
+            ("basic", "cid:client-secret-canary"),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", "refresh-1"),
+        ])
+    );
+    assert_eq!(state.access_token.expose_secret(), "renewed");
+    assert_eq!(
+        state
+            .refresh_token
+            .as_ref()
+            .expect("a renewed login keeps a refresh token")
+            .expose_secret(),
+        "refresh-2"
     );
 }
 
 #[tokio::test]
-async fn acquisition_without_runtime_transport_fails_structurally() {
-    let properties = OAuth2Properties::ClientCredentials(client_credentials_properties());
-    let error = OAuth2Credential::resolve(&properties, &CredentialContext::for_owner("test-user"))
+async fn client_credentials_are_renewed_by_the_same_grant() {
+    let mut state = acquire(
+        200,
+        r#"{"access_token":"first","refresh_token":"provider-extension","expires_in":1}"#,
+    )
+    .await
+    .expect("the grant succeeds");
+    for access_token in ["second", "third"] {
+        let provider = TokenEndpoint::answers(
+            200,
+            if access_token == "second" {
+                r#"{"access_token":"second","refresh_token":"provider-extension"}"#
+            } else {
+                r#"{"access_token":"third"}"#
+            },
+        );
+        let report = refresh_with(&mut state, Arc::clone(&provider)).await;
+        assert!(matches!(report, RefreshReportKind::ProviderRefreshed));
+        assert_eq!(
+            provider.request(),
+            pairs(&[
+                ("basic", "cid:client-secret-canary"),
+                ("grant_type", "client_credentials"),
+                ("scope", "read write"),
+            ])
+        );
+        assert_eq!(state.access_token.expose_secret(), access_token);
+    }
+}
+
+#[tokio::test]
+async fn a_lifetime_starts_when_the_answer_is_complete() {
+    let provider = TokenEndpoint::answers(200, r#"{"access_token":"renewed","expires_in":0}"#);
+    let mut state = stored(Some("refresh-1"));
+    refresh_with(&mut state, Arc::clone(&provider)).await;
+    let answered_at = provider
+        .answered_at
+        .lock()
+        .expect("no test panics with this lock")
+        .expect("the provider answered");
+    assert!(state.expires_at.expect("the answer has a lifetime") >= answered_at);
+}
+
+#[tokio::test]
+async fn a_dead_grant_needs_a_new_login() {
+    // Atlassian answers 403, GitHub 200 with its own code.
+    for (status, body) in [
+        (400, r#"{"error":"invalid_grant"}"#),
+        (403, r#"{"error":"invalid_grant"}"#),
+        (200, r#"{"error":"bad_refresh_token"}"#),
+    ] {
+        let mut state = stored(Some("refresh-1"));
+        let report = refresh_with(&mut state, TokenEndpoint::answers(status, body)).await;
+        assert!(
+            matches!(
+                report,
+                RefreshReportKind::ReauthRequired {
+                    reason: ReauthReason::ProviderRejected,
+                    phase: RefreshReauthPhase::ProviderConfirmed,
+                }
+            ),
+            "{status} {body}"
+        );
+        assert_eq!(state.access_token.expose_secret(), "old-access");
+    }
+}
+
+/// The refresh token of a login survives a wrong client, client credentials are
+/// nothing else.
+#[tokio::test]
+async fn a_wrong_client_ends_only_client_credentials() {
+    let refused = || TokenEndpoint::answers(401, r#"{"error":"invalid_client"}"#);
+
+    let mut machine = acquire(200, r#"{"access_token":"first"}"#)
         .await
-        .expect_err("initial acquisition authority must be runtime-stamped");
+        .expect("the grant succeeds");
     assert!(matches!(
-        error,
-        CredentialError::AcquisitionTransportUnavailable
-    ));
-}
-
-#[tokio::test]
-async fn provider_rejection_and_malformed_success_are_payload_free() {
-    let properties = OAuth2Properties::ClientCredentials(client_credentials_properties());
-    let rejected = OAuth2Credential::resolve(
-        &properties,
-        &acquisition_context(401, b"provider-secret-canary"),
-    )
-    .await
-    .expect_err("provider rejection must fail");
-    assert!(!format!("{rejected:?} {rejected}").contains("provider-secret-canary"));
-
-    let malformed = OAuth2Credential::resolve(
-        &properties,
-        &acquisition_context(200, b"malformed-success-secret-canary"),
-    )
-    .await
-    .expect_err("malformed success has an unknown provider outcome");
-    assert!(matches!(malformed, CredentialError::OutcomeUnknown));
-    assert!(!format!("{malformed:?} {malformed}").contains("secret-canary"));
-}
-
-#[test]
-fn provider_default_scopes_are_accepted_only_within_fixed_bounds() {
-    let defaults = SecretString::new("provider.read provider.write");
-    assert_eq!(
-        parse_granted_scopes(Some(&defaults), &[]).expect("bounded provider defaults"),
-        ["provider.read", "provider.write"]
-    );
-
-    let too_many = SecretString::new(
-        (0..=64)
-            .map(|index| format!("scope{index}"))
-            .collect::<Vec<_>>()
-            .join(" "),
-    );
-    assert!(matches!(
-        parse_granted_scopes(Some(&too_many), &[]),
-        Err(CredentialError::OutcomeUnknown)
-    ));
-
-    let oversized = SecretString::new("s".repeat(257));
-    assert!(matches!(
-        parse_granted_scopes(Some(&oversized), &[]),
-        Err(CredentialError::OutcomeUnknown)
-    ));
-}
-
-#[test]
-fn explicit_scope_request_rejects_unrequested_grants() {
-    let returned = SecretString::new("read admin");
-    assert!(matches!(
-        parse_granted_scopes(Some(&returned), &["read".to_owned()]),
-        Err(CredentialError::OutcomeUnknown)
-    ));
-}
-
-#[test]
-fn oauth_properties_keep_client_secret_protected_until_explicit_extraction() {
-    let properties = auth_code_properties();
-    assert_eq!(
-        properties.client.client_secret.expose_secret(),
-        "test_client_secret"
-    );
-    assert!(!format!("{:?}", properties.client.client_secret).contains("test_client_secret"));
-}
-
-#[tokio::test]
-async fn initiate_authorization_code_returns_redirect_with_pkce_and_state() {
-    let properties = auth_code_properties();
-    let (pending, request) =
-        initiate_authorization_code(&properties).expect("kickoff should succeed");
-
-    let url = match request {
-        InteractionRequest::Redirect { url } => url,
-        other => panic!("expected Redirect, got {other:?}"),
-    };
-
-    // RFC 6749 §4.1.1 + RFC 7636 PKCE — mandatory query parameters.
-    assert!(url.contains("response_type=code"), "missing response_type");
-    assert!(url.contains("client_id="), "missing client_id");
-    assert!(url.contains("redirect_uri="), "missing redirect_uri");
-    assert!(url.contains("scope="), "missing scope");
-    assert!(url.contains("state="), "missing state");
-    assert!(url.contains("code_challenge="), "missing code_challenge");
-    assert!(
-        url.contains("code_challenge_method=S256"),
-        "missing or wrong code_challenge_method"
-    );
-
-    // Pending state populated for AuthorizationCode flow per §15.4.
-    assert!(!pending.pkce_verifier.is_empty());
-    assert!(!pending.state.is_empty());
-    assert_eq!(pending.redirect_uri, TEST_CALLBACK);
-}
-
-#[tokio::test]
-async fn initiate_authorization_code_csrf_state_is_unguessable() {
-    let properties = auth_code_properties();
-    let (pending1, _) = initiate_authorization_code(&properties).expect("first kickoff");
-    let (pending2, _) = initiate_authorization_code(&properties).expect("second kickoff");
-
-    let state1 = &pending1.state;
-    let state2 = &pending2.state;
-
-    assert_ne!(
-        state1, state2,
-        "anti-CSRF state must be unguessable across kickoffs"
-    );
-
-    // `generate_random_state` produces ≥128 bits of base64-encoded
-    // entropy → at least 22 base64 chars.
-    assert!(
-        state1.len() >= 22,
-        "state token should carry ≥128 bits of entropy: got {} chars",
-        state1.len()
-    );
-}
-
-#[tokio::test]
-async fn refresh_returns_reauth_when_no_refresh_token() {
-    let mut state = OAuth2State {
-        access_token: SecretString::new("tok"),
-        token_type: "Bearer".into(),
-        refresh_token: None,
-        expires_at: None,
-        scopes: vec![],
-        client_id: SecretString::new("cid"),
-        client_secret: SecretString::new("cs"),
-        token_url: "https://t.com/token".into(),
-        auth_style: AuthStyle::Header,
-    };
-
-    let ctx = CredentialContext::for_owner("test-user");
-    let outcome = OAuth2Credential::refresh(
-        &mut state,
-        RefreshAttempt::new(&ctx, crate::RefreshExecutionMode::Provider),
-    )
-    .await
-    .into_kind();
-    // Locally detected: never spoke to the IdP. Distinct from
-    // `ProviderRejected` per wave-2 review (see ReauthReason rustdoc).
-    assert!(matches!(
-        outcome,
-        crate::contract::RefreshReportKind::ReauthRequired {
-            reason: crate::resolve::ReauthReason::MissingRefreshMaterial,
-            phase: crate::contract::RefreshReauthPhase::BeforeDispatch,
+        refresh_with(&mut machine, refused()).await,
+        RefreshReportKind::ReauthRequired {
+            reason: ReauthReason::ProviderRejected,
+            phase: RefreshReauthPhase::ProviderConfirmed,
         }
     ));
+
+    let report = refresh_with(&mut stored(Some("refresh-1")), refused()).await;
+    let RefreshReportKind::NotApplied(failure) = report else {
+        panic!("the provider refused, so nothing was applied");
+    };
+    assert_eq!(
+        failure.phase(),
+        RefreshNotAppliedPhase::ProviderConfirmedNotApplied
+    );
+    assert_eq!(failure.kind(), RefreshErrorKind::ProtocolError);
+    assert_eq!(failure.retry(), RetryAdvice::Never);
+    assert_eq!(
+        failure.diagnostic_code().map(RefreshDiagnosticCode::as_str),
+        Some("invalid_client")
+    );
 }
 
 #[tokio::test]
-async fn refresh_without_runtime_transport_is_exact_and_bounded_retryable() {
-    let mut state = make_state();
-    let ctx = CredentialContext::for_owner("test-user");
-    let report = OAuth2Credential::refresh(
-        &mut state,
-        RefreshAttempt::new(&ctx, crate::RefreshExecutionMode::Provider),
-    )
-    .await
-    .into_kind();
+async fn an_unclear_answer_leaves_the_outcome_unknown() {
+    for (status, body) in [
+        (400, r#"{"error":"temporarily_unavailable"}"#),
+        (400, "a gateway answered"),
+        (500, r#"{"error":"invalid_grant"}"#),
+        (200, r#"{"access_token":"renewed","token_type":"mac"}"#),
+    ] {
+        for refresh_token in ["refresh-1", "\0nebula.oauth2.client_credentials.v1"] {
+            let mut state = stored(Some(refresh_token));
+            let report = refresh_with(&mut state, TokenEndpoint::answers(status, body)).await;
+            assert!(
+                matches!(report, RefreshReportKind::OutcomeUnknown),
+                "{status} {body}"
+            );
+            assert_eq!(state.access_token.expose_secret(), "old-access");
+        }
+    }
+}
 
-    let crate::contract::RefreshReportKind::NotApplied(context) = report else {
-        panic!("missing runtime transport must be a proven not-applied refresh");
+#[tokio::test]
+async fn a_renewal_that_cannot_be_sent_is_not_sent() {
+    let mut without_token = stored(None);
+    assert!(matches!(
+        refresh(&mut without_token, &context()).await,
+        RefreshReportKind::ReauthRequired {
+            reason: ReauthReason::MissingRefreshMaterial,
+            phase: RefreshReauthPhase::BeforeDispatch,
+        }
+    ));
+
+    let mut private = stored(Some("refresh-1"));
+    "https://127.0.0.1/token".clone_into(&mut private.token_url);
+    for (mut state, code) in [
+        (private, "oauth.invalid_endpoint"),
+        (stored(Some("has space")), "oauth.invalid_refresh_token"),
+    ] {
+        let provider = TokenEndpoint::answers(200, r#"{"access_token":"renewed"}"#);
+        let RefreshReportKind::NotApplied(failure) =
+            refresh_with(&mut state, Arc::clone(&provider)).await
+        else {
+            panic!("{code} must be found before the provider is asked");
+        };
+        assert_eq!(failure.phase(), RefreshNotAppliedPhase::BeforeDispatch);
+        assert_eq!(failure.retry(), RetryAdvice::Never);
+        assert_eq!(
+            failure.diagnostic_code().map(RefreshDiagnosticCode::as_str),
+            Some(code)
+        );
+        provider.assert_not_asked();
+    }
+}
+
+#[tokio::test]
+async fn a_renewal_without_a_transport_can_be_tried_again() {
+    let report = refresh(&mut stored(Some("refresh-1")), &context()).await;
+    let RefreshReportKind::NotApplied(failure) = report else {
+        panic!("without a transport nothing was applied");
     };
-    assert_eq!(
-        context.phase(),
-        crate::RefreshNotAppliedPhase::BeforeDispatch
-    );
-    assert_eq!(context.kind(), RefreshErrorKind::ProviderUnavailable);
-    let RetryAdvice::After(delay) = context.retry() else {
-        panic!("runtime composition can recover without a credential material update");
+    assert_eq!(failure.phase(), RefreshNotAppliedPhase::BeforeDispatch);
+    assert_eq!(failure.kind(), RefreshErrorKind::ProviderUnavailable);
+    let RetryAdvice::After(delay) = failure.retry() else {
+        panic!("a runtime with a transport can renew the same credential");
     };
     assert_eq!(delay.get(), Duration::from_mins(1));
-}
-
-#[test]
-fn state_is_expired_with_margin() {
-    let state = OAuth2State {
-        access_token: SecretString::new("tok"),
-        token_type: "Bearer".into(),
-        refresh_token: None,
-        expires_at: Some(Utc::now() + chrono::Duration::seconds(30)),
-        scopes: vec![],
-        client_id: SecretString::new("cid"),
-        client_secret: SecretString::new("cs"),
-        token_url: "https://t.com/token".into(),
-        auth_style: AuthStyle::Header,
-    };
-    // Expires in 30s, margin is 60s => expired
-    assert!(state.is_expired(Duration::from_mins(1)));
-    // Margin is 0 => not expired
-    assert!(!state.is_expired(Duration::from_secs(0)));
-}
-
-#[test]
-fn no_expiry_never_expired() {
-    let state = OAuth2State {
-        access_token: SecretString::new("tok"),
-        token_type: "Bearer".into(),
-        refresh_token: None,
-        expires_at: None,
-        scopes: vec![],
-        client_id: SecretString::new("cid"),
-        client_secret: SecretString::new("cs"),
-        token_url: "https://t.com/token".into(),
-        auth_style: AuthStyle::Header,
-    };
-    assert!(!state.is_expired(Duration::from_secs(9999)));
-}
-
-#[test]
-fn pending_state_zeroizes_all_fields_including_pkce_verifier_state_redirect() {
-    let mut pending = OAuth2Pending {
-        config: OAuth2Config::authorization_code(TEST_CALLBACK)
-            .auth_url("https://a.com/auth")
-            .token_url("https://a.com/token")
-            .build(),
-        client_id: "cid".into(),
-        client_secret: SecretString::new("super_secret"),
-        auth_style: AuthStyle::Header,
-        pkce_verifier: SecretString::new("verifier_contents"),
-        state: "state_contents".into(),
-        redirect_uri: TEST_CALLBACK.into(),
-    };
-
-    pending.zeroize();
-    assert!(pending.config.auth_url.is_empty());
-    assert!(pending.config.token_url.is_empty());
-    assert!(pending.config.scopes.is_empty());
-    assert!(pending.config.redirect_uri.is_none());
-    assert!(pending.client_secret.expose_secret().is_empty());
-    assert!(pending.client_id.is_empty());
-    assert!(pending.pkce_verifier.expose_secret().is_empty());
-    assert!(pending.state.is_empty());
-    assert!(pending.redirect_uri.is_empty());
-}
-
-#[test]
-fn pending_state_debug_is_constant_and_redacts_all_urls() {
-    let first = OAuth2Pending {
-        config: OAuth2Config::authorization_code(TEST_CALLBACK)
-            .auth_url("https://a.com/auth?diagnostic=auth-url-canary")
-            .token_url("https://a.com/token?diagnostic=token-url-canary")
-            .build(),
-        client_id: "cid".into(),
-        client_secret: SecretString::new("cs"),
-        auth_style: AuthStyle::Header,
-        pkce_verifier: SecretString::new("my_pkce_verifier_value"),
-        state: "my_csrf_state_value".into(),
-        redirect_uri: TEST_CALLBACK.into(),
-    };
-    let second = OAuth2Pending {
-        config: OAuth2Config::authorization_code("https://different.example/callback")
-            .auth_url("https://different.example/long/authorize/path")
-            .token_url("https://different.example/token")
-            .build(),
-        client_id: "different-client".into(),
-        client_secret: SecretString::new("different-secret"),
-        auth_style: AuthStyle::PostBody,
-        pkce_verifier: SecretString::new("different-verifier"),
-        state: "different-state".into(),
-        redirect_uri: "https://different.example/callback".into(),
-    };
-    let debug = format!("{first:?}");
-    assert_eq!(debug, format!("{second:?}"));
-    assert_eq!(debug, "OAuth2Pending(<redacted>)");
-    for canary in [
-        "my_pkce_verifier_value",
-        "my_csrf_state_value",
-        "auth-url-canary",
-        "token-url-canary",
-        TEST_CALLBACK,
-    ] {
-        assert!(!debug.contains(canary));
-    }
-}
-
-#[test]
-fn pending_state_expires_in_10_minutes() {
-    let pending = OAuth2Pending {
-        config: OAuth2Config::authorization_code(TEST_CALLBACK)
-            .auth_url("https://a.com/auth")
-            .token_url("https://a.com/token")
-            .build(),
-        client_id: "cid".into(),
-        client_secret: SecretString::new("cs"),
-        auth_style: AuthStyle::Header,
-        pkce_verifier: SecretString::new("verifier"),
-        state: "state".into(),
-        redirect_uri: TEST_CALLBACK.into(),
-    };
-
-    assert_eq!(pending.expires_in(), Duration::from_mins(10));
-}
-
-#[test]
-fn credential_state_v2_kind_and_version() {
-    assert_eq!(OAuth2State::KIND, "oauth2");
-    assert_eq!(OAuth2State::VERSION, 1);
-}
-
-#[test]
-fn pending_state_kind() {
-    assert_eq!(OAuth2Pending::KIND, "oauth2_pending");
-}
-
-#[test]
-fn bearer_header_format() {
-    let state = make_state();
-    // bearer_header returns SecretString per §15.5 — exposure happens at
-    // the assertion site (test scope), never in production logs.
-    assert_eq!(state.bearer_header().expose_secret(), "Bearer tok_abc");
-}
-
-#[test]
-fn oauth2_state_debug_redacts_secrets() {
-    let state = make_state();
-    let debug = format!("{state:?}");
-    assert!(!debug.contains("tok_abc"), "access_token leaked in Debug");
-    assert!(!debug.contains("ref_xyz"), "refresh_token leaked in Debug");
-    assert!(!debug.contains("csecret"), "client_secret leaked in Debug");
-    assert!(
-        !debug.contains("state-url-canary"),
-        "query-bearing token_url leaked in Debug"
-    );
-    assert!(!debug.contains("example.com"));
-    assert!(debug.contains("[REDACTED]"));
-    assert!(debug.contains("Bearer"));
-}
-
-#[test]
-fn oauth2_state_zeroize_scrubs_token_url() {
-    let mut state = make_state();
-    state.zeroize();
-    assert!(state.token_url.is_empty());
-}
-
-#[test]
-fn build_auth_url_parse_failure_is_fixed_and_input_free() {
-    let config = OAuth2Config::authorization_code(TEST_CALLBACK)
-        .auth_url("://auth-url-diagnostic-canary")
-        .token_url("https://provider.example/token")
-        .build();
-
-    let error = build_auth_url(&config, "client", "challenge", "state")
-        .expect_err("invalid authorization endpoint must fail");
-    let diagnostic = format!("{error:?} {error}");
-    assert!(!diagnostic.contains("auth-url-diagnostic-canary"));
-    assert!(!diagnostic.contains("://"));
-    assert!(diagnostic.contains("invalid OAuth2 authorization endpoint URL"));
-}
-
-#[test]
-fn build_auth_url_rejects_endpoints_outside_oauth_egress_policy() {
-    for auth_url in [
-        "http://provider.example/authorize",
-        "https://localhost/authorize",
-        "https://127.0.0.1/authorize",
-        "https://user@provider.example/authorize",
-        "https://provider.example/authorize#fragment",
-        "https://provider.example/authorize?state=attacker",
-    ] {
-        let config = OAuth2Config::authorization_code(TEST_CALLBACK)
-            .auth_url(auth_url)
-            .token_url("https://provider.example/token")
-            .build();
-
-        let result = build_auth_url(&config, "client", "challenge", "state");
-        assert!(
-            result.is_err(),
-            "accepted authorization endpoint {auth_url}"
-        );
-    }
-}
-
-#[test]
-fn build_auth_url_rejects_an_oversized_final_redirect() {
-    let config = OAuth2Config::authorization_code(TEST_CALLBACK)
-        .auth_url("https://provider.example/authorize")
-        .token_url("https://provider.example/token")
-        .scopes(["a".repeat(8 * 1024)])
-        .build();
-
-    let result = build_auth_url(&config, "client", "challenge", "state");
-    assert!(result.is_err(), "accepted an oversized authorization URL");
-}
-
-#[test]
-fn oauth2_state_serde_round_trip() {
-    let state = make_state();
-
-    // Default sink (logs, responses): every secret field redacts.
-    let redacted = serde_json::to_string(&state).unwrap();
-    assert!(
-        !redacted.contains("tok_abc"),
-        "access_token leaked to default serde sink"
-    );
-    assert!(
-        !redacted.contains("ref_xyz"),
-        "refresh_token leaked to default serde sink"
-    );
-    assert!(
-        !redacted.contains("csecret"),
-        "client_secret leaked to default serde sink"
-    );
-
-    // Storage scope preserves them for encrypted-at-rest persistence.
-    let json =
-        crate::serde_secret::expose_for_serialization(|| serde_json::to_string(&state)).unwrap();
-    let restored: OAuth2State = serde_json::from_str(&json).unwrap();
-    assert_eq!(restored.access_token.expose_secret(), "tok_abc");
-    assert_eq!(
-        restored.refresh_token.as_ref().unwrap().expose_secret(),
-        "ref_xyz"
-    );
-    assert_eq!(restored.client_id.expose_secret(), "cid");
-    assert_eq!(restored.client_secret.expose_secret(), "csecret");
 }

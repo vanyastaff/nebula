@@ -66,6 +66,22 @@ pub enum CredentialValidationCode {
     UnknownCredentialType,
     /// Interactive input cannot be decoded.
     UserInputInvalid,
+    /// The user or the provider's policy denied the access.
+    OAuthAccessDenied,
+    /// The OAuth2 client ID or secret is wrong.
+    OAuthInvalidClient,
+    /// An OAuth2 endpoint cannot be used.
+    OAuthInvalidEndpoint,
+    /// The authorization code is expired or already used.
+    OAuthInvalidGrant,
+    /// A requested scope is malformed or refused by the provider.
+    OAuthInvalidScopes,
+    /// The redirect URI is not registered with the provider.
+    OAuthRedirectUriMismatch,
+    /// The application may not use this grant.
+    OAuthGrantNotAllowed,
+    /// The provider refused the login without a known reason.
+    OAuthRefused,
     /// A lower-layer code is not part of the public vocabulary.
     Invalid,
 }
@@ -87,6 +103,14 @@ impl CredentialValidationCode {
             "recursion_limit" => Self::RecursionLimit,
             "unknown_credential_type" => Self::UnknownCredentialType,
             "credential.user_input_invalid" => Self::UserInputInvalid,
+            "oauth.access_denied" => Self::OAuthAccessDenied,
+            "oauth.invalid_client" => Self::OAuthInvalidClient,
+            "oauth.invalid_endpoint" => Self::OAuthInvalidEndpoint,
+            "oauth.invalid_grant" => Self::OAuthInvalidGrant,
+            "oauth.invalid_scopes" => Self::OAuthInvalidScopes,
+            "oauth.redirect_uri_mismatch" => Self::OAuthRedirectUriMismatch,
+            "oauth.grant_not_allowed" => Self::OAuthGrantNotAllowed,
+            "oauth.refused" => Self::OAuthRefused,
             _ => Self::Invalid,
         }
     }
@@ -106,6 +130,14 @@ impl CredentialValidationCode {
             Self::RecursionLimit => "recursion_limit",
             Self::UnknownCredentialType => "unknown_credential_type",
             Self::UserInputInvalid => "credential.user_input_invalid",
+            Self::OAuthAccessDenied => "oauth.access_denied",
+            Self::OAuthInvalidClient => "oauth.invalid_client",
+            Self::OAuthInvalidEndpoint => "oauth.invalid_endpoint",
+            Self::OAuthInvalidGrant => "oauth.invalid_grant",
+            Self::OAuthInvalidScopes => "oauth.invalid_scopes",
+            Self::OAuthRedirectUriMismatch => "oauth.redirect_uri_mismatch",
+            Self::OAuthGrantNotAllowed => "oauth.grant_not_allowed",
+            Self::OAuthRefused => "oauth.refused",
             Self::Invalid => "credential.invalid",
         }
     }
@@ -125,6 +157,16 @@ impl CredentialValidationCode {
             Self::RecursionLimit => "value is nested too deeply",
             Self::UnknownCredentialType => "no such credential type",
             Self::UserInputInvalid => "interactive input is invalid",
+            Self::OAuthAccessDenied => "access was denied at the provider",
+            Self::OAuthInvalidClient => "the client ID or the client secret is wrong",
+            Self::OAuthInvalidEndpoint => "an OAuth2 endpoint must be a public HTTPS address",
+            Self::OAuthInvalidGrant => "the login expired or was already used; start it again",
+            Self::OAuthInvalidScopes => "a requested scope is not valid for this provider",
+            Self::OAuthRedirectUriMismatch => {
+                "the redirect URI is not the one registered with the provider"
+            },
+            Self::OAuthGrantNotAllowed => "the application may not use this kind of login",
+            Self::OAuthRefused => "the provider refused the login",
             Self::Invalid => "credential data failed schema validation",
         }
     }
@@ -203,5 +245,26 @@ mod tests {
         assert_eq!(CredentialValidationLocation::Data.pointer(), "/data");
         assert!(!format!("{code:?}").contains(CANARY));
         assert!(!code.message().contains(CANARY));
+    }
+
+    /// The codes of `nebula_credential`'s OAuth2 login. One that is missing here
+    /// reaches the user as "credential data failed schema validation".
+    #[test]
+    fn a_refused_login_keeps_its_reason() {
+        for code in [
+            "oauth.access_denied",
+            "oauth.grant_not_allowed",
+            "oauth.invalid_client",
+            "oauth.invalid_endpoint",
+            "oauth.invalid_grant",
+            "oauth.invalid_scopes",
+            "oauth.redirect_uri_mismatch",
+            "oauth.refused",
+        ] {
+            assert_eq!(
+                CredentialValidationCode::from_untrusted(code).as_str(),
+                code
+            );
+        }
     }
 }

@@ -20,6 +20,7 @@
 //! | DNS answer validation (all answers global; exact answers used for connect) | **composition root** using credential-owned `validate_oauth_dns_answers` | DNS resolution happens inside the concrete client's connect path; validating earlier would leave a rebinding TOCTOU window. |
 //! | OAuth2 form composition + `AuthStyle` placement of `client_id`/`client_secret` | **credential** | Which fields, header-vs-body, is OAuth2 domain knowledge, not transport knowledge. |
 //! | Response status interpretation + typed parse + `OAuth2State` mutation + closed diagnostics | **credential** | The transport returns an opaque zeroizing `(status, bytes)` value; it never interprets it. |
+//! | `Accept: application/json` | transport MUST send it | Some providers, GitHub among them, answer a form without it, and only JSON is parsed. |
 //! | SEC-01 bounded body | **credential dictates** via [`TokenPostRequest::max_response_bytes`]; transport MUST enforce it | The cap value is policy; the mechanical read is the transport's. |
 //!
 //! The transport's ONLY job: take a fully-composed request, perform the POST

@@ -16,6 +16,7 @@ use crate::{
     AnyCredential, Component, CredentialError, CredentialRegistry, DisplayData,
     DynPendingStateStore, InteractionRequest, Metadata, NoPendingState, PendingStoreError,
     ResolveResult, SecretString, SecretToken, StaticResolveResult, UserInput,
+    error::{ProviderErrorContext, ProviderErrorKind, SecretFreeMessage},
 };
 
 /// `credential` as the only type of a registry, which is how a service runs it.
@@ -563,6 +564,34 @@ fn acquisition_preserves_unknown_provider_outcome() {
     assert_matches!(
         credential_error_to_service_error(CredentialError::OutcomeUnknown),
         CredentialServiceError::OutcomeUnknown
+    );
+}
+
+/// A wrong client secret must not read as "the provider is unavailable".
+#[test]
+fn a_provider_error_with_a_code_is_for_the_user_to_correct() {
+    let error =
+        |kind| ProviderErrorContext::new(kind, SecretFreeMessage::new("the provider refused"));
+    let CredentialServiceError::ValidationFailed { report } =
+        credential_error_to_service_error(CredentialError::Provider(Box::new(
+            error(ProviderErrorKind::Auth).with_code("oauth.invalid_client"),
+        )))
+    else {
+        panic!("a coded provider error is a validation failure");
+    };
+    assert_eq!(report.primary().code(), "oauth.invalid_client");
+
+    assert_matches!(
+        credential_error_to_service_error(CredentialError::Provider(Box::new(error(
+            ProviderErrorKind::Auth
+        )))),
+        CredentialServiceError::Provider(_)
+    );
+    assert_matches!(
+        credential_error_to_service_error(CredentialError::Provider(Box::new(error(
+            ProviderErrorKind::ServerError
+        )))),
+        CredentialServiceError::TransientProvider(_)
     );
 }
 

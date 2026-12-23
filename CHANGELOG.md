@@ -88,6 +88,21 @@ changes are expected between minor releases — call them out here.
   | `CoreError::CredentialNotFound` for every failed slot | that, or `CoreError::CredentialUnavailable` with a reason and whether to retry |
   | `EngineCredentialAccessor::new(allowed_keys, resolve_fn, action_id)` | built by the engine from the binding manifest |
 
+- **OAuth2 is one protocol.** A login and a renewal read the provider's answer
+  with two parsers that disagreed. Both now go through one, which is why the types
+  that only described a request are gone. Stored credentials stay readable. A
+  login that is waiting for the browser during the upgrade has to be started again.
+
+  | Before | After |
+  |---|---|
+  | `OAuth2Config`, `AuthCodeBuilder`, `ClientCredentialsBuilder`, `GrantType`, `PkceMethod` | delete; fill `OAuth2Properties` |
+  | `OAuth2Pending::config` | `OAuth2Pending::token_url` and `scopes` |
+  | `credentials::OAuth2State`, `credentials::OAuth2Pending` | `nebula_credential::OAuth2State`, `nebula_credential::OAuth2Pending` |
+  | `OAuth2State::bearer_header`, `OAuth2State::is_expired` | `OAuth2Token::bearer_header`, `OAuth2Token::is_expired` |
+
+  A `RefreshTransport` or `AcquisitionTransport` of your own must send
+  `Accept: application/json`.
+
 - **`Provider::on_credential_refresh` says what it did with the instance.** It
   returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
   `Applied` when the instance works with the new credential, `Replace` when it
@@ -487,6 +502,27 @@ changes are expected between minor releases — call them out here.
   migration 0016 indexes terminal executions by `finished_at`.
 
 ### Fixed
+
+- **An OAuth2 login works with answers real providers give.** Only the answer of
+  the RFC was accepted, letter by letter, so these failed after the user had
+  already agreed at the provider:
+  - GitHub, which answers a form unless it is asked for JSON, joins scopes with a
+    comma and sends an empty `scope` for a GitHub App;
+  - Google, which reports `email` as a URL, and any login where the user unticked
+    or the provider added a scope;
+  - an answer without `token_type`, as Atlassian documents it.
+
+  A renewal now recognises a dead refresh token also in Atlassian's 403 and in
+  GitHub's `bad_refresh_token` with status 200, and asks for a new login. Both
+  used to leave the credential blocked until an operator reconciled it. It no
+  longer repeats the scopes, because a provider need not accept the names it
+  reports.
+
+- **A refused OAuth2 login says what to change.** A wrong client secret, a
+  redirect URI that is not registered or a user who declined all answered 503
+  "temporarily unavailable" or "invalid input". Each is now a 422 with its own
+  code, such as `oauth.invalid_client`, and a mistake in the token URL, the scopes
+  or the client shows before the user is sent to the provider.
 
 - **Ordinary chains of nodes can be activated.** A node with parameters follows
   a node with any output. Activation used to compare the whole output of the

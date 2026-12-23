@@ -22,6 +22,7 @@
 - `src/lib.rs` — flat root re-exports are the canonical surface (`use nebula_credential::SecretString`); submodules are escape hatches only.
 - `src/contract/` — `Credential` base trait + capability sub-traits (`Interactive`/`Refreshable`/`Revocable`/`Testable`), `CredentialRegistry`, resolve types.
 - `src/scheme/` — `AuthScheme` base + `SensitiveScheme`/`PublicScheme` dichotomy (§15.5) + 9 built-in scheme types.
+- `src/oauth2/` — the OAuth2 protocol: `request.rs` composes, `answer.rs` reads, `state.rs` stores. `src/credentials/oauth2.rs` holds only the form and the mapping to the contract. A quirk of a provider's answer belongs in `answer.rs` with a test that quotes it. The fields of `OAuth2State` are the stored row: changing one makes every stored OAuth2 credential unreadable.
 - `src/secrets/` — `SecretString`, `CredentialGuard`, PKCE helpers (AES-GCM crypto moved out, see below).
 - `src/runtime/refresh/` — `RefreshCoordinator` (L1 single-flight, durable L2 claim, reclaim sweep, scheduler). `src/service/capabilities.rs` is its only caller: there is one refresh path, do not add a second.
 - `src/service/facade.rs` — `CredentialService` construction; public technical reads and slot projection, crate-private management operations.

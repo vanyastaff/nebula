@@ -75,8 +75,8 @@ recurs in two shapes:
   that are not gated on that feature. The item does not exist in the
   default-feature doc build, so the link cannot resolve.
 
-**History.** Seen in `nebula-credential` (unresolved builder links in an
-`oauth2_config` `//!` block, `664577e3`) and in `nebula-resource` (an
+**History.** Seen in `nebula-credential` (unresolved builder links in a
+module's `//!` block, `664577e3`) and in `nebula-resource` (an
 out-of-scope `ManagedHandle::acquire` link in `manager/acquire.rs`,
 `3978132a`). Both survived a green build and test run because nothing
 except rustdoc reads intra-doc links.

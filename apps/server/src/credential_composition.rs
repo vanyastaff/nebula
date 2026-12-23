@@ -475,7 +475,6 @@ mod tests {
     use base64::Engine as _;
     use nebula_credential::{
         AuthStyle, OAuth2Pending, PendingState, PendingStateStore, PendingStoreError, SecretString,
-        credentials::OAuth2Config,
     };
 
     const TEST_KEY_BASE64: &str = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=";
@@ -628,10 +627,8 @@ mod tests {
 
     fn oauth_pending(state: &str) -> OAuth2Pending {
         OAuth2Pending {
-            config: OAuth2Config::authorization_code("https://app.example.test/oauth/callback")
-                .auth_url("https://provider.example.test/authorize")
-                .token_url("https://provider.example.test/token")
-                .build(),
+            token_url: "https://provider.example.test/token".to_owned(),
+            scopes: Vec::new(),
             client_id: "client-id".to_owned(),
             client_secret: SecretString::new("client-secret"),
             auth_style: AuthStyle::Header,
