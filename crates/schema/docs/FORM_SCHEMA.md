@@ -357,6 +357,24 @@ and `.../resource-types/{key}/fields` for a resource configuration:
 - Until the fields are loaded, on `429`, on `502`, and for a `dynamic` field
   without `source`, offer a JSON editor.
 
+## Editing a stored resource
+
+`GET /orgs/{org}/workspaces/{ws}/resources/{res}/config` returns what a `PUT` of
+the resource takes. Lay `config` over the form of its `kind`:
+
+1. Show the stored value of each field. Leave a field without one empty: its
+   `default` is for a new form, and here it would look like a stored setting.
+2. Name the places in `withheld`, JSON Pointers into `config`. With the reason
+   `secret` the kind has made the field a secret since, and the value belongs in
+   a credential. With `undeclared` the kind has no field for the value any more.
+   Saving drops both. An item left out of a list is `null` in its place: ask for
+   it again.
+3. Validate the filled form at once. The kind may have changed since the
+   resource was saved, so a stored `config` can break a rule of the form.
+4. Submit the whole `config` with `version` as `expected_version`, and send
+   `credential_bindings`, `topology` and `resilience_override` back unchanged
+   when the form does not edit them: a `PUT` replaces them all.
+
 ## Client rules
 
 1. Keep the order of `fields` and `variants`.
