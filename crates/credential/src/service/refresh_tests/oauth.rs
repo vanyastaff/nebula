@@ -214,6 +214,47 @@ async fn unreadable_stored_state_releases_the_claim_without_a_provider_call() {
     claims.assert_released().await;
 }
 
+fn due_candidate(store: &ScriptedStore, credential_key: &str) -> DueCredentialRefresh {
+    DueCredentialRefresh::new(
+        test_selector(),
+        credential_key.to_owned(),
+        store
+            .live_snapshot()
+            .expires_at()
+            .expect("the OAuth2 fixture expires"),
+        Utc::now(),
+    )
+}
+
+/// A stored row can outlive the plugin that contributed its type. The scheduler
+/// must not count such a row as a failure to retry, nor touch it.
+#[tokio::test]
+async fn a_due_row_of_an_unknown_type_is_left_alone() {
+    let store = Arc::new(ScriptedStore::new(oauth2_row()));
+    let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
+    let replica = Replica::new(
+        &OAuth2Credential,
+        &store,
+        &Arc::new(ScriptedClaims::default()),
+        &provider,
+    );
+
+    assert_eq!(
+        replica
+            .service
+            .refresh_due(due_candidate(&store, "acme.unknown"))
+            .await,
+        ScheduledRefreshDisposition::Unsupported
+    );
+    assert_eq!(
+        (store.head_read_count(), store.material_read_count()),
+        (0, 0)
+    );
+    assert_eq!(store.replacement_count(), 0);
+    assert_eq!(provider.call_count(), 0);
+    assert_eq!(replica.result_counts(), [0; 5]);
+}
+
 #[tokio::test]
 async fn scheduled_refresh_records_one_terminal_result() {
     for (answer, expected, counts) in [
@@ -234,15 +275,7 @@ async fn scheduled_refresh_records_one_terminal_result() {
         ),
     ] {
         let store = Arc::new(ScriptedStore::new(oauth2_row()));
-        let candidate = DueCredentialRefresh::new(
-            test_selector(),
-            OAuth2Credential::KEY.to_owned(),
-            store
-                .live_snapshot()
-                .expires_at()
-                .expect("the OAuth2 fixture expires"),
-            Utc::now(),
-        );
+        let candidate = due_candidate(&store, OAuth2Credential::KEY);
         let provider = Arc::new(ScriptedProvider::new(answer));
         let replica = Replica::new(
             &OAuth2Credential,

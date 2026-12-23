@@ -176,7 +176,7 @@ pub enum CredentialServiceError {
         capability: &'static str,
     },
 
-    /// An external secret provider failed.
+    /// The provider a credential belongs to refused or failed.
     #[error("external provider error")]
     Provider(String),
 
@@ -312,19 +312,6 @@ pub enum CredentialServiceError {
     )]
     RevokePostProviderPersistence,
 
-    /// An external [`StateSource`](crate::StateSource) was configured via
-    /// the api-layer credential builder's `external_providers`
-    /// but the resolution wiring that consumes it is not implemented in
-    /// this crate yet — it lands with the external provider bridge external-source
-    /// bridge (see spec §8). Returned instead of
-    /// silently resolving from the local store, which would hand back
-    /// material from the wrong source.
-    #[error("external credential source is not wired")]
-    ExternalSourceNotWired {
-        /// `ExternalProvider::provider_name()` of the configured source.
-        provider: String,
-    },
-
     /// An invariant the runtime owns was violated.
     #[error("internal credential runtime error")]
     Internal(String),
@@ -415,7 +402,6 @@ impl nebula_error::Classify for CredentialServiceError {
             | Self::ReauthDecisionFinalization
             | Self::RefreshPostProviderPersistence
             | Self::RevokePostProviderPersistence
-            | Self::ExternalSourceNotWired { .. }
             | Self::Internal(_)
             | Self::Cancelled
             | Self::InvalidSlotState => ErrorCategory::Internal,
@@ -457,7 +443,6 @@ impl nebula_error::Classify for CredentialServiceError {
             Self::RevokePostProviderPersistence => {
                 "CREDENTIAL_SERVICE:REVOKE_POST_PROVIDER_PERSISTENCE"
             },
-            Self::ExternalSourceNotWired { .. } => "CREDENTIAL_SERVICE:EXTERNAL_NOT_WIRED",
             Self::InvalidSlotState => "CREDENTIAL_SERVICE:INVALID_SLOT_STATE",
             Self::StateEnvelopeRefused(_) => "CREDENTIAL_SERVICE:STATE_ENVELOPE_REFUSED",
             Self::OperationBlocked { .. } => "CREDENTIAL_SERVICE:OPERATION_BLOCKED",
@@ -540,9 +525,6 @@ mod tests {
             CredentialServiceError::Provider(CANARY.to_owned()),
             CredentialServiceError::TransientProvider(CANARY.to_owned()),
             CredentialServiceError::Internal(CANARY.to_owned()),
-            CredentialServiceError::ExternalSourceNotWired {
-                provider: CANARY.to_owned(),
-            },
         ];
 
         for error in errors {

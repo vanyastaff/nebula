@@ -284,7 +284,7 @@ async fn worker_start_rejects_reconciliation_failure_before_acknowledgement() {
     let stores = TestStores::new();
     let engine = reconciliation_engine(&stores).await;
     let mut prior = engine
-        .spawn_resource_rotation_fanout(None, None)
+        .spawn_resource_rotation_fanout(None)
         .unwrap()
         .unwrap();
     let queue = Arc::new(ControlPollingWitness::new(&stores));
@@ -310,7 +310,7 @@ async fn worker_start_acknowledges_installed_reconciliation_and_joins_on_shutdow
     let shutdown = CancellationToken::new();
     let running = runtime.start(shutdown.clone()).await.unwrap();
     assert!(matches!(
-        engine.spawn_resource_rotation_fanout(None, None),
+        engine.spawn_resource_rotation_fanout(None),
         Err(nebula_engine::ResourceReconciliationStartupError::AlreadyRunning)
     ));
     shutdown.cancel();
@@ -343,7 +343,7 @@ async fn worker_resource_reconciliation_rejects_an_already_running_driver_before
     let stores = TestStores::new();
     let engine = reconciliation_engine(&stores).await;
     let mut prior_driver = engine
-        .spawn_resource_rotation_fanout(None, None)
+        .spawn_resource_rotation_fanout(None)
         .expect("resolver-backed driver starts")
         .expect("resource manager owns a driver");
     let queue = Arc::new(ControlPollingWitness::new(&stores));
@@ -385,7 +385,7 @@ async fn worker_resource_reconciliation_is_live_before_controls_and_joined_on_sh
     let started = tokio::time::timeout(Duration::from_secs(1), queue.first_poll.notified()).await;
     let live_probe = started
         .is_ok()
-        .then(|| engine.spawn_resource_rotation_fanout(None, None));
+        .then(|| engine.spawn_resource_rotation_fanout(None));
     shutdown.cancel();
     tokio::time::timeout(Duration::from_secs(1), handle)
         .await
@@ -405,7 +405,7 @@ async fn worker_resource_reconciliation_is_live_before_controls_and_joined_on_sh
     // Empty-index replacement proves the engine's generation was released; it
     // does not attempt resource work on the manager already shut down by the worker.
     let mut replacement = engine
-        .spawn_resource_rotation_fanout(None, None)
+        .spawn_resource_rotation_fanout(None)
         .expect("joined shutdown releases the engine generation")
         .expect("manager remains configured");
     replacement.abort();

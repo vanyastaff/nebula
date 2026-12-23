@@ -325,7 +325,7 @@ impl WorkerRuntime {
         // Pure-action engines have no resource subsystem and return None.
         if let Some(mut driver) = self
             .engine
-            .spawn_resource_rotation_fanout(None, None)
+            .spawn_resource_rotation_fanout(None)
             .map_err(WorkerRuntimeError::ResourceReconciliationStartup)?
         {
             let reconciliation_shutdown = shutdown.clone();

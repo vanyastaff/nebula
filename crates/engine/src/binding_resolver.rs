@@ -138,10 +138,6 @@ fn credential_capabilities(
             nebula_credential::Capabilities::TESTABLE,
             CredentialCapability::Testable,
         ),
-        (
-            nebula_credential::Capabilities::DYNAMIC,
-            CredentialCapability::Dynamic,
-        ),
     ]
     .into_iter()
     .filter_map(move |(flag, capability)| capabilities.contains(flag).then_some(capability))

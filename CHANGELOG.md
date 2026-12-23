@@ -50,6 +50,23 @@ changes are expected between minor releases — call them out here.
   stored credential whose type is not registered answers `TypeUnknown` to
   refresh, test and revoke, where it answered `CapabilityUnsupported`.
 
+- **Leased credentials and external secret providers are removed.** Neither could
+  run: every operation refused an external source as not wired, and nothing ever
+  registered a lease. Credential material comes from the encrypted local store.
+
+  | Before | After |
+  |---|---|
+  | `Dynamic`, `fn release` and `LEASE_TTL` in `#[credential]`, `Capabilities::DYNAMIC`, `TypeCapabilities::dynamic`, `CredentialCapability::Dynamic` | delete |
+  | `LeaseLifecycle` and its config, `LeaseEvent`, `CredentialObserver::lease_bus` | delete; a revoke is announced once, as `CredentialEvent::Revoked` |
+  | `ExternalProvider`, `ExternalProviderChain`, `LeasedProvider`, `StateSource`, `ProviderCacheLayer` | delete |
+  | `CredentialServiceError::ExternalSourceNotWired`, `CredentialSlotResolveError::SourceUnavailable`, `CredentialObserveError::SourceUnavailable` | none; they cannot happen |
+  | `CredentialProjectionRuntime::from_secure_parts(store, registry, source)?` | `CredentialProjectionRuntime::from_secure_parts(store, registry)` |
+  | `CredentialService::from_secure_parts(.., lease, .., source)` | the same without `lease` and `source` |
+  | `CredentialLifecycleRuntime::compose_with_refresh_schedule(schedule, config, sweep, lease_config, lease_bus, metrics, build_service)` | `CredentialLifecycleRuntime::compose(service, schedule, config, sweep)`; the variant without a scheduler had no caller |
+  | `WorkflowEngine::spawn_resource_rotation_fanout(credential_bus, lease_bus)`, `ResourceFanoutDriver::try_spawn(.., lease_bus, ..)` | the same without `lease_bus` |
+  | `RefreshStrategyKind::Lease`, `RefreshStrategyKind::Watched` | delete; no scheme family could declare them |
+  | metrics `nebula.credential.dynamic_lease_*` | none; nothing counted them |
+
 - **`Provider::on_credential_refresh` says what it did with the instance.** It
   returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
   `Applied` when the instance works with the new credential, `Replace` when it

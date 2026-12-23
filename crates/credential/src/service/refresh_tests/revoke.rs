@@ -1,9 +1,7 @@
 //! The revoke critical section: the provider is asked at most once, and the row
 //! turns into a tombstone only after the provider confirmed.
 
-use std::borrow::Cow;
 use std::sync::Arc;
-use std::time::Duration;
 
 use nebula_error::{Classify, ErrorCategory};
 use nebula_storage_port::store::{CredentialOperationIntent, CredentialOperationKind};
@@ -12,67 +10,21 @@ use nebula_storage_port::{CredentialPersistenceError, StoredCredential};
 use super::credentials::{LocalCredential, RevocableCredential, TestState, UNFINISHED_REVOKE};
 use super::fixtures::{
     ClaimRefusal, ProviderAnswer, Replica, ScriptedClaims, ScriptedProvider, assert_classified,
-    first_epoch, stored_row, test_id, test_state_row,
+    first_epoch, stored_row, test_state_row,
 };
 use super::store::{Race, ScriptedStore};
-use crate::{
-    Component, CredentialServiceError, CredentialState, ExternalProvider, ExternalReference,
-    LeaseHandle, LeasedProvider, ProviderFuture, ProviderResolution, SecretString,
-};
+use crate::{Component, CredentialServiceError, CredentialState};
 
 fn revocable_row(token: &str) -> StoredCredential {
     test_state_row::<RevocableCredential>(token)
 }
 
-#[derive(Debug)]
-struct LeaseIssuer;
-
-impl ExternalProvider for LeaseIssuer {
-    fn resolve<'a>(&'a self, _reference: &'a ExternalReference) -> ProviderFuture<'a> {
-        unreachable!("the lease is already issued")
-    }
-
-    fn provider_name(&self) -> &'static str {
-        "lease-issuer"
-    }
-}
-
-impl LeasedProvider for LeaseIssuer {
-    fn renew<'a>(&'a self, _lease: &'a LeaseHandle) -> ProviderFuture<'a> {
-        unreachable!("the lease outlives the test")
-    }
-
-    fn revoke<'a>(&'a self, _lease: &'a LeaseHandle) -> ProviderFuture<'a> {
-        ProviderFuture::ready(Ok(ProviderResolution::empty()))
-    }
-}
-
 #[tokio::test]
-async fn a_confirmed_revoke_leaves_a_tombstone_and_no_leases() {
+async fn a_confirmed_revoke_leaves_a_tombstone() {
     let store = Arc::new(ScriptedStore::new(revocable_row("live")));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
     let replica = Replica::revocable(&store, &claims, &provider);
-    replica
-        .service
-        .lease
-        .track(
-            Arc::new(LeaseIssuer),
-            ProviderResolution::with_lease(
-                SecretString::new("leased"),
-                LeaseHandle::new(
-                    Cow::Borrowed("lease-issuer"),
-                    "lease",
-                    chrono::Utc::now(),
-                    Duration::from_hours(1),
-                ),
-            ),
-            Some(test_id()),
-        )
-        .await
-        .expect("the lease is tracked");
-    assert_eq!(replica.service.active_lease_count().await, 1);
-
     replica
         .revoke()
         .await
@@ -80,7 +32,6 @@ async fn a_confirmed_revoke_leaves_a_tombstone_and_no_leases() {
 
     assert_eq!(provider.call_count(), 1);
     assert!(matches!(store.snapshot(), StoredCredential::Tombstoned(_)));
-    assert_eq!(replica.service.active_lease_count().await, 0);
     assert_eq!(replica.announced_revokes(), 1);
     assert_eq!(
         claims.intents(),

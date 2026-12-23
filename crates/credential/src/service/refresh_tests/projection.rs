@@ -3,25 +3,20 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use nebula_error::ErrorCategory;
-use nebula_storage_port::DueCredentialRefresh;
 use tokio_util::sync::CancellationToken;
 
 use super::credentials::{DeferredCredential, TestState};
 use super::fixtures::{
     ProviderAnswer, Replica, ScriptedClaims, ScriptedProvider, assert_classified, oauth2_row,
-    reauth_required_oauth2_row, second_epoch, stored_row, test_id, test_scope, test_selector,
-    usable_oauth2_row,
+    reauth_required_oauth2_row, second_epoch, stored_row, test_id, test_scope, usable_oauth2_row,
 };
 use super::store::ScriptedStore;
-use crate::runtime::refresh::{ScheduledRefreshDisposition, ScheduledRefreshExecutor};
 use crate::{
     Component, CredentialAvailability, CredentialKey, CredentialOperationKind,
     CredentialServiceError, CredentialSlotResolveError, CredentialSlotResolver, CredentialState,
-    ExternalProvider, ExternalReference, OAuth2Credential, ProviderFuture,
-    REFRESH_BUSY_RETRY_AFTER, REFRESH_JOIN_WAIT, ReauthReason, StateEnvelopeError, StateSource,
-    StateWireFingerprint, TenantFingerprint, ValidatedCredentialBinding,
+    OAuth2Credential, REFRESH_BUSY_RETRY_AFTER, REFRESH_JOIN_WAIT, ReauthReason,
+    StateEnvelopeError, StateWireFingerprint, TenantFingerprint, ValidatedCredentialBinding,
 };
 
 fn oauth2_replica(store: &Arc<ScriptedStore>, provider: &Arc<ScriptedProvider>) -> Replica {
@@ -118,99 +113,6 @@ async fn stored_reauth_blocks_projection_and_refresh_without_provider_work() {
     }
     assert_eq!(provider.call_count(), 0);
     assert_eq!(store.replacement_count(), 0);
-}
-
-#[derive(Debug)]
-struct UnreachedProvider;
-
-impl ExternalProvider for UnreachedProvider {
-    fn resolve<'a>(&'a self, _reference: &'a ExternalReference) -> ProviderFuture<'a> {
-        unreachable!("an unwired source is refused before it is asked")
-    }
-
-    fn provider_name(&self) -> &'static str {
-        "unreached"
-    }
-}
-
-/// Reading an external source is not wired yet. The row that happens to exist
-/// locally is not the configured credential, so it must not stand in for it.
-#[tokio::test]
-async fn an_external_source_is_never_replaced_by_the_local_row() {
-    let store = Arc::new(ScriptedStore::new(usable_oauth2_row()));
-    let replica = oauth2_replica(
-        &store,
-        &Arc::new(ScriptedProvider::new(ProviderAnswer::Success)),
-    )
-    .with_source(StateSource::External(Arc::new(UnreachedProvider)));
-
-    assert_eq!(
-        replica
-            .project::<OAuth2Credential>()
-            .await
-            .expect_err("an unwired source projects nothing"),
-        CredentialSlotResolveError::SourceUnavailable
-    );
-    let binding =
-        ValidatedCredentialBinding::new(test_id(), TenantFingerprint::from_scope(&test_scope()));
-    let error = replica
-        .service
-        .resolve_for_slot::<OAuth2Credential>(&test_scope(), &binding, CancellationToken::new())
-        .await
-        .expect_err("the typed projection refuses the same source");
-    assert!(matches!(
-        error,
-        CredentialServiceError::ExternalSourceNotWired { .. }
-    ));
-    assert_eq!(store.head_read_count(), 0);
-    assert_eq!(store.material_read_count(), 0);
-}
-
-/// The same local row must not be renewed, probed or revoked in place of the
-/// configured credential: a revoke would even destroy it.
-#[tokio::test]
-async fn an_external_source_is_never_changed_through_the_local_row() {
-    let store = Arc::new(ScriptedStore::new(oauth2_row()));
-    let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = oauth2_replica(&store, &provider)
-        .with_source(StateSource::External(Arc::new(UnreachedProvider)));
-    let (scope, id) = (test_scope(), test_id().to_string());
-    let due = DueCredentialRefresh::new(
-        test_selector(),
-        OAuth2Credential::KEY.to_owned(),
-        store
-            .live_snapshot()
-            .expires_at()
-            .expect("the OAuth2 fixture expires"),
-        Utc::now(),
-    );
-
-    for (operation, refusal) in [
-        ("refresh", replica.refresh().await.err()),
-        ("revoke", replica.revoke().await.err()),
-        ("test", replica.service.test(&scope, &id).await.err()),
-    ] {
-        assert!(
-            matches!(
-                refusal,
-                Some(CredentialServiceError::ExternalSourceNotWired { .. })
-            ),
-            "{operation}: {refusal:?}"
-        );
-    }
-    assert_eq!(
-        (store.head_read_count(), store.material_read_count()),
-        (0, 0)
-    );
-
-    assert_eq!(
-        replica.service.refresh_due(due).await,
-        ScheduledRefreshDisposition::Unsupported,
-        "the scheduler does not count it as a failure to retry"
-    );
-    assert_eq!(store.replacement_count(), 0);
-    assert_eq!(provider.call_count(), 0);
-    assert_eq!(replica.result_counts(), [0; 5]);
 }
 
 /// A [`TestState`] envelope with the given facets around an honest body.

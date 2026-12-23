@@ -139,44 +139,6 @@ fn refresh_only_synthesizes_metadata_from_args() {
     );
 }
 
-// ── Dynamic (leased): infers DYNAMIC ─────────────────────────────────────
-
-struct LeasedThing;
-
-#[nebula_credential::credential(key = "test_leased", name = "Leased Thing")]
-impl LeasedThing {
-    type Config = serde_json::Value;
-    type Scheme = SecretToken;
-    type State = SecretToken;
-
-    fn project(state: &SecretToken) -> SecretToken {
-        state.clone()
-    }
-
-    async fn resolve(
-        _properties: &serde_json::Value,
-        _ctx: &CredentialContext,
-    ) -> Result<StaticResolveResult<SecretToken>, CredentialError> {
-        Ok(StaticResolveResult::Complete(token()))
-    }
-
-    async fn release(
-        _state: &SecretToken,
-        _ctx: &CredentialContext,
-    ) -> Result<(), CredentialError> {
-        Ok(())
-    }
-}
-
-#[test]
-fn release_infers_dynamic() {
-    assert_eq!(
-        LeasedThing.capabilities(),
-        Capabilities::DYNAMIC,
-        "only `fn release` is present, so only DYNAMIC should be reported"
-    );
-}
-
 // ── Revocable + Testable: multi-flag inference ───────────────────────────
 
 struct RevTest;
@@ -218,7 +180,7 @@ fn revoke_and_test_infer_both_flags() {
     assert_eq!(
         RevTest.capabilities(),
         Capabilities::REVOCABLE | Capabilities::TESTABLE,
-        "`fn revoke` + `fn test` present, neither refresh nor release"
+        "`fn revoke` + `fn test` present, no refresh"
     );
 }
 

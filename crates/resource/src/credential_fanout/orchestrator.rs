@@ -18,47 +18,16 @@ use super::index::{ResourceFanoutIndex, RevokeAdmissionClaim, RotationOutcome};
 
 impl ResourceFanoutIndex {
     /// Applies the synchronous phase of a revoke before the driver returns to
-    /// polling either event bus. Slow drain and hook work is left in the
+    /// polling the event bus. Slow drain and hook work is left in the
     /// pending-admission ledger for a background task.
     pub(crate) fn prepare_revoke(
         &self,
         cid: CredentialId,
         mgr: &crate::Manager,
-        retain_terminal_credential_revoke: bool,
     ) -> RotationOutcome {
         let has_staged_binding = self.has_staged_binding(&cid);
         let mut summary = RotationOutcome::default();
-        let Some((tainted, failed)) = mgr.fence_published_credential_bindings(
-            self,
-            cid,
-            retain_terminal_credential_revoke,
-            retain_terminal_credential_revoke,
-        ) else {
-            return summary;
-        };
-        summary.failed += failed;
-        for (binding, tainted) in tainted {
-            self.remember_pending_revoke(
-                cid,
-                binding.resource_key,
-                &binding.slot_name,
-                tainted.managed_handle(),
-            );
-        }
-        summary.failed += usize::from(has_staged_binding);
-        summary
-    }
-
-    fn prepare_durable_tombstone(
-        &self,
-        cid: CredentialId,
-        mgr: &crate::Manager,
-    ) -> RotationOutcome {
-        let has_staged_binding = self.has_staged_binding(&cid);
-        let mut summary = RotationOutcome::default();
-        let Some((tainted, failed)) =
-            mgr.fence_published_credential_bindings(self, cid, true, true)
-        else {
+        let Some((tainted, failed)) = mgr.fence_published_credential_bindings(self, cid) else {
             return summary;
         };
         summary.failed += failed;
@@ -890,9 +859,8 @@ async fn project_and_refresh(
     {
         Ok(Ok(guard)) => guard,
         Ok(Err(nebula_credential::CredentialSlotResolveError::Revoked)) => {
-            // This resolver result is an authoritative durable tombstone,
-            // unlike an independently revoked lease observation. Fence any
-            // concurrent or future publication before handling this row.
+            // This resolver result is an authoritative durable tombstone. Fence
+            // any concurrent or future publication before handling this row.
             let key = managed.resource_key();
             tracing::warn!(
                 credential_id = %cid,
@@ -901,7 +869,7 @@ async fn project_and_refresh(
                 "durable credential tombstone discovered during material reconciliation; revoking resource slot"
             );
             let pending_managed = std::sync::Arc::clone(&managed);
-            let preparation = index.prepare_durable_tombstone(cid, mgr);
+            let preparation = index.prepare_revoke(cid, mgr);
             if preparation.failed != 0 {
                 return RowOutcome::Failed {
                     drain_timed_out: false,

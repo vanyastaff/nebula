@@ -14,7 +14,6 @@ use crate::runtime::availability::{
     CredentialUseAvailability, CredentialUseDenial, REFRESH_BUSY_RETRY_AFTER,
     REFRESH_JOIN_FIRST_PAUSE, REFRESH_JOIN_MAX_PAUSE, REFRESH_JOIN_WAIT, classify_use,
 };
-use crate::runtime::state_source::StateSource;
 use crate::service::error::CredentialServiceError;
 use crate::service::ops::StoredState;
 use crate::{
@@ -33,13 +32,8 @@ pub(crate) struct SlotResolutionRequest<'a> {
 pub(crate) async fn resolve_slot_with(
     store: &dyn crate::CredentialPersistence,
     registry: &crate::CredentialRegistry,
-    source: &StateSource,
     request: SlotResolutionRequest<'_>,
 ) -> Result<ErasedCredentialGuard, CredentialSlotResolveError> {
-    if !matches!(source, StateSource::LocalEncrypted) {
-        return Err(CredentialSlotResolveError::SourceUnavailable);
-    }
-
     // A refresh crossing the provider boundary blocks new material only while
     // its call is outstanding. Refusing every projection for that window would
     // make each refresh an outage for the resources and actions using the
@@ -460,9 +454,6 @@ pub enum CredentialSlotResolveError {
     /// Stored state or runtime registration is inconsistent.
     #[error("credential slot state is invalid")]
     InvalidState,
-    /// The configured external credential source is not available.
-    #[error("credential source is unavailable")]
-    SourceUnavailable,
     /// The persisted state failed a fail-closed state-envelope check
     /// (schema fingerprint, kind tag, or version) and is reported as
     /// stored rather than as invalid local state.

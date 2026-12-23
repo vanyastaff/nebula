@@ -36,7 +36,6 @@ impl CredentialService {
         resolve_slot_with(
             self.store.as_ref(),
             self.registry.as_ref(),
-            &self.source,
             SlotResolutionRequest {
                 scope,
                 credential_id,
@@ -180,11 +179,6 @@ impl CredentialService {
                 CredentialSlotResolveError::Unavailable => {
                     CredentialServiceError::PersistenceUnavailable
                 },
-                CredentialSlotResolveError::SourceUnavailable => {
-                    CredentialServiceError::ExternalSourceNotWired {
-                        provider: "configured".to_owned(),
-                    }
-                },
                 CredentialSlotResolveError::ReauthRequired => {
                     CredentialServiceError::ReauthRequired {
                         credential_id: credential_id.to_string(),
@@ -267,7 +261,6 @@ impl CredentialAvailabilityObserver for CredentialService {
     > {
         Box::pin(observe_availability_with(
             self.store.as_ref(),
-            &self.source,
             scope,
             credential_id,
             expected_key,

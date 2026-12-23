@@ -10,11 +10,11 @@ use std::sync::Arc;
 use nebula_api::ports::credential_schema::CredentialSchemaPort;
 use nebula_credential::{
     CredentialObserver, CredentialRegistry, CredentialService, ErasedPendingStore,
-    EventMetricObserver, StateSource,
+    EventMetricObserver,
     runtime::{
         CredentialLifecycleRuntime, CredentialRefreshSchedulerConfig,
-        CredentialRefreshSchedulerConfigError, LeaseLifecycleConfig, ReclaimSweepHandle,
-        RefreshCoordConfig, RefreshCoordMetrics, RefreshCoordinator, SentinelEscalationPolicy,
+        CredentialRefreshSchedulerConfigError, ReclaimSweepHandle, RefreshCoordConfig,
+        RefreshCoordMetrics, RefreshCoordinator, SentinelEscalationPolicy,
     },
 };
 use nebula_crypto::EncryptionKey;
@@ -361,26 +361,20 @@ where
         escalation_policy,
         Some(credential_events),
     );
-    let lifecycle = CredentialLifecycleRuntime::compose_with_refresh_schedule(
+    let service = Arc::new(CredentialService::from_secure_parts(
+        store,
+        refresh_coordinator,
+        oauth_transport.clone(),
+        pending,
+        types,
+        observer,
+        oauth_transport,
+    ));
+    let lifecycle = CredentialLifecycleRuntime::compose(
+        service,
         refresh_schedule,
         scheduler_config,
         reclaim_sweep,
-        LeaseLifecycleConfig::default(),
-        observer.lease_bus(),
-        observer.metrics(),
-        |lease| {
-            Arc::new(CredentialService::from_secure_parts(
-                store,
-                refresh_coordinator,
-                oauth_transport.clone(),
-                lease,
-                pending,
-                types,
-                observer,
-                oauth_transport,
-                StateSource::LocalEncrypted,
-            ))
-        },
     )?;
 
     Ok(CredentialRuntime {

@@ -258,7 +258,6 @@ fn credential_capabilities(
         (Capabilities::REFRESHABLE, CredentialCapability::Refreshable),
         (Capabilities::REVOCABLE, CredentialCapability::Revocable),
         (Capabilities::TESTABLE, CredentialCapability::Testable),
-        (Capabilities::DYNAMIC, CredentialCapability::Dynamic),
     ]
     .into_iter()
     .filter_map(move |(flag, capability)| capabilities.contains(flag).then_some(capability))

@@ -333,7 +333,7 @@ pub struct WorkflowEngine {
     /// Live-driver guard for
     /// [`spawn_resource_rotation_fanout`](Self::spawn_resource_rotation_fanout).
     ///
-    /// The driver subscribes the credential/lease buses; spawning it
+    /// The driver subscribes the credential bus; spawning it
     /// twice would subscribe twice and **double-dispatch every
     /// refresh/revoke** to the resource fan-out (non-idempotent hooks
     /// fire 2×, `RotationOutcome` metrics inflated). The composition root
@@ -982,15 +982,14 @@ impl WorkflowEngine {
     /// Start resource reconciliation against the engine's
     /// [`resource_fanout_index`](Self::resource_fanout_index) +
     /// [`resource_manager`](Self::with_resource_manager) to the
-    /// credential resolver. Optional rotation and revoke streams accelerate
-    /// durable reconciliation; closing a hint bus does not stop a resolver-backed driver.
+    /// credential resolver. An optional event stream accelerates durable
+    /// reconciliation; closing it does not stop a resolver-backed driver.
     ///
-    /// `credential_bus` / `lease_bus` are the buses the credential-runtime
-    /// composition root publishes on after a refresh CAS-persists fresh
-    /// material or a lease is revoked. A `CredentialEvent::Refreshed` drives
-    /// `ResourceFanoutIndex::dispatch_refresh`, and
-    /// `CredentialEvent::Revoked` / `LeaseEvent::LeaseRevoked` drive
-    /// `dispatch_revoke`, for every resolved resource row that bound the
+    /// `credential_bus` is the bus the credential-runtime composition root
+    /// publishes on after a refresh CAS-persists fresh material or a credential
+    /// is revoked. A `CredentialEvent::Refreshed` drives
+    /// `ResourceFanoutIndex::dispatch_refresh`, and `CredentialEvent::Revoked`
+    /// drives `dispatch_revoke`, for every resolved resource row that bound the
     /// credential.
     ///
     /// Returns a [`nebula_resource::ResourceFanoutDriver`] handle; **hold
@@ -1020,7 +1019,6 @@ impl WorkflowEngine {
     pub fn spawn_resource_rotation_fanout(
         &self,
         credential_bus: Option<Arc<nebula_eventbus::EventBus<nebula_credential::CredentialEvent>>>,
-        lease_bus: Option<Arc<nebula_eventbus::EventBus<nebula_credential::LeaseEvent>>>,
     ) -> Result<Option<nebula_resource::ResourceFanoutDriver>, ResourceReconciliationStartupError>
     {
         // Only a deployment with a resource manager has anything to fan
@@ -1036,7 +1034,7 @@ impl WorkflowEngine {
         let manager = Arc::clone(manager);
 
         // Claim the live-driver slot. If it was already set, the driver is
-        // already running on its own subscriber pair —
+        // already running on its own subscriber —
         // spawning again would double-subscribe and double-dispatch every
         // event, so reject the duplicate without subscribing.
         let generation = loop {
@@ -1074,7 +1072,6 @@ impl WorkflowEngine {
             manager,
             self.credential_resolver.clone(),
             credential_bus,
-            lease_bus,
             release_generation,
         ) {
             Ok(driver) => driver,

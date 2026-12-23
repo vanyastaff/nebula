@@ -1,8 +1,7 @@
 //! Credential-owned execution and lifecycle machinery.
 //!
 //! Projection is read-only and shared by management and worker runtimes.
-//! Acquisition, refresh coordination, and lease lifecycle belong to the
-//! management runtime. Provider transport implementations and persistence
+//! Acquisition and refresh coordination belong to the management runtime. Provider transport implementations and persistence
 //! backends are injected by the application composition roots.
 
 pub mod acquisition;
@@ -10,22 +9,15 @@ pub mod acquisition;
 pub(crate) mod availability;
 pub mod dispatchers;
 pub mod executor;
-pub mod lease;
 mod lifecycle;
 pub mod oauth_egress;
 pub(crate) mod projection;
 pub mod refresh;
-/// Configured source of credential material, independent of management authority.
-pub(crate) mod state_source;
 
 pub use acquisition::{AcquisitionTransport, AcquisitionTransportError};
 pub use dispatchers::{dispatch_revoke, dispatch_test};
 pub use executor::{
     ExecutorError, ResolveResponse, execute_begin, execute_continue, execute_resolve,
-};
-pub use lease::{
-    LeaseLifecycle, LeaseLifecycleConfig, LeaseLifecycleError, LeaseToken, RenewalPolicy,
-    StalenessCeiling, StalenessCeilingError,
 };
 pub use lifecycle::CredentialLifecycleRuntime;
 pub use oauth_egress::{

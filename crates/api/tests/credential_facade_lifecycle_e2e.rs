@@ -26,16 +26,11 @@ use std::sync::{
 use std::time::Duration;
 
 use nebula_api::ports::credential_command::test_controller_from_service;
-use nebula_api::ports::credential_service_factory::{
-    with_memory_store_external, with_memory_store_parts,
-};
+use nebula_api::ports::credential_service_factory::with_memory_store_parts;
 use nebula_core::auth::{
     AuthPattern, AuthScheme, EgressShape, RefreshStrategyKind, SchemeFamily, SensitiveScheme,
 };
 use nebula_credential::error::CredentialError;
-use nebula_credential::provider::{
-    ExternalProvider, ExternalReference, ProviderError, ProviderFuture,
-};
 use nebula_credential::resolve::StaticResolveResult;
 use nebula_credential::{
     CredentialActor, CredentialCommand, CredentialCommandResult, CredentialContext,
@@ -234,34 +229,6 @@ async fn build_service() -> Arc<CredentialService> {
     with_memory_store_parts(test_key(), test_registry())
         .await
         .expect("service composes")
-}
-
-/// A service whose state source is an external provider with no resolution
-/// bridge wired — every resolution path must fail closed.
-async fn build_external_service() -> Arc<CredentialService> {
-    with_memory_store_external(test_key(), test_registry(), Arc::new(StubExternalProvider))
-        .await
-        .expect("service composes over an external (unwired) source")
-}
-
-/// Stub external provider: its `resolve` is never reached because the source
-/// gate fails closed first (the ADR-0051 resolution bridge is unbuilt).
-#[derive(Debug)]
-struct StubExternalProvider;
-
-impl ExternalProvider for StubExternalProvider {
-    fn resolve<'a>(&'a self, _reference: &'a ExternalReference) -> ProviderFuture<'a> {
-        ProviderFuture::ready(Err(ProviderError::Unavailable {
-            reason: "stub external provider — resolution bridge not wired".to_owned(),
-        }))
-    }
-
-    // guard-justified: the `ExternalProvider` trait fixes the `-> &str` return,
-    // so the lint's suggested `-> &'static str` cannot apply to this impl.
-    #[expect(clippy::unnecessary_literal_bound)]
-    fn provider_name(&self) -> &str {
-        "stub-vault"
-    }
 }
 
 /// Read the persisted validation anchor through the facade's secret-free head.
@@ -623,36 +590,4 @@ async fn validate_credential_binding_rejects_tombstoned() {
         ),
         "expected CredentialTombstoned, got {err:?}"
     );
-}
-
-#[tokio::test]
-async fn external_source_rejects_create() {
-    // Wrong-source guard: the external resolution bridge (ADR-0051) is not
-    // wired, so a service built with an external source must reject secret
-    // resolution rather than fall back to reading local bytes. `create`
-    // resolves props → state, so it fails closed with ExternalSourceNotWired.
-    let svc = build_external_service().await;
-
-    let err = command(
-        &svc,
-        CredentialCommand::Create {
-            credential_key: nebula_core::credential_key!("test_lifecycle"),
-            properties: json!({ "token": "v1" }),
-            display: CredentialDisplay::default(),
-        },
-    )
-    .await
-    .expect_err("create against an unwired external source must fail closed");
-    // Assert the provider value, not just the variant: a provider-mapping
-    // regression (wrong/empty name) must fail this test, locking the
-    // source → error contract.
-    match err {
-        CredentialServiceError::ExternalSourceNotWired { provider } => {
-            assert_eq!(
-                provider, "stub-vault",
-                "the error must carry the configured provider's name"
-            );
-        },
-        other => panic!("expected ExternalSourceNotWired, got {other:?}"),
-    }
 }

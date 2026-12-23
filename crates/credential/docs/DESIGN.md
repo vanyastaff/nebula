@@ -11,7 +11,7 @@
 The crate contains three tightly coupled contexts that share the typed credential contract:
 
 1. **Type system** — `Credential`, typed properties/state/scheme, capability traits, registry.
-2. **Runtime** — resolve/project, refresh, lease, pending-state, cached typed handles.
+2. **Runtime** — resolve/project, refresh, pending-state.
 3. **Management** — semantic service plus the authority-bound command controller.
 
 The read-only worker runtime and shared slot projection live in `src/runtime/projection/`.
@@ -320,11 +320,20 @@ refresh join (`REFRESH_JOIN_*`, `REFRESH_BUSY_RETRY_AFTER`) is public so the res
 per-acquire read joins a refresh in flight for the same time as slot projection.
 
 `CredentialProjectionRuntime::from_secure_parts` is the worker composition surface for that
-boundary. It accepts only an already-secured `CredentialPersistence`, `CredentialRegistry`, and
-`StateSource`, and refuses a registry with a leased (`Dynamic`) type, because a worker owns no lease
-lifecycle. It deliberately cannot own or construct refresh coordination, lease lifecycle, reclaim
-tasks, pending acquisition state, or management command authority; those remain in the server
-management runtime.
+boundary. It accepts only an already-secured `CredentialPersistence` and a `CredentialRegistry`.
+It deliberately cannot own or construct refresh coordination, reclaim tasks, pending acquisition
+state, or management command authority; those remain in the server management runtime.
+
+### Where material comes from
+
+Credential material has one source: the encrypted local store. The crate used to carry the halves
+of two other ideas that no deployment could reach: reading material from an external secret manager
+(`ExternalProvider`, `StateSource::External`, refused by every operation as not wired) and leasing
+a secret per execution (`Dynamic`, `LeaseLifecycle`, no caller of `track`). Both are removed, which
+supersedes ADR-0051. If either is built, it starts from the need: which manager, who renews, what a
+worker without the management plane may do, and what a durable record of an issued lease looks like.
+The old scheduler kept leases in the memory of one process, so a restart forgot what it had to
+revoke.
 
 ### One table of types
 

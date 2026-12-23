@@ -5,8 +5,6 @@
 //! legally depends on the lower-layer crates. This keeps `nebula-api` free
 //! of lower-layer types in its DTOs (stub-endpoint policy Cross-Layer Schema Strategy).
 
-#[cfg(any(test, feature = "test-util"))]
-pub(crate) mod credential_builder;
 pub mod credential_command;
 pub mod credential_schema;
 #[cfg(any(test, feature = "test-util"))]

@@ -312,9 +312,6 @@ impl WorkflowEngine {
                                     nebula_execution::CredentialCapability::Testable => {
                                         nebula_credential::Capabilities::TESTABLE
                                     },
-                                    nebula_execution::CredentialCapability::Dynamic => {
-                                        nebula_credential::Capabilities::DYNAMIC
-                                    },
                                 }
                             },
                         );

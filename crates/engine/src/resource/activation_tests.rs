@@ -630,7 +630,6 @@ impl Fixture {
             Arc::clone(&self.manager),
             Some(Arc::clone(&self.resolver) as Arc<dyn CredentialSlotResolver>),
             Some(Arc::clone(&self.credential_events)),
-            None,
             Arc::new(|| {}),
         )
         .expect("fan-out starts")

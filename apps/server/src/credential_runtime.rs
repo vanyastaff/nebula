@@ -571,7 +571,6 @@ fn map_service_error(error: CredentialServiceError) -> CredentialGatewayError {
         },
         CredentialServiceError::TransientProvider(_)
         | CredentialServiceError::Provider(_)
-        | CredentialServiceError::ExternalSourceNotWired { .. }
         | CredentialServiceError::PersistenceUnavailable => CredentialGatewayError::Unavailable,
         CredentialServiceError::OutcomeUnknown => CredentialGatewayError::OutcomeUnknown,
         CredentialServiceError::AcquisitionFinalizationRequired => {

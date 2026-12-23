@@ -24,9 +24,9 @@ use crate::runtime::executor::{execute_begin_with_intent, execute_continue_with_
 use crate::runtime::{ResolveResponse, dispatch_revoke, dispatch_test, execute_resolve};
 use crate::state_envelope::{StateEnvelopeError, decode_state_payload, encode_state_payload};
 use crate::{
-    Capabilities, Credential, CredentialContext, CredentialState, Dynamic, ErasedPendingStore,
-    Interactive, PendingToken, ReauthReason, RefreshAttempt, RefreshNotAppliedContext, Refreshable,
-    Revocable, StateWireFingerprint, Testable,
+    Capabilities, Credential, CredentialContext, CredentialState, ErasedPendingStore, Interactive,
+    PendingToken, ReauthReason, RefreshAttempt, RefreshNotAppliedContext, Refreshable, Revocable,
+    StateWireFingerprint, Testable,
     contract::{RefreshReauthPhase, RefreshReportKind},
 };
 
@@ -72,7 +72,6 @@ impl<C: Credential> CredentialOperations<C> {
                 refresh: None,
                 revoke: None,
                 test: None,
-                dynamic: false,
             },
             credential: PhantomData,
         }
@@ -121,16 +120,6 @@ impl<C: Credential> CredentialOperations<C> {
         C: Testable,
     {
         self.table.test = Some(test::<C>);
-        self
-    }
-
-    /// Material is leased for one execution. A marker only: no composition
-    /// releases a lease yet, and the projection runtime refuses such a type.
-    pub fn dynamic(mut self) -> Self
-    where
-        C: Dynamic,
-    {
-        self.table.dynamic = true;
         self
     }
 
@@ -212,7 +201,6 @@ pub struct ErasedOperations {
     pub(crate) refresh: Option<RefreshOperation>,
     revoke: Option<StoredStateFn<Result<(), CredentialServiceError>>>,
     test: Option<StoredStateFn<Result<TestResult, CredentialServiceError>>>,
-    dynamic: bool,
 }
 
 impl ErasedOperations {
@@ -222,7 +210,6 @@ impl ErasedOperations {
         capabilities.set(Capabilities::REFRESHABLE, self.refresh.is_some());
         capabilities.set(Capabilities::REVOCABLE, self.revoke.is_some());
         capabilities.set(Capabilities::TESTABLE, self.test.is_some());
-        capabilities.set(Capabilities::DYNAMIC, self.dynamic);
         capabilities
     }
 }

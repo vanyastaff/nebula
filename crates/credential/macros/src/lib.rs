@@ -24,7 +24,7 @@ mod state_wire_fingerprint;
 /// and the methods present and emits the base `Credential` impl, one
 /// capability sub-trait impl per capability **method** supplied (`refresh` ⇒
 /// `Refreshable`, `revoke` ⇒ `Revocable`, `test` ⇒ `Testable`,
-/// `continue_resolve` ⇒ `Interactive`, `release` ⇒ `Dynamic`), and the list of
+/// `continue_resolve` ⇒ `Interactive`), and the list of
 /// operations from which `CredentialRegistry` runs the type.
 ///
 /// Capability is **inferred from method presence**, never declared: a type

@@ -11,7 +11,6 @@
 pub(crate) mod any;
 mod capabilities;
 mod credential;
-mod dynamic;
 mod interactive;
 mod pending;
 mod refresh_attempt;
@@ -27,7 +26,6 @@ mod testable;
 pub use any::AnyCredential;
 pub use capabilities::Capabilities;
 pub use credential::Credential;
-pub use dynamic::Dynamic;
 pub use interactive::Interactive;
 pub use pending::{NoPendingState, PendingState, PendingToken};
 pub use refresh_attempt::{

@@ -78,7 +78,7 @@ For peer analysis, this canon weighs our explicit bets against n8n / Temporal / 
 **[L1]** Nebula’s integration surface is a small set of orthogonal concepts, each with a single clear responsibility, all sharing the same structural contract:
 
 - **Resource** — long-lived managed object (connection pool, SDK client). Engine owns lifecycle.
-- **Credential** — who you are and how authentication is maintained. The **`nebula-credential` crate owns the resolver / refresh / lease / rotation-state runtime** (consolidated there by ADR-0092, which superseded the historical ADR-0030 "engine owns orchestration" split); the engine keeps only the credential/resource accessor bridges, and the per-slot rotation **fan-out** to live resources lives in `nebula-resource`. The `Credential` trait seals implementation via crate-level supertrait. Actions receive only projected auth material via `Credential::project()`. `ExternalProvider` abstraction supports Vault / AWS Secrets Manager / GCP Secret Manager / Azure Key Vault delegation. `DYNAMIC` credential kind supports ephemeral per-execution secrets.
+- **Credential** — who you are and how authentication is maintained. The **`nebula-credential` crate owns the resolver / refresh / rotation-state runtime** (consolidated there by ADR-0092, which superseded the historical ADR-0030 "engine owns orchestration" split); the engine keeps only the credential/resource accessor bridges, and the per-slot rotation **fan-out** to live resources lives in `nebula-resource`. The `Credential` trait seals implementation via crate-level supertrait. Actions receive only projected auth material via `Credential::project()`. Material comes from the encrypted local store only; delegation to an external secret manager and secrets leased per execution are not supported.
 - **Action** — what a step does. Dispatch via action trait family (`StatelessAction`, `StatefulAction`, `TriggerAction`, `ResourceAction`). Adding a trait requires canon revision (§0.2).
 - **Plugin** — distribution and startup-registration unit for statically linked, trusted in-process adapters. Plugin is the unit of registration, not the unit of size — full plugins and micro-plugins use the same contract.
 - **Schema** — the cross-cutting typed configuration system (`nebula-schema`: `Property`, `Schema`, `ValidValues`, `ResolvedValues` with proof-token pipeline). Shared across Actions, Credentials, Resources.
@@ -101,7 +101,6 @@ Types stabilized in `nebula-core` that cross crate boundaries:
 
 Credential-domain vocabulary added in the restructuring:
 
-- `ExternalProvider`, `ProviderKind` — external secret-manager delegation abstraction.
 - `CredentialMetrics` — metric name / label constants for credential operations.
 
 ---
@@ -240,7 +239,7 @@ Major choices should map to a pillar; if a feature maps to none, it is probably 
 4. **Trusted integration adapters** — statically linked action, resource-provider, credential-provider, and trigger implementations invoked through versioned SDK contracts. Author code owns external-system semantics; framework credential and resource runtimes retain their aggregate write authority and durable lifecycle.
 5. **Product surfaces** — `nebula-sdk`, HTTP API, CLI, and any future Studio compose, validate, submit, and observe work through the same contracts. They do not define parallel execution semantics or become sources of durable truth.
 
-**[L1]** Durable authority is aggregate-scoped. Credential runtime is the sole writer of credential/refresh/lease state. Resource lifecycle is the sole writer of resource/binding/fan-out state. Cross-aggregate commands and facts move through persisted state or explicit outbox/inbox ports; `nebula-eventbus` is only an observation or wake hint.
+**[L1]** Durable authority is aggregate-scoped. Credential runtime is the sole writer of credential and refresh state. Resource lifecycle is the sole writer of resource/binding/fan-out state. Cross-aggregate commands and facts move through persisted state or explicit outbox/inbox ports; `nebula-eventbus` is only an observation or wake hint.
 
 **[L1]** Every first-party deployment composition root in this workspace lives under `apps/`. Library crates may provide reusable assemblies, but a reusable assembly is not a composition root. A downstream embedded host becomes supported only through `nebula_sdk::embedded::RuntimeBuilder` and cannot replace the owning aggregate runtime or manufacture admission/tenant authority. Until that façade ships, downstream embedding is planned rather than supported.
 
@@ -505,7 +504,7 @@ durable result `OutcomeUnknown` with no further effecting call.
 ### 12.2 Execution: single semantic core, durable control plane
 
 - **[L2]** **Authoritative execution semantics** live in the transition kernel and durable state lives behind runtime control's persistence capability. Handlers and API DTOs **do not invent a parallel lifecycle**, bypass runtime mutation authority, or return **synthesized** timestamps or fake defaults for missing fields. Existing direct handler calls to `ExecutionStore::create` or `ExecutionStore::commit` are migration surfaces, not permission to spread persistence ownership into product surfaces.
-- **[L2]** **Write authority is aggregate-scoped:** runtime control alone writes the execution aggregate/journal/queues/outbox/inbox/operation ledger; credential runtime alone writes credential/refresh/lease state; resource lifecycle alone writes resource/binding/fan-out state. Cross-aggregate changes use durable commands and persisted outbox/inbox seams. EventBus delivery is never required for correctness.
+- **[L2]** **Write authority is aggregate-scoped:** runtime control alone writes the execution aggregate/journal/queues/outbox/inbox/operation ledger; credential runtime alone writes credential and refresh state; resource lifecycle alone writes resource/binding/fan-out state. Cross-aggregate changes use durable commands and persisted outbox/inbox seams. EventBus delivery is never required for correctness.
 - **[L2]** **Every “run this” / “cancel this” signal must be durable and engine-consumable.** The contract is:
   1. The signal is written to **`execution_control_queue`** (outbox) **in the same logical operation** as the corresponding state transition. A handler that flips state to `cancelling` **without** enqueueing — or enqueues **without** transitioning — is broken.
   2. A dispatch worker drains the queue and forwards commands to a consumer that **the engine actually listens to**. Removing rows **before** the engine has acted is broken.
@@ -531,8 +530,7 @@ durable result `OutcomeUnknown` with no further effecting call.
 
 - **[L2]** No secrets in logs, error strings, or metrics labels. **`Zeroize` / `ZeroizeOnDrop`** on key material; redacted `Debug` on credential wrappers (`SecretToken`, etc.). Encryption at rest uses authenticated encryption. Specific algorithm / key-derivation / parameter choices: see `crates/credential/README.md`. Do not bypass encryption "for debugging."
 - **[L2]** Every new `tracing::*!` that takes a credential or token argument must use **redacted** forms.
-- **[L2]** Credential operations emit metrics through `CredentialMetrics` for dashboarding: resolve, refresh, rotation, dynamic lease, tamper detection.
-- **[L2]** `ExternalProvider` boundary: secrets resolved from external managers (Vault / AWS SM / GCP SM / Azure KV) are never persisted locally unless explicitly configured.
+- **[L2]** Credential operations emit metrics through `CredentialMetrics` for dashboarding: resolve, refresh, rotation, tamper detection.
 
 ### 12.6 Plugin trust model — in-process, no isolation
 

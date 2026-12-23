@@ -22,7 +22,7 @@
 
 **Владеет:** acquire-петлёй (framework-owned, не у топологии), health-check / hot-reload / scope-bounded release, fenced idle-queue (`InstanceStore`), двухфазным credential-revoke (taint→drain), structural dedup/resolution key (`SlotIdentity`), generation-stamped слот-ячейками (`SlotCell`), per-slot ротационным fan-out (под feature `rotation`), типизированной ошибкой с retry-классификацией. Tenant authentication/authorization остаётся обязанностью host admission и не выводится из `SlotIdentity`.
 
-**ЯВНО НЕ делает:** не хранит ключи и не шифрует (это `nebula-storage` / `nebula-crypto`); не определяет credential-типы и не выполняет refresh/lease/rotation-state (это `nebula-credential`); не содержит long-running worker'ов и pull-подписок — `Daemon` / `EventSource` живут в `nebula_engine::daemon` (канон §3.5 резервирует «Resource» под pool/SDK-клиенты, README.md).
+**ЯВНО НЕ делает:** не хранит ключи и не шифрует (это `nebula-storage` / `nebula-crypto`); не определяет credential-типы и не выполняет refresh/rotation-state (это `nebula-credential`); не содержит long-running worker'ов и pull-подписок — `Daemon` / `EventSource` живут в `nebula_engine::daemon` (канон §3.5 резервирует «Resource» под pool/SDK-клиенты, README.md).
 
 ## 2. Публичная поверхность
 
@@ -130,13 +130,13 @@ Sized`, `destroy(…, cx: TeardownCx)`, дефолты у `check`/`destroy`);
 
 ## 7. Роль в пост-0092 credential/resource модели
 
-После ADR-0092 граница такова: `nebula-credential` — единый крейт (контракт + рантайм resolver/refresh/lease/rotation-state + фасад `CredentialService` + builtin-типы); `nebula-crypto` — Cipher/Kdf; `nebula-engine` — только accessor-мост `EngineCredentialAccessor` (credential-модуль с `default_in_memory_coordinator` удалён: единственный management-writer — `CredentialController`); `nebula-storage` — durable-stores + decorators + `KeyProvider` + `RefreshClaimRepo`. **`nebula-resource` в этой модели владеет per-slot ротационным FAN-OUT** (`credential_fanout/`, перенесён из engine шагом 5 ADR-0092) **плюс `SlotCell` + `Manager` + topology.**
+После ADR-0092 граница такова: `nebula-credential` — единый крейт (контракт + рантайм resolver/refresh/rotation-state + фасад `CredentialService` + builtin-типы); `nebula-crypto` — Cipher/Kdf; `nebula-engine` — только accessor-мост `EngineCredentialAccessor` (credential-модуль с `default_in_memory_coordinator` удалён: единственный management-writer — `CredentialController`); `nebula-storage` — durable-stores + decorators + `KeyProvider` + `RefreshClaimRepo`. **`nebula-resource` в этой модели владеет per-slot ротационным FAN-OUT** (`credential_fanout/`, перенесён из engine шагом 5 ADR-0092) **плюс `SlotCell` + `Manager` + topology.**
 
 Швы (seam), которыми крейт стыкуется с credential-стеком:
 
 - **Consumer-binding seam.** Resource объявляет `#[credential(key=…)]` слот-поля; framework заполняет их типизированными `CredentialGuard<Scheme>` через `&self` до вызова `create`; derive `Resource` эмитит `<field>_slot()` accessor и `HasCredentialSlots`. Слоты (`slot_bindings`) отделены от параметров; значения персистятся как values-only, схема приходит из зарегистрированных типов через `HasSchema` → `nebula-metadata` → API-каталог.
 - **Rotation seam.** `nebula-credential` решает refresh/rotation-state; `nebula-resource` подписывается на событие и через `ResourceFanoutDriver`/`ResourceFanoutIndex` доставляет его до конкретных слотов живых инстансов, вызывая `Provider::on_credential_refresh(&self, slot, runtime)`. Маршрутизация по `policy(&State)` и owner-изоляция (`CredentialSelector`) — обязанность credential-крейта; resource доверяет уже-маршрутизированному событию.
-- **Revoke seam.** `on_credential_revoke` + двухфазный taint→drain — точка, где отзыв credential инвалидирует ресурсные инстансы без TOCTOU; lease — first-class в credential, resource держит лишь срок жизни инстанса вокруг неё.
+- **Revoke seam.** `on_credential_revoke` + двухфазный taint→drain — точка, где отзыв credential инвалидирует ресурсные инстансы без TOCTOU.
 
 **Что меняется:** fan-out окончательно переехал сюда из engine (engine оставляет только мосты); teardown-контракт и bind-inversion уже приняты. **Что остаётся:** `Provider`/`Topology<R>`/`Manager`/`SlotCell` — стабильный костяк; resource НЕ перетягивает к себе ни refresh-транспорт (узкий типизированный `RefreshTransport` — в credential), ни policy-маршрутизацию, ни key-storage.
 

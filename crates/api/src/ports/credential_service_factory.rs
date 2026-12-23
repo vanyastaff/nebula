@@ -9,20 +9,20 @@
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
-use nebula_credential::provider::ExternalProvider;
 use nebula_credential::runtime::{
-    AcquisitionTransport, AcquisitionTransportError, LeaseLifecycleConfig, RefreshTransport,
-    RefreshTransportError, TokenPostRequest, TokenPostResponse,
+    AcquisitionTransport, AcquisitionTransportError, RefreshCoordConfig, RefreshCoordinator,
+    RefreshTransport, RefreshTransportError, TokenPostRequest, TokenPostResponse,
 };
 use nebula_credential::{
     CredentialRegistry, CredentialService, CredentialServiceError, ErasedPendingStore, NoopObserver,
 };
 
-use super::credential_builder::CredentialServiceBuilder;
 use nebula_storage::credential::{
-    AuditEvent, AuditSink, InMemoryPendingStore, KeyProvider, SqliteCredentialPersistence,
+    AuditEvent, AuditLayer, AuditSink, EncryptionLayer, InMemoryPendingStore, KeyProvider,
+    SqliteCredentialPersistence,
 };
 use nebula_storage::sqlite::SqliteTenantProvisioningStore;
+use nebula_storage_port::store::ReplicaId;
 use nebula_storage_port::{
     CredentialCommit, CredentialCreate, CredentialMaterialEpoch, CredentialOperationStatus,
     CredentialPersistence, CredentialPersistenceError, CredentialReplacement, CredentialSelector,
@@ -321,7 +321,7 @@ pub enum CredentialServiceFactoryError {
     /// unique, so this is unreachable in practice).
     #[error("credential registry registration failed")]
     Registry(#[from] nebula_credential::RegisterError),
-    /// The service builder rejected the composed parts.
+    /// The refresh coordinator refused its configuration.
     #[error("credential service build failed")]
     Build(#[from] CredentialServiceError),
     /// The isolated SQLite test store could not be opened or migrated.
@@ -383,63 +383,54 @@ pub fn with_store(
 ) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
     let registry = super::credential_schema_registry::default_registry()?;
     let claims = Arc::new(raw_store.inner().refresh_claim_repo());
-    compose_credential_service(raw_store, claims, key_provider, registry, None)
+    compose_credential_service(raw_store, claims, key_provider, registry)
 }
 
 /// Compose a [`CredentialService`] over `raw_store` with a **caller-supplied
-/// registry**, wrapping the shared secure stack (audit / encryption / in-memory
-/// pending / lease lifecycle).
+/// registry**, wrapping the shared secure stack (audit over encryption, an in-memory
+/// pending store, the refresh coordinator).
 ///
 /// Both [`with_store`] (first-party set) and the test factory variants funnel
 /// through here so the secure-stack composition lives in exactly one place.
 ///
 /// # Errors
 ///
-/// Returns [`CredentialServiceFactoryError::Build`] if the builder rejects the
-/// composed parts.
+/// Returns [`CredentialServiceFactoryError::Build`] if the refresh coordinator
+/// refuses its configuration.
 fn compose_credential_service<S: CredentialPersistence + 'static>(
     raw_store: S,
     claims: Arc<dyn RefreshClaimStore>,
     key_provider: Arc<dyn KeyProvider>,
     registry: CredentialRegistry,
-    external_provider: Option<Arc<dyn ExternalProvider>>,
 ) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
     tracing::warn!(
         "credential: audit sink is log-only (target=nebula.credential.audit); \
          the audit trail is NOT durably persisted to a backend yet."
     );
-    let audit_sink: Arc<dyn AuditSink> = Arc::new(TracingAuditSink);
-
-    let pending = ErasedPendingStore::new(Arc::new(InMemoryPendingStore::new()));
-    let observer = Arc::new(NoopObserver::new());
-    let lease_config = LeaseLifecycleConfig::default();
-    // Process-wide shutdown token for the lease reaper. The token is owned by
-    // the service; the lease task stops when the service (and so this token)
-    // is dropped at process exit — `apps/server` carries no `tokio-util` dep,
-    // so the factory mints the token internally.
-    let shutdown = tokio_util::sync::CancellationToken::new();
-
-    let transport = Arc::new(NoNetworkRefreshTransport);
-    let mut builder = CredentialServiceBuilder::new(
-        raw_store,
-        claims,
-        key_provider,
-        audit_sink,
-        pending,
-        Arc::new(registry),
-        transport.clone(),
-        transport,
-        observer,
-        lease_config,
-        shutdown,
+    let encrypted: Arc<dyn CredentialPersistence> =
+        Arc::new(EncryptionLayer::new(raw_store, key_provider));
+    let store: Arc<dyn CredentialPersistence> =
+        Arc::new(AuditLayer::new(encrypted, Arc::new(TracingAuditSink)));
+    // Claims come from the same backend as the rows, so revoke exclusion and
+    // material fencing are real in the fixture too.
+    let refresh_coordinator = Arc::new(
+        RefreshCoordinator::new_with(
+            claims,
+            ReplicaId::new("nebula-api-credential-fixture"),
+            RefreshCoordConfig::default(),
+        )
+        .map_err(|error| CredentialServiceError::Internal(error.to_string()))?,
     );
-    if let Some(provider) = external_provider {
-        // External (unwired) source: the built service rejects resolution with
-        // `ExternalSourceNotWired` (the resolution bridge, ADR-0051, is not yet
-        // built) — `from_secure_parts` gates the resolver from this source.
-        builder = builder.external_providers(provider);
-    }
-    let service = builder.build()?;
+    let transport = Arc::new(NoNetworkRefreshTransport);
+    let service = CredentialService::from_secure_parts(
+        store,
+        refresh_coordinator,
+        transport.clone(),
+        ErasedPendingStore::new(Arc::new(InMemoryPendingStore::new())),
+        Arc::new(registry),
+        Arc::new(NoopObserver::new()),
+        transport,
+    );
 
     tracing::info!("credential: CredentialService composed (encrypted-at-rest)");
     Ok(Arc::new(service))
@@ -467,7 +458,7 @@ pub async fn with_memory_store_parts(
 ) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
     let store = memory_store().await?;
     let claims = Arc::new(store.inner().refresh_claim_repo());
-    compose_credential_service(store, claims, key_provider, registry, None)
+    compose_credential_service(store, claims, key_provider, registry)
 }
 
 /// Like [`with_memory_store_parts`], but the refresh-claim store is
@@ -489,28 +480,5 @@ pub async fn with_memory_store_and_claims(
     registry: CredentialRegistry,
     claims: Arc<dyn RefreshClaimStore>,
 ) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
-    compose_credential_service(memory_store().await?, claims, key_provider, registry, None)
-}
-
-/// Build a [`CredentialService`] over an in-memory store but with an **external
-/// `StateSource`** backed by `provider`, whose resolution bridge (ADR-0051) is
-/// not yet wired — every resolution path then fails closed with
-/// `ExternalSourceNotWired`. The test fixture for the wrong-source guard.
-///
-/// Gated by `cfg(test)` / the `test-util` feature and not enabled by the
-/// first-party release composition; unsupported for production.
-///
-/// # Errors
-///
-/// Returns [`CredentialServiceFactoryError`] if the in-memory store cannot be
-/// opened/migrated or the final service build fails.
-#[cfg(any(test, feature = "test-util"))]
-pub async fn with_memory_store_external(
-    key_provider: Arc<dyn KeyProvider>,
-    registry: CredentialRegistry,
-    provider: Arc<dyn ExternalProvider>,
-) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
-    let store = memory_store().await?;
-    let claims = Arc::new(store.inner().refresh_claim_repo());
-    compose_credential_service(store, claims, key_provider, registry, Some(provider))
+    compose_credential_service(memory_store().await?, claims, key_provider, registry)
 }

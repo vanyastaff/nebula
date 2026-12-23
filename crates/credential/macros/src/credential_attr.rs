@@ -9,7 +9,7 @@
 //! - the base `Credential` impl (`Scheme`/`State` + `project`/`resolve`),
 //! - one capability sub-trait impl per capability **method** supplied
 //!   (`refresh` ⇒ `Refreshable`, `revoke` ⇒ `Revocable`, `test` ⇒ `Testable`,
-//!   `continue_resolve` ⇒ `Interactive`, `release` ⇒ `Dynamic`),
+//!   `continue_resolve` ⇒ `Interactive`),
 //! - one `DeclaresCredentialOperations` impl that lists the operations of the
 //!   type, from which the registry builds the entry that runs it.
 //!
@@ -43,7 +43,6 @@
 //! | `fn revoke` | `Revocable` |
 //! | `fn test` | `Testable` |
 //! | `fn continue_resolve` | `Interactive` |
-//! | `fn release` (+ `const LEASE_TTL`) | `Dynamic` |
 //!
 //! Any other item is rejected with a compile error, so a typo in a method name
 //! cannot silently drop a capability. Inherent helpers (e.g. an OAuth2
@@ -75,7 +74,6 @@ struct Items {
     // Consts.
     refresh_policy: Option<ImplItem>,
     refresh_execution_mode: Option<ImplItem>,
-    lease_ttl: Option<ImplItem>,
     // Methods.
     metadata: Option<ImplItem>,
     project: Option<ImplItem>,
@@ -85,7 +83,6 @@ struct Items {
     revoke: Option<ImplItem>,
     test: Option<ImplItem>,
     continue_resolve: Option<ImplItem>,
-    release: Option<ImplItem>,
 }
 
 fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStream2> {
@@ -185,14 +182,6 @@ fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStre
             mode,
             "`const REFRESH_EXECUTION_MODE` is only valid alongside a `fn refresh` \
              (Refreshable)",
-        ));
-    }
-    if let Some(ttl) = &items.lease_ttl
-        && items.release.is_none()
-    {
-        return Err(diag::error_spanned(
-            ttl,
-            "`const LEASE_TTL` is only valid alongside a `fn release` (Dynamic)",
         ));
     }
 
@@ -327,25 +316,12 @@ fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStre
             }
         }
     });
-    let dynamic_impl = items.release.as_ref().map(|release| {
-        let lease_ttl = items.lease_ttl.clone().map(trait_item);
-        let release = trait_item(release.clone());
-        quote! {
-            #fwd
-            impl #impl_generics ::nebula_credential::Dynamic for #self_ty #where_clause {
-                #lease_ttl
-                #release
-            }
-        }
-    });
-
     // ── declared operations ───────────────────────────────────────────────
     let operations = [
         (items.begin.is_some(), quote!(.interactive())),
         (items.refresh.is_some(), quote!(.refreshable())),
         (items.revoke.is_some(), quote!(.revocable())),
         (items.test.is_some(), quote!(.testable())),
-        (items.release.is_some(), quote!(.dynamic())),
     ]
     .into_iter()
     .filter_map(|(implemented, operation)| implemented.then_some(operation));
@@ -366,7 +342,6 @@ fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStre
         #revocable_impl
         #testable_impl
         #interactive_impl
-        #dynamic_impl
         #operations_impl
     })
 }
@@ -394,7 +369,6 @@ fn classify_items(item: &ItemImpl) -> syn::Result<Items> {
                 let slot = match c.ident.to_string().as_str() {
                     "REFRESH_POLICY" => &mut out.refresh_policy,
                     "REFRESH_EXECUTION_MODE" => &mut out.refresh_execution_mode,
-                    "LEASE_TTL" => &mut out.lease_ttl,
                     "KEY" => {
                         return Err(diag::error_spanned(
                             &c.ident,
@@ -417,7 +391,6 @@ fn classify_items(item: &ItemImpl) -> syn::Result<Items> {
                     "revoke" => &mut out.revoke,
                     "test" => &mut out.test,
                     "continue_resolve" => &mut out.continue_resolve,
-                    "release" => &mut out.release,
                     other => {
                         return Err(diag::error_spanned(
                             ident,
@@ -425,7 +398,7 @@ fn classify_items(item: &ItemImpl) -> syn::Result<Items> {
                                 "unrecognized method `{other}` in #[credential] impl — move \
                                  inherent helpers to a separate `impl` block. Recognized \
                                  methods: metadata, project, resolve, refresh, revoke, test, \
-                                 begin, continue_resolve, release"
+                                 begin, continue_resolve"
                             ),
                         ));
                     },

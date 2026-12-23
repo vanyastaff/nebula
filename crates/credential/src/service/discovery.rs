@@ -42,7 +42,6 @@ impl CredentialService {
             pattern: metadata.pattern(),
             capabilities: TypeCapabilities {
                 interactive: capabilities.contains(crate::Capabilities::INTERACTIVE),
-                dynamic: capabilities.contains(crate::Capabilities::DYNAMIC),
                 refreshable: capabilities.contains(crate::Capabilities::REFRESHABLE),
                 testable: capabilities.contains(crate::Capabilities::TESTABLE),
                 revocable: capabilities.contains(crate::Capabilities::REVOCABLE),
@@ -57,7 +56,7 @@ mod tests {
     use crate::{ApiKeyCredential, Capabilities, Component, CredentialRegistry};
 
     #[test]
-    fn discovery_preserves_all_five_registry_capabilities() {
+    fn discovery_preserves_all_registry_capabilities() {
         let mut registry = CredentialRegistry::new();
         registry
             .register(&ApiKeyCredential)
@@ -68,17 +67,13 @@ mod tests {
         for capabilities in [
             Capabilities::empty(),
             Capabilities::all(),
-            Capabilities::INTERACTIVE | Capabilities::DYNAMIC,
+            Capabilities::INTERACTIVE | Capabilities::REVOCABLE,
         ] {
             let projection = CredentialService::type_info(metadata, capabilities);
             assert_eq!(projection.pattern, metadata.pattern());
             assert_eq!(
                 projection.capabilities.interactive,
                 capabilities.contains(Capabilities::INTERACTIVE)
-            );
-            assert_eq!(
-                projection.capabilities.dynamic,
-                capabilities.contains(Capabilities::DYNAMIC)
             );
             assert_eq!(
                 projection.capabilities.refreshable,

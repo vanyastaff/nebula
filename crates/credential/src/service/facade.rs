@@ -34,7 +34,7 @@ use serde_json::Value;
 
 use crate::contract::registry::RegisteredCredential;
 use crate::resolve::InteractionRequest;
-use crate::runtime::{AcquisitionTransport, LeaseLifecycle, RefreshCoordinator, RefreshTransport};
+use crate::runtime::{AcquisitionTransport, RefreshCoordinator, RefreshTransport};
 use crate::{
     AuthPattern, CredentialAlreadyExistsKey, CredentialContext, CredentialDisplay, CredentialId,
     CredentialPersistence, CredentialPersistenceError, CredentialRegistry, ErasedPendingStore,
@@ -44,7 +44,6 @@ use crate::{
 use super::error::CredentialServiceError;
 use super::head::CredentialHead;
 use super::observer::CredentialObserver;
-use crate::StateSource;
 use crate::TenantScope;
 
 /// Metadata key holding the facade-owned [`CredentialDisplay`] sub-object
@@ -124,8 +123,6 @@ impl fmt::Debug for Acquisition {
 pub struct TypeCapabilities {
     /// Type implements `Interactive`.
     pub interactive: bool,
-    /// Type implements `Dynamic`.
-    pub dynamic: bool,
     /// Type implements `Refreshable`.
     pub refreshable: bool,
     /// Type implements `Testable`.
@@ -170,16 +167,10 @@ pub struct CredentialService {
     pub(crate) refresh_coordinator: Arc<RefreshCoordinator>,
     /// Token transport handed to a refresh inside its owned critical section.
     pub(crate) refresh_transport: Arc<dyn RefreshTransport>,
-    pub(crate) lease: LeaseLifecycle,
     pub(crate) pending: ErasedPendingStore,
     pub(crate) registry: Arc<CredentialRegistry>,
     pub(crate) observer: Arc<dyn CredentialObserver>,
     pub(crate) acquisition_transport: Arc<dyn AcquisitionTransport>,
-    // Read by `ensure_local_source` on every entry point that reads or
-    // changes secret material. `External` is configurable but its resolution
-    // wiring is not implemented here, so it fails typed rather than silently
-    // using the local store.
-    pub(crate) source: StateSource,
 }
 
 impl CredentialService {
@@ -194,64 +185,24 @@ impl CredentialService {
     // supported surface — `nebula-sdk` never re-exports it, and dependency
     // wrappers limit direct use to technical boundaries.
     #[doc(hidden)]
-    // guard-justified: from_secure_parts mirrors the mandatory collaborators
-    // the builder composes; bundling them into a struct would just move the
-    // arity to that struct's literal at the single call site.
-    #[expect(clippy::too_many_arguments)]
     pub fn from_secure_parts(
         store: Arc<dyn CredentialPersistence>,
         refresh_coordinator: Arc<RefreshCoordinator>,
         refresh_transport: Arc<dyn RefreshTransport>,
-        lease: LeaseLifecycle,
         pending: ErasedPendingStore,
         registry: Arc<CredentialRegistry>,
         observer: Arc<dyn CredentialObserver>,
         acquisition_transport: Arc<dyn AcquisitionTransport>,
-        source: StateSource,
     ) -> Self {
         Self {
             store,
             refresh_coordinator,
             refresh_transport,
-            lease,
             pending,
             registry,
             observer,
             acquisition_transport,
-            source,
         }
-    }
-
-    /// Guard the resolution path against a configured-but-unwired
-    /// external [`StateSource`].
-    ///
-    /// The api-layer credential builder's `external_providers`
-    /// records an [`StateSource::External`] but the resolution wiring that
-    /// would route through the provider chain is not implemented in this
-    /// crate. Without this guard a caller that configured Vault would
-    /// silently read, renew or revoke whatever the *local* store holds under
-    /// the same id — a wrong-source security hazard. Every entry point that
-    /// reads or changes secret material calls this first, so the
-    /// misconfiguration fails loud and typed.
-    /// `LocalEncrypted` (the default) is the success path.
-    pub(crate) fn ensure_local_source(&self) -> Result<(), CredentialServiceError> {
-        match &self.source {
-            StateSource::LocalEncrypted => Ok(()),
-            StateSource::External(provider) => {
-                Err(CredentialServiceError::ExternalSourceNotWired {
-                    provider: provider.provider_name().to_owned(),
-                })
-            },
-        }
-    }
-
-    /// Active dynamic-lease count — a test-only smoke accessor. Gated
-    /// `#[cfg(test)]` so it is **not** part of the stable public surface
-    /// of this security-critical facade (lease-count introspection is a
-    /// test affordance, not an API).
-    #[cfg(test)]
-    pub async fn active_lease_count(&self) -> usize {
-        self.lease.active_lease_count().await
     }
 
     // ── Internal helpers ─────────────────────────────────────────────

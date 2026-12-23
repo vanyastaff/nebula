@@ -31,9 +31,8 @@ use nebula_core::{BaseContext, Context, CredentialId, Principal, UserId};
 use nebula_credential::error::CredentialError;
 use nebula_credential::resolve::{StaticResolveResult, TestResult};
 use nebula_credential::runtime::{
-    AcquisitionTransport, AcquisitionTransportError, LeaseLifecycle, LeaseLifecycleConfig,
-    RefreshCoordConfig, RefreshCoordinator, RefreshTransport, RefreshTransportError,
-    TokenPostRequest, TokenPostResponse,
+    AcquisitionTransport, AcquisitionTransportError, RefreshCoordConfig, RefreshCoordinator,
+    RefreshTransport, RefreshTransportError, TokenPostRequest, TokenPostResponse,
 };
 use nebula_credential::{
     AuthorizationDecision, CredentialActor, CredentialAuthorizationError, CredentialAvailability,
@@ -42,7 +41,7 @@ use nebula_credential::{
     CredentialDisplayPatch, CredentialOperation, CredentialProjectionRuntime, CredentialRegistry,
     CredentialService, CredentialServiceError, CredentialSlotResolveError, CredentialSlotResolver,
     CredentialTenantAuthority, ErasedPendingStore, Metadata, NoopObserver, RefreshAttempt,
-    RefreshReport, StateSource, StateWireFingerprint, TenantScope, identity_state,
+    RefreshReport, StateWireFingerprint, TenantScope, identity_state,
 };
 use nebula_storage::credential::{
     CacheConfig, CacheLayer, EncryptionLayer, EnvKeyProvider, InMemoryPendingStore,
@@ -488,28 +487,16 @@ where
         .register(&ProbeCredential)
         .expect("probe registration");
     let registry = Arc::new(registry);
-    let projection = CredentialProjectionRuntime::from_secure_parts(
-        Arc::clone(&store),
-        Arc::clone(&registry),
-        StateSource::LocalEncrypted,
-    )
-    .expect("projection runtime");
-    let base = BaseContext::builder(nebula_core::Scope::default()).build_with(Principal::System);
+    let projection =
+        CredentialProjectionRuntime::from_secure_parts(Arc::clone(&store), Arc::clone(&registry));
     let service = Arc::new(CredentialService::from_secure_parts(
         Arc::clone(&store),
         coordinator,
         transport.clone(),
-        LeaseLifecycle::spawn(
-            LeaseLifecycleConfig::default(),
-            None,
-            None,
-            base.cancellation().child_token(),
-        ),
         ErasedPendingStore::new(Arc::new(InMemoryPendingStore::new())),
         registry,
         Arc::new(NoopObserver::new()),
         transport,
-        StateSource::LocalEncrypted,
     ));
     let controller = CredentialController::new(
         Arc::clone(&service),

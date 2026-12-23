@@ -173,7 +173,7 @@ architecture change, not a refactor.
   secrets never appear in error messages (`SecretFreeMessage`) or `Debug` output.
 - **Durable write authority is aggregate-scoped.** Runtime control owns the execution
   aggregate, execution journal and queues, execution outbox/inbox, and operation ledger;
-  credential runtime owns credential/refresh/lease state; resource lifecycle owns
+  credential runtime owns credential and refresh state; resource lifecycle owns
   resource/binding/fan-out state. Cross-aggregate commands and facts use durable
   persisted seams; `nebula-eventbus` may only wake or observe their owners.
 - **Every first-party deployment composition root lives under `apps/`.** `nebula-worker`
