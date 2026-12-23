@@ -388,6 +388,11 @@ changes are expected between minor releases — call them out here.
   resource was saved is left out and listed in `withheld`, and a config that no
   longer fits the kind is returned to be repaired.
 
+- **The catalog says which credentials a resource type takes.**
+  `GET /resource-types/{key}/credential-slots` lists the slots with the
+  credential type of each, whether it is required, and whether the slots are
+  alternatives, so an editor can offer the credentials that fit.
+
 - **The first ready resource: an HTTP API.** The new `http` plugin
   (`nebula-plugin-http`) is linked into the server and the worker.
   - `http.api` is the resource: a base URL, limits of a request and at most one

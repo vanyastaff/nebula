@@ -1066,6 +1066,7 @@ above for the enforcement guarantee.
 | `GET`    | `/api/v1/plugins`                                                         | List plugin catalog                                                        |
 | `GET`    | `/api/v1/resource-types`                                                  | List resource types that can be created                                    |
 | `GET`    | `/api/v1/resource-types/{key}/form`                                       | Forms that edit a resource `config` and `topology`                        |
+| `GET`    | `/api/v1/resource-types/{key}/credential-slots`                           | Credentials that a resource of the type can be given                      |
 | `GET`    | `/api/v1/orgs/{org}`                                                      | Get org by slug or ID `(honest 501)`                                       |
 | `PATCH`  | `/api/v1/orgs/{org}`                                                      | Update org settings `(honest 501)`                                         |
 | `DELETE` | `/api/v1/orgs/{org}`                                                      | Delete org `(honest 501)`                                                  |
@@ -1200,6 +1201,7 @@ fail the aggregation.
 | `PUT /api/v1/orgs/{org}/workspaces/{ws}/resources/{res}` (`update_resource`) | `200` | Same registrar constraint as `create_resource`. |
 | `GET /api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/config` (`get_resource_config`) | `200` | Same registrar constraint as `create_resource`. `examples/tests/sdk_component_forms.rs` covers the success response through the same router. |
 | `GET /api/v1/resource-types/{key}/form` (`get_resource_type_form`) | `200` | Same registrar constraint as `create_resource`. `examples/tests/sdk_component_forms.rs` covers the success response through the same router. |
+| `GET /api/v1/resource-types/{key}/credential-slots` (`get_resource_type_credential_slots`) | `200` | Same registrar constraint as `create_resource`. `examples/tests/sdk_component_forms.rs` covers the success response through the same router. |
 | `POST /api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/options` (`load_resource_type_options`) | `200` | Same registrar constraint as `create_resource`. `examples/tests/sdk_component_forms.rs` covers the success response through the same router. |
 | `POST /api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/fields` (`load_resource_type_fields`) | `200` | Same registrar constraint as `create_resource`. `examples/tests/sdk_component_forms.rs` covers the success response through the same router. |
 | `GET /api/v1/openapi.json` | undocumented route | The document itself. |

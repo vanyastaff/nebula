@@ -825,6 +825,19 @@ async fn catalog_read_models_return_their_contract_types() {
         404,
     )
     .await;
+    exchange(
+        &app,
+        &spec,
+        "get_resource_type_credential_slots",
+        request(
+            "GET",
+            "/api/v1/resource-types/unknown/credential-slots",
+            Some(&jwt),
+            None,
+        ),
+        404,
+    )
+    .await;
     let (_, listed) = exchange(
         &app,
         &spec,
