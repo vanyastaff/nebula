@@ -203,7 +203,9 @@ Old empty record snapshots remain records, never implicitly become `null`.
   `validate_rules_with_ctx` and `resolve_field_policies`. Validator-native rule
   codes are preserved; data paths use RFC6901.
 - Property and root checks share a prepared predicate context. Schema secrets,
-  explicit secret nodes, and expression sources are unavailable there; pending
+  explicit secret nodes, and expression sources are unavailable there, but `Set`
+  and `Empty` know that a secret is given, on its own path and on the containers
+  around it; pending
   expression paths are supplied separately. Containers remain addressable and
   predicate arrays remain opaque leaves. An expression defers a rule over
   paths only while it can change the answer, and every rule over the whole value.

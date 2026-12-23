@@ -1844,23 +1844,22 @@ fn an_expression_does_not_hide_a_root_rule_that_is_already_broken() {
     }
 }
 
-/// Rules see a secret as absent, in the engine too, so a rule that reads one
-/// would let a broken input through or refuse a good one. Only the places that a
-/// source fills count: `auth` may hold a password and compute something else.
+/// Whether a computed secret is there is known only after its source has run, so
+/// the engine decides. What plain data already breaks is refused here.
 #[test]
-fn a_root_rule_that_reads_a_computed_secret_is_refused() {
-    for (rule_reads, admitted) in [
-        ("/token", false),
-        ("/account", true),
-        ("/auth", false),
-        ("/auth/password", false),
-        ("/auth/user", true),
+fn a_root_rule_that_reads_a_computed_secret_waits_for_the_engine() {
+    for (rule_reads, login, admitted) in [
+        ("/token", None, true),
+        ("/auth", None, true),
+        ("/auth/password", None, true),
+        ("/login", None, false),
+        ("/login", Some("ada"), true),
     ] {
         let mut record = fixture_record();
         record.content.actions[0].input_schema = recorded_schema(
             Schema::builder()
                 .property(Property::secret(field_key!("token")))
-                .property(Property::string(field_key!("account")))
+                .property(Property::string(field_key!("login")))
                 .property(
                     Property::object(field_key!("auth"))
                         .property(Property::string(field_key!("user")))
@@ -1878,11 +1877,14 @@ fn a_root_rule_that_reads_a_computed_secret_is_refused() {
         let computed = || RecordedParameterValueV1::Expression {
             expression: "$input".into(),
         };
-        record.content.nodes[0].parameters = current_parameters([
-            ("account", literal(json!("a"))),
-            ("auth", computed()),
-            ("token", computed()),
-        ]);
+        record.content.nodes[0].parameters = match login {
+            Some(login) => current_parameters([
+                ("auth", computed()),
+                ("login", literal(json!(login))),
+                ("token", computed()),
+            ]),
+            None => current_parameters([("auth", computed()), ("token", computed())]),
+        };
         reseal(&mut record);
         let checked = ExecutablePlanRevision::try_from(record);
         if admitted {
@@ -1891,7 +1893,7 @@ fn a_root_rule_that_reads_a_computed_secret_is_refused() {
             assert_matches!(
                 checked,
                 Err(ExecutablePlanIntegrityError::NonCanonical {
-                    section: "nodes.parameters.root_rules"
+                    section: "nodes.parameters.schema"
                 })
             );
         }

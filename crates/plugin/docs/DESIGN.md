@@ -118,8 +118,8 @@ in-memory, durability — в `nebula-storage`); не отвечает за threa
   reinterpret a recorded empty Record as the null schema now emitted for unit types.
 - **Node root rules.** The compiler and the record checker refuse parameters that already
   break a root rule. A rule that waits for a source is not proven here: the engine
-  validates the complete input before the action runs. Empty-map passthrough inputs, rules
-  over the whole object and rules that read a computed secret remain rejected. Compiler 1 and 3 keep rejecting node root rules.
+  validates the complete input before the action runs. Empty-map passthrough inputs and
+  rules over the whole object remain rejected. Compiler 1 and 3 keep rejecting node root rules.
 - **Source ports.** An edge leaves the intrinsic error port or a main port the source node
   has: a declared flow port, or a port of a dynamic output whose list is plain data.
   The compiler refuses an edge from `error` when the source has a main port of that name too.

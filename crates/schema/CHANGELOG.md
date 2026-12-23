@@ -180,6 +180,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ValidSchema::json_schema()` no longer writes the `one_of` values of a property
   that is a secret or contains one. Validation still applies the rule.
 
+### Fixed: Rules That Ask for a Secret
+
+- `Set` and `Empty` on a secret, or on a value with a secret inside, know whether
+  it is given. They used to see every secret as absent: a rule "token or login"
+  refused an input with only a token, "not both" let both through, and
+  `required_when` or `visible_when` on a secret never held. The secret itself
+  stays unreadable for a condition, and an empty one counts as absent.
+
 ### Fixed: Conditions of Embedded Records
 
 - A record embedded by `#[derive(Schema)]` in another record or in a union

@@ -58,13 +58,37 @@ pub fn root_predicate_context_for<E>(
 /// Build the single field/root rule context after canonical preparation.
 ///
 /// The caller owns the depth and declaration-support proofs and supplies pending
-/// expression paths separately. No source text or redaction marker is observable.
+/// expression paths separately. No source text or redaction marker is observable,
+/// but a rule may know that a secret is there.
 #[tracing::instrument(level = "debug", skip_all, fields(field_count = fields.len()))]
 pub(crate) fn prepared_predicate_context<E>(
     fields: &[Property],
     values: &ValueTree<E>,
 ) -> PredicateContext {
     PredicateContext::from_json(project_root(fields, values, Projection::Predicates))
+        .with_withheld_paths(filled_secret_paths(values))
+}
+
+/// The places of the secrets that are not empty.
+fn filled_secret_paths<E>(values: &ValueTree<E>) -> Vec<ValuePath> {
+    let mut found = Vec::new();
+    let mut pending = vec![(ValuePath::root(), values)];
+    while let Some((path, value)) = pending.pop() {
+        match value {
+            ValueTree::Secret(secret) if !secret.is_empty() => found.push(path),
+            ValueTree::Object(values) => {
+                pending.extend(values.iter().map(|(key, value)| (path.push(key), value)));
+            },
+            ValueTree::List(values) => pending.extend(
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| (path.push(index.to_string()), value)),
+            ),
+            ValueTree::Secret(_) | ValueTree::Literal(_) | ValueTree::Expression(_) => {},
+        }
+    }
+    found
 }
 
 /// Secret-free data for a loader, with read aliases folded and expressions and

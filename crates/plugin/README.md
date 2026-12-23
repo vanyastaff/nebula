@@ -206,8 +206,7 @@ break a root rule. A root rule that waits for a source, such as "`data` is a lis
 expression or a reference to another node in `data`, is left to the engine: it validates the
 complete input before the action runs and fails the node when the rule does not hold. A rule
 that reads only plain data is decided here, whatever the other parameters are. Refused are root
-rules without any parameters, a root rule that reads a secret supplied by a source (rules see a
-secret as absent), and a root rule over the whole object that is still open, such as
+rules without any parameters and a root rule over the whole object that is still open, such as
 `unique_by`. Compiler
 epochs 1 and 3 retain their blanket node root-rule rejection. Compilation never completes deferred root rules or grants runtime proofs.
 

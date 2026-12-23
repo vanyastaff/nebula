@@ -2181,11 +2181,6 @@ fn check_declared_parameters(
             at_root("nodes.parameters.schema")
         };
     }
-    if root_rules_read_supplied_secret(schema, parameters, values) {
-        // Rules see a secret as absent, also in the engine, so nobody can tell
-        // whether a rule that reads this one holds.
-        return at_root("nodes.parameters.root_rules");
-    }
 
     let mut faults = Vec::new();
     let mut fault = |place: ValuePath, section| faults.push(ParameterFault { place, section });
@@ -2280,32 +2275,6 @@ fn rule_depends_on_reference(rule: &nebula_schema::Rule, referenced: &[ValuePath
         })
 }
 
-/// Whether a root rule reads a secret, or a value with a secret inside, that one
-/// of the sources supplies.
-fn root_rules_read_supplied_secret(
-    schema: &ValidSchema,
-    parameters: &NodeParameters,
-    values: &AuthoredValue,
-) -> bool {
-    let supplied = parameters
-        .sources()
-        .iter()
-        .map(ValueSource::path)
-        .filter(|place| match schema.declaration_at(values, place) {
-            Some(Declaration::Field(field)) => field_contains_secret(field),
-            Some(Declaration::Open) => false,
-            None => true,
-        })
-        .collect::<Vec<_>>();
-    !supplied.is_empty()
-        && schema.root_rules().iter().flat_map(rule_paths).any(|read| {
-            property_at(schema.properties(), &read).is_none_or(field_contains_secret)
-                && supplied
-                    .iter()
-                    .any(|place| may_be_one_value(schema.properties(), &read, place))
-        })
-}
-
 /// The place of each field a rule reads. The root may be any field.
 fn rule_paths(rule: &nebula_schema::Rule) -> Vec<ValuePath> {
     let mut references = Vec::new();
@@ -2320,46 +2289,6 @@ fn rule_paths(rule: &nebula_schema::Rule) -> Vec<ValuePath> {
             }
         })
         .collect()
-}
-
-/// The property declared at `path`, `None` when the schema does not name one.
-fn property_at<'a>(mut properties: &'a [Property], path: &ValuePath) -> Option<&'a Property> {
-    let mut found = None;
-    for key in path.segments() {
-        let field = declared_as(properties, &key)?;
-        properties = match field {
-            Property::Object(object) => &object.fields,
-            _ => &[],
-        };
-        found = Some(field);
-    }
-    found
-}
-
-/// The property that takes the value written under `key`, which may be a read
-/// alias.
-fn declared_as<'a>(properties: &'a [Property], key: &str) -> Option<&'a Property> {
-    properties.iter().find(|field| {
-        std::iter::once(field.key())
-            .chain(field.read_aliases())
-            .any(|name| name.as_str() == key)
-    })
-}
-
-/// Whether two places are one value, or one is inside the other. Yes when the
-/// schema cannot tell them apart.
-fn may_be_one_value(mut properties: &[Property], one: &ValuePath, other: &ValuePath) -> bool {
-    for (one, other) in one.segments().zip(other.segments()) {
-        match (
-            declared_as(properties, &one),
-            declared_as(properties, &other),
-        ) {
-            (Some(one), Some(other)) if one.key() != other.key() => return false,
-            (Some(Property::Object(object)), Some(_)) => properties = &object.fields,
-            _ => return true,
-        }
-    }
-    true
 }
 
 /// The places in `value` where a secret stands as plain text. The place of a

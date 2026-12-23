@@ -363,7 +363,8 @@ and `.../resource-types/{key}/fields` for a resource configuration:
 2. `default` is a value to prefill *and submit*; the server does not fill it in.
 3. Condition paths are JSON Pointers over the submitted value. A missing value
    satisfies only `ne` and `empty`. If a referenced value is an expression, its
-   result is unknown, so show the field.
+   result is unknown, so show the field. `set` and `empty` may refer to a
+   `secret` input, and the server answers them by whether one was submitted.
 4. `required` holds whether or not the field is shown. Submit a hidden field
    only while it is required, with the value already entered or its `default`.
    If it has neither, name the missing field: the server will refuse the form.
