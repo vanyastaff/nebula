@@ -1,0 +1,192 @@
+//! Refuses a condition that compares a field with a value it never holds.
+//!
+//! `kind == "emial"` names an existing field, so the reference lints pass it,
+//! and the field it controls then never appears. The author learns about it
+//! here instead of the person who fills in the form.
+
+use nebula_validator::{Predicate, Rule, RuleView};
+use serde_json::Value;
+
+use super::{field_required_rule, field_visible_rule};
+use crate::{
+    FieldPath, ModeField, Property, SelectField,
+    embed::{MODE_PAYLOAD_KEY, MODE_SELECTOR_KEY},
+    error::{ValidationError, ValidationReport},
+    field_tree::walk_schema_fields,
+};
+
+/// Check the visibility, requiredness and value rules of every field.
+pub(super) fn lint_field_conditions(fields: &[Property], report: &mut ValidationReport) {
+    walk_schema_fields(fields, |node| {
+        let conditions = [
+            field_visible_rule(node.property),
+            field_required_rule(node.property),
+        ];
+        for rule in conditions
+            .into_iter()
+            .flatten()
+            .chain(node.property.rules())
+        {
+            lint_rule(rule, fields, &node.path, report);
+        }
+    });
+}
+
+/// Check every comparison in `rule`; `path` is the declaration that holds it.
+pub(super) fn lint_rule(
+    rule: &Rule,
+    fields: &[Property],
+    path: &FieldPath,
+    report: &mut ValidationReport,
+) {
+    let mut pending = vec![rule.root()];
+    while let Some(rule) = pending.pop() {
+        match rule.view() {
+            RuleView::Predicate(predicate) => lint_predicate(predicate, fields, path, report),
+            RuleView::All(children) | RuleView::Any(children) => pending.extend(children),
+            RuleView::Not(inner) | RuleView::Described { inner, .. } => pending.push(inner),
+            _ => {},
+        }
+    }
+}
+
+fn lint_predicate(
+    predicate: &Predicate,
+    fields: &[Property],
+    path: &FieldPath,
+    report: &mut ValidationReport,
+) {
+    let (literals, comparison) = match predicate {
+        Predicate::Eq(_, value) | Predicate::Ne(_, value) => {
+            (std::slice::from_ref(value), Comparison::Whole)
+        },
+        Predicate::In(_, values) => (values.as_slice(), Comparison::Whole),
+        Predicate::Contains(_, value) => (std::slice::from_ref(value), Comparison::Item),
+        _ => return,
+    };
+    let segments: Vec<_> = predicate.field().segments().collect();
+    let segments: Vec<&str> = segments.iter().map(AsRef::as_ref).collect();
+    let mut targets = Vec::new();
+    if let Some((key, rest)) = segments.split_first()
+        && let Some(field) = fields.iter().find(|field| field.key().as_str() == *key)
+    {
+        collect_targets(field, rest, &mut targets);
+    }
+    // One address inside a mode can mean a field of several variants.
+    if targets.is_empty() {
+        return;
+    }
+    for literal in literals {
+        if targets
+            .iter()
+            .any(|target| target.may_hold(literal, comparison))
+        {
+            continue;
+        }
+        report.push(
+            ValidationError::builder("rule.impossible_value")
+                .at(path.clone())
+                .param("reference", predicate.field().as_str())
+                .param("value", literal.clone())
+                .message(format!(
+                    "condition compares `{}` with a value that the field never holds",
+                    predicate.field().as_str()
+                ))
+                .build(),
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Comparison {
+    /// The literal is compared with the whole value.
+    Whole,
+    /// The literal is looked for among the items of the value.
+    Item,
+}
+
+/// What a predicate address reads.
+enum Target<'a> {
+    Field(&'a Property),
+    /// The key that names the chosen variant.
+    Selector(&'a ModeField),
+}
+
+/// Follow the address of a submitted value, in which a mode is
+/// `{"mode": key, "value": payload}` and a list item has a position.
+fn collect_targets<'a>(field: &'a Property, rest: &[&str], targets: &mut Vec<Target<'a>>) {
+    let Some((segment, rest)) = rest.split_first() else {
+        targets.push(Target::Field(field));
+        return;
+    };
+    match field {
+        Property::Object(object) => {
+            if let Some(child) = object
+                .fields
+                .iter()
+                .find(|child| child.key().as_str() == *segment)
+            {
+                collect_targets(child, rest, targets);
+            }
+        },
+        Property::List(list) => {
+            if let Some(item) = list.item.as_deref()
+                && segment.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                collect_targets(item, rest, targets);
+            }
+        },
+        Property::Mode(mode) if *segment == MODE_SELECTOR_KEY && rest.is_empty() => {
+            targets.push(Target::Selector(mode));
+        },
+        Property::Mode(mode) if *segment == MODE_PAYLOAD_KEY => {
+            for variant in &mode.variants {
+                collect_targets(&variant.field, rest, targets);
+            }
+        },
+        _ => {},
+    }
+}
+
+impl Target<'_> {
+    fn may_hold(&self, literal: &Value, comparison: Comparison) -> bool {
+        match (self, comparison) {
+            (Self::Selector(mode), Comparison::Whole) => literal
+                .as_str()
+                .is_some_and(|key| mode.variants.iter().any(|variant| variant.key == key)),
+            (Self::Field(Property::Select(select)), comparison) => {
+                select_may_hold(select, literal, comparison)
+            },
+            // An optional field may hold null.
+            (Self::Field(_), Comparison::Whole) if literal.is_null() => true,
+            (Self::Field(field), Comparison::Whole) => match field {
+                Property::String(_) | Property::Code(_) => literal.is_string(),
+                Property::Number(_) => literal.is_number(),
+                Property::Boolean(_) => literal.is_boolean(),
+                _ => true,
+            },
+            (Self::Field(Property::List(list)), Comparison::Item) => list
+                .item
+                .as_deref()
+                .is_none_or(|item| Self::Field(item).may_hold(literal, Comparison::Whole)),
+            // Part of a text.
+            (Self::Selector(_) | Self::Field(_), Comparison::Item) => true,
+        }
+    }
+}
+
+fn select_may_hold(select: &SelectField, literal: &Value, comparison: Comparison) -> bool {
+    if select.dynamic || select.allow_custom || select.options.is_empty() {
+        return true;
+    }
+    let offered = |value: &Value| select.options.iter().any(|option| option.value == *value);
+    match (comparison, literal) {
+        (Comparison::Whole, Value::Null) => true,
+        (Comparison::Whole, Value::Array(items)) if select.multiple => items.iter().all(offered),
+        (Comparison::Whole, _) if select.multiple => false,
+        (Comparison::Whole, _) => offered(literal),
+        (Comparison::Item, _) if select.multiple => offered(literal),
+        // Part of the text of an option.
+        (Comparison::Item, _) => true,
+    }
+}

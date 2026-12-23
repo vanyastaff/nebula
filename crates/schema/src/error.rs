@@ -588,6 +588,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "secret.loader_dependency",
     // option lint
     "option.type_inconsistent",
+    "option.duplicate",
     // warnings
     "rule.incompatible",
     "notice.misuse",
@@ -600,6 +601,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "reference.legacy_root",
     "rule.budget_exceeded",
     "secret.predicate_on_value",
+    "rule.impossible_value",
     "mode.no_payload_variant_must_forbid_expression",
     "union.root_rules",
     "union.newtype_not_record",

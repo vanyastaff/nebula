@@ -15,6 +15,8 @@ use crate::{
     rule_ref::{normalize_rule_target_path, referenced_root_key, resolve_rule_dependency},
 };
 
+mod condition_values;
+
 fn has_nonempty_loader_key(loader: Option<&str>) -> bool {
     loader.is_some_and(|key| !key.trim().is_empty())
 }
@@ -74,6 +76,7 @@ pub(crate) fn lint_tree(fields: &[Property], prefix: &FieldPath, report: &mut Va
     lint_required_cycles_new(fields, prefix, report);
     lint_loader_dependency_cycles(fields, prefix, report);
     lint_secret_predicate_on_value(fields, report);
+    condition_values::lint_field_conditions(fields, report);
     lint_mode_no_payload_variant_must_forbid_expression(fields, report);
     if report.has_errors() || report.has_warnings() {
         tracing::debug!(
@@ -119,6 +122,7 @@ pub(crate) fn lint_root_rules(rules: &[Rule], fields: &[Property], report: &mut 
     let defined = defined_field_paths(fields);
 
     for rule in rules {
+        condition_values::lint_rule(rule, fields, &FieldPath::root(), report);
         let mut refs = Vec::new();
         rule.field_references(&mut refs);
         for field_ref in refs {
@@ -791,6 +795,19 @@ fn lint_select_option_types(
     path: &FieldPath,
     report: &mut ValidationReport,
 ) {
+    let mut seen = HashSet::new();
+    for option in &select.options {
+        if !seen.insert(option.value.to_string()) {
+            report.push(
+                ValidationError::builder("option.duplicate")
+                    .at(path.clone())
+                    .param("value", option.value.clone())
+                    .message("two options of a select have the same value")
+                    .build(),
+            );
+        }
+    }
+
     // Check 1: warn if any single non-multiple option has a complex (array/object) value.
     // This needs only >= 1 option and runs before the early-return below.
     if !select.dynamic && !select.multiple && !select.options.is_empty() {
