@@ -108,6 +108,12 @@ broadcast через eventbus. Control-plane (`ControlConsumer`) идёт пар
   per-instance cancel-registry (`WorkflowEngine::cancel_execution`; ADR-0016); `Terminate` делит
   cooperative-cancel body до появления отдельного forced-shutdown пути. Handler, который только
   логирует и отбрасывает строки, нарушает инвариант.
+- **Cancel не теряется на границах хода.** Ход держит lease чуть дольше, чем числится в
+  registry, поэтому порядок шагов фиксирован. Consumer сначала записывает запрос в строку
+  execution (`ExecutionStore::request_cancel`), потом ищет ход в registry, потом пробует взять
+  lease. Ход сначала регистрируется, потом читает запрос; в конце снимает регистрацию, отпускает
+  lease и читает запрос ещё раз. Кто опоздал, тот видит запись другого. Каждый шаг закрыт тестом в
+  `tests/cancel_races.rs`.
 - **Идемпотентность control-команд.** Дисптач идемпотентен по паре `(execution_id, command)`
   (ADR-0008 §5); `Cancel`/`Terminate` идемпотентны через лежащий ниже `CancellationToken`.
 - **Deny-by-default credential manifest** (`credential_accessor.rs`). Доступ разрешён только по

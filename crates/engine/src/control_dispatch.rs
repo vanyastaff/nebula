@@ -41,10 +41,12 @@
 //!   a recovery against an absent/corrupt row is ack-dropped (no forever-redelivery). Redelivery
 //!   is idempotent.
 //!
-//! - **Cancel / Terminate** always signal the engine's cancel registry (except for orphan commands,
-//!   which are [`ControlDispatchError::Rejected`]). With no local runner they record the request on
-//!   the execution row and cancel under the lease when it is free; a holder on another worker
-//!   observes the recorded request from its lease heartbeat. The underlying
+//! - **Cancel / Terminate** always record the request on the execution row and then signal the
+//!   engine's cancel registry (except for orphan commands, which are
+//!   [`ControlDispatchError::Rejected`]). With no local runner they cancel under the lease when it
+//!   is free; a holder on another worker observes the recorded request from its lease heartbeat, and
+//!   a turn of this worker that was starting or ending observes it when it is listed as a live run
+//!   or right after it no longer is. The underlying
 //!   [`tokio_util::sync::CancellationToken::cancel`] is idempotent per token, and a missing
 //!   registry entry — cross-runner case or this runner already cleaned up — is a no-op that returns
 //!   [`WorkflowEngine::cancel_execution`] `= false` without side effects. Short-circuiting on
@@ -1177,6 +1179,25 @@ impl ControlDispatch for EngineControlDispatch {
                 "execution {execution_id} not found — cancel command orphaned"
             ))),
             Some(status) => {
+                // Record the request on the execution row before anything
+                // else. A holder on another worker reads it from its
+                // heartbeat. A turn of this worker reads it right after it is
+                // listed as a live run, and again after it no longer is and
+                // its lease is free. So the lookup and the lease attempt
+                // below, which both follow the record, cannot miss a turn
+                // that has also missed the request (see
+                // `register_running` and `release_turn_lease`).
+                let recorded = self
+                    .execution
+                    .request_cancel(scope, &execution_id.to_string())
+                    .await;
+                if let Err(error) = &recorded {
+                    tracing::warn!(
+                        %execution_id,
+                        %error,
+                        "dispatch_cancel: could not record the cancel request"
+                    );
+                }
                 let signalled = self.engine.cancel_execution(execution_id);
                 tracing::debug!(
                     %execution_id,
@@ -1187,9 +1208,19 @@ impl ControlDispatch for EngineControlDispatch {
                 if signalled {
                     // A live in-process frontier owns this execution: its loop
                     // teardown (`drain_pending_to_cancelled`) terminalizes the
-                    // parked/queued nodes. Ack — nothing more to do here.
-                    return Ok(());
+                    // parked/queued nodes. Ack, unless the request could not
+                    // be recorded: a turn that is already parking no longer
+                    // looks at its token, so only a redelivery is sure to
+                    // reach the execution then.
+                    return match recorded {
+                        Ok(_) => Ok(()),
+                        Err(_) => Err(ControlDispatchError::Deferred(format!(
+                            "execution {execution_id} cancel was signalled to its live run but \
+                             not recorded; deferred for redelivery"
+                        ))),
+                    };
                 }
+                let recorded = recorded.unwrap_or(false);
                 // No in-process runner: either a `Paused` (signal-wait)
                 // execution with no live frontier, or a cross-runner live
                 // execution. A no-live-runner execution has a FREE lease, so
@@ -1197,37 +1228,18 @@ impl ControlDispatch for EngineControlDispatch {
                 // lease means another runner is alive and owns the execution;
                 // deferring would churn the row through untargeted,
                 // budget-capped queue reclaim, which cannot route to the holder.
-                //
-                // Record the request on the execution row first. A holder on
-                // another worker reads it from its heartbeat, and a turn that
-                // releases the lease reads it again afterwards; recording
-                // before the lease attempt below is what makes that second
-                // read sufficient (see `release_turn_lease`).
-                let recorded = match self
-                    .execution
-                    .request_cancel(scope, &execution_id.to_string())
-                    .await
-                {
-                    Ok(recorded) => recorded,
-                    Err(error) => {
-                        tracing::warn!(
-                            %execution_id,
-                            %error,
-                            "dispatch_cancel: could not record the cancel request"
-                        );
-                        false
-                    },
-                };
                 match self.engine.cancel_dangling_nodes(scope, execution_id).await {
                     Ok(
                         CancelDanglingOutcome::Cancelled(_)
                         | CancelDanglingOutcome::NothingToCancel,
                     ) => Ok(()),
                     Err(EngineError::Leased { ref holder, .. }) if recorded => {
-                        // A live owner on another runner holds the lease, and
-                        // this process cannot reach its cancel registry. The
-                        // recorded request reaches it instead: its heartbeat
-                        // trips the frontier's cancel token. If that owner
+                        // A live owner holds the lease and is not listed
+                        // here: it runs on another worker, or it is a turn of
+                        // this one that is starting or ending. The recorded
+                        // request reaches it: its heartbeat trips the
+                        // frontier's cancel token, or the end of the turn
+                        // applies the cancel. If that owner
                         // dies first, the request made the execution due, so
                         // the durable-timer sweep cancels it once the lease is
                         // free, even when it is parked on a far timer or on a

@@ -693,6 +693,22 @@ changes are expected between minor releases — call them out here.
   SQLite, PostgreSQL and the in-memory adapter. The durable-timer sweep
   cancels such an execution once its lease is free. No migration is needed.
 
+- **A cancel that arrives while a run starts or stops to wait takes effect.**
+  A worker acknowledged a `Cancel` as soon as it found the run in its own
+  process, and that was not always enough:
+  - A run that was just starting noticed the cancel only at the next lease
+    heartbeat, up to 10 seconds later.
+  - A run that was just stopping to wait for a signal lost it: the execution
+    stayed `Paused`, without a timer that would ever wake it. When the cancel
+    came right after the waiting node was stored, the node was cancelled and
+    the execution still read `Paused`, so not even the signal could end it.
+
+  The request is now always recorded on the execution row before the worker
+  looks for the run, and a run looks for it when it becomes visible to the
+  worker and again after it has released its lease. A `Cancel` that could not
+  be recorded stays in the queue. Because it is recorded, a cancel is also
+  applied when the worker stops right after it acknowledged the command.
+
 - **Metric label sets no longer grow without bound.** Every distinct label set
   used to create a new series that lived until `retain_recent`, and nothing
   stopped an id or URL from becoming a label. `MetricsRegistry` now enforces

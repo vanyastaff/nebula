@@ -523,7 +523,7 @@ impl WorkflowEngine {
             activated_edges,
             resolved_edges,
             lease,
-            registration: _cancel_registration,
+            registration,
             mut resume_rx,
         } = body;
         let node_map: HashMap<NodeKey, &nebula_workflow::NodeDefinition> = workflow
@@ -624,11 +624,7 @@ impl WorkflowEngine {
             status: final_status,
             termination_reason,
             integrity_violation,
-        } = determine_final_status(&failed_node, &cancel_token, &state);
-        if final_status == ExecutionStatus::Cancelled && state.status == ExecutionStatus::Running {
-            let _ = state.transition_status(ExecutionStatus::Cancelling);
-        }
-        let _ = state.transition_status(final_status);
+        } = settle_final_status(&failed_node, &cancel_token, &mut state);
 
         let reported_status = if heartbeat_lost {
             tracing::error!(
@@ -684,8 +680,14 @@ impl WorkflowEngine {
             }
         };
 
-        self.release_turn_lease(scope, execution_id, lease, reported_status)
-            .await;
+        self.release_turn_lease(
+            scope,
+            execution_id,
+            Some(registration),
+            lease,
+            reported_status,
+        )
+        .await;
         self.emit_final_event(execution_id, reported_status, elapsed, &failed_node);
         self.emit_frontier_integrity_if_violated(execution_id, integrity_violation);
         tracing::info!(
@@ -797,21 +799,8 @@ impl WorkflowEngine {
         // before stored resources activate: a Cancel consumed meanwhile must
         // find the live token, or it would be acknowledged while this turn
         // goes on into dispatch.
-        let registration_id = NEXT_REGISTRATION_ID.fetch_add(1, Ordering::Relaxed);
-        let (resume_tx, resume_rx) = mpsc::channel::<ResumeRequest>(RESUME_CHANNEL_CAPACITY);
-        self.running.insert(
-            execution_id,
-            RunningEntry {
-                registration_id,
-                token: cancel_token.clone(),
-                resume_tx,
-            },
-        );
-        let registration = RunningRegistration {
-            running: Arc::clone(&self.running),
-            execution_id,
-            registration_id,
-        };
+        let (registration, resume_rx) =
+            self.register_running(execution_id, cancel_token.clone(), lease.as_ref());
 
         if let Some(binding_manifest) = &binding_manifest {
             self.activate_bound_resources(execution_id, scope, binding_manifest, &cancel_token)
@@ -1648,29 +1637,11 @@ impl WorkflowEngine {
             })?
         };
 
-        // Drive the execution itself to the terminal `Cancelled`, bridging
-        // through `Cancelling` where the table requires it. `Created` goes
-        // straight to `Cancelled` — a pre-start cancel must not fabricate a
-        // `Running` phase it never had.
-        if matches!(
-            exec_state.status,
-            ExecutionStatus::Running | ExecutionStatus::Paused
-        ) {
-            exec_state
-                .transition_status(ExecutionStatus::Cancelling)
-                .map_err(|e| {
-                    EngineError::PlanningFailed(format!(
-                        "cancel_dangling_nodes: bridge to Cancelling for {execution_id}: {e}"
-                    ))
-                })?;
-        }
-        exec_state
-            .transition_status(ExecutionStatus::Cancelled)
-            .map_err(|e| {
-                EngineError::PlanningFailed(format!(
-                    "cancel_dangling_nodes: finalize Cancelled for {execution_id}: {e}"
-                ))
-            })?;
+        move_to_final_status(&mut exec_state, ExecutionStatus::Cancelled).map_err(|e| {
+            EngineError::PlanningFailed(format!(
+                "cancel_dangling_nodes: finalize Cancelled for {execution_id}: {e}"
+            ))
+        })?;
 
         let state_json =
             serde_json::to_value(&exec_state).map_err(|e| EngineError::CheckpointFailed {

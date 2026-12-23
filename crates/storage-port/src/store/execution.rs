@@ -102,10 +102,11 @@ pub trait ExecutionStore: Send + Sync + std::fmt::Debug {
 
     /// Durably record that a cancel was requested for this execution.
     ///
-    /// The control consumer that drains a `Cancel` cannot reach the cancel
-    /// registry of a runner on another worker. It records the request here
-    /// instead, and the lease holder observes it from its heartbeat; any
-    /// later lease holder observes it as soon as it acquires. The first
+    /// The control consumer that drains a `Cancel` records the request here
+    /// before it looks for the runner in its own process: the runner may be on
+    /// another worker, or be starting or ending in this one. The lease holder
+    /// observes the request from its heartbeat; any later lease holder
+    /// observes it as soon as it can be signalled itself. The first
     /// request's instant is kept. The write is not lease-gated and never
     /// changes the aggregate's version, so it cannot conflict with the
     /// holder's commits.
