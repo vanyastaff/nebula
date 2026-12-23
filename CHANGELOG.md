@@ -398,6 +398,9 @@ changes are expected between minor releases — call them out here.
   Before a rollback, deactivate the workflows that need it: an older build
   refuses their plans as `NON_CANONICAL` (`connections.schema`).
 
+- **A workflow that uses a stored resource can start.** Every such start was
+  refused with `WORKFLOW_START:UNSUPPORTED_BINDINGS`: the check dates from before
+  the worker could activate a stored resource, and stayed after it could.
 - **A stored resource that cannot be used says why.**
   - An action used to get `RESOURCE_NOT_FOUND`, or an empty optional slot, when
     the resource its workflow binds could not be activated. It now gets
