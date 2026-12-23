@@ -77,8 +77,8 @@ async fn a_queued_caller_waits_out_the_debt_of_a_shrink() {
 /// come back before its own only pay what a shrink owes.
 #[tokio::test]
 async fn paying_debt_does_not_cost_a_caller_its_place() {
-    let budget = Arc::new(LeaseBudget::new(3));
-    let mut held: Vec<_> = (0..3)
+    let budget = Arc::new(LeaseBudget::new(2));
+    let mut held: Vec<_> = (0..2)
         .map(|_| budget.try_acquire().expect("free"))
         .collect();
     budget.resize(1);
