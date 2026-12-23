@@ -442,17 +442,28 @@ where
     /// Transfers one entry before an acquire's cancellation-sensitive await.
     fn queue_destroy(
         self: &Arc<Self>,
-        (entry, claim): OwnedEntry<R>,
+        owned: OwnedEntry<R>,
         reason: TeardownReason,
     ) -> Result<ReleaseSubmission, Error> {
         let managed = Arc::clone(self);
-        self.release_queue.submit_release(move || {
-            Box::pin(async move {
-                let outcome = managed.destroy_entry(entry, reason).await;
-                drop(claim);
-                outcome
-            })
-        })
+        self.release_queue
+            .submit_release(move || Box::pin(managed.destroy_owned(owned, reason)))
+    }
+
+    /// Destroys an entry and lets go of its claim once that ended.
+    ///
+    /// Takes the two as one value: a job the queue refuses or abandons then
+    /// drops the instance before its claim. Captured one by one, they would be
+    /// dropped in no defined order.
+    async fn destroy_owned(
+        self: Arc<Self>,
+        owned: OwnedEntry<R>,
+        reason: TeardownReason,
+    ) -> Result<(), Error> {
+        let (entry, claim) = owned;
+        let outcome = self.destroy_entry(entry, reason).await;
+        drop(claim);
+        outcome
     }
 
     fn queue_destroy_batch(
@@ -1516,21 +1527,17 @@ where
         let Some(entry) = self.entry.take() else {
             return; // defused — nothing to clean up
         };
-        let claim = std::mem::take(&mut self.claim);
+        let owned = (entry, std::mem::take(&mut self.claim));
         let managed = Arc::clone(&self.managed);
         tracing::warn!(
             resource_type = std::any::type_name::<R>(),
             "cancel-safety: the owner of an instance was cancelled or \
              panicked — scheduling async destroy via ReleaseQueue"
         );
+        // Whatever its owner was doing with the entry did not end, so nobody can
+        // vouch for it; the only correct cleanup is destroy.
         let submission = self.release_queue.submit_release(move || {
-            Box::pin(async move {
-                // Whatever its owner was doing with the entry did not end, so
-                // nobody can vouch for it; the only correct cleanup is destroy.
-                let outcome = managed.destroy_entry(entry, TeardownReason::Evicted).await;
-                drop(claim);
-                outcome
-            })
+            Box::pin(managed.destroy_owned(owned, TeardownReason::Evicted))
         });
         match submission {
             Ok(submission) => submission.detach(),

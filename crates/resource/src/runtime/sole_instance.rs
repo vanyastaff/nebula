@@ -10,7 +10,10 @@
 //! So the instance carries its own token, the [`InstanceClaim`]. It is taken
 //! before `create_entry`, moves with the entry from owner to owner (acquire,
 //! lease, idle store, teardown job) and is dropped with it, once `destroy`
-//! ended, whether it succeeded, failed, panicked or ran out of time. There is
+//! ended, whether it succeeded, failed, panicked or ran out of time. A teardown
+//! the saturated or closed release queue refuses never starts: the instance is
+//! dropped then, and the claim right after it. Nobody is left who could close
+//! that instance, so a claim kept for it would shut the row for good. There is
 //! one token per row identity, handed on from a registration to the one that
 //! replaces it, and a create waits for it. Nobody keeps it for an identity that
 //! has no registered row: after a removal the next registration starts anew.

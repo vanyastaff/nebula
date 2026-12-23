@@ -547,6 +547,9 @@ mod maintenance_tests;
 #[path = "tests/custom_fence.rs"]
 mod custom_fence_tests;
 
+#[path = "tests/refused_teardown.rs"]
+mod refused_teardown_tests;
+
 /// Cancel-safety regression (audit 2026-07-01 bug #1): an acquire future
 /// cancelled while suspended in `Topology::accept` (here: a hanging
 /// `test_on_checkout` health check) must destroy the popped idle entry via
