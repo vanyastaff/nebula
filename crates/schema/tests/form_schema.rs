@@ -159,19 +159,6 @@ fn conditions_follow_every_level_of_nesting() {
 }
 
 #[derive(Schema)]
-#[expect(dead_code, reason = "only the derived schema is inspected")]
-struct Pool {
-    members: Vec<Connection>,
-}
-
-#[test]
-fn a_list_item_with_conditions_is_refused() {
-    let report = Pool::schema().unwrap_err();
-    let error = report.errors().next().unwrap();
-    assert_eq!(error.code(), "schema.condition.list_item");
-}
-
-#[derive(Schema)]
 #[serde(rename_all = "snake_case")]
 #[expect(dead_code, reason = "only the derived schema is inspected")]
 enum Auth {

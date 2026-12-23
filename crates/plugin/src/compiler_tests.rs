@@ -13,9 +13,9 @@ use nebula_core::{
 };
 use nebula_metadata::PluginManifest;
 use nebula_schema::{
-    ObjectField, Property, Schema, SecretField, ValidSchema, ValuePath, field_key,
+    ObjectField, Predicate, Property, Rule, Schema, SecretField, ValidSchema, ValuePath, field_key,
 };
-use nebula_workflow::{NodeDefinition, WorkflowBuilder};
+use nebula_workflow::{NodeDefinition, NodeParameters, ValueSource, WorkflowBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -308,10 +308,9 @@ fn action_factory(
     factory
 }
 
-fn mode_equals(expected: &str) -> nebula_schema::Rule {
-    nebula_schema::Rule::predicate(
-        nebula_schema::Predicate::eq("mode", expected)
-            .expect("the static fixture predicate path is valid"),
+fn mode_equals(expected: &str) -> Rule {
+    Rule::predicate(
+        Predicate::eq("mode", expected).expect("the static fixture predicate path is valid"),
     )
     .expect("the static fixture predicate is bounded")
 }
@@ -756,6 +755,79 @@ fn nested_object_condition_cannot_depend_on_a_reference_backed_discriminator() {
         error.diagnostics().iter().any(|diagnostic| {
             diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
                 && diagnostic.path() == "/nodes/target/parameters/config"
+        }),
+        "{:?}",
+        error.diagnostics()
+    );
+}
+
+/// The condition of a row reads that row, so a referenced value elsewhere in
+/// the list does not hold it back.
+#[test]
+fn a_row_condition_cannot_depend_on_a_reference_in_its_row() {
+    let by_email = Rule::predicate(Predicate::Eq(
+        ValuePath::from_pointer("/to/*/kind").unwrap(),
+        json!("email"),
+    ))
+    .unwrap();
+    let input = Schema::builder()
+        .property(
+            Property::list(field_key!("to")).item(
+                Property::object(field_key!("recipient"))
+                    .property(Property::string(field_key!("kind")))
+                    .property(Property::string(field_key!("address")).required_when(by_email)),
+            ),
+        )
+        .build()
+        .unwrap();
+    let output = Schema::builder()
+        .property(Property::string(field_key!("mode")))
+        .build()
+        .unwrap();
+    let registry = frozen(vec![
+        action_factory(
+            "source",
+            ActionKind::Stateless,
+            ValidSchema::empty(),
+            output,
+        ),
+        action_factory(
+            "conditional",
+            ActionKind::Stateless,
+            input,
+            ValidSchema::empty(),
+        ),
+    ]);
+    let compiled = |place: &str| {
+        let data = json!({"to": [
+            {"kind": "phone"},
+            {"kind": "email", "address": "ops@example.com"},
+        ]});
+        let mut data: serde_json::Map<String, Value> = serde_json::from_value(data).unwrap();
+        data["to"][1][place] = Value::Null;
+        let reference = ValueSource::Reference {
+            path: ValuePath::from_segments(["to", "1", place]),
+            node: node_key!("source"),
+            output: ValuePath::single("mode"),
+        };
+        let target = NodeDefinition::new(node_key!("target"), "Target", "demo", "conditional")
+            .unwrap()
+            .with_parameters(NodeParameters::new(data, vec![reference]).unwrap());
+        let workflow = WorkflowBuilder::new("Reference in a row")
+            .id(WorkflowId::from_bytes([0x71; 16]))
+            .add_node(NodeDefinition::new(node_key!("source"), "Source", "demo", "source").unwrap())
+            .add_node(target)
+            .connect(node_key!("source"), node_key!("target"))
+            .build()
+            .unwrap();
+        registry.compile_graph_v1(WorkflowVersionId::from_bytes([0x63; 16]), &workflow)
+    };
+    assert!(compiled("address").is_ok());
+    let error = compiled("kind").unwrap_err();
+    assert!(
+        error.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
+                && diagnostic.path() == "/nodes/target/parameters/to"
         }),
         "{:?}",
         error.diagnostics()

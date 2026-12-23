@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::{
     LoaderContext, LoaderRegistry, LoaderResult, Property, SelectOption, SourceField,
     error::{ValidationError, ValidationReport},
-    field_tree::{mode_variant_path, walk_schema_fields},
+    field_tree::{mode_variant_path, push_children, walk_schema_fields},
     path::{FieldPath, PathSegment},
     validated::{FieldHandle, RootShape, SchemaFlags, ValidSchema, ValidSchemaInner},
 };
@@ -456,14 +456,9 @@ impl SchemaBuilder {
         // Build the flat path index for O(1) path lookup.
         let mut index: IndexMap<FieldPath, FieldHandle> = IndexMap::new();
         let mut flags = SchemaFlags::default();
-        let mut has_contextual_rules =
-            crate::validated::rules_use_predicate_context(&self.root_rules);
-        build_index(
-            &properties,
-            &mut index,
-            &mut flags,
-            &mut has_contextual_rules,
-        );
+        let has_contextual_rules = crate::validated::rules_use_predicate_context(&self.root_rules)
+            || properties_use_predicate_context(&properties);
+        build_index(&properties, &mut index, &mut flags);
 
         let root = match serde_tagging {
             Some(tagging) => {
@@ -585,7 +580,6 @@ fn build_index(
     properties: &[Property],
     index: &mut IndexMap<FieldPath, FieldHandle>,
     flags: &mut SchemaFlags,
-    has_contextual_rules: &mut bool,
 ) {
     use crate::mode::ExpressionMode;
 
@@ -616,8 +610,6 @@ fn build_index(
             flags.has_async_loaders = true;
         }
 
-        *has_contextual_rules |= property_uses_predicate_context(node.property);
-
         index.insert(
             node.path,
             FieldHandle {
@@ -628,9 +620,19 @@ fn build_index(
     });
 }
 
-fn property_uses_predicate_context(property: &Property) -> bool {
-    crate::validated::rules_use_predicate_context(property.rules())
-        || matches!(property.required(), crate::RequiredMode::When(_))
+/// Whether validation needs the values around a field. Looks at every
+/// declaration, also at those without a schema path, such as a union in a list.
+fn properties_use_predicate_context(properties: &[Property]) -> bool {
+    let mut pending: Vec<_> = properties.iter().collect();
+    while let Some(property) = pending.pop() {
+        if crate::validated::rules_use_predicate_context(property.rules())
+            || matches!(property.required(), crate::RequiredMode::When(_))
+        {
+            return true;
+        }
+        push_children(property, &mut pending);
+    }
+    false
 }
 
 /// Maximum schema-tree nesting depth accepted by [`SchemaBuilder::build`] and

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{field_required_rule, field_visible_rule};
 use crate::{
-    FieldPath, ModeField, Property, SelectField,
+    FieldPath, ModeField, Property, SelectField, ValuePath,
     embed::{MODE_PAYLOAD_KEY, MODE_SELECTOR_KEY},
     error::{ValidationError, ValidationReport},
     field_tree::walk_schema_fields,
@@ -132,7 +132,8 @@ fn collect_targets<'a>(field: &'a Property, rest: &[&str], targets: &mut Vec<Tar
         },
         Property::List(list) => {
             if let Some(item) = list.item.as_deref()
-                && segment.bytes().all(|byte| byte.is_ascii_digit())
+                && (*segment == ValuePath::SAME_ROW
+                    || segment.bytes().all(|byte| byte.is_ascii_digit()))
             {
                 collect_targets(item, rest, targets);
             }

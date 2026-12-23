@@ -7,7 +7,8 @@ use nebula_validator::{
 };
 
 use crate::{
-    FieldPath, FileField, ListField, ListWidget, ModeField, Property, RequiredMode, VisibilityMode,
+    FieldPath, FileField, ListField, ListWidget, ModeField, Property, RequiredMode, ValuePath,
+    VisibilityMode,
     context::field_subtree_has_secret,
     error::{ValidationError, ValidationReport},
     field_tree::{defined_field_paths, walk_schema_fields},
@@ -16,6 +17,7 @@ use crate::{
 };
 
 mod condition_values;
+mod row_references;
 
 fn has_nonempty_loader_key(loader: Option<&str>) -> bool {
     loader.is_some_and(|key| !key.trim().is_empty())
@@ -77,6 +79,7 @@ pub(crate) fn lint_tree(fields: &[Property], prefix: &FieldPath, report: &mut Va
     lint_loader_dependency_cycles(fields, prefix, report);
     lint_secret_predicate_on_value(fields, report);
     condition_values::lint_field_conditions(fields, report);
+    row_references::lint_fields(fields, report);
     lint_mode_no_payload_variant_must_forbid_expression(fields, report);
     if report.has_errors() || report.has_warnings() {
         tracing::debug!(
@@ -123,6 +126,7 @@ pub(crate) fn lint_root_rules(rules: &[Rule], fields: &[Property], report: &mut 
 
     for rule in rules {
         condition_values::lint_rule(rule, fields, &FieldPath::root(), report);
+        row_references::lint_rule(rule, &ValuePath::root(), report);
         let mut refs = Vec::new();
         rule.field_references(&mut refs);
         for field_ref in refs {

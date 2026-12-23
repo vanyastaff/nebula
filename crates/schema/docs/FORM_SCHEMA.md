@@ -44,9 +44,10 @@ struct Delivery {
 - The compared value has to be one that the field can hold: an option of a closed
   select, a variant of a mode, or a value of the field's type. Construction fails
   with `rule.impossible_value` otherwise.
-- A record with conditions cannot be a `Vec<T>` item: one condition has one
-  address and a list has one value per row. Construction fails with
-  `schema.condition.list_item`.
+- As the item of a `Vec<T>`, every row reads itself. The document says
+  `/deliveries/*/preset`, where `*` is the row of the field, and an error names
+  the row: `/deliveries/1/template`. In a schema built by hand such a path from
+  a field outside the list fails construction with `rule.outside_row`.
 
 A choice from a fixed list is an enum whose variants carry nothing:
 
@@ -228,8 +229,8 @@ struct Message {
 - `depends_on` names fields of the same record. The source receives those values
   and no others, under their field names, also when the record is embedded in
   another one. A value that is missing or is an expression is left out.
-- A secret can neither have options nor be depended on, and a record with
-  `depends_on` cannot be a `Vec<T>` item, for the reason conditions cannot.
+- In a `Vec<T>` item, `depends_on` names fields of the same row.
+- A secret can neither have options nor be depended on.
 - The derive registers the source. A type with a schema built by hand registers
   it in `HasSchema::register_loaders`; admission of an action or resource fails
   when a source is missing or two of them share a `KEY`.
@@ -280,7 +281,7 @@ struct Insert {
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "root": {
     "kind": "fields",
     "fields": [
@@ -413,7 +414,10 @@ the choice in `credential_bindings` under the slot's `name`.
 
 1. Keep the order of `fields` and `variants`.
 2. `default` is a value to prefill *and submit*; the server does not fill it in.
-3. Condition paths are JSON Pointers over the submitted value. A missing value
+3. The paths of conditions and of `depends_on` are JSON Pointers over the
+   submitted value. A segment `*` is the list row that holds the field: for the
+   field at `/to/1/address` the path `/to/*/kind` reads `/to/1/kind`. No key of
+   a form is `*`, so it has no other meaning. A missing value
    satisfies only `ne` and `empty`. If a referenced value is an expression, its
    result is unknown, so show the field. `set` and `empty` may refer to a
    `secret` input, and the server answers them by whether one was submitted.
@@ -444,7 +448,8 @@ the choice in `credential_bindings` under the slot's `name`.
 
 `version` is `FORM_SCHEMA_VERSION`. Adding an optional member or a new
 `input.type`, `op` or constraint keeps the version, because of rule 9. Removing
-or reinterpreting anything raises it.
+or reinterpreting anything raises it. Version 2 added the segment `*`, which a
+client of version 1 would take for a key without a value.
 
 `form()` returns `FormExportError` for historical policy, an unknown property
 kind, and a condition or dependency with no address in the submitted value, for

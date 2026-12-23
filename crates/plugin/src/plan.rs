@@ -2265,13 +2265,15 @@ fn waits_for_field(check: &PendingValidation) -> bool {
 }
 
 /// Whether a rule reads a referenced value, something in it, or a value around
-/// it.
+/// it. A rule of a list row is read in every row.
 fn rule_depends_on_reference(rule: &nebula_schema::Rule, referenced: &[ValuePath]) -> bool {
     !referenced.is_empty()
         && rule_paths(rule).iter().any(|read| {
-            referenced
-                .iter()
-                .any(|place| read.starts_with(place) || place.starts_with(read))
+            referenced.iter().any(|place| {
+                read.segments()
+                    .zip(place.segments())
+                    .all(|(read, place)| read == place || read == ValuePath::SAME_ROW)
+            })
         })
 }
 

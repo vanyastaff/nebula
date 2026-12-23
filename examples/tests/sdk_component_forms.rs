@@ -523,7 +523,7 @@ async fn every_first_party_credential_serves_its_form() {
     for entry in types {
         let key = entry["key"].as_str().unwrap();
         let served = get(&format!("/credentials/types/{key}/form")).await;
-        assert_eq!(served["form"]["version"], 1, "{key}");
+        assert_eq!(served["form"]["version"], 2, "{key}");
         assert!(
             !served["form"]
                 .to_string()

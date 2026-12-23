@@ -15,6 +15,8 @@ use crate::{FieldPath, key::FieldKey, path::PathSegment};
 ///
 /// Supported forms:
 /// - `/foo/bar` JSON Pointer refs emitted by current predicates
+/// - `/items/*/name` for a field of the row that holds the rule. Items are
+///   anonymous in a schema path, so this names `items.name`.
 pub(crate) fn resolve_rule_dependency(field_ref: &str) -> Option<FieldPath> {
     if field_ref.starts_with('/') {
         let vp = ValidatorFieldPath::parse(field_ref)?;
@@ -54,6 +56,9 @@ fn validator_path_to_schema_path(vp: &ValidatorFieldPath) -> Option<FieldPath> {
         let s = seg.as_ref();
         if s.is_empty() {
             return None;
+        }
+        if s == ValidatorFieldPath::SAME_ROW && any {
+            continue;
         }
         any = true;
         let segment = if s.chars().all(|c| c.is_ascii_digit()) {
