@@ -51,6 +51,9 @@ impl ResourceConfig for TestConfig {
         if self.name.is_empty() {
             return Err(ResourceError::permanent("name must not be empty"));
         }
+        if self.name.contains(' ') {
+            return Err(ResourceError::permanent("name must not contain spaces"));
+        }
         Ok(())
     }
 
@@ -1405,6 +1408,35 @@ fn configurable_factory(create_counter: Arc<AtomicU64>) -> Arc<dyn ResourceFacto
     Arc::new(KindActivator::<TestRes, _, _>::configurable(move || {
         TestRes::new(create_counter.clone())
     }))
+}
+
+/// What the author refuses is refused when the config is saved, not when the
+/// first workflow needs the resource.
+#[test]
+fn a_config_its_author_refuses_fails_validation_without_registering() {
+    let mut registry = ResourceActivatorRegistry::new();
+    let factory = test_factory(Arc::new(AtomicU64::new(0)));
+    let kind = factory.key().to_string();
+    registry.insert(kind.clone(), factory).unwrap();
+
+    let error = registry
+        .validate(&kind, serde_json::json!({ "name": "my db" }))
+        .expect_err("the name fits the schema, but not the author's check");
+    let RegistrarError::Register { source, .. } = &error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert!(
+        source.to_string().contains("name must not contain spaces"),
+        "{source}"
+    );
+    assert_eq!(
+        source.resource_key().map(ToString::to_string),
+        Some(kind.clone())
+    );
+
+    registry
+        .validate(&kind, serde_json::json!({ "name": "db" }))
+        .expect("a complete config");
 }
 
 #[tokio::test]

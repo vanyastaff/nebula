@@ -9,7 +9,8 @@
 //! idle tenants cost nothing, and one broken row only affects executions that
 //! bind it. Each row activates at most once per stored version: concurrent
 //! turns that bind the same row wait on one activation instead of racing
-//! several registrations, and a version bump re-registers in place.
+//! several registrations. A new stored version re-registers in place, unless
+//! it changed only what the registration does not use, such as the name.
 //!
 //! The stored row id is part of the registry row identity
 //! ([`RegisterRequest::row_id`]), so two rows of one kind in one workspace
@@ -26,9 +27,8 @@
 //! Every activation of an already registered row re-checks its credentials.
 //! New material (a refresh or rotation the row did not get yet) is installed
 //! into the registration in place, so the handles and calls other turns have
-//! open go on; only a new stored version registers the row again. A change of
-//! the credential's aggregate revision alone (a display rename) does nothing. A
-//! credential that denies use at its current material (reauthentication
+//! open go on. A change of the credential's aggregate revision alone (a display
+//! rename) does nothing. A credential that denies use at its current material (reauthentication
 //! required, an operation blocking use) **suspends** the kept registration
 //! (`Manager::suspend_credential_row`, with the use revision the denial was
 //! read at) and fails the turn; a later activation that finds the same
@@ -55,6 +55,7 @@ use nebula_credential::{
     Capabilities, CredentialAvailability, CredentialAvailabilityObserver, CredentialBlock,
     CredentialObserveError, CredentialSlotResolveError, CredentialSlotResolver, TenantScope,
 };
+use nebula_error::{Classify, ErrorCategory, ErrorCode, RetryHint};
 use nebula_expression::ExpressionEngine;
 use nebula_resource::{
     CredentialObservedAt, CredentialSlotInstall, CredentialUnavailableReason, Manager,
@@ -171,6 +172,77 @@ pub enum StoredResourceActivationError {
     Cancelled,
 }
 
+impl Classify for StoredResourceActivationError {
+    fn category(&self) -> ErrorCategory {
+        match self {
+            Self::NotFound { .. } => ErrorCategory::NotFound,
+            Self::KindMismatch { .. } | Self::UnknownKind { .. } => ErrorCategory::Conflict,
+            Self::InvalidTenantScope
+            | Self::UndeclaredSlot { .. }
+            | Self::UndeclaredAccountSlot { .. }
+            | Self::MissingRequiredSlot { .. }
+            | Self::InvalidCredentialSelector { .. } => ErrorCategory::Validation,
+            Self::NoCredentialResolver { .. } => ErrorCategory::Unsupported,
+            Self::Credential { source, .. } => match classify(source) {
+                CredentialClass::Transient | CredentialClass::Blocked(_) => {
+                    ErrorCategory::Unavailable
+                },
+                CredentialClass::Terminal => ErrorCategory::Authentication,
+            },
+            Self::Storage(StorageError::Timeout { .. } | StorageError::Connection(_)) => {
+                ErrorCategory::Unavailable
+            },
+            Self::Storage(_) => ErrorCategory::Internal,
+            Self::Register(source) => source.category(),
+            Self::TimedOut(_) => ErrorCategory::Timeout,
+            Self::Cancelled => ErrorCategory::Cancelled,
+        }
+    }
+
+    fn code(&self) -> ErrorCode {
+        ErrorCode::new(match self {
+            Self::InvalidTenantScope => "ENGINE:RESOURCE_TENANT_SCOPE_INVALID",
+            Self::NotFound { .. } => "ENGINE:RESOURCE_ROW_NOT_FOUND",
+            Self::KindMismatch { .. } => "ENGINE:RESOURCE_KIND_MISMATCH",
+            Self::UnknownKind { .. } => "ENGINE:RESOURCE_KIND_UNKNOWN",
+            Self::UndeclaredSlot { .. } | Self::UndeclaredAccountSlot { .. } => {
+                "ENGINE:RESOURCE_SLOT_UNDECLARED"
+            },
+            Self::MissingRequiredSlot { .. } => "ENGINE:RESOURCE_SLOT_UNBOUND",
+            Self::InvalidCredentialSelector { .. } => "ENGINE:RESOURCE_SLOT_SELECTOR_INVALID",
+            Self::NoCredentialResolver { .. } => "ENGINE:RESOURCE_CREDENTIAL_RESOLVER_MISSING",
+            Self::Credential { .. } => "ENGINE:RESOURCE_CREDENTIAL_UNRESOLVED",
+            Self::Storage(_) => "ENGINE:RESOURCE_ROW_READ",
+            Self::Register(source) => return source.code(),
+            Self::TimedOut(_) => "ENGINE:RESOURCE_ACTIVATION_TIMED_OUT",
+            Self::Cancelled => "ENGINE:RESOURCE_ACTIVATION_CANCELLED",
+        })
+    }
+
+    fn is_retryable(&self) -> bool {
+        match self {
+            Self::Register(source) => source.is_retryable(),
+            _ => self.category().is_default_retryable(),
+        }
+    }
+
+    fn retry_hint(&self) -> Option<RetryHint> {
+        match self {
+            Self::Credential {
+                source: CredentialSlotResolveError::RefreshInFlight { retry_after },
+                ..
+            } => Some(RetryHint::after(*retry_after)),
+            // The hint an acquire of the suspended row gives.
+            Self::Credential { source, .. } => match classify(source) {
+                CredentialClass::Blocked(reason) => Some(RetryHint::after(reason.retry_after())),
+                CredentialClass::Transient | CredentialClass::Terminal => None,
+            },
+            Self::Register(source) => source.retry_hint(),
+            _ => None,
+        }
+    }
+}
+
 /// Engine-owned collaborators an activation registers through.
 pub struct ActivationContext<'a> {
     /// Closed `kind → factory` allowlist.
@@ -236,12 +308,64 @@ pub enum RowState {
 
 #[derive(Debug, Clone)]
 struct ActiveRow {
+    /// Stored version the registration serves.
     version: u64,
+    /// What it was registered from.
+    definition: RowDefinition,
     activated: ActivatedResource,
     /// The credentials this registration was built with: checked against
     /// the credential store on every activation, and bound into the
     /// rotation index (released when a re-registration keeps the identity).
     bindings: Vec<BoundCredential>,
+}
+
+/// The part of a stored row its registration is made from. Two versions that
+/// agree on it need one registration.
+#[derive(Clone, PartialEq)]
+struct RowDefinition {
+    kind: String,
+    config: serde_json::Value,
+    credential_bindings: std::collections::BTreeMap<String, String>,
+    topology: Option<serde_json::Value>,
+    resilience_override: Option<serde_json::Value>,
+}
+
+impl From<&ResourceRow> for RowDefinition {
+    fn from(row: &ResourceRow) -> Self {
+        // Every field is named, so one added to the row has to be placed.
+        let ResourceRow {
+            kind,
+            config,
+            credential_bindings,
+            topology,
+            resilience_override,
+            id: _,
+            workspace_id: _,
+            slug: _,
+            display_name: _,
+            created_at: _,
+            created_by: _,
+            version: _,
+            deleted_at: _,
+        } = row;
+        Self {
+            kind: kind.clone(),
+            config: config.clone(),
+            credential_bindings: credential_bindings.clone(),
+            topology: topology.clone(),
+            resilience_override: resilience_override.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for RowDefinition {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The config may hold what an operator would not log.
+        formatter
+            .debug_struct("RowDefinition")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One credential a registration resolved, and the material it got.
@@ -297,7 +421,7 @@ pub struct StoredResourceActivator {
 #[derive(Debug)]
 struct PendingRetirement {
     row: (Scope, ResourceId),
-    stale: ActiveRow,
+    stale: ActivatedResource,
 }
 
 type HmacSha256 = hmac::Hmac<sha2::Sha256>;
@@ -613,7 +737,7 @@ impl StoredResourceActivator {
         }
         tracked.failed_version = None;
         if let Some(stale) = tracked.active.take() {
-            self.retire(context, key, stale);
+            self.retire(context, key, stale.activated);
             tracing::debug!(
                 target: "nebula_engine::resource_activation",
                 %resource_id,
@@ -633,15 +757,20 @@ impl StoredResourceActivator {
 
     /// Retires `stale`, the registration row `row` no longer serves, keeping
     /// it for a later sweep when the manager cannot take it yet.
-    fn retire(&self, context: &ActivationContext<'_>, row: &(Scope, ResourceId), stale: ActiveRow) {
+    fn retire(
+        &self,
+        context: &ActivationContext<'_>,
+        row: &(Scope, ResourceId),
+        stale: ActivatedResource,
+    ) {
         let mut pending = self
             .pending_retirements
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if retire(context, &stale.activated) {
+        if retire(context, &stale) {
             // Retiring an identity removed its registry row: an earlier
             // pushed-back registration of it has nothing left to retire.
-            pending.retain(|entry| entry.stale.activated != stale.activated);
+            pending.retain(|entry| entry.stale != stale);
         } else {
             pending.push(PendingRetirement {
                 row: row.clone(),
@@ -676,7 +805,7 @@ impl StoredResourceActivator {
         let mut still_pending: Vec<PendingRetirement> = Vec::new();
         let mut retired: Vec<ActivatedResource> = Vec::new();
         for entry in pending {
-            if retired.contains(&entry.stale.activated) {
+            if retired.contains(&entry.stale) {
                 continue;
             }
             // A row not tracked any more gets an (empty) entry to lock, which
@@ -690,10 +819,10 @@ impl StoredResourceActivator {
             let serving = tracked
                 .active
                 .as_ref()
-                .is_some_and(|active| active.activated == entry.stale.activated);
+                .is_some_and(|active| active.activated == entry.stale);
             if !serving {
-                if retire(context, &entry.stale.activated) {
-                    retired.push(entry.stale.activated);
+                if retire(context, &entry.stale) {
+                    retired.push(entry.stale);
                 } else {
                     still_pending.push(entry);
                 }
@@ -703,7 +832,7 @@ impl StoredResourceActivator {
             // The empty entry this retry may have created is not kept.
             self.reap_if_empty(&row);
         }
-        still_pending.retain(|entry| !retired.contains(&entry.stale.activated));
+        still_pending.retain(|entry| !retired.contains(&entry.stale));
         self.pending_retirements
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -727,7 +856,7 @@ impl StoredResourceActivator {
         let Some(row) = row.filter(|row| row.deleted_at.is_none()) else {
             tracked.failed_version = None;
             if let Some(stale) = tracked.active.take() {
-                self.retire(context, &(scope.clone(), resource_id), stale);
+                self.retire(context, &(scope.clone(), resource_id), stale.activated);
             }
             return Err(StoredResourceActivationError::NotFound { resource_id });
         };
@@ -739,12 +868,16 @@ impl StoredResourceActivator {
             });
         }
         tracked.reading = Some(row.version);
-        if let Some((activated, mut bindings)) = tracked
+        let definition = RowDefinition::from(&row);
+        if let Some(current) = tracked
             .active
-            .as_ref()
-            .filter(|current| current.version == row.version)
-            .map(|current| (current.activated.clone(), current.bindings.clone()))
+            .as_mut()
+            .filter(|current| current.definition == definition)
         {
+            // A new version that only renames the row is served as it is.
+            current.version = row.version;
+            let activated = current.activated.clone();
+            let mut bindings = current.bindings.clone();
             // Captured before the credentials are read: a suspension landing
             // after the check supersedes the reopen below.
             let ticket = context
@@ -807,7 +940,7 @@ impl StoredResourceActivator {
                 CredentialCheck::Terminal(error) => {
                     tracked.failed_version = Some(row.version);
                     if let Some(stale) = tracked.active.take() {
-                        self.retire(context, &(scope.clone(), resource_id), stale);
+                        self.retire(context, &(scope.clone(), resource_id), stale.activated);
                     }
                     return Err(error);
                 },
@@ -851,6 +984,7 @@ impl StoredResourceActivator {
         tracked.failed_version = None;
         let previous = tracked.active.replace(ActiveRow {
             version: row.version,
+            definition,
             activated: activated.clone(),
             bindings,
         });
@@ -859,7 +993,7 @@ impl StoredResourceActivator {
         // changed identity leaves the old registry row behind unless it is
         // retired here.
         if let Some(previous) = previous.filter(|previous| previous.activated != activated) {
-            self.retire(context, &(scope.clone(), resource_id), previous);
+            self.retire(context, &(scope.clone(), resource_id), previous.activated);
         }
         tracing::debug!(
             target: "nebula_engine::resource_activation",
@@ -889,7 +1023,7 @@ impl StoredResourceActivator {
             // registration, whichever slot's change led here.
             CredentialClass::Terminal => {
                 if let Some(stale) = tracked.active.take() {
-                    self.retire(context, row, stale);
+                    self.retire(context, row, stale.activated);
                 }
             },
             // Denied at its current material: the previous registration is
@@ -1066,8 +1200,6 @@ async fn register_row(
         let unclaimed = Unclaimed {
             context,
             activated: &activated,
-            version: row.version,
-            bindings: &bindings,
             sink,
             claimed: false,
         };
@@ -1107,8 +1239,6 @@ struct RetirementSink<'p> {
 struct Unclaimed<'c, 'a> {
     context: &'c ActivationContext<'a>,
     activated: &'c ActivatedResource,
-    version: u64,
-    bindings: &'c [BoundCredential],
     sink: RetirementSink<'c>,
     claimed: bool,
 }
@@ -1129,11 +1259,7 @@ impl Drop for Unclaimed<'_, '_> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(PendingRetirement {
                     row: self.sink.row.clone(),
-                    stale: ActiveRow {
-                        version: self.version,
-                        activated: self.activated.clone(),
-                        bindings: self.bindings.to_vec(),
-                    },
+                    stale: self.activated.clone(),
                 });
         }
     }

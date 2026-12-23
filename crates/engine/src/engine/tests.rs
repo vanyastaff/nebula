@@ -7158,7 +7158,8 @@ fn resource_binding(
 /// The manifest names exact stored rows per node. Each bound row is
 /// activated and resolves, for its node only, to that row's registry
 /// identity; a row that fails to activate and a node that binds two rows of
-/// one kind are left unresolved instead of failing the turn or guessing.
+/// one kind are refused with their reason instead of failing the turn or
+/// guessing.
 #[tokio::test]
 async fn bound_stored_resources_resolve_per_node_and_fail_closed() {
     let store = Arc::new(nebula_storage::inmem::InMemoryResourceStore::new());
@@ -7200,37 +7201,32 @@ async fn bound_stored_resources_resolve_per_node_and_fail_closed() {
     let plain = ResourceKey::new("activation.plain").unwrap();
     assert_eq!(
         rows.get(&reader).and_then(|keys| keys.get(&plain)),
-        Some(&nebula_resource::SlotIdentity::from_row_bindings(
-            Some(&first.to_string()),
-            std::iter::empty(),
+        Some(&BoundRow::Registered(
+            nebula_resource::SlotIdentity::from_row_bindings(
+                Some(&first.to_string()),
+                std::iter::empty(),
+            )
         )),
     );
-    // Refused keys are pinned to an identity no row carries, never left out:
-    // left out, the node would fall back to any unbound row of the kind.
-    let unavailable = unavailable_row_identity();
+    // Refused kinds are recorded, never left out: left out, the node would
+    // fall back to any unbound row of the kind.
     assert_eq!(
         rows.get(&copier).and_then(|keys| keys.get(&plain)),
-        Some(&unavailable),
+        Some(&BoundRow::Refused(RowRefusal::several_rows())),
         "two rows of one kind on one node must not resolve by key"
     );
     let unknown = ResourceKey::new("activation.unknown").unwrap();
+    let Some(BoundRow::Refused(refusal)) = rows.get(&orphan).and_then(|keys| keys.get(&unknown))
+    else {
+        panic!("a row that failed to activate resolves no row of its kind");
+    };
     assert_eq!(
-        rows.get(&orphan).and_then(|keys| keys.get(&unknown)),
-        Some(&unavailable),
-        "a row that failed to activate resolves no row of its kind"
+        refusal.to_core_error(&unknown).to_string(),
+        "resource unavailable: activation.unknown: resource kind `activation.unknown` is not in \
+         the resource allowlist",
+        "the action is told why, not that nothing is registered"
     );
-    assert!(
-        !engine
-            .resource_manager
-            .as_ref()
-            .expect("manager configured")
-            .has_registered_for_scope_identity(
-                &plain,
-                &nebula_core::scope::Scope::default(),
-                &unavailable
-            ),
-        "no registry row carries the unavailable identity"
-    );
+    assert!(!refusal.is_retryable(), "asking again changes nothing");
 
     engine.remove_execution_resource_context(execution_id);
     assert!(
@@ -7238,6 +7234,318 @@ async fn bound_stored_resources_resolve_per_node_and_fail_closed() {
             .resource_rows_by_execution
             .get(&execution_id)
             .is_none()
+    );
+}
+
+/// A resource store whose reads fail until told otherwise.
+#[derive(Debug)]
+struct OutageResourceStore {
+    inner: Arc<nebula_storage::inmem::InMemoryResourceStore>,
+    down: std::sync::atomic::AtomicBool,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl nebula_storage_port::store::ResourceStore for OutageResourceStore {
+    async fn create(
+        &self,
+        scope: &Scope,
+        row: nebula_storage_port::dto::ResourceRow,
+    ) -> Result<(), StorageError> {
+        self.inner.create(scope, row).await
+    }
+
+    async fn get(
+        &self,
+        scope: &Scope,
+        id: &str,
+    ) -> Result<Option<nebula_storage_port::dto::ResourceRow>, StorageError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.down.load(Ordering::SeqCst) {
+            return Err(StorageError::Connection(
+                "refused at db.internal:5432".to_owned(),
+            ));
+        }
+        self.inner.get(scope, id).await
+    }
+
+    async fn list(
+        &self,
+        scope: &Scope,
+    ) -> Result<Vec<nebula_storage_port::dto::ResourceRow>, StorageError> {
+        self.inner.list(scope).await
+    }
+
+    async fn update(
+        &self,
+        scope: &Scope,
+        row: nebula_storage_port::dto::ResourceRow,
+        expected_version: u64,
+    ) -> Result<(), StorageError> {
+        self.inner.update(scope, row, expected_version).await
+    }
+
+    async fn soft_delete(&self, scope: &Scope, id: &str) -> Result<(), StorageError> {
+        self.inner.soft_delete(scope, id).await
+    }
+}
+
+/// A row that could not be activated for a reason that passes is activated
+/// again for the node's retry. A retry runs in the same turn, so without that
+/// it would only meet the same refusal.
+#[tokio::test]
+async fn a_retry_activates_a_refused_row_again() {
+    let inner = Arc::new(nebula_storage::inmem::InMemoryResourceStore::new());
+    let scope = Scope::new(
+        nebula_core::WorkspaceId::new().to_string(),
+        nebula_core::OrgId::new().to_string(),
+    );
+    let row = store_plain_row(&inner, &scope, "activation.plain").await;
+    let gone = nebula_core::ResourceId::new();
+    let store = Arc::new(OutageResourceStore {
+        inner,
+        down: std::sync::atomic::AtomicBool::new(true),
+        reads: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let (engine, _) = make_engine(Arc::new(ActionRegistry::new()));
+    let engine = engine
+        .with_resource_manager(Arc::new(nebula_resource::Manager::new()))
+        .with_resource_registrars(crate::resource::activation::tests::registrars())
+        .with_stored_resources(crate::resource::StoredResourceActivator::new(
+            Arc::clone(&store) as Arc<dyn nebula_storage_port::store::ResourceStore>,
+        ));
+    let reader = node_key!("reader");
+    let writer = node_key!("writer");
+    let plain = ResourceKey::new("activation.plain").unwrap();
+    let manifest = nebula_execution::ExecutionBindingManifestV2::new([
+        resource_binding(&reader, "db", row, "activation.plain"),
+        resource_binding(&writer, "db", gone, "activation.plain"),
+    ])
+    .unwrap();
+    let execution_id = ExecutionId::new();
+    let cancel = CancellationToken::new();
+    engine
+        .activate_bound_resources(execution_id, &scope, &manifest, &cancel)
+        .await;
+    engine
+        .credential_bindings_by_execution
+        .insert(execution_id, Arc::new(manifest));
+    let resolved = |node: &NodeKey| {
+        engine
+            .resource_rows_by_execution
+            .get(&execution_id)
+            .and_then(|rows| rows.get(node)?.get(&plain).cloned())
+            .expect("the kind is always answered")
+    };
+    let BoundRow::Refused(refusal) = resolved(&reader) else {
+        panic!("the store was down");
+    };
+    assert!(refusal.is_retryable());
+    let shown = refusal.to_core_error(&plain).to_string();
+    assert!(
+        shown.contains("resource storage read failed") && !shown.contains("db.internal"),
+        "the action learns what failed, not the store's address: {shown}"
+    );
+
+    store.down.store(false, Ordering::SeqCst);
+    let nodes = [reader.clone()];
+    engine
+        .reactivate_refused_rows(execution_id, &scope, &nodes, &cancel)
+        .await;
+    assert!(matches!(resolved(&reader), BoundRow::Registered(_)));
+    assert!(
+        matches!(resolved(&writer), BoundRow::Refused(refusal) if refusal.is_retryable()),
+        "only the node being retried is looked at"
+    );
+
+    // What is served, and what will never be, is not read again.
+    let nodes = [writer.clone()];
+    engine
+        .reactivate_refused_rows(execution_id, &scope, &nodes, &cancel)
+        .await;
+    assert!(matches!(resolved(&writer), BoundRow::Refused(refusal) if !refusal.is_retryable()));
+    let reads = store.reads.load(Ordering::SeqCst);
+    engine
+        .reactivate_refused_rows(execution_id, &scope, &[reader, writer], &cancel)
+        .await;
+    assert_eq!(store.reads.load(Ordering::SeqCst), reads);
+}
+
+/// What the nodes of [`a_node_learns_why_and_its_retry_gets_the_resource`] share.
+struct RetryProbe {
+    engine: WorkflowEngine,
+    store: Arc<OutageResourceStore>,
+    scope: Scope,
+    manifest: nebula_execution::ExecutionBindingManifestV2,
+    kind: ResourceKey,
+    refusals: std::sync::Mutex<Vec<String>>,
+}
+
+type SharedProbe = Arc<OnceLock<RetryProbe>>;
+
+/// Binds stored resources to the running execution, as a durable turn does
+/// before its first node.
+struct BindStoredHandler(SharedProbe);
+
+impl Action for BindStoredHandler {
+    const KEY: &'static str = "bind_stored";
+    type Input = serde_json::Value;
+    type Output = serde_json::Value;
+
+    fn metadata() -> ActionMetadata {
+        pure_metadata(nebula_action::metadata_name!("Bind"), "binds a stored row")
+    }
+    fn dependencies() -> &'static Dependencies {
+        static D: OnceLock<Dependencies> = OnceLock::new();
+        D.get_or_init(Dependencies::new)
+    }
+}
+
+impl StatelessAction for BindStoredHandler {
+    async fn execute(
+        &self,
+        input: Self::Input,
+        ctx: &(impl nebula_action::ActionContext + ?Sized),
+    ) -> Result<ActionResult<Self::Output>, ActionError> {
+        let probe = self.0.get().expect("probe set before the run");
+        let execution_id = ctx.scope().execution_id.expect("a node of an execution");
+        probe
+            .engine
+            .activate_bound_resources(
+                execution_id,
+                &probe.scope,
+                &probe.manifest,
+                ctx.cancellation(),
+            )
+            .await;
+        probe
+            .engine
+            .credential_bindings_by_execution
+            .insert(execution_id, Arc::new(probe.manifest.clone()));
+        Ok(ActionResult::success(input))
+    }
+}
+
+/// Asks for the stored resource, notes why it is refused, and ends the outage.
+struct ReadStoredHandler(SharedProbe);
+
+impl Action for ReadStoredHandler {
+    const KEY: &'static str = "read_stored";
+    type Input = serde_json::Value;
+    type Output = serde_json::Value;
+
+    fn metadata() -> ActionMetadata {
+        pure_metadata(nebula_action::metadata_name!("Read"), "reads a stored row")
+    }
+    fn dependencies() -> &'static Dependencies {
+        static D: OnceLock<Dependencies> = OnceLock::new();
+        D.get_or_init(Dependencies::new)
+    }
+}
+
+impl StatelessAction for ReadStoredHandler {
+    async fn execute(
+        &self,
+        input: Self::Input,
+        ctx: &(impl nebula_action::ActionContext + ?Sized),
+    ) -> Result<ActionResult<Self::Output>, ActionError> {
+        let probe = self.0.get().expect("probe set before the run");
+        // The optional lookup: an outage must not look like "not configured".
+        match ctx.resources().try_resource_handle_any(&probe.kind) {
+            Ok(row) => {
+                assert!(row.is_some(), "a bound resource is never absent");
+                Ok(ActionResult::success(input))
+            },
+            Err(error) => {
+                probe
+                    .refusals
+                    .lock()
+                    .expect("refusals lock")
+                    .push(error.to_string());
+                probe.store.down.store(false, Ordering::SeqCst);
+                Err(ActionError::from(error))
+            },
+        }
+    }
+}
+
+/// A node whose resource could not be activated gets the reason as a retryable
+/// error, and the retry its policy allows gets the resource.
+#[tokio::test]
+async fn a_node_learns_why_and_its_retry_gets_the_resource() {
+    let inner = Arc::new(nebula_storage::inmem::InMemoryResourceStore::new());
+    let scope = Scope::new(
+        nebula_core::WorkspaceId::new().to_string(),
+        nebula_core::OrgId::new().to_string(),
+    );
+    let row = store_plain_row(&inner, &scope, "activation.plain").await;
+    let store = Arc::new(OutageResourceStore {
+        inner,
+        down: std::sync::atomic::AtomicBool::new(true),
+        reads: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let shared = SharedProbe::default();
+    let registry = Arc::new(ActionRegistry::new());
+    registry
+        .register_stateless_instance(BindStoredHandler(Arc::clone(&shared)))
+        .expect("valid test catalog definition");
+    registry
+        .register_stateless_instance(ReadStoredHandler(Arc::clone(&shared)))
+        .expect("valid test catalog definition");
+    let (engine, _) = make_engine(registry);
+    let engine = engine
+        .with_resource_manager(Arc::new(nebula_resource::Manager::new()))
+        .with_resource_registrars(crate::resource::activation::tests::registrars())
+        .with_stored_resources(crate::resource::StoredResourceActivator::new(
+            Arc::clone(&store) as Arc<dyn nebula_storage_port::store::ResourceStore>,
+        ));
+    let bind = node_key!("bind");
+    let read = node_key!("read");
+    let manifest = nebula_execution::ExecutionBindingManifestV2::new([resource_binding(
+        &read,
+        "db",
+        row,
+        "activation.plain",
+    )])
+    .unwrap();
+    let probe = shared.get_or_init(|| RetryProbe {
+        engine,
+        store,
+        scope: scope.clone(),
+        manifest,
+        kind: ResourceKey::new("activation.plain").unwrap(),
+        refusals: std::sync::Mutex::default(),
+    });
+    let workflow = make_workflow(
+        vec![
+            NodeDefinition::new(bind.clone(), "bind", "core", "bind_stored").unwrap(),
+            NodeDefinition::new(read.clone(), "read", "core", "read_stored")
+                .unwrap()
+                .with_retry(nebula_workflow::RetryConfig::fixed(3, 1)),
+        ],
+        vec![Connection::new(bind, read)],
+    );
+
+    let result = probe
+        .engine
+        .execute_workflow_with_acquire_scope(
+            &scope,
+            &workflow,
+            serde_json::json!({}),
+            ExecutionBudget::default(),
+            Some(resource_acquire_scope_for(&scope)),
+        )
+        .await
+        .expect("the workflow runs");
+
+    assert_eq!(
+        *probe.refusals.lock().expect("refusals lock"),
+        ["resource unavailable: activation.plain: resource storage read failed"],
+        "one refusal, with its reason: {result:?}"
+    );
+    assert!(
+        result.is_success(),
+        "the retry got the resource: {result:?}"
     );
 }
 
@@ -7552,10 +7860,9 @@ async fn status_publisher_renews_the_heartbeat_during_a_long_publish() {
 }
 
 /// With a manager but no stored-resource activator, a node naming a stored
-/// row is pinned unavailable, never left to resolve some other row of the
-/// same kind.
+/// row is refused it, never left to resolve some other row of the same kind.
 #[tokio::test]
-async fn unwired_activation_pins_stored_bindings_unavailable() {
+async fn unwired_activation_refuses_stored_bindings() {
     let (engine, _) = make_engine(Arc::new(ActionRegistry::new()));
     let engine = engine.with_resource_manager(Arc::new(nebula_resource::Manager::new()));
     let scope = Scope::new(
@@ -7583,7 +7890,7 @@ async fn unwired_activation_pins_stored_bindings_unavailable() {
     let plain = ResourceKey::new("activation.plain").unwrap();
     assert_eq!(
         rows.get(&reader).and_then(|keys| keys.get(&plain)),
-        Some(&unavailable_row_identity())
+        Some(&BoundRow::Refused(RowRefusal::no_activator()))
     );
 }
 
