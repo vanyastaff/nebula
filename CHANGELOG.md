@@ -390,6 +390,11 @@ changes are expected between minor releases — call them out here.
   Before a rollback, deactivate the workflows that need it: an older build
   refuses their plans as `NON_CANONICAL` (`connections.schema`).
 
+- **Reading a credential no longer fails when it changes at that moment.** A
+  rename or a finished refresh between the two reads of a slot projection
+  answered `InvalidState`. The row is now read again, up to three times, and
+  then the answer is the retryable `Unavailable`.
+
 - **A stored resource that cannot be used says why.**
   - An action used to get `RESOURCE_NOT_FOUND`, or an empty optional slot, when
     the resource its workflow binds could not be activated. It now gets

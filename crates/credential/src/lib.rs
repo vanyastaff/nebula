@@ -64,7 +64,6 @@ extern crate self as nebula_credential;
 pub mod contract;
 /// Built-in credential type implementations.
 pub mod credentials;
-/// Public lifecycle status of a stored credential.
 pub(crate) mod lifecycle;
 /// Credential operation metrics — counter names and label helpers.
 pub(crate) mod metrics;
