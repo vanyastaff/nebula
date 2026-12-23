@@ -10,8 +10,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Which renewals a scheme family sanctions, declared in
-/// [`SchemeFamily::refresh_classes`](crate::SchemeFamily::refresh_classes).
+/// Which renewals a scheme family sanctions, as the family declares them.
 pub use nebula_core::auth::RefreshStrategyKind;
 pub use nebula_storage_port::CredentialIncidentRef;
 

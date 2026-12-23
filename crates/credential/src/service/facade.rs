@@ -176,10 +176,10 @@ pub struct CredentialService {
     pub(crate) ops: Arc<DispatchOps<ErasedPendingStore>>,
     pub(crate) observer: Arc<dyn CredentialObserver>,
     pub(crate) acquisition_transport: Arc<dyn AcquisitionTransport>,
-    // Read by `ensure_local_source` on every secret-resolving entry
-    // point. `External` is configurable but its resolution wiring (the
-    // external provider bridge) is not implemented here yet, so it fails
-    // typed rather than silently resolving from the local store.
+    // Read by `ensure_local_source` on every entry point that reads or
+    // changes secret material. `External` is configurable but its resolution
+    // wiring is not implemented here, so it fails typed rather than silently
+    // using the local store.
     pub(crate) source: StateSource,
 }
 
@@ -230,13 +230,12 @@ impl CredentialService {
     ///
     /// The api-layer credential builder's `external_providers`
     /// records an [`StateSource::External`] but the resolution wiring that
-    /// would route through the provider chain is the external provider bridge
-    /// bridge, not yet implemented in this crate. Without this guard a
-    /// caller that configured Vault would silently get material resolved
-    /// from the *local* store — a wrong-source security hazard. Every
-    /// secret-resolving entry point (`create` / `resolve` /
-    /// `continue_resolve`) calls this first so the misconfiguration fails
-    /// loud and typed instead of resolving from the wrong place.
+    /// would route through the provider chain is not implemented in this
+    /// crate. Without this guard a caller that configured Vault would
+    /// silently read, renew or revoke whatever the *local* store holds under
+    /// the same id — a wrong-source security hazard. Every entry point that
+    /// reads or changes secret material calls this first, so the
+    /// misconfiguration fails loud and typed.
     /// `LocalEncrypted` (the default) is the success path.
     pub(crate) fn ensure_local_source(&self) -> Result<(), CredentialServiceError> {
         match &self.source {
