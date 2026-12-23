@@ -522,6 +522,20 @@ fn property_facets(
                 }
             }
         });
+    // The graph has no file kind, so the limits would be lost without a word.
+    let file_limits = validation.file.is_some().then(|| {
+        quote! {
+            if __builder.direction() == #schema::SchemaDirection::Input {
+                return ::core::result::Result::Err(
+                    #schema::ValidationError::builder("schema.type.file_limits")
+                        .param("field", #key)
+                        .message("the definition graph cannot express what a file property takes")
+                        .build()
+                        .into(),
+                );
+            }
+        }
+    });
     let field_type = &field.ty;
     // A serde provider is the codec's default; the literal is the schema's.
     // Admission refuses the graph unless the provider yields the literal.
@@ -583,6 +597,7 @@ fn property_facets(
     };
     Ok(quote! {
         #conditional
+        #file_limits
         let __declaration = #declaration;
         __property = __builder.property(__use, __declaration)?;
         #projected_default

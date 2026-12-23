@@ -4,17 +4,17 @@
 //! report is computed once and cached behind a `OnceLock`.
 
 use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::{
     Data, DataStruct, DeriveInput, Field, Fields, Ident, Token, Type, ext::IdentExt,
-    punctuated::Punctuated,
+    punctuated::Punctuated, spanned::Spanned,
 };
 
 use crate::{
     attrs::{
-        DefaultLit, FieldAttrs, PropertyExpressionMode, PropertyWidget, RangeUpperBound,
-        RenameRule, SchemaStructAttrs, SerdeAttrs, ValidateAttrs, check_skipped_attributes,
-        reject_field_attributes,
+        DefaultLit, FieldAttrs, FileLimits, PropertyExpressionMode, PropertyWidget,
+        RangeUpperBound, RenameRule, SchemaStructAttrs, SerdeAttrs, ValidateAttrs,
+        check_skipped_attributes, reject_field_attributes,
     },
     named_conditions::FieldConditionScope,
     type_infer::{FieldKind, classify, secret_leaf_type},
@@ -355,8 +355,22 @@ fn nested_field_expr(
     binding: &Ident,
     field_property: &TokenStream2,
     position: NestedPosition,
+    file_limits: Option<&FileLimits>,
     crate_path: &TokenStream2,
 ) -> TokenStream2 {
+    let file_check = file_limits.map(|_| {
+        quote_spanned! {ty.span()=>
+            const _: () = ::core::assert!(
+                <#ty as #crate_path::HasSchema>::IS_FILE,
+                "`validate(file(..))` applies only to a `File`, an `Option` or a `Vec` of one"
+            );
+        }
+    });
+    let limits = file_limits.map(|FileLimits { accept, max_size }| {
+        let accept = accept.iter();
+        let max_size = max_size.iter();
+        quote! { #(.accept(#accept))* #(.max_size(#max_size))* }
+    });
     let (fields, mode) = match position {
         NestedPosition::Member => (
             quote! { #crate_path::__private::embedded_record_fields(&nested_key, record)? },
@@ -368,9 +382,10 @@ fn nested_field_expr(
         ),
     };
     quote! {{
+        #file_check
         let nested_key = #key;
         if <#ty as #crate_path::HasSchema>::IS_FILE {
-            let #binding = #crate_path::Property::file(nested_key);
+            let #binding = #crate_path::Property::file(nested_key)#limits;
             #field_property
         } else {
             let nested_schema = <#ty as #crate_path::HasSchema>::schema()?;
@@ -731,10 +746,10 @@ fn build_field_expr_at(
     } else {
         base_property_expr(
             &key,
-            key_str,
+            field,
             inner,
             field_attr,
-            field_name,
+            validate.file.as_ref(),
             &nested_binding,
             crate_path,
         )?
@@ -794,6 +809,7 @@ fn build_field_expr_at(
             &nested_binding,
             &field_property,
             NestedPosition::Member,
+            validate.file.as_ref(),
             crate_path,
         ));
     }
@@ -996,10 +1012,14 @@ fn apply_alias_decorators(
 /// builder tokens, before decoration attributes and validation rules are layered on.
 fn base_property_expr(
     key: &TokenStream2,
-    key_str: &str,
+    FieldContext {
+        name: field_name,
+        key: key_str,
+        ..
+    }: FieldContext<'_>,
     inner: &FieldKind,
     field_attr: &FieldAttrs,
-    field_name: &Ident,
+    file_limits: Option<&FileLimits>,
     nested_binding: &Ident,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
@@ -1043,7 +1063,9 @@ fn base_property_expr(
         },
         FieldKind::IntegerNumber(ty) => integer_field_expr(ty, key, crate_path),
         FieldKind::FloatNumber(ty) => float_field_expr(ty, key, crate_path),
-        FieldKind::List(item_kind) => list_field_expr(field_name, key_str, item_kind, crate_path)?,
+        FieldKind::List(item_kind) => {
+            list_field_expr(field_name, key_str, item_kind, file_limits, crate_path)?
+        },
         FieldKind::Optional(_) => {
             // Cannot nest `Option<Option<T>>`; classify already flattened one layer.
             return Err(syn::Error::new_spanned(
@@ -1262,6 +1284,10 @@ fn ensure_value_rule_applicability(
     validate: &ValidateAttrs,
 ) -> syn::Result<()> {
     let text = field.secret || matches!(kind, FieldKind::String);
+    let value = match kind {
+        FieldKind::List(item) => item,
+        other => other,
+    };
     let numeric = matches!(
         kind,
         FieldKind::IntegerNumber(_) | FieldKind::FloatNumber(_)
@@ -1286,6 +1312,14 @@ fn ensure_value_rule_applicability(
         (
             (validate.pattern.is_some() || validate.url || validate.email) && !text,
             "pattern/url/email validation applies only to string or secret-string properties",
+        ),
+        (
+            validate.file.is_some()
+                && (field.secret
+                    || field.enum_select
+                    || field.fields.is_some()
+                    || !matches!(value, FieldKind::UserDefined(_))),
+            "file validation applies only to `File` properties and lists of them",
         ),
         (
             field.multiline && !matches!(kind, FieldKind::String),
@@ -1371,6 +1405,7 @@ fn ensure_options_applicability(
         pattern: None,
         url: false,
         email: false,
+        file: None,
     } = validate
     else {
         return Err(syn::Error::new_spanned(
@@ -1568,6 +1603,7 @@ fn list_field_expr(
     field_name: &Ident,
     key_str: &str,
     item_kind: &FieldKind,
+    file_limits: Option<&FileLimits>,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     let item_key_str = format!("{key_str}_item");
@@ -1593,6 +1629,7 @@ fn list_field_expr(
                 &binding,
                 &quote! { #binding.into_property() },
                 NestedPosition::ListItem,
+                file_limits,
                 crate_path,
             );
             return Ok(quote! { #crate_path::Property::list(#key).item(#item) });

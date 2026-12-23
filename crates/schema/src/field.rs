@@ -883,16 +883,22 @@ define_field!(FileField {
 } expr: ExpressionMode::Allowed);
 
 impl FileField {
-    /// Suggest accepted MIME patterns to the form. The server does not check
-    /// them.
+    /// Take only files of these types, written as in the `accept` attribute of
+    /// an HTML file input: `.pem,application/pdf,image/*`.
+    ///
+    /// Validation compares an extension with the name, and a type with the
+    /// stated or detected one. A file that passes as a PNG, JPEG, GIF, WebP,
+    /// PDF, ZIP, gzip or Office document also has to begin like one. A link is
+    /// refused only for the type that it states, because nobody has read it.
     #[must_use]
-    pub fn accept(mut self, mime: impl Into<String>) -> Self {
-        self.accept = Some(mime.into());
+    pub fn accept(mut self, types: impl Into<String>) -> Self {
+        self.accept = Some(types.into());
         self
     }
 
-    /// Suggest a maximum file size in bytes to the form. The server does not
-    /// check it.
+    /// Take only files of at most this many bytes.
+    ///
+    /// The size of a file behind a link is not known, so a link passes.
     #[must_use]
     pub const fn max_size(mut self, bytes: u64) -> Self {
         self.max_size = Some(bytes);

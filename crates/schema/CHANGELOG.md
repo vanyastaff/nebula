@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Option` and `Vec` and as the payload of an enum variant. As the whole input or
   output, `File` has an open root.
 - Text is `Assignability::Unknown` for a `file` field, because it may be a link.
+- `#[property(validate(file(accept = .., max_size = ..)))]` sets the limits of a
+  `File` member, or of each file in a list.
 
 ### Changed: File Fields
 
@@ -85,6 +87,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The JSON Schema export describes the file object instead of a string, and
   states the type that a rule on the field needs: a pattern refuses the object
   form in the export too, as it does on the server.
+
+- `accept` and `max_size` were hints; the server now checks them. A file is refused
+  with `file.max_size`, `file.type`, or `file.content` when it does not begin like
+  the common format that its name or type states. A link is refused only for the
+  type that it states.
+- An `accept` list is written as in an HTML file input, and a malformed one fails
+  construction with `file.invalid_accept`.
 
 ### Removed: Computed Fields
 

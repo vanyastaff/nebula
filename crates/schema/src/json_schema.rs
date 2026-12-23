@@ -414,7 +414,7 @@ fn field_schema_value(
         Property::Object(f) => object_schema(f, budget)?,
         Property::List(f) => list_schema(f, budget)?,
         Property::Mode(f) => mode_schema(f, budget)?,
-        Property::File(f) => file_schema(f.multiple),
+        Property::File(f) => file_schema(f),
         Property::Json(_) => Map::new(),
         // The fields are known only at run time, so the record stays open.
         Property::Dynamic(field) if field.loader.is_some() => primitive_schema("object"),
@@ -664,9 +664,13 @@ fn mode_schema(
 }
 
 /// A [`File`](crate::File): an object with its content or a link to it, or a
-/// bare link.
-fn file_schema(multiple: bool) -> Map<String, Value> {
+/// bare link. The `accept` list stays an annotation: it reads the content.
+fn file_schema(field: &crate::FileField) -> Map<String, Value> {
     use crate::file::{FILE_TYPE, FILE_URL, MAX_FILE_NAME_CHARS};
+    let max_size = field
+        .max_size
+        .unwrap_or(u64::MAX)
+        .min(crate::MAX_INLINE_FILE_BYTES as u64);
     let url = serde_json::json!({"type": "string", "format": "uri", "pattern": FILE_URL});
     let object = serde_json::json!({
         "type": "object",
@@ -680,15 +684,22 @@ fn file_schema(multiple: bool) -> Map<String, Value> {
                 "not": {"enum": [".", ".."]}
             },
             "mime_type": {"type": "string"},
-            "size": {"type": "integer", "minimum": 0, "maximum": crate::MAX_INLINE_FILE_BYTES},
-            "data": {"type": "string", "contentEncoding": "base64"},
+            "size": {"type": "integer", "minimum": 0},
+            "data": {
+                "type": "string",
+                "contentEncoding": "base64",
+                "maxLength": max_size.div_ceil(3) * 4
+            },
             "url": url
         },
-        "oneOf": [{"required": ["data"]}, {"required": ["url"]}]
+        "oneOf": [{"required": ["data"]}, {"required": ["url"]}],
+        // A link may state any size.
+        "if": {"required": ["data"]},
+        "then": {"properties": {"size": {"maximum": max_size}}}
     });
     let mut file = Map::new();
     file.insert("anyOf".to_owned(), Value::Array(vec![url, object]));
-    if multiple {
+    if field.multiple {
         let mut out = primitive_schema("array");
         out.insert("items".to_owned(), Value::Object(file));
         out

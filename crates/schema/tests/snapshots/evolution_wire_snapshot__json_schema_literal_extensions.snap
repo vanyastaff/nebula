@@ -36,6 +36,11 @@ expression: exported
             "type": "string"
           },
           {
+            "if": {
+              "required": [
+                "data"
+              ]
+            },
             "oneOf": [
               {
                 "required": [
@@ -54,6 +59,7 @@ expression: exported
               },
               "data": {
                 "contentEncoding": "base64",
+                "maxLength": 0,
                 "type": "string"
               },
               "mime_type": {
@@ -71,7 +77,6 @@ expression: exported
                 "type": "string"
               },
               "size": {
-                "maximum": 524288,
                 "minimum": 0,
                 "type": "integer"
               },
@@ -84,6 +89,13 @@ expression: exported
             "required": [
               "$type"
             ],
+            "then": {
+              "properties": {
+                "size": {
+                  "maximum": 0
+                }
+              }
+            },
             "type": "object"
           }
         ]
@@ -103,6 +115,11 @@ expression: exported
               "type": "string"
             },
             {
+              "if": {
+                "required": [
+                  "data"
+                ]
+              },
               "oneOf": [
                 {
                   "required": [
@@ -121,6 +138,7 @@ expression: exported
                 },
                 "data": {
                   "contentEncoding": "base64",
+                  "maxLength": 0,
                   "type": "string"
                 },
                 "mime_type": {
@@ -138,7 +156,6 @@ expression: exported
                   "type": "string"
                 },
                 "size": {
-                  "maximum": 524288,
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -151,6 +168,13 @@ expression: exported
               "required": [
                 "$type"
               ],
+              "then": {
+                "properties": {
+                  "size": {
+                    "maximum": 0
+                  }
+                }
+              },
               "type": "object"
             }
           ]
@@ -282,6 +306,11 @@ expression: exported
           "type": "string"
         },
         {
+          "if": {
+            "required": [
+              "data"
+            ]
+          },
           "oneOf": [
             {
               "required": [
@@ -300,6 +329,7 @@ expression: exported
             },
             "data": {
               "contentEncoding": "base64",
+              "maxLength": 699052,
               "type": "string"
             },
             "mime_type": {
@@ -317,7 +347,6 @@ expression: exported
               "type": "string"
             },
             "size": {
-              "maximum": 524288,
               "minimum": 0,
               "type": "integer"
             },
@@ -330,6 +359,13 @@ expression: exported
           "required": [
             "$type"
           ],
+          "then": {
+            "properties": {
+              "size": {
+                "maximum": 524288
+              }
+            }
+          },
           "type": "object"
         }
       ],
@@ -346,6 +382,11 @@ expression: exported
             "type": "string"
           },
           {
+            "if": {
+              "required": [
+                "data"
+              ]
+            },
             "oneOf": [
               {
                 "required": [
@@ -364,6 +405,7 @@ expression: exported
               },
               "data": {
                 "contentEncoding": "base64",
+                "maxLength": 699052,
                 "type": "string"
               },
               "mime_type": {
@@ -381,7 +423,6 @@ expression: exported
                 "type": "string"
               },
               "size": {
-                "maximum": 524288,
                 "minimum": 0,
                 "type": "integer"
               },
@@ -394,6 +435,13 @@ expression: exported
             "required": [
               "$type"
             ],
+            "then": {
+              "properties": {
+                "size": {
+                  "maximum": 524288
+                }
+              }
+            },
             "type": "object"
           }
         ]

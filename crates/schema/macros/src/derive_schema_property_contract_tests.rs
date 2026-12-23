@@ -89,6 +89,22 @@ fn empty_rule_bounds_are_rejected() {
 }
 
 #[test]
+fn malformed_file_limits_are_rejected() {
+    for (limits, message) in [
+        ("", "requires"),
+        ("min_size = 1", "must be"),
+        ("max_size = 1, max_size = 2", "duplicate"),
+        ("accept = pdf", "string literal"),
+        ("max_size = -1", "number of bytes"),
+    ] {
+        rejects(
+            &format!("struct C {{ #[property(validate(file({limits})))] x: File }}"),
+            message,
+        );
+    }
+}
+
+#[test]
 fn incompatible_value_rules_are_rejected() {
     for (rule, ty) in [
         ("range(1..=3)", "String"),
@@ -96,6 +112,8 @@ fn incompatible_value_rules_are_rejected() {
         ("url", "bool"),
         ("email", "Vec<String>"),
         ("length(min = 1)", "bool"),
+        ("file(max_size = 1)", "String"),
+        ("file(accept = \".pdf\")", "Vec<u8>"),
     ] {
         rejects(
             &format!("struct C {{ #[property(validate({rule}))] x: {ty} }}"),

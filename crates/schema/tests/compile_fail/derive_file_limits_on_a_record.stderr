@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: `validate(file(..))` applies only to a `File`, an `Option` or a `Vec` of one
+  --> tests/compile_fail/derive_file_limits_on_a_record.rs:11:14
+   |
+11 |     address: Address,
+   |              ^^^^^^^ evaluation of `<Order as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
