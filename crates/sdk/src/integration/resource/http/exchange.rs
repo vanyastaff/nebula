@@ -77,11 +77,7 @@ pub(super) fn classify(status: StatusCode, headers: &HeaderMap, accepted: bool) 
 }
 
 /// Records `sent` on the exchange span and hands `error` back.
-pub(super) fn failed(
-    span: &tracing::Span,
-    sent: SentState,
-    error: OperationError,
-) -> OperationError {
+fn failed(span: &tracing::Span, sent: SentState, error: OperationError) -> OperationError {
     span.record("sent", sent.as_str());
     error
 }
@@ -190,7 +186,13 @@ pub(super) fn admit_head(
     }
 }
 
-/// One exchange on an attempt's `transport`, end to end.
+/// What an exchange the provider answered hands back: the response, or why it
+/// cannot be handed over although the provider applied the request.
+type Answer = Result<Response, OperationError>;
+
+/// One exchange on an attempt's `transport`, end to end. The outer error is
+/// the attempt's, classified; the inner one is this side's alone, so the
+/// attempt still counts as applied.
 async fn exchange<R, M>(
     transport: &HttpTransport,
     credentials: &R::Pinned,
@@ -198,7 +200,7 @@ async fn exchange<R, M>(
     request: &Request<M>,
     deadline: Option<Instant>,
     span: &tracing::Span,
-) -> Result<Response, OperationError>
+) -> Result<Answer, OperationError>
 where
     R: HttpApi,
     R::Instance: AsRef<HttpTransport>,
@@ -215,19 +217,24 @@ where
     let status = response.status();
     admit_head(&response, request.accepts(status), span)?;
 
+    // The head already said the provider took the request: a body too large
+    // to read is no rejection, and repeating the request would not help.
     let over_budget = || {
-        failed(
+        Ok(Err(failed(
             span,
             SentState::Sent,
-            OperationError::rejected("response body exceeds its byte budget"),
-        )
+            OperationError::new(
+                ErrorKind::Permanent,
+                "response body exceeds its byte budget",
+            ),
+        )))
     };
     let budget = request.body_budget(limits.max_response_bytes);
     if response
         .content_length()
         .is_some_and(|length| length > budget)
     {
-        return Err(over_budget());
+        return over_budget();
     }
     let mut body = BytesMut::new();
     loop {
@@ -235,7 +242,7 @@ where
             Ok(Some(chunk)) => {
                 let room = budget.saturating_sub(body.len() as u64);
                 if chunk.len() as u64 > room {
-                    return Err(over_budget());
+                    return over_budget();
                 }
                 body.extend_from_slice(&chunk);
             },
@@ -251,7 +258,7 @@ where
     }
     let headers = std::mem::take(response.headers_mut());
     span.record("sent", SentState::Sent.as_str());
-    Ok(Response::new(status, headers, body.freeze()))
+    Ok(Ok(Response::new(status, headers, body.freeze())))
 }
 
 /// Sends `request` on a granted attempt and finishes it
@@ -276,7 +283,7 @@ where
 /// | `429`, or `503` with `Retry-After` | `throttled` (the quota pauses) | `Sent` | `Exhausted { retry_after }` |
 /// | `408`, `425`, other `5xx` | `interrupted` | `MaybeSent` | `Transient` |
 /// | other `4xx` (`401` / `403` included) | `rejected` | `Sent` | `Permanent`, detail the reason phrase |
-/// | body over its budget | `rejected` | `Sent` | `Permanent` |
+/// | body over its budget | success: the provider applied the request, and an execution journal records it without output | `Sent` | `Permanent` |
 /// | body read failed | `interrupted` | `MaybeSent` | `Transient` |
 ///
 /// The unit's deadline drops an exchange still waiting (`MaybeSent`). A
@@ -309,7 +316,7 @@ where
     .instrument(span.clone())
     .await;
     attempt.finish(&result).await;
-    result
+    result?
 }
 
 /// A buffered request as a unit: one exchange per attempt through
@@ -362,7 +369,7 @@ where
             .instrument(span.clone())
             .await
         })
-        .await
+        .await?
     }
 }
 

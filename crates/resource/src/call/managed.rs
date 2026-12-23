@@ -1070,6 +1070,7 @@ impl<R: Provider + PinSlots> OperationCx<'_, R> {
             pinned: pin.pinned(),
             shared,
             cost,
+            granted: tokio::time::Instant::now(),
             settled: false,
         })
     }
@@ -1228,6 +1229,7 @@ impl<R: Provider + PinSlots> OperationCx<'_, R> {
             pinned: pin.pinned(),
             shared,
             cost,
+            granted: tokio::time::Instant::now(),
             settled: false,
         })
     }
@@ -1336,6 +1338,9 @@ pub struct Attempt<'a, R: Provider + PinSlots> {
     pinned: &'a R::Pinned,
     shared: &'a UnitShared,
     cost: Cost,
+    /// When the call may have started: what it says about the rate limit is
+    /// about that moment.
+    granted: tokio::time::Instant,
     settled: bool,
 }
 
@@ -1492,7 +1497,7 @@ impl<R: Provider + PinSlots> Attempt<'_, R> {
             attempt
                 .managed
                 .rate_limiter
-                .report(verdict, attempt.cost.key())
+                .report(verdict, attempt.cost.key(), attempt.granted)
                 .await;
             attempt.shared.set_reporting(None);
         }

@@ -977,6 +977,26 @@ async fn dropping_a_row_stream_mid_stream_releases_the_checkout_and_the_gate() {
     row.submit(Once::at(Cost::FREE)).await.expect("next unit");
 }
 
+/// Nobody is left to read what the call would yield, so it is not made: the
+/// unit ends at once instead of waiting for its slot.
+#[tokio::test(start_paused = true)]
+async fn dropping_a_row_stream_that_waits_for_quota_makes_no_call() {
+    let manager = Manager::new();
+    pooled(&manager, 1, Some(RowLimit::rate(per_second(1, 1))));
+    let row = facade::<StrictPooled>(&manager);
+    row.submit(Once::at(Cost::ONE)).await.expect("the permit");
+
+    let (operation, ended) = row_feed(Cost::ONE, 1);
+    let mut stream = row.submit_streaming(operation, capacity(1));
+    // The unit is lazy: the first poll starts it.
+    let first = tokio::time::timeout(Duration::from_millis(1), stream.next()).await;
+    assert!(first.is_err(), "waits for its slot");
+    assert_eq!(ended.load(Ordering::SeqCst), 0);
+    drop(stream);
+    settle_tasks().await;
+    assert_eq!(ended.load(Ordering::SeqCst), 1, "ended with its stream");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_row_stream_waits_for_quota_with_nothing_checked_out() {
     let manager = Manager::new();

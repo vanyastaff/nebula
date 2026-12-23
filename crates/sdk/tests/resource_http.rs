@@ -17,13 +17,18 @@ use std::{
     num::NonZeroU32,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use nebula_resource::{
-    Manager, RegistrationSpec, ResidentConfig, ScopeLevel, ShutdownConfig, SlotIdentity,
+    AcquireOptions, IdempotencyKey, Manager, RegistrationSpec, ResidentConfig, ScopeLevel,
+    ShutdownConfig, SlotIdentity,
+    call::journal::{
+        CallGrant, CallOutcome, Crossing, EffectJournal, InFlight, JournalIntent, JournalRefusal,
+        JournalSlot, SlotPhase,
+    },
     rate_limit::RowLimit,
 };
 use nebula_sdk::integration::resource::{Component, kind};
@@ -1037,6 +1042,111 @@ async fn a_body_over_its_budget_is_permanent_and_errors_are_not_streamed() {
         .expect_err("an error status is not streamed");
     assert_unit_error(&error, &ErrorKind::Permanent, SentState::Sent);
     assert_eq!(error.detail(), "Not Found");
+}
+
+/// Grants every call and keeps what each one settled as.
+#[derive(Debug, Default)]
+struct Journal {
+    next: AtomicU32,
+    settled: Mutex<Vec<String>>,
+}
+
+impl Journal {
+    fn note(&self, outcome: String) {
+        self.settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(outcome);
+    }
+}
+
+#[async_trait::async_trait]
+impl EffectJournal for Journal {
+    fn next_ordinal(&self) -> u32 {
+        self.next.fetch_add(1, Ordering::SeqCst)
+    }
+
+    async fn prepare(&self, _: &JournalIntent<'_>) -> Result<JournalSlot, JournalRefusal> {
+        let key = IdempotencyKey::new("key-1").expect("key");
+        Ok(JournalSlot::new([1; 16], key, 1, SlotPhase::Runnable))
+    }
+
+    async fn grant(&self, _: &JournalSlot) -> Result<CallGrant, JournalRefusal> {
+        Ok(CallGrant::from_bytes([2; 16]))
+    }
+
+    async fn explain(
+        &self,
+        _: &JournalSlot,
+        _: CallGrant,
+        crossing: Crossing,
+    ) -> Result<(), JournalRefusal> {
+        self.note(format!("{crossing:?}"));
+        Ok(())
+    }
+
+    async fn settle(
+        &self,
+        _: &JournalSlot,
+        _: CallGrant,
+        outcome: CallOutcome<'_>,
+    ) -> Result<(), JournalRefusal> {
+        self.note(format!("{outcome:?}"));
+        Ok(())
+    }
+
+    fn track(&self) -> InFlight {
+        InFlight::new(|| {})
+    }
+
+    fn is_closed(&self) -> bool {
+        false
+    }
+}
+
+/// The provider took the write; only its answer is too large to read. A
+/// journal that recorded a rejection would tell a later run that nothing
+/// happened.
+#[tokio::test]
+async fn a_write_answered_over_the_body_budget_is_recorded_as_applied() {
+    let chunked =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n";
+    let answers = [ok(&"x".repeat(16)), Reply::Bytes(chunked.to_owned())];
+    for answer in answers {
+        let server = Server::start(vec![answer]).await;
+        let harness = Harness::new(
+            Auth::Bearer,
+            HttpConfig::new(&server.base).with_max_response_bytes(8),
+            None,
+        );
+        harness.api.token.store(token(TOKEN));
+        let journal = Arc::new(Journal::default());
+        let context = ResourceContext::minimal(Default::default(), CancellationToken::new());
+        let row = harness
+            .manager
+            .handle_any_journaled(
+                &nebula_resource::key_of::<Api>(),
+                &context,
+                &AcquireOptions::default(),
+                &SlotIdentity::Unbound,
+                Arc::clone(&journal) as Arc<dyn EffectJournal>,
+            )
+            .expect("handle")
+            .downcast::<ResourceHandle<Api>>()
+            .expect("the row's type");
+
+        let error = row
+            .submit(Request::post("/orders").expect("path").body("{}"))
+            .await
+            .expect_err("the answer is over the budget");
+        assert_unit_error(&error, &ErrorKind::Permanent, SentState::Sent);
+        assert_eq!(server.seen().len(), 1);
+        let settled = journal
+            .settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(*settled, ["AppliedWithoutOutput"]);
+    }
 }
 
 // ── configuration ────────────────────────────────────────────────────────

@@ -95,6 +95,16 @@ impl LeaseBudget {
         }
     }
 
+    /// A permit as [`acquire`](Self::acquire) hands it out, if one is free now
+    /// (none is while others wait: the semaphore hands it to them first).
+    pub(crate) fn try_acquire_queued(self: &Arc<Self>) -> Option<QueuedPermit> {
+        let permit = self.try_acquire().ok()?;
+        Some(QueuedPermit {
+            budget: Arc::clone(self),
+            permit: Some(permit),
+        })
+    }
+
     /// Waits for a permit, first come first served. Only a waiter that is
     /// handed a permit [`QueuedPermit`] could not settle (it comes back during
     /// a [`resize`](Self::resize), or from a wait dropped after it was served)
