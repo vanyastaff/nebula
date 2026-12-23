@@ -27,7 +27,7 @@ async fn a_rename_before_dispatch_is_kept_and_does_not_count_as_a_refresh() {
     ));
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
     let replica = Replica::new(
-        OAuth2Credential,
+        &OAuth2Credential,
         &store,
         &Arc::new(ScriptedClaims::default()),
         &provider,
@@ -61,7 +61,7 @@ async fn material_replaced_before_dispatch_supersedes_the_refresh() {
     ));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let report = replica
         .refresh()
@@ -89,7 +89,7 @@ async fn a_revoke_racing_the_write_back_is_not_undone() {
     ));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -129,7 +129,7 @@ async fn a_rename_racing_the_write_back_keeps_the_rotated_token() {
     ));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let report = replica
         .refresh()
@@ -228,7 +228,7 @@ async fn a_rename_racing_a_reauth_decision_does_not_repeat_the_provider_call() {
     ));
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidGrant));
     let first = Replica::new(
-        OAuth2Credential,
+        &OAuth2Credential,
         &store,
         &Arc::new(ScriptedClaims::default()),
         &provider,
@@ -255,7 +255,7 @@ async fn a_rename_racing_a_reauth_decision_does_not_repeat_the_provider_call() {
     );
 
     let second = Replica::new(
-        OAuth2Credential,
+        &OAuth2Credential,
         &store,
         &Arc::new(ScriptedClaims::default()),
         &provider,
@@ -278,7 +278,7 @@ async fn a_waiting_refresh_counts_the_reauth_it_reads_back_once() {
     let store = Arc::new(ScriptedStore::new(oauth2_row()));
     let claims = Arc::new(ScriptedClaims::held_elsewhere());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let waiting = replica.spawn_refresh();
     claims.wait_for_try_claims(1).await;
@@ -312,7 +312,7 @@ async fn a_revoked_credential_is_not_refreshed() {
     store.revoke();
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -361,7 +361,7 @@ async fn an_answer_about_replaced_material_changes_nothing() {
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(answer));
 
-        let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+        let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
             .refresh()
             .await
             .expect_err("the refresh lost to a material replacement");
@@ -393,7 +393,7 @@ async fn a_revoke_racing_a_refusal_ends_the_refresh_as_not_found() {
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(answer));
 
-        let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+        let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
             .refresh()
             .await
             .expect_err("nothing is left to record the refusal on");
@@ -421,7 +421,7 @@ async fn a_reauth_decision_already_stored_is_reported_without_a_second_write() {
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidGrant));
 
-    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("the provider refused the grant");
@@ -451,7 +451,7 @@ async fn a_stored_reauth_flag_stops_the_refresh_on_either_side_of_the_claim() {
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
 
-        let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+        let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
             .refresh()
             .await
             .expect_err("a refresh cannot stand in for a new authorization");
@@ -476,7 +476,7 @@ async fn a_revoke_between_the_claim_and_the_reload_stops_the_refresh() {
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
 
-    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("a revoked credential must not refresh");
@@ -505,7 +505,7 @@ async fn refresh_behind_another_replica(
     let store = Arc::new(store);
     let claims = Arc::new(ScriptedClaims::held_elsewhere());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let waiting = replica.spawn_refresh();
     claims.wait_for_try_claims(1).await;

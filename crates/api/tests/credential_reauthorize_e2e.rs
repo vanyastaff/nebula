@@ -15,10 +15,8 @@ use nebula_api::{
     },
 };
 use nebula_credential::{
-    CredentialContext, CredentialRegistry, DispatchOps, ErasedPendingStore, PendingState,
-    SecretString,
+    CredentialContext, CredentialRegistry, PendingState, SecretString,
     error::CredentialError,
-    register_interactive_ops, register_runtime_ops,
     resolve::{InteractionRequest, ResolveResult, StaticResolveResult, UserInput},
     scheme::SecretToken,
 };
@@ -88,18 +86,11 @@ impl InteractiveCredential {
 async fn router() -> Router {
     let (state, _) = create_state_with_queue().await;
     let mut registry = CredentialRegistry::new();
-    registry
-        .register(InteractiveCredential, "test")
-        .expect("register");
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<InteractiveCredential, ErasedPendingStore>(&mut ops)
-        .expect("runtime ops");
-    register_interactive_ops::<InteractiveCredential, ErasedPendingStore>(&mut ops)
-        .expect("interactive ops");
+    registry.register(&InteractiveCredential).expect("register");
     let key = Arc::new(
         EnvKeyProvider::from_base64("QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=").expect("key"),
     );
-    let service = with_memory_store_parts(key, registry, ops)
+    let service = with_memory_store_parts(key, registry)
         .await
         .expect("compose");
     app::build_app(

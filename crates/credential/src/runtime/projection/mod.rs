@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Capabilities, CredentialId, CredentialKey, CredentialPersistence, CredentialRegistry,
-    DispatchOps, ErasedPendingStore, StateSource,
+    StateSource,
 };
 
 use crate::TenantScope;
@@ -27,18 +27,11 @@ use slot::{SlotResolutionRequest, resolve_slot_with};
 /// Construction failure for [`CredentialProjectionRuntime`].
 ///
 /// Variants intentionally carry no registry keys, provider names, or backend
-/// diagnostics. Composition code can identify its static registration site,
-/// while traces emitted before return retain the credential key needed by an
-/// operator.
+/// diagnostics. A trace emitted before the return names the credential key an
+/// operator needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CredentialProjectionRuntimeBuildError {
-    /// A registered credential type has no base projection operation.
-    #[error("credential projection operations are incomplete")]
-    ProjectionOpsMissing,
-    /// A registered credential advertises capabilities without matching ops.
-    #[error("credential capability operations are incomplete")]
-    CapabilityOpsMissing,
     /// Dynamic credentials need lease lifecycle authority that projection-only workers do not own.
     #[error("dynamic credentials are not supported by the projection runtime")]
     DynamicUnsupported,
@@ -53,35 +46,26 @@ pub enum CredentialProjectionRuntimeBuildError {
 pub struct CredentialProjectionRuntime {
     store: Arc<dyn CredentialPersistence>,
     registry: Arc<CredentialRegistry>,
-    ops: Arc<DispatchOps<ErasedPendingStore>>,
     source: StateSource,
 }
 
 impl CredentialProjectionRuntime {
     /// Construct a projection runtime from pre-secured collaborators.
     ///
-    /// The registry must have a base projector and matching operation closure
-    /// for every capability it advertises. In particular, `DYNAMIC` is rejected
-    /// because this runtime deliberately has no lease lifecycle.
-    ///
     /// # Errors
     ///
-    /// Returns [`CredentialProjectionRuntimeBuildError::ProjectionOpsMissing`]
-    /// when a registry key has no base projector, or
-    /// [`CredentialProjectionRuntimeBuildError::CapabilityOpsMissing`] when
-    /// any advertised capability lacks a matching operation closure. Dynamic
-    /// credentials return [`CredentialProjectionRuntimeBuildError::DynamicUnsupported`].
+    /// [`CredentialProjectionRuntimeBuildError::DynamicUnsupported`] when a
+    /// registered type is leased per execution: this runtime deliberately has
+    /// no lease lifecycle.
     pub fn from_secure_parts(
         store: Arc<dyn CredentialPersistence>,
         registry: Arc<CredentialRegistry>,
-        ops: Arc<DispatchOps<ErasedPendingStore>>,
         source: StateSource,
     ) -> Result<Self, CredentialProjectionRuntimeBuildError> {
-        validate_projection_parts(registry.as_ref(), ops.as_ref())?;
+        refuse_leased_types(&registry)?;
         Ok(Self {
             store,
             registry,
-            ops,
             source,
         })
     }
@@ -111,7 +95,6 @@ impl CredentialSlotResolver for CredentialProjectionRuntime {
         Box::pin(resolve_slot_with(
             self.store.as_ref(),
             self.registry.as_ref(),
-            self.ops.as_ref(),
             &self.source,
             SlotResolutionRequest {
                 scope,
@@ -159,201 +142,85 @@ impl CredentialAvailabilityObserver for CredentialProjectionRuntime {
     }
 }
 
-fn validate_projection_parts(
+fn refuse_leased_types(
     registry: &CredentialRegistry,
-    ops: &DispatchOps<ErasedPendingStore>,
 ) -> Result<(), CredentialProjectionRuntimeBuildError> {
-    for key in registry.iter_keys() {
-        if !ops.contains(key) {
-            tracing::error!(
-                credential.key = key,
-                "credential projection runtime rejected missing base ops"
-            );
-            return Err(CredentialProjectionRuntimeBuildError::ProjectionOpsMissing);
-        }
-
-        let advertised = registry.capabilities_of(key).unwrap_or_default();
-        if advertised.contains(Capabilities::DYNAMIC) {
-            tracing::error!(
-                credential.key = key,
-                "credential projection runtime rejected dynamic credential"
-            );
-            return Err(CredentialProjectionRuntimeBuildError::DynamicUnsupported);
-        }
-        let missing = advertised.difference(ops.capabilities_of(key));
-        if !missing.is_empty() {
-            tracing::error!(
-                credential.key = key,
-                ?missing,
-                "credential projection runtime rejected missing capability ops"
-            );
-            return Err(CredentialProjectionRuntimeBuildError::CapabilityOpsMissing);
-        }
-    }
-    Ok(())
+    let Some((key, _)) = registry.iter_compatible(Capabilities::DYNAMIC).next() else {
+        return Ok(());
+    };
+    tracing::error!(
+        credential.key = key,
+        "credential projection runtime rejected dynamic credential"
+    );
+    Err(CredentialProjectionRuntimeBuildError::DynamicUnsupported)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        BearerTokenCredential, BearerTokenProperties, Component, Credential, CredentialContext,
-        CredentialError, Dynamic, Metadata, OAuth2Credential, SecretToken,
-        contract::plugin_capability_report, kind, metadata_name, register_refreshable_ops,
-        register_runtime_ops, resolve::StaticResolveResult,
+        AnyCredential, BearerTokenCredential, BearerTokenProperties, CredentialContext,
+        CredentialError, OAuth2Credential, SecretToken, resolve::StaticResolveResult,
     };
 
-    struct DynamicFixtureCredential;
+    struct LeasedCredential;
 
-    impl Component for DynamicFixtureCredential {
-        type Kind = kind::Credential;
+    #[nebula_credential::credential(key = "projection_leased_fixture", name = "Leased")]
+    impl LeasedCredential {
         type Config = BearerTokenProperties;
-
-        const KEY: &'static str = "projection_dynamic_fixture";
-
-        fn metadata() -> Metadata {
-            Metadata::new(
-                metadata_name!("Projection Dynamic Fixture"),
-                "Projection-only runtime dynamic rejection fixture.",
-            )
-        }
-    }
-
-    impl Credential for DynamicFixtureCredential {
         type Scheme = SecretToken;
         type State = SecretToken;
 
-        fn project(state: &Self::State) -> Self::Scheme {
+        fn project(state: &SecretToken) -> SecretToken {
             state.clone()
         }
 
         async fn resolve(
-            properties: &Self::Config,
+            properties: &BearerTokenProperties,
             _ctx: &CredentialContext,
-        ) -> Result<StaticResolveResult<Self::State>, CredentialError> {
+        ) -> Result<StaticResolveResult<SecretToken>, CredentialError> {
             Ok(StaticResolveResult::Complete(SecretToken::new(
                 properties.token.clone(),
             )))
         }
-    }
 
-    impl Dynamic for DynamicFixtureCredential {
         async fn release(
-            _state: &Self::State,
+            _state: &SecretToken,
             _ctx: &CredentialContext,
         ) -> Result<(), CredentialError> {
             Ok(())
         }
     }
 
-    impl plugin_capability_report::IsInteractive for DynamicFixtureCredential {
-        const VALUE: bool = false;
-    }
-    impl plugin_capability_report::IsRefreshable for DynamicFixtureCredential {
-        const VALUE: bool = false;
-    }
-    impl plugin_capability_report::IsRevocable for DynamicFixtureCredential {
-        const VALUE: bool = false;
-    }
-    impl plugin_capability_report::IsTestable for DynamicFixtureCredential {
-        const VALUE: bool = false;
-    }
-    impl plugin_capability_report::IsDynamic for DynamicFixtureCredential {
-        const VALUE: bool = true;
+    fn registry_of(credentials: &[&dyn AnyCredential]) -> CredentialRegistry {
+        let mut registry = CredentialRegistry::new();
+        for credential in credentials {
+            registry
+                .register(*credential)
+                .expect("the fixture is admitted");
+        }
+        registry
     }
 
     #[test]
-    fn accepts_complete_static_projection_registration() {
-        let mut registry = CredentialRegistry::new();
-        registry
-            .register(BearerTokenCredential, "projection-test")
-            .expect("fixture registry key is unique");
-        let mut ops = DispatchOps::new();
-        register_runtime_ops::<BearerTokenCredential, ErasedPendingStore>(&mut ops)
-            .expect("fixture ops key is unique");
-
-        assert_eq!(validate_projection_parts(&registry, &ops), Ok(()));
-    }
-
-    #[test]
-    fn rejects_registry_entry_without_projection_ops() {
-        let mut registry = CredentialRegistry::new();
-        registry
-            .register(BearerTokenCredential, "projection-test")
-            .expect("fixture registry key is unique");
-        let ops = DispatchOps::new();
-
+    fn a_leased_type_is_refused_whatever_else_is_registered() {
         assert_eq!(
-            validate_projection_parts(&registry, &ops),
-            Err(CredentialProjectionRuntimeBuildError::ProjectionOpsMissing)
+            refuse_leased_types(&registry_of(&[&BearerTokenCredential, &OAuth2Credential])),
+            Ok(())
         );
-    }
-
-    #[test]
-    fn rejects_advertised_capability_without_matching_ops() {
-        let mut registry = CredentialRegistry::new();
-        registry
-            .register(OAuth2Credential, "projection-test")
-            .expect("fixture registry key is unique");
-        let mut ops = DispatchOps::new();
-        register_runtime_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)
-            .expect("fixture base ops key is unique");
-        // Deliberately omit every capability registrar. Adding only refresh
-        // would still leave OAuth2's interactive/revoke/test capabilities
-        // incomplete and must remain rejected.
-
         assert_eq!(
-            validate_projection_parts(&registry, &ops),
-            Err(CredentialProjectionRuntimeBuildError::CapabilityOpsMissing)
-        );
-
-        register_refreshable_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)
-            .expect("fixture refresh ops attach to the base entry");
-        assert_eq!(
-            validate_projection_parts(&registry, &ops),
-            Err(CredentialProjectionRuntimeBuildError::CapabilityOpsMissing)
-        );
-    }
-
-    #[test]
-    fn rejects_dynamic_credentials_even_with_base_projection_ops() {
-        let mut registry = CredentialRegistry::new();
-        registry
-            .register(DynamicFixtureCredential, "projection-test")
-            .expect("fixture registry key is unique");
-        let mut ops = DispatchOps::new();
-        register_runtime_ops::<DynamicFixtureCredential, ErasedPendingStore>(&mut ops)
-            .expect("fixture base ops key is unique");
-
-        assert_eq!(
-            validate_projection_parts(&registry, &ops),
+            refuse_leased_types(&registry_of(&[&BearerTokenCredential, &LeasedCredential])),
             Err(CredentialProjectionRuntimeBuildError::DynamicUnsupported)
         );
     }
 
     #[test]
-    fn build_error_debug_and_display_are_payload_free() {
-        let errors = [
-            CredentialProjectionRuntimeBuildError::ProjectionOpsMissing,
-            CredentialProjectionRuntimeBuildError::CapabilityOpsMissing,
-            CredentialProjectionRuntimeBuildError::DynamicUnsupported,
-        ];
-        for error in errors {
-            let rendered = format!("{error:?} {error}");
-            assert!(!rendered.contains("credential.key"));
-            assert!(!rendered.contains("provider"));
-            assert!(!rendered.contains("secret"));
-        }
-    }
-
-    #[test]
-    fn build_error_debug_retains_only_the_typed_variant() {
+    fn the_build_error_names_no_type() {
+        let error = CredentialProjectionRuntimeBuildError::DynamicUnsupported;
+        let rendered = format!("{error:?} {error}");
         assert_eq!(
-            format!(
-                "{:?}",
-                CredentialProjectionRuntimeBuildError::ProjectionOpsMissing
-            ),
-            "ProjectionOpsMissing"
+            rendered,
+            "DynamicUnsupported dynamic credentials are not supported by the projection runtime"
         );
     }
 }

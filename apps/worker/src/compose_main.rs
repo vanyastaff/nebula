@@ -18,7 +18,10 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, fmt};
 
-use nebula_deployment::worker::{ComposeError, ResourceFanoutInputs, build_core_flavor_runtime};
+use nebula_deployment::{
+    CoreRelease,
+    worker::{ComposeError, ResourceFanoutInputs, build_core_flavor_runtime},
+};
 use nebula_engine::ExecutionStores;
 use nebula_storage_port::store::{ControlQueue, ExecutionTurnHandoff, TurnRecovery};
 use nebula_worker_bin::config::{WorkerConfig, WorkerConfigError};
@@ -414,6 +417,9 @@ pub(crate) async fn run() -> Result<(), WorkerRunError> {
 
     let config = WorkerConfig::from_env()?;
     let credential_config = CredentialProjectionConfig::from_env()?;
+    let plugins = CoreRelease::new(config.artifact_set_digest)
+        .map_err(ComposeError::from)?
+        .into_registry();
 
     // Log the active backend. Only emit `db_path` on the SQLite path — on the
     // Postgres path it is the ignored default "nebula-worker.db" and emitting
@@ -442,7 +448,12 @@ pub(crate) async fn run() -> Result<(), WorkerRunError> {
     ) = build_stores(&config, &metrics).await?;
     // Credentials live in the deployment database beside executions and
     // share its pool.
-    let credential_resolver = credential_config.compose(&deployment_database).await?;
+    let credential_resolver = credential_config
+        .compose(
+            &deployment_database,
+            Arc::clone(plugins.credential_registry()),
+        )
+        .await?;
 
     // Assemble the core-flavor builder (boots CorePlugin + wires into engine).
     let (builder, _metrics, plugin_key) = build_core_flavor_runtime(
@@ -846,8 +857,12 @@ mod tests {
                             )
                             .expect("valid fixed test key"),
                         );
+                    let plugins = nebula_deployment::CoreRelease::new(config.artifact_set_digest)
+                        .expect("the linked plugins are admitted")
+                        .into_registry();
                     nebula_worker_bin::credential_projection::build_first_party_projection(
                         store,
+                        std::sync::Arc::clone(plugins.credential_registry()),
                         key_provider,
                     )
                     .expect("credential projection runtime composes")

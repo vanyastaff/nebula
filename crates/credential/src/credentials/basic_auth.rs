@@ -40,9 +40,6 @@ pub struct BasicAuthProperties {
 /// - **Identity projection:** stored state is the scheme itself.
 pub struct BasicAuthCredential;
 
-// ADR-0088 D1: one `impl` block declares the whole credential. `#[credential]`
-// sees only `project` + `resolve` (no capability methods) and emits the
-// `Credential` impl and five all-`false` capability-report consts.
 #[nebula_credential::credential(key = "basic_auth")]
 impl BasicAuthCredential {
     type Config = BasicAuthProperties;

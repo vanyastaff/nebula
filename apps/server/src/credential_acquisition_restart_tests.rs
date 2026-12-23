@@ -19,7 +19,7 @@ use nebula_credential::{
 };
 use nebula_crypto::EncryptedData;
 use nebula_metrics::MetricsRegistry;
-use nebula_storage::credential::{EnvKeyProvider, KeyProvider, SqliteCredentialPersistence};
+use nebula_storage::credential::SqliteCredentialPersistence;
 use nebula_storage_port::{
     CredentialOwner, CredentialPersistence, CredentialSelector, Scope, StoredCredential,
 };
@@ -28,7 +28,8 @@ use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CredentialRuntime, compose_runtime_with_transport, refresh_runtime_ports, sqlite_pending_store,
+    CredentialLifecyclePolicy, CredentialRuntime, CredentialRuntimeParts, compose_runtime_with,
+    encryption, linked_credential_types,
 };
 use crate::credential_adapters::transport_security_tests::TlsFixture;
 
@@ -105,20 +106,16 @@ async fn reopen(
     let store = SqliteCredentialPersistence::connect(database)
         .await
         .expect("admitted file SQLite credential store");
-    let key: Arc<dyn KeyProvider> = Arc::new(
-        EnvKeyProvider::from_base64(super::DEVELOPMENT_KEY_BASE64).expect("fixed fixture key"),
-    );
-    let pending = sqlite_pending_store(&store, Arc::clone(&key), Vec::new());
-    let refresh_ports = refresh_runtime_ports(store.refresh_schedule(), store.refresh_claim_repo());
     let transport = Arc::new(provider.transport(vec![IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))]));
-    let runtime = compose_runtime_with_transport(
-        store.clone(),
-        refresh_ports,
-        pending,
-        key,
-        Vec::new(),
-        Arc::new(MetricsRegistry::new()),
+    let runtime = compose_runtime_with(
+        CredentialRuntimeParts::sqlite(
+            linked_credential_types(),
+            store.clone(),
+            encryption(super::DEVELOPMENT_KEY_BASE64),
+            Arc::new(MetricsRegistry::new()),
+        ),
         transport,
+        CredentialLifecyclePolicy::default(),
     )
     .expect("first-party runtime composes");
     (runtime, store)

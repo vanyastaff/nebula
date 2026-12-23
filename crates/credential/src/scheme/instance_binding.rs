@@ -1,6 +1,7 @@
 //! Cloud/infrastructure instance identity (IMDS, managed identity).
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::{AuthScheme, InstanceBindingFamily};
 
@@ -27,7 +28,7 @@ use crate::{AuthScheme, InstanceBindingFamily};
 /// let binding = InstanceBinding::new("aws", "arn:aws:iam::123456789012:role/MyRole")
 ///     .with_region("us-east-1");
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize, AuthScheme)]
+#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, AuthScheme)]
 #[auth_scheme(pattern = InstanceIdentity, family = InstanceBindingFamily, public)]
 pub struct InstanceBinding {
     provider: String,

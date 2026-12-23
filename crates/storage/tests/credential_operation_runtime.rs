@@ -41,9 +41,8 @@ use nebula_credential::{
     CredentialContext, CredentialController, CredentialControllerError, CredentialDisplay,
     CredentialDisplayPatch, CredentialOperation, CredentialProjectionRuntime, CredentialRegistry,
     CredentialService, CredentialServiceError, CredentialSlotResolveError, CredentialSlotResolver,
-    CredentialTenantAuthority, DispatchOps, ErasedPendingStore, Metadata, NoopObserver,
-    RefreshAttempt, RefreshReport, StateSource, StateWireFingerprint, TenantScope, identity_state,
-    register_refreshable_ops, register_revocable_ops, register_runtime_ops, register_testable_ops,
+    CredentialTenantAuthority, ErasedPendingStore, Metadata, NoopObserver, RefreshAttempt,
+    RefreshReport, StateSource, StateWireFingerprint, TenantScope, identity_state,
 };
 use nebula_storage::credential::{
     CacheConfig, CacheLayer, EncryptionLayer, EnvKeyProvider, InMemoryPendingStore,
@@ -486,19 +485,12 @@ where
     let transport = Arc::new(NoNetworkTransport);
     let mut registry = CredentialRegistry::new();
     registry
-        .register(ProbeCredential, "nebula-storage-test")
+        .register(&ProbeCredential)
         .expect("probe registration");
-    let mut ops = DispatchOps::<ErasedPendingStore>::new();
-    register_runtime_ops::<ProbeCredential, ErasedPendingStore>(&mut ops).expect("runtime ops");
-    register_refreshable_ops::<ProbeCredential, ErasedPendingStore>(&mut ops).expect("refresh ops");
-    register_revocable_ops::<ProbeCredential, ErasedPendingStore>(&mut ops).expect("revoke ops");
-    register_testable_ops::<ProbeCredential, ErasedPendingStore>(&mut ops).expect("test ops");
     let registry = Arc::new(registry);
-    let ops = Arc::new(ops);
     let projection = CredentialProjectionRuntime::from_secure_parts(
         Arc::clone(&store),
         Arc::clone(&registry),
-        Arc::clone(&ops),
         StateSource::LocalEncrypted,
     )
     .expect("projection runtime");
@@ -515,7 +507,6 @@ where
         ),
         ErasedPendingStore::new(Arc::new(InMemoryPendingStore::new())),
         registry,
-        ops,
         Arc::new(NoopObserver::new()),
         transport,
         StateSource::LocalEncrypted,

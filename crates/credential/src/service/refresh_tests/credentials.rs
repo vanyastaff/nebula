@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::contract::plugin_capability_report;
+use crate::contract::{CredentialOperations, DeclaresCredentialOperations};
 use crate::error::{ProviderErrorContext, ProviderErrorKind, SecretFreeMessage};
 use crate::resolve::StaticResolveResult;
 use crate::runtime::{OAuthServerEndpoint, TokenPostRequest};
@@ -53,21 +53,10 @@ macro_rules! test_credential {
             }
         }
 
-        impl plugin_capability_report::IsRefreshable for $credential {
-            const VALUE: bool = true;
-            const POLICY: Option<RefreshPolicy> = Some(<Self as Refreshable>::REFRESH_POLICY);
-        }
-        impl plugin_capability_report::IsInteractive for $credential {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsRevocable for $credential {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsTestable for $credential {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsDynamic for $credential {
-            const VALUE: bool = false;
+        impl DeclaresCredentialOperations for $credential {
+            fn operations() -> CredentialOperations<Self> {
+                CredentialOperations::new().refreshable()
+            }
         }
     };
 }

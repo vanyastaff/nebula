@@ -1,6 +1,10 @@
 use std::{
     assert_matches,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use nebula_schema::{HasSchema, Property, Schema, Transformer, field_key};
@@ -9,51 +13,72 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    Component, CredentialError, DisplayData, InteractionRequest, Interactive, Metadata,
-    NoPendingState, PendingState, PendingStoreError, ResolveResult, SecretString, SecretToken,
-    StaticResolveResult, UserInput,
+    AnyCredential, Component, CredentialError, CredentialRegistry, DisplayData,
+    DynPendingStateStore, InteractionRequest, Metadata, NoPendingState, PendingStoreError,
+    ResolveResult, SecretString, SecretToken, StaticResolveResult, UserInput,
 };
+
+/// `credential` as the only type of a registry, which is how a service runs it.
+fn registered(credential: &dyn AnyCredential) -> CredentialRegistry {
+    let mut registry = CredentialRegistry::new();
+    registry
+        .register(credential)
+        .expect("the fixture is admitted");
+    registry
+}
+
+fn only(registry: &CredentialRegistry) -> &RegisteredCredential {
+    let key = registry.iter_keys().next().expect("one type is registered");
+    registry.get(key).expect("a listed key is registered")
+}
+
+type PendingFuture<'a, T> = OperationFuture<'a, Result<T, PendingStoreError>>;
 
 struct UnusedPendingStore;
 
-impl PendingStateStore for UnusedPendingStore {
-    async fn put<P: PendingState>(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: P,
-    ) -> Result<PendingToken, PendingStoreError> {
+impl DynPendingStateStore for UnusedPendingStore {
+    fn put_serialized<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: Zeroizing<Vec<u8>>,
+        _: Duration,
+    ) -> PendingFuture<'a, PendingToken> {
         panic!("static credential resolution must not write pending state");
     }
 
-    async fn get<P: PendingState>(&self, _: &PendingToken) -> Result<P, PendingStoreError> {
+    fn get_serialized<'a>(&'a self, _: &'a PendingToken) -> PendingFuture<'a, Zeroizing<Vec<u8>>> {
         panic!("static credential resolution must not read pending state");
     }
 
-    async fn get_bound<P: PendingState>(
-        &self,
-        _: &str,
-        _: &PendingToken,
-        _: &str,
-        _: &str,
-    ) -> Result<P, PendingStoreError> {
+    fn get_bound_serialized<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a PendingToken,
+        _: &'a str,
+        _: &'a str,
+    ) -> PendingFuture<'a, Zeroizing<Vec<u8>>> {
         panic!("static credential resolution must not read pending state");
     }
 
-    async fn consume<P: PendingState>(
-        &self,
-        _: &str,
-        _: &PendingToken,
-        _: &str,
-        _: &str,
-    ) -> Result<P, PendingStoreError> {
+    fn consume_serialized<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a PendingToken,
+        _: &'a str,
+        _: &'a str,
+    ) -> PendingFuture<'a, Zeroizing<Vec<u8>>> {
         panic!("static credential resolution must not consume pending state");
     }
 
-    async fn delete(&self, _: &PendingToken) -> Result<(), PendingStoreError> {
+    fn delete<'a>(&'a self, _: &'a PendingToken) -> PendingFuture<'a, ()> {
         panic!("static credential resolution must not delete pending state");
     }
+}
+
+fn unused_pending_store() -> ErasedPendingStore {
+    ErasedPendingStore::new(Arc::new(UnusedPendingStore))
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,11 +104,11 @@ impl HasSchema for NormalizedProperties {
 
 struct NormalizedCredential;
 
-impl Component for NormalizedCredential {
-    type Kind = crate::kind::Credential;
+#[nebula_credential::credential(key = "normalized_test")]
+impl NormalizedCredential {
     type Config = NormalizedProperties;
-
-    const KEY: &'static str = "normalized_test";
+    type Scheme = SecretToken;
+    type State = SecretToken;
 
     fn metadata() -> Metadata {
         Metadata::new(
@@ -91,11 +116,6 @@ impl Component for NormalizedCredential {
             "Normalized credential fixture",
         )
     }
-}
-
-impl Credential for NormalizedCredential {
-    type State = SecretToken;
-    type Scheme = SecretToken;
 
     fn project(state: &Self::State) -> Self::Scheme {
         state.clone()
@@ -113,11 +133,12 @@ impl Credential for NormalizedCredential {
 
 struct HangingCredential;
 
-impl Component for HangingCredential {
-    type Kind = crate::kind::Credential;
+#[nebula_credential::credential(key = "hanging_provider_test")]
+impl HangingCredential {
     type Config = NormalizedProperties;
-
-    const KEY: &'static str = "hanging_provider_test";
+    type Scheme = SecretToken;
+    type State = SecretToken;
+    type Pending = NoPendingState;
 
     fn metadata() -> Metadata {
         Metadata::new(
@@ -125,11 +146,6 @@ impl Component for HangingCredential {
             "Provider timeout classification fixture",
         )
     }
-}
-
-impl Credential for HangingCredential {
-    type State = SecretToken;
-    type Scheme = SecretToken;
 
     fn project(state: &Self::State) -> Self::Scheme {
         state.clone()
@@ -141,10 +157,6 @@ impl Credential for HangingCredential {
     ) -> Result<StaticResolveResult<Self::State>, CredentialError> {
         std::future::pending().await
     }
-}
-
-impl Interactive for HangingCredential {
-    type Pending = NoPendingState;
 
     async fn begin(
         _: &Self::Config,
@@ -162,18 +174,11 @@ impl Interactive for HangingCredential {
     }
 }
 
-fn dispatch() -> DispatchOps<UnusedPendingStore> {
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<NormalizedCredential, _>(&mut ops).unwrap();
-    ops
-}
-
 #[tokio::test]
 async fn registered_ops_pass_the_once_normalized_secret_to_the_provider() {
-    let ops = dispatch();
-    let state = ops
+    let registry = registered(&NormalizedCredential);
+    let state = only(&registry)
         .resolve(
-            NormalizedCredential::KEY,
             json!({"old_token": "a"}),
             &CredentialContext::for_owner("owner"),
         )
@@ -197,12 +202,13 @@ async fn registered_ops_pass_the_once_normalized_secret_to_the_provider() {
 
 #[tokio::test]
 async fn initial_acquisition_carries_conservative_provider_boundary_evidence() {
-    let outcome = dispatch()
+    let registry = registered(&NormalizedCredential);
+    let outcome = only(&registry)
         .acquire(
-            NormalizedCredential::KEY,
             json!({"token": "value"}),
             &CredentialContext::for_owner("owner"),
-            &UnusedPendingStore,
+            &unused_pending_store(),
+            AcquisitionIntent::create_for_key(NormalizedCredential::KEY),
         )
         .await
         .expect("fixture acquisition completes");
@@ -218,34 +224,36 @@ async fn initial_acquisition_carries_conservative_provider_boundary_evidence() {
 
 #[tokio::test(start_paused = true)]
 async fn provider_capable_initial_timeouts_are_outcome_unknown_for_all_entry_paths() {
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<HangingCredential, UnusedPendingStore>(&mut ops)
-        .expect("base fixture registration succeeds");
-    register_interactive_ops::<HangingCredential, UnusedPendingStore>(&mut ops)
-        .expect("interactive fixture registration succeeds");
+    let registry = registered(&HangingCredential);
+    let ops = only(&registry);
+    let pending = unused_pending_store();
     let ctx = CredentialContext::for_owner("owner").with_session_id("session");
     let props = || json!({"token": "value"});
 
     let create_or_update = ops
-        .resolve(HangingCredential::KEY, props(), &ctx)
+        .resolve(props(), &ctx)
         .await
         .err()
         .expect("provider-capable resolve times out ambiguously");
     assert_matches!(create_or_update, CredentialServiceError::OutcomeUnknown);
 
     let initial_acquire = ops
-        .acquire(HangingCredential::KEY, props(), &ctx, &UnusedPendingStore)
+        .acquire(
+            props(),
+            &ctx,
+            &pending,
+            AcquisitionIntent::create_for_key(HangingCredential::KEY),
+        )
         .await
         .err()
         .expect("provider-capable begin times out ambiguously");
     assert_matches!(initial_acquire, CredentialServiceError::OutcomeUnknown);
 
     let reauthorization = ops
-        .acquire_with_intent(
-            HangingCredential::KEY,
+        .acquire(
             props(),
             &ctx,
-            &UnusedPendingStore,
+            &pending,
             AcquisitionIntent::ReauthorizeExisting {
                 credential_id: "cred-1".to_owned(),
                 observed_version: 1,
@@ -261,11 +269,12 @@ async fn provider_capable_initial_timeouts_are_outcome_unknown_for_all_entry_pat
 
 struct InteractiveEvidenceCredential;
 
-impl Component for InteractiveEvidenceCredential {
-    type Kind = crate::kind::Credential;
+#[nebula_credential::credential(key = "interactive_evidence_test")]
+impl InteractiveEvidenceCredential {
     type Config = NormalizedProperties;
-
-    const KEY: &'static str = "interactive_evidence_test";
+    type Scheme = SecretToken;
+    type State = SecretToken;
+    type Pending = NoPendingState;
 
     fn metadata() -> Metadata {
         Metadata::new(
@@ -273,11 +282,6 @@ impl Component for InteractiveEvidenceCredential {
             "Interactive completion evidence fixture",
         )
     }
-}
-
-impl Credential for InteractiveEvidenceCredential {
-    type State = SecretToken;
-    type Scheme = SecretToken;
 
     fn project(state: &Self::State) -> Self::Scheme {
         state.clone()
@@ -291,10 +295,6 @@ impl Credential for InteractiveEvidenceCredential {
             properties.token.clone(),
         )))
     }
-}
-
-impl Interactive for InteractiveEvidenceCredential {
-    type Pending = NoPendingState;
 
     async fn begin(
         _: &Self::Config,
@@ -336,61 +336,62 @@ enum ConsumeFailure {
     Backend,
 }
 
-impl PendingStateStore for ConsumedPendingStore {
-    async fn put<P: PendingState>(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: P,
-    ) -> Result<PendingToken, PendingStoreError> {
-        if self.put_fails {
-            return Err(PendingStoreError::Backend(Box::new(std::io::Error::other(
-                "test pending backend failure",
-            ))));
-        }
-        panic!("completed continuation must not write pending state")
+impl DynPendingStateStore for ConsumedPendingStore {
+    fn put_serialized<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: Zeroizing<Vec<u8>>,
+        _: Duration,
+    ) -> PendingFuture<'a, PendingToken> {
+        assert!(
+            self.put_fails,
+            "completed continuation must not write pending state"
+        );
+        Box::pin(async { Err(backend_failure()) })
     }
 
-    async fn get<P: PendingState>(&self, _: &PendingToken) -> Result<P, PendingStoreError> {
-        panic!("bound continuation must not use unscoped get")
+    fn get_serialized<'a>(&'a self, _: &'a PendingToken) -> PendingFuture<'a, Zeroizing<Vec<u8>>> {
+        panic!("bound continuation must not use unscoped get");
     }
 
-    async fn get_bound<P: PendingState>(
-        &self,
-        _: &str,
-        _: &PendingToken,
-        _: &str,
-        _: &str,
-    ) -> Result<P, PendingStoreError> {
-        serde_json::from_slice(&self.pending)
-            .map_err(|error| PendingStoreError::Backend(Box::new(error)))
+    fn get_bound_serialized<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a PendingToken,
+        _: &'a str,
+        _: &'a str,
+    ) -> PendingFuture<'a, Zeroizing<Vec<u8>>> {
+        Box::pin(async { Ok(Zeroizing::new(self.pending.clone())) })
     }
 
-    async fn consume<P: PendingState>(
-        &self,
-        _: &str,
-        _: &PendingToken,
-        _: &str,
-        _: &str,
-    ) -> Result<P, PendingStoreError> {
+    fn consume_serialized<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a PendingToken,
+        _: &'a str,
+        _: &'a str,
+    ) -> PendingFuture<'a, Zeroizing<Vec<u8>>> {
         self.consume_calls.fetch_add(1, Ordering::Relaxed);
-        match self.consume_failure {
-            ConsumeFailure::None => {},
-            ConsumeFailure::NotFound => return Err(PendingStoreError::NotFound),
-            ConsumeFailure::Backend => {
-                return Err(PendingStoreError::Backend(Box::new(std::io::Error::other(
-                    "test pending backend failure",
-                ))));
-            },
-        }
-        serde_json::from_slice(&self.pending)
-            .map_err(|error| PendingStoreError::Backend(Box::new(error)))
+        Box::pin(async {
+            match self.consume_failure {
+                ConsumeFailure::None => Ok(Zeroizing::new(self.pending.clone())),
+                ConsumeFailure::NotFound => Err(PendingStoreError::NotFound),
+                ConsumeFailure::Backend => Err(backend_failure()),
+            }
+        })
     }
 
-    async fn delete(&self, _: &PendingToken) -> Result<(), PendingStoreError> {
-        panic!("completed continuation must not delete pending state")
+    fn delete<'a>(&'a self, _: &'a PendingToken) -> PendingFuture<'a, ()> {
+        panic!("completed continuation must not delete pending state");
     }
+}
+
+fn backend_failure() -> PendingStoreError {
+    PendingStoreError::Backend(Box::new(std::io::Error::other(
+        "test pending backend failure",
+    )))
 }
 
 #[tokio::test]
@@ -405,30 +406,28 @@ async fn reauthorization_continuation_marks_completion_after_consuming_authority
     let pending = AcquisitionPending::new(intent, NoPendingState);
     let pending = crate::serde_secret::expose_for_serialization(|| serde_json::to_vec(&pending))
         .expect("serialize pending fixture");
-    let store = ConsumedPendingStore {
+    let store = Arc::new(ConsumedPendingStore {
         pending,
         consume_calls: AtomicUsize::new(0),
         consume_failure: ConsumeFailure::None,
         put_fails: false,
-    };
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<InteractiveEvidenceCredential, _>(&mut ops)
-        .expect("base fixture registration succeeds");
-    register_interactive_ops::<InteractiveEvidenceCredential, _>(&mut ops)
-        .expect("interactive fixture registration succeeds");
+    });
+    let registry = registered(&InteractiveEvidenceCredential);
+    let interactive = only(&registry)
+        .interactive()
+        .expect("the fixture is interactive");
 
-    let outcome = ops
-        .continue_with_intent(
-            &PendingToken::generate(),
-            &UserInput::Code {
-                code: "one-time-code".to_owned(),
-            },
-            &CredentialContext::for_owner("owner").with_session_id("session"),
-            &store,
-            expectation,
-        )
-        .await
-        .expect("provider continuation completes");
+    let outcome = (interactive.resume)(
+        &PendingToken::generate(),
+        &UserInput::Code {
+            code: "one-time-code".to_owned(),
+        },
+        &CredentialContext::for_owner("owner").with_session_id("session"),
+        &ErasedPendingStore::new(store.clone()),
+        expectation,
+    )
+    .await
+    .expect("provider continuation completes");
 
     assert_eq!(store.consume_calls.load(Ordering::Relaxed), 1);
     assert!(matches!(
@@ -447,34 +446,32 @@ async fn post_provider_poll_finalization_preserves_exact_vs_unknown_store_failur
     let pending = AcquisitionPending::new(intent, NoPendingState);
     let pending = crate::serde_secret::expose_for_serialization(|| serde_json::to_vec(&pending))
         .expect("serialize pending fixture");
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<InteractiveEvidenceCredential, _>(&mut ops)
-        .expect("base fixture registration succeeds");
-    register_interactive_ops::<InteractiveEvidenceCredential, _>(&mut ops)
-        .expect("interactive fixture registration succeeds");
+    let registry = registered(&InteractiveEvidenceCredential);
+    let interactive = only(&registry)
+        .interactive()
+        .expect("the fixture is interactive");
     let ctx = CredentialContext::for_owner("owner").with_session_id("session");
 
     for (consume_failure, expected_unknown) in [
         (ConsumeFailure::Backend, true),
         (ConsumeFailure::NotFound, false),
     ] {
-        let store = ConsumedPendingStore {
+        let store = Arc::new(ConsumedPendingStore {
             pending: pending.clone(),
             consume_calls: AtomicUsize::new(0),
             consume_failure,
             put_fails: false,
-        };
-        let error = ops
-            .continue_with_intent(
-                &PendingToken::generate(),
-                &UserInput::Poll,
-                &ctx,
-                &store,
-                expectation.clone(),
-            )
-            .await
-            .err()
-            .expect("post-provider pending finalization must fail closed");
+        });
+        let error = (interactive.resume)(
+            &PendingToken::generate(),
+            &UserInput::Poll,
+            &ctx,
+            &ErasedPendingStore::new(store.clone()),
+            expectation.clone(),
+        )
+        .await
+        .err()
+        .expect("post-provider pending finalization must fail closed");
         if expected_unknown {
             assert_matches!(error, CredentialServiceError::OutcomeUnknown);
         } else {
@@ -489,24 +486,20 @@ async fn post_provider_poll_finalization_preserves_exact_vs_unknown_store_failur
 
 #[tokio::test]
 async fn post_provider_begin_pending_write_failure_is_outcome_unknown() {
-    let store = ConsumedPendingStore {
+    let store = ErasedPendingStore::new(Arc::new(ConsumedPendingStore {
         pending: Vec::new(),
         consume_calls: AtomicUsize::new(0),
         consume_failure: ConsumeFailure::None,
         put_fails: true,
-    };
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<InteractiveEvidenceCredential, _>(&mut ops)
-        .expect("base fixture registration succeeds");
-    register_interactive_ops::<InteractiveEvidenceCredential, _>(&mut ops)
-        .expect("interactive fixture registration succeeds");
+    }));
+    let registry = registered(&InteractiveEvidenceCredential);
 
-    let error = ops
+    let error = only(&registry)
         .acquire(
-            InteractiveEvidenceCredential::KEY,
             json!({"token": "value"}),
             &CredentialContext::for_owner("owner").with_session_id("session"),
             &store,
+            AcquisitionIntent::create_for_key(InteractiveEvidenceCredential::KEY),
         )
         .await
         .err()
@@ -526,7 +519,7 @@ fn preparation_preserves_template_like_secret_strings_as_data() {
 
 #[tokio::test]
 async fn preparation_reports_structural_errors_without_input_material() {
-    let ops = dispatch();
+    let registry = registered(&NormalizedCredential);
     for (input, code) in [
         (json!({}), "required"),
         (
@@ -534,12 +527,8 @@ async fn preparation_reports_structural_errors_without_input_material() {
             "type_mismatch",
         ),
     ] {
-        let result = ops
-            .resolve(
-                NormalizedCredential::KEY,
-                input,
-                &CredentialContext::for_owner("owner"),
-            )
+        let result = only(&registry)
+            .resolve(input, &CredentialContext::for_owner("owner"))
             .await;
         let Err(error) = result else {
             panic!("invalid properties must fail before provider dispatch");
@@ -616,11 +605,11 @@ crate::identity_state!(UnserializableState, "unserializable_fixture", 1);
 
 struct UnserializableCredential;
 
-impl Component for UnserializableCredential {
-    type Kind = crate::kind::Credential;
+#[nebula_credential::credential(key = "unserializable_fixture")]
+impl UnserializableCredential {
     type Config = Value;
-
-    const KEY: &'static str = "unserializable_fixture";
+    type Scheme = ();
+    type State = UnserializableState;
 
     fn metadata() -> Metadata {
         Metadata::new(
@@ -628,11 +617,6 @@ impl Component for UnserializableCredential {
             "Failing serializer fixture",
         )
     }
-}
-
-impl Credential for UnserializableCredential {
-    type State = UnserializableState;
-    type Scheme = ();
 
     fn project(_: &Self::State) {}
 
@@ -644,15 +628,11 @@ impl Credential for UnserializableCredential {
             token: "STATE_SECRET_CANARY".to_owned(),
         }))
     }
-}
 
-impl Testable for UnserializableCredential {
     async fn test((): &(), _: &CredentialContext) -> Result<TestResult, CredentialError> {
         panic!("invalid stored state must not reach the provider probe");
     }
-}
 
-impl Revocable for UnserializableCredential {
     async fn revoke(
         _: &mut UnserializableState,
         _: &CredentialContext,
@@ -663,31 +643,18 @@ impl Revocable for UnserializableCredential {
 
 #[tokio::test]
 async fn stored_state_decoding_errors_never_publish_stored_material() {
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<UnserializableCredential, UnusedPendingStore>(&mut ops).unwrap();
-    register_testable_ops::<UnserializableCredential, _>(&mut ops).unwrap();
-    register_revocable_ops::<UnserializableCredential, _>(&mut ops).unwrap();
+    let registry = registered(&UnserializableCredential);
+    let test = only(&registry).test().expect("the fixture is testable");
+    let revoke = only(&registry).revoke().expect("the fixture is revocable");
     let context = CredentialContext::for_owner("owner");
-    let data = br#"{"token":"STATE_SECRET_CANARY"}"#;
+    let stored = StoredState {
+        data: br#"{"token":"STATE_SECRET_CANARY"}"#,
+        kind: UnserializableState::KIND,
+        version: UnserializableState::VERSION,
+    };
     for error in [
-        ops.test(
-            UnserializableCredential::KEY,
-            data,
-            <UnserializableState as CredentialState>::KIND,
-            <UnserializableState as CredentialState>::VERSION,
-            &context,
-        )
-        .await
-        .unwrap_err(),
-        ops.revoke(
-            UnserializableCredential::KEY,
-            data,
-            <UnserializableState as CredentialState>::KIND,
-            <UnserializableState as CredentialState>::VERSION,
-            &context,
-        )
-        .await
-        .unwrap_err(),
+        test(stored, &context).await.unwrap_err(),
+        revoke(stored, &context).await.unwrap_err(),
     ] {
         let mut cause: Option<&dyn std::error::Error> = Some(&error);
         while let Some(current) = cause {
@@ -700,19 +667,19 @@ async fn stored_state_decoding_errors_never_publish_stored_material() {
 
 #[tokio::test]
 async fn stored_state_serialization_errors_never_publish_provider_material() {
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<UnserializableCredential, UnusedPendingStore>(&mut ops).unwrap();
+    let registry = registered(&UnserializableCredential);
+    let ops = only(&registry);
     let context = CredentialContext::for_owner("owner");
     for error in [
-        ops.resolve(UnserializableCredential::KEY, json!({}), &context)
+        ops.resolve(json!({}), &context)
             .await
             .err()
             .expect("failing state serializer rejects resolution"),
         ops.acquire(
-            UnserializableCredential::KEY,
             json!({}),
             &context,
-            &UnusedPendingStore,
+            &unused_pending_store(),
+            AcquisitionIntent::create_for_key(UnserializableCredential::KEY),
         )
         .await
         .err()

@@ -44,7 +44,7 @@ async fn refreshed_state_that_cannot_be_encoded_keeps_the_claim_and_leaks_nothin
     )));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(UnencodableCredential, &store, &claims, &provider);
+    let replica = Replica::new(&UnencodableCredential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -77,7 +77,7 @@ async fn local_state_that_cannot_be_encoded_keeps_the_claim() {
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
 
-    let error = Replica::new(UnencodableLocalCredential, &store, &claims, &provider)
+    let error = Replica::new(&UnencodableLocalCredential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("a result that cannot be stored must fail");
@@ -119,7 +119,7 @@ async fn a_provider_result_that_is_not_stored_is_never_retried() {
         let store = Arc::new(ScriptedStore::failing_replace(oauth2_row(), store_error));
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-        let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+        let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
         let error = replica
             .refresh()
@@ -161,7 +161,7 @@ async fn a_local_result_that_is_not_stored_reports_the_store_error_and_keeps_the
         ));
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-        let replica = Replica::new(LocalCredential, &store, &claims, &provider);
+        let replica = Replica::new(&LocalCredential, &store, &claims, &provider);
 
         let error = replica
             .refresh()
@@ -186,7 +186,7 @@ async fn an_unstored_provider_rejection_keeps_the_claim() {
     ));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidGrant));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -215,7 +215,7 @@ async fn an_unstored_local_reauth_decision_releases_the_claim() {
     ));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidGrant));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -247,7 +247,7 @@ async fn an_unconfirmed_decision_write_is_unknown_and_keeps_the_claim() {
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(answer));
 
-        let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+        let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
             .refresh()
             .await
             .expect_err("an unconfirmed decision must not be reported as made");
@@ -304,7 +304,7 @@ async fn an_outage_while_merging_a_rename_keeps_the_claim() {
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(answer));
 
-        let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+        let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
             .refresh()
             .await
             .expect_err("the answer could not be stored");
@@ -371,7 +371,7 @@ async fn a_caller_that_joined_an_attempt_learns_how_it_ended() {
         });
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(answer));
-        let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+        let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
         let (first, second) = tokio::join!(replica.refresh(), replica.refresh());
 
@@ -405,7 +405,7 @@ async fn an_outage_while_looking_for_an_earlier_gate_keeps_the_claim() {
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidClient));
 
-        let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+        let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
             .refresh()
             .await
             .expect_err("the refusal could not be stored");

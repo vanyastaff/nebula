@@ -25,6 +25,7 @@ use crate::{
 use super::error::CredentialServiceError;
 use super::facade::{CredentialService, ManagementRefreshReport};
 use super::head::CredentialHead;
+use super::ops::{RefreshCommitPhase, RefreshExecutionResult, RefreshOperation, StoredState};
 use crate::TenantScope;
 
 enum CoordinatedRefreshResult {
@@ -87,23 +88,9 @@ impl CredentialService {
                 },
             ));
         }
-        if !self.registry.is_testable(stored.credential_key()) {
-            return Err(CredentialServiceError::CapabilityUnsupported {
-                capability: "test".to_owned(),
-                key: stored.credential_key().to_owned(),
-            });
-        }
+        let test = self.registered(stored.credential_key())?.test()?;
         let ctx = self.owner_context(scope);
-        let result = self
-            .ops
-            .test(
-                stored.credential_key(),
-                stored.data(),
-                stored.state_kind(),
-                stored.state_version(),
-                &ctx,
-            )
-            .await?;
+        let result = test(StoredState::from(&stored), &ctx).await?;
         tracing::info!(
             credential.id = %id,
             ok = result.is_success(),
@@ -218,17 +205,11 @@ impl CredentialService {
         reached_coordinator: &mut bool,
     ) -> Result<CredentialHead, CredentialServiceError> {
         let stored = self.load_owned(scope, id).await?;
-        if !self.registry.is_refreshable(stored.credential_key()) {
-            return Err(CredentialServiceError::CapabilityUnsupported {
-                capability: "refresh".to_owned(),
-                key: stored.credential_key().to_owned(),
-            });
-        }
-        let minimum_retry_backoff = self
-            .registry
-            .refresh_policy(stored.credential_key())
-            .unwrap_or(crate::RefreshPolicy::DEFAULT)
-            .min_retry_backoff;
+        let RefreshOperation {
+            run: refresh,
+            policy,
+            ..
+        } = self.registered(stored.credential_key())?.refresh()?;
         let credential_id = stored.credential_id();
         let observed_material_epoch = stored.material_epoch();
         let selector = scope.selector(credential_id);
@@ -273,7 +254,6 @@ impl CredentialService {
         };
 
         let store = self.store.clone();
-        let ops = self.ops.clone();
         let observer = self.observer.clone();
         let id_owned = id.to_owned();
         let selector_for_task = selector.clone();
@@ -322,22 +302,10 @@ impl CredentialService {
                         ));
                     }
 
-                    let outcome = ops
-                        .refresh(
-                            stored.credential_key(),
-                            stored.data(),
-                            stored.state_kind(),
-                            stored.state_version(),
-                            &ctx,
-                        )
-                        .await;
-
+                    let outcome = refresh(StoredState::from(&stored), &ctx).await;
                     let (refreshed, refreshed_state_version, refreshed_expires_at, commit_phase) =
                         match outcome {
-                        Ok(super::ops::RefreshExecutionResult::ReauthRequired {
-                            reason,
-                            phase,
-                        }) => {
+                        RefreshExecutionResult::ReauthRequired { reason, phase } => {
                             let phase_name = match phase {
                                 crate::contract::RefreshReauthPhase::BeforeDispatch => {
                                     "before_dispatch"
@@ -395,28 +363,28 @@ impl CredentialService {
                                 },
                             };
                         },
-                        Ok(super::ops::RefreshExecutionResult::OutcomeUnknown) => {
+                        RefreshExecutionResult::OutcomeUnknown => {
                             return RefreshDisposition::outcome_unknown(Err(
                                 CredentialServiceError::OutcomeUnknown,
                             ));
                         },
-                        Ok(super::ops::RefreshExecutionResult::PostProviderPersistence) => {
+                        RefreshExecutionResult::PostProviderPersistence => {
                             return RefreshDisposition::retry_unsafe(Err(
                                 CredentialServiceError::RefreshPostProviderPersistence,
                             ));
                         },
-                        Ok(super::ops::RefreshExecutionResult::LocalFinalizationFailed) => {
+                        RefreshExecutionResult::LocalFinalizationFailed => {
                             return RefreshDisposition::retry_unsafe(Err(
                                 CredentialServiceError::RefreshReconciliationRequired,
                             ));
                         },
-                        Ok(super::ops::RefreshExecutionResult::NotApplied(context)) => {
+                        RefreshExecutionResult::NotApplied(context) => {
                             return match persist_retry_gate(
                                 store.as_ref(),
                                 &selector_for_task,
                                 stored,
                                 context,
-                                minimum_retry_backoff,
+                                policy.min_retry_backoff,
                             )
                             .await
                             {
@@ -447,32 +415,15 @@ impl CredentialService {
                                 },
                             };
                         },
-                        Ok(super::ops::RefreshExecutionResult::PreparationFailed(error)) => {
+                        RefreshExecutionResult::PreparationFailed(error) => {
                             return RefreshDisposition::no_state_change(Err(error));
                         },
-                        Ok(super::ops::RefreshExecutionResult::Rewrote {
+                        RefreshExecutionResult::Rewrote {
                             data,
                             state_version,
                             expires_at,
                             phase,
-                        }) => (data, state_version, expires_at, phase),
-                        // Dispatch lookup fails before the implementation
-                        // receives its linear attempt.
-                        Err(
-                            error @ (CredentialServiceError::TypeUnknown { .. }
-                            | CredentialServiceError::CapabilityUnsupported { .. }),
-                        ) => return RefreshDisposition::no_state_change(Err(error)),
-                        // A future erased-op error is phase-ambiguous. It must
-                        // retain L2 and surface only the conservative outcome.
-                        Err(error) => {
-                            tracing::warn!(
-                                ?error,
-                                "unexpected credential refresh error after entering coordinated task"
-                            );
-                            return RefreshDisposition::outcome_unknown(Err(
-                                CredentialServiceError::OutcomeUnknown,
-                            ));
-                        },
+                        } => (data, state_version, expires_at, phase),
                     };
 
                     let now = chrono::Utc::now();
@@ -525,7 +476,7 @@ impl CredentialService {
                         },
                         Err(CredentialPersistenceError::OutcomeUnknown)
                             if commit_phase
-                                == super::ops::RefreshCommitPhase::ProviderConfirmed =>
+                                == RefreshCommitPhase::ProviderConfirmed =>
                         {
                             return RefreshDisposition::outcome_unknown(Err(
                                 CredentialServiceError::OutcomeUnknown,
@@ -533,7 +484,7 @@ impl CredentialService {
                         },
                         Err(error)
                             if commit_phase
-                                == super::ops::RefreshCommitPhase::ProviderConfirmed =>
+                                == RefreshCommitPhase::ProviderConfirmed =>
                         {
                             tracing::warn!(
                                 credential.id = %id_owned,
@@ -728,12 +679,7 @@ impl CredentialService {
     ) -> Result<(), CredentialServiceError> {
         self.ensure_local_source()?;
         let stored = self.load_owned(scope, id).await?;
-        if !self.registry.is_revocable(stored.credential_key()) {
-            return Err(CredentialServiceError::CapabilityUnsupported {
-                capability: "revoke".to_owned(),
-                key: stored.credential_key().to_owned(),
-            });
-        }
+        let revoke = self.registered(stored.credential_key())?.revoke()?;
         let credential_id = stored.credential_id();
         let observed_version = stored.version();
         let observed_material_epoch = stored.material_epoch();
@@ -761,7 +707,6 @@ impl CredentialService {
         };
 
         let store = self.store.clone();
-        let ops = self.ops.clone();
         let lease = self.lease.clone();
         let observer = self.observer.clone();
         let selector_for_task = selector.clone();
@@ -776,16 +721,7 @@ impl CredentialService {
                 },
                 still_same_live_row,
                 move || async move {
-                    match ops
-                        .revoke(
-                            stored.credential_key(),
-                            stored.data(),
-                            stored.state_kind(),
-                            stored.state_version(),
-                            &ctx,
-                        )
-                        .await
-                    {
+                    match revoke(StoredState::from(&stored), &ctx).await {
                         Ok(()) => {},
                         Err(CredentialServiceError::OutcomeUnknown) => {
                             return RefreshDisposition::outcome_unknown(Err(
@@ -797,8 +733,8 @@ impl CredentialService {
                                 CredentialServiceError::RevokePostProviderPersistence,
                             ));
                         },
-                        // Deserialization/type/capability failures occur
-                        // before the erased provider implementation.
+                        // A stored state that does not decode fails before the
+                        // provider implementation is entered.
                         Err(error) => return RefreshDisposition::no_state_change(Err(error)),
                     }
 

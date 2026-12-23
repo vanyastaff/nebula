@@ -42,7 +42,7 @@ async fn refresh_without_a_race_commits_once_and_stamps_validation() {
     let store = Arc::new(ScriptedStore::new(oauth2_row()));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let report = replica
         .refresh()
@@ -101,7 +101,7 @@ async fn refresh_rewrites_a_legacy_row_with_the_current_state_version() {
         false,
     )));
     let replica = Replica::new(
-        VersionTwoCredential,
+        &VersionTwoCredential,
         &store,
         &Arc::new(ScriptedClaims::default()),
         &Arc::new(ScriptedProvider::new(ProviderAnswer::Success)),
@@ -132,7 +132,7 @@ async fn refresh_runs_the_registered_type_even_when_its_key_matches_oauth2() {
     )));
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
     let replica = Replica::new(
-        SameKeyCredential,
+        &SameKeyCredential,
         &store,
         &Arc::new(ScriptedClaims::default()),
         &provider,
@@ -158,7 +158,7 @@ async fn a_caller_that_leaves_after_dispatch_does_not_abort_the_refresh() {
     >("live")));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(HeldProvider::default());
-    let replica = Replica::new(CancellationAwareCredential, &store, &claims, &provider);
+    let replica = Replica::new(&CancellationAwareCredential, &store, &claims, &provider);
 
     let request = replica.spawn_refresh();
     provider.wait_until_called().await;

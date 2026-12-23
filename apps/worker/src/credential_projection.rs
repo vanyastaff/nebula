@@ -9,10 +9,8 @@
 use std::sync::Arc;
 
 use nebula_credential::{
-    ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, CredentialProjectionRuntime,
-    CredentialProjectionRuntimeBuildError, CredentialRegistry, CredentialSlotResolver,
-    DispatchError, DispatchOps, ErasedPendingStore, OAuth2Credential, SigningKeyCredential,
-    StateSource, register_interactive_ops, register_refreshable_ops, register_runtime_ops,
+    CredentialProjectionRuntime, CredentialProjectionRuntimeBuildError, CredentialRegistry,
+    CredentialSlotResolver, StateSource,
 };
 #[cfg(feature = "postgres")]
 use nebula_storage::credential::PgCredentialPersistence;
@@ -58,12 +56,6 @@ impl DeploymentDatabase {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CredentialProjectionCompositionError {
-    /// The first-party credential registry rejected a static registration.
-    #[error("credential projection registry registration failed")]
-    Registry(#[from] nebula_credential::RegisterError),
-    /// The first-party projection operation table is inconsistent.
-    #[error("credential projection operation registration failed")]
-    Dispatch(#[from] DispatchError),
     /// The process credential key could not be loaded.
     #[error("credential key provider initialization failed")]
     KeyProvider(#[source] ProviderError),
@@ -111,26 +103,30 @@ impl CredentialProjectionConfig {
     /// Compose the projection on the admitted deployment pool, consuming the
     /// validated key configuration without rereading the environment.
     ///
+    /// `types` is the credential registry of the worker's frozen plugin set:
+    /// a stored credential of any type in it can be read into a slot.
+    ///
     /// # Errors
     ///
-    /// Returns a typed store, registration or projection-construction failure.
+    /// Returns a typed store or projection-construction failure.
     pub async fn compose(
         self,
         database: &DeploymentDatabase,
+        types: Arc<CredentialRegistry>,
     ) -> Result<Arc<dyn CredentialSlotResolver>, CredentialProjectionCompositionError> {
         let projection = match database {
             DeploymentDatabase::Sqlite(pool) => {
                 let store = SqliteCredentialPersistence::connect_pool(pool.clone())
                     .await
                     .map_err(CredentialProjectionCompositionError::Store)?;
-                build_first_party_projection_with_keyring(store, self.keyring)?
+                build_first_party_projection_with_keyring(store, types, self.keyring)?
             },
             #[cfg(feature = "postgres")]
             DeploymentDatabase::Postgres(pool) => {
                 let store = PgCredentialPersistence::connect_pool(pool.clone())
                     .await
                     .map_err(CredentialProjectionCompositionError::Store)?;
-                build_first_party_projection_with_keyring(store, self.keyring)?
+                build_first_party_projection_with_keyring(store, types, self.keyring)?
             },
         };
         tracing::info!(
@@ -143,15 +139,16 @@ impl CredentialProjectionConfig {
 
 /// Build the first-party projection runtime around one raw credential store.
 ///
-/// This testable composition seam installs the same encryption, trace-audit,
-/// registry, and operation layers used by [`CredentialProjectionConfig::compose`].
-/// It returns only the object-safe read/project capability.
+/// This testable composition seam installs the same encryption and trace-audit
+/// layers used by [`CredentialProjectionConfig::compose`]. It returns only the
+/// object-safe read/project capability.
 ///
 /// # Errors
 ///
-/// Returns a typed registration or projection-construction failure.
+/// Returns a typed keyring or projection-construction failure.
 pub fn build_first_party_projection<P>(
     raw_store: P,
+    types: Arc<CredentialRegistry>,
     key_provider: Arc<dyn KeyProvider>,
 ) -> Result<Arc<dyn CredentialSlotResolver>, CredentialProjectionCompositionError>
 where
@@ -159,18 +156,17 @@ where
 {
     let keyring = CredentialKeyring::from_config(key_provider, None, None)
         .map_err(CredentialProjectionCompositionError::Keyring)?;
-    build_first_party_projection_with_keyring(raw_store, keyring)
+    build_first_party_projection_with_keyring(raw_store, types, keyring)
 }
 
 fn build_first_party_projection_with_keyring<P>(
     raw_store: P,
+    types: Arc<CredentialRegistry>,
     keyring: CredentialKeyring,
 ) -> Result<Arc<dyn CredentialSlotResolver>, CredentialProjectionCompositionError>
 where
     P: CredentialPersistence + 'static,
 {
-    let registry = Arc::new(first_party_registry()?);
-    let ops = Arc::new(first_party_ops()?);
     tracing::warn!(
         "credential audit sink is trace-only; durable audit persistence is scheduled for K3"
     );
@@ -181,12 +177,8 @@ where
     ));
     let audit_sink: Arc<dyn AuditSink> = Arc::new(TracingAuditSink);
     let store: Arc<dyn CredentialPersistence> = Arc::new(AuditLayer::new(encrypted, audit_sink));
-    let projection = CredentialProjectionRuntime::from_secure_parts(
-        store,
-        registry,
-        ops,
-        StateSource::LocalEncrypted,
-    )?;
+    let projection =
+        CredentialProjectionRuntime::from_secure_parts(store, types, StateSource::LocalEncrypted)?;
     Ok(Arc::new(projection))
 }
 
@@ -237,28 +229,6 @@ fn resolve_first_party_keyring() -> Result<CredentialKeyring, CredentialProjecti
     })
 }
 
-fn first_party_registry() -> Result<CredentialRegistry, nebula_credential::RegisterError> {
-    let mut registry = CredentialRegistry::new();
-    registry.register(ApiKeyCredential, "nebula-credential")?;
-    registry.register(BasicAuthCredential, "nebula-credential")?;
-    registry.register(BearerTokenCredential, "nebula-credential")?;
-    registry.register(OAuth2Credential, "nebula-credential")?;
-    registry.register(SigningKeyCredential, "nebula-credential")?;
-    Ok(registry)
-}
-
-fn first_party_ops() -> Result<DispatchOps<ErasedPendingStore>, DispatchError> {
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<ApiKeyCredential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<BasicAuthCredential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<BearerTokenCredential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
-    register_interactive_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
-    register_refreshable_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<SigningKeyCredential, ErasedPendingStore>(&mut ops)?;
-    Ok(ops)
-}
-
 struct TracingAuditSink;
 
 impl AuditSink for TracingAuditSink {
@@ -280,8 +250,8 @@ mod tests {
 
     use nebula_core::{CredentialId, credential_key};
     use nebula_credential::{
-        Capabilities, CredentialSlotResolveError, SecretString, TenantScope, scheme::SecretToken,
-        serde_secret,
+        Capabilities, CredentialRegistry, CredentialSlotResolveError, SecretString, TenantScope,
+        scheme::SecretToken, serde_secret,
     };
     use nebula_env::testing::EnvGuard;
     use nebula_storage::credential::{
@@ -377,39 +347,14 @@ mod tests {
         )
     }
 
-    /// A plan may name any credential type the linked plugins contribute, so
-    /// this process has to know every one of them.
-    #[test]
-    fn the_plugin_set_contributes_exactly_the_registered_credential_types() {
-        let registry = super::first_party_registry().expect("first-party registry is valid");
-        let release = nebula_deployment::CoreRelease::new(
+    /// The credential types of the linked plugin set, as the worker admits them.
+    fn linked_credential_types() -> Arc<CredentialRegistry> {
+        let plugins = nebula_deployment::CoreRelease::new(
             nebula_core::ArtifactSetDigest::from_bytes([0; 32]),
         )
         .expect("the linked plugins are admitted")
         .into_registry();
-        let contributed: std::collections::BTreeSet<String> = release
-            .all_credentials()
-            .map(|(_, credential)| credential.key().to_string())
-            .collect();
-        assert_eq!(
-            contributed,
-            registry.iter_keys().map(str::to_owned).collect()
-        );
-    }
-
-    #[test]
-    fn first_party_projection_registers_oauth2_with_its_advertised_operations() {
-        let registry = super::first_party_registry().expect("first-party registry is valid");
-        let ops = super::first_party_ops().expect("first-party operation table is valid");
-        let key = credential_key!("oauth2");
-
-        let advertised = registry
-            .capabilities_of(key.as_str())
-            .expect("OAuth2 is present in the worker registry");
-        let dispatched = ops.capabilities_of(key.as_str());
-        assert!(advertised.contains(Capabilities::INTERACTIVE));
-        assert!(advertised.contains(Capabilities::REFRESHABLE));
-        assert_eq!(advertised.difference(dispatched), Capabilities::empty());
+        Arc::clone(plugins.credential_registry())
     }
 
     #[tokio::test]
@@ -445,9 +390,12 @@ mod tests {
             None,
         )
         .expect("rolling keyring is valid");
-        let bridge =
-            build_first_party_projection_with_keyring(Arc::clone(&raw_store), bridge_keyring)
-                .expect("bridge projection composes");
+        let bridge = build_first_party_projection_with_keyring(
+            Arc::clone(&raw_store),
+            linked_credential_types(),
+            bridge_keyring,
+        )
+        .expect("bridge projection composes");
         let guard = bridge
             .resolve_slot(
                 &scope,
@@ -475,9 +423,12 @@ mod tests {
             "projection must not rewrite or advance a legacy-key row"
         );
 
-        let current_only =
-            build_first_party_projection(Arc::clone(&raw_store), key_provider(TEST_KEY_BASE64))
-                .expect("current-only projection composes");
+        let current_only = build_first_party_projection(
+            Arc::clone(&raw_store),
+            linked_credential_types(),
+            key_provider(TEST_KEY_BASE64),
+        )
+        .expect("current-only projection composes");
         let error = current_only
             .resolve_slot(
                 &scope,
@@ -536,9 +487,12 @@ mod tests {
             .expect("new-key server mutation rewrites the row");
         assert_eq!(commit.version().get(), before.version().get() + 1);
 
-        let current_only =
-            build_first_party_projection(Arc::clone(&raw_store), key_provider(TEST_KEY_BASE64))
-                .expect("current-only projection composes after rotation");
+        let current_only = build_first_party_projection(
+            Arc::clone(&raw_store),
+            linked_credential_types(),
+            key_provider(TEST_KEY_BASE64),
+        )
+        .expect("current-only projection composes after rotation");
         let guard = current_only
             .resolve_slot(
                 &scope,
@@ -611,7 +565,7 @@ mod tests {
         env.remove("NEBULA_CRED_MASTER_KEY");
         env.remove("NEBULA_CRED_LEGACY_MASTER_KEYS");
         let projection = config
-            .compose(&DeploymentDatabase::Sqlite(pool))
+            .compose(&DeploymentDatabase::Sqlite(pool), linked_credential_types())
             .await
             .expect("production composition accepts the configured legacy key");
         let guard = projection
@@ -641,8 +595,9 @@ mod tests {
             .metrics()
             .num_alive_tasks();
 
-        let projection = build_first_party_projection(raw_store, key_provider)
-            .expect("credential projection runtime composes");
+        let projection =
+            build_first_party_projection(raw_store, linked_credential_types(), key_provider)
+                .expect("credential projection runtime composes");
 
         assert_eq!(
             tokio::runtime::Handle::current()
@@ -662,8 +617,9 @@ mod tests {
             Arc::new(EnvKeyProvider::from_base64(TEST_KEY_BASE64).expect("valid fixed test key"));
         let key_provider_lifecycle = Arc::downgrade(&key_provider);
         let key: Arc<dyn KeyProvider> = key_provider.clone();
-        let projection = build_first_party_projection(raw_store.clone(), key)
-            .expect("credential projection runtime composes");
+        let projection =
+            build_first_party_projection(raw_store.clone(), linked_credential_types(), key)
+                .expect("credential projection runtime composes");
 
         drop(raw_store);
         drop(key_provider);

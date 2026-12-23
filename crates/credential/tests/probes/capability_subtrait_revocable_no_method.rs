@@ -12,7 +12,7 @@ use nebula_credential::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+#[derive(Clone, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop, nebula_credential::StateWireFingerprint)]
 struct DummyState {
     token: String,
 }

@@ -139,7 +139,7 @@ pub use contract::{
     AnyCredential, Capabilities, CompletedDispatch, CompletedResponseProof, Credential,
     CredentialRegistry, CredentialState, Dynamic, Interactive, NoPendingState, PendingState,
     PendingToken, RefreshAttempt, RefreshDispatchError, RefreshExecutionMode, RefreshReport,
-    Refreshable, RegisterError, Revocable, StateWireFingerprint, Testable, compute_capabilities,
+    Refreshable, RegisterError, Revocable, StateWireFingerprint, Testable,
 };
 // Resolve types
 pub use contract::{
@@ -152,7 +152,7 @@ pub use credentials::{
     ApiKeyCredential, ApiKeyProperties, BasicAuthCredential, BasicAuthProperties,
     BearerTokenCredential, BearerTokenProperties, OAuth2Credential, OAuth2Pending,
     OAuth2Properties, OAuth2State, SharedKeyCredential, SharedKeyProperties, SigningKeyCredential,
-    SigningKeyProperties, register_builtins,
+    SigningKeyProperties,
 };
 pub use metrics::CredentialMetrics;
 /// Re-export core's [`CredentialAccessor`] trait as the canonical accessor trait.
@@ -246,11 +246,9 @@ pub use service::{
     CredentialCommand, CredentialCommandResult, CredentialController, CredentialControllerError,
     CredentialDisplayPatch, CredentialHead, CredentialObserver, CredentialOperation,
     CredentialService, CredentialServiceError, CredentialTenantAuthority, CredentialTypeInfo,
-    CredentialValidationIssue, CredentialValidationReport, DispatchError, DispatchOps,
-    EventMetricObserver, ManagementRefreshReport, NoopObserver, TenantFingerprint,
-    TypeCapabilities, ValidatedCredentialBinding, ValidatedCredentialBindingError,
-    register_all_builtin_ops, register_interactive_ops, register_refreshable_ops,
-    register_revocable_ops, register_runtime_ops, register_testable_ops,
+    CredentialValidationIssue, CredentialValidationReport, EventMetricObserver,
+    ManagementRefreshReport, NoopObserver, TenantFingerprint, TypeCapabilities,
+    ValidatedCredentialBinding, ValidatedCredentialBindingError,
 };
 
 // Execution consumers receive projected guards through a read-only boundary.

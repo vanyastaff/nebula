@@ -22,7 +22,7 @@ async fn a_lost_response_keeps_the_claim_against_an_immediate_repeat() {
     let store = Arc::new(ScriptedStore::new(oauth2_row()));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::ResponseLost));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -63,7 +63,7 @@ async fn an_inconclusive_answer_is_outcome_unknown_and_keeps_the_claim() {
         let store = Arc::new(ScriptedStore::new(oauth2_row()));
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(answer));
-        let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+        let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
         let error = replica
             .refresh()
@@ -88,7 +88,7 @@ async fn a_refused_grant_is_stored_as_reauth_and_releases_the_claim() {
     let store = Arc::new(ScriptedStore::new(oauth2_row()));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidGrant));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -124,7 +124,7 @@ async fn a_missing_refresh_token_is_reauth_without_a_provider_call() {
     )));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidGrant));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -151,7 +151,7 @@ async fn a_refused_client_is_exact_and_binds_every_replica() {
     let store = Arc::new(ScriptedStore::new(oauth2_row()));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidClient));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -178,7 +178,7 @@ async fn a_refused_client_is_exact_and_binds_every_replica() {
     assert_eq!(store.replacement_count(), 1);
     claims.assert_released().await;
 
-    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("the stored refusal binds the other replica");
@@ -201,7 +201,7 @@ async fn unreadable_stored_state_releases_the_claim_without_a_provider_call() {
     )));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -245,7 +245,7 @@ async fn scheduled_refresh_records_one_terminal_result() {
         );
         let provider = Arc::new(ScriptedProvider::new(answer));
         let replica = Replica::new(
-            OAuth2Credential,
+            &OAuth2Credential,
             &store,
             &Arc::new(ScriptedClaims::default()),
             &provider,

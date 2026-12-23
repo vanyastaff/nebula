@@ -32,6 +32,7 @@ use std::{fmt, sync::Arc, time::Duration};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::contract::registry::RegisteredCredential;
 use crate::resolve::InteractionRequest;
 use crate::runtime::{AcquisitionTransport, LeaseLifecycle, RefreshCoordinator, RefreshTransport};
 use crate::{
@@ -43,7 +44,6 @@ use crate::{
 use super::error::CredentialServiceError;
 use super::head::CredentialHead;
 use super::observer::CredentialObserver;
-use super::ops::DispatchOps;
 use crate::StateSource;
 use crate::TenantScope;
 
@@ -118,8 +118,8 @@ impl fmt::Debug for Acquisition {
 }
 
 /// Capability surface of a credential type, sourced from the
-/// [`CredentialRegistry`] `Capabilities` bitflag (computed from sub-trait
-/// membership at registration), not self-attested metadata.
+/// operations the type registered with the [`CredentialRegistry`], not
+/// self-attested metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct TypeCapabilities {
     /// Type implements `Interactive`.
@@ -166,14 +166,13 @@ pub struct CredentialService {
     pub(crate) store: Arc<dyn CredentialPersistence>,
     /// The one coordinator every provider-touching refresh and revoke goes
     /// through. Read-only slot projection never takes it: that path uses the
-    /// shared projection runtime directly over `store` and `ops`.
+    /// shared projection runtime directly over `store` and `registry`.
     pub(crate) refresh_coordinator: Arc<RefreshCoordinator>,
     /// Token transport handed to a refresh inside its owned critical section.
     pub(crate) refresh_transport: Arc<dyn RefreshTransport>,
     pub(crate) lease: LeaseLifecycle,
     pub(crate) pending: ErasedPendingStore,
     pub(crate) registry: Arc<CredentialRegistry>,
-    pub(crate) ops: Arc<DispatchOps<ErasedPendingStore>>,
     pub(crate) observer: Arc<dyn CredentialObserver>,
     pub(crate) acquisition_transport: Arc<dyn AcquisitionTransport>,
     // Read by `ensure_local_source` on every entry point that reads or
@@ -206,7 +205,6 @@ impl CredentialService {
         lease: LeaseLifecycle,
         pending: ErasedPendingStore,
         registry: Arc<CredentialRegistry>,
-        ops: Arc<DispatchOps<ErasedPendingStore>>,
         observer: Arc<dyn CredentialObserver>,
         acquisition_transport: Arc<dyn AcquisitionTransport>,
         source: StateSource,
@@ -218,7 +216,6 @@ impl CredentialService {
             lease,
             pending,
             registry,
-            ops,
             observer,
             acquisition_transport,
             source,
@@ -258,6 +255,18 @@ impl CredentialService {
     }
 
     // ── Internal helpers ─────────────────────────────────────────────
+
+    /// The registered type behind `credential_key`, with its operations.
+    pub(crate) fn registered(
+        &self,
+        credential_key: &str,
+    ) -> Result<&RegisteredCredential, CredentialServiceError> {
+        self.registry
+            .get(credential_key)
+            .ok_or_else(|| CredentialServiceError::TypeUnknown {
+                key: credential_key.to_owned(),
+            })
+    }
 
     /// Gate provider use and material mutation on the authoritative aggregate
     /// and operation snapshot. This read bypasses cached secret material.

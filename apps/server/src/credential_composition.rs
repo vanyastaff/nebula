@@ -1,17 +1,16 @@
 //! First-party credential runtime composition.
 //!
-//! Concrete adapters, key policy, registry selection, encryption, audit, and
-//! process lifecycle belong to the deployment application. `nebula-api`
-//! receives only its object-safe command gateway and catalog read model.
+//! Concrete adapters, key policy, encryption, audit, and process lifecycle
+//! belong to the deployment application. The credential types come from the
+//! frozen plugin set the process admitted. `nebula-api` receives only its
+//! object-safe command gateway and catalog read model.
 
 use std::sync::Arc;
 
 use nebula_api::ports::credential_schema::CredentialSchemaPort;
 use nebula_credential::{
-    ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, Capabilities, CredentialObserver,
-    CredentialRegistry, CredentialService, CredentialServiceError, DispatchError, DispatchOps,
-    ErasedPendingStore, EventMetricObserver, OAuth2Credential, SigningKeyCredential, StateSource,
-    register_interactive_ops, register_refreshable_ops, register_runtime_ops,
+    CredentialObserver, CredentialRegistry, CredentialService, ErasedPendingStore,
+    EventMetricObserver, StateSource,
     runtime::{
         CredentialLifecycleRuntime, CredentialRefreshSchedulerConfig,
         CredentialRefreshSchedulerConfigError, LeaseLifecycleConfig, ReclaimSweepHandle,
@@ -70,14 +69,8 @@ impl CredentialRuntime {
 /// Failure to compose the first-party credential runtime.
 #[derive(Debug, Error)]
 pub(crate) enum CredentialCompositionError {
-    #[error("credential registry registration failed")]
-    Registry(#[from] nebula_credential::RegisterError),
     #[error("credential catalog schema export failed")]
     Catalog(#[from] nebula_schema::JsonSchemaExportError),
-    #[error("credential dispatch registration failed")]
-    Dispatch(#[from] DispatchError),
-    #[error("credential service composition failed")]
-    Service(#[from] CredentialServiceError),
     #[error("credential key provider initialization failed: {0}")]
     KeyProvider(String),
     #[error(
@@ -147,18 +140,6 @@ pub(crate) fn resolve_first_party_keyring() -> Result<CredentialKeyring, Credent
     })
 }
 
-/// Compose the durable first-party runtime and its shared catalog projection
-/// on the deployment database the execution backend selected.
-pub(crate) async fn compose_first_party_runtime(
-    database: &DeploymentDatabase,
-    key_provider: Arc<dyn KeyProvider>,
-    legacy_keys: Vec<(String, Arc<EncryptionKey>)>,
-    metrics_registry: Arc<MetricsRegistry>,
-) -> Result<CredentialRuntime, CredentialCompositionError> {
-    compose_first_party_runtime_for_database(database, key_provider, legacy_keys, metrics_registry)
-        .await
-}
-
 #[cfg(test)]
 pub(crate) async fn compose_memory_service(
     key_provider: Arc<dyn KeyProvider>,
@@ -175,14 +156,17 @@ pub(crate) async fn compose_memory_service(
     let pending = ErasedPendingStore::new(Arc::new(
         nebula_storage::credential::InMemoryPendingStore::new(),
     ));
-    let runtime = compose_runtime(
+    let runtime = compose_runtime(CredentialRuntimeParts {
+        types: linked_credential_types(),
         store,
         refresh_ports,
         pending,
-        key_provider,
-        Vec::new(),
-        Arc::new(MetricsRegistry::new()),
-    )?;
+        encryption: CredentialEncryptionConfig {
+            key_provider,
+            legacy_keys: Vec::new(),
+        },
+        metrics: Arc::new(MetricsRegistry::new()),
+    })?;
     let service = runtime.service();
     // Isolated tests do not exercise periodic maintenance. Production keeps
     // the complete runtime guard until `app::serve` exits.
@@ -190,75 +174,97 @@ pub(crate) async fn compose_memory_service(
     Ok(service)
 }
 
-async fn compose_first_party_runtime_for_database(
+/// Compose the durable first-party runtime and its shared catalog projection
+/// on the deployment database the execution backend selected.
+///
+/// `types` is the credential registry of the process's frozen plugin set, so a
+/// type a plugin contributes can be acquired, refreshed, tested and revoked
+/// here exactly like a built-in one.
+pub(crate) async fn compose_first_party_runtime(
     database: &DeploymentDatabase,
+    types: Arc<CredentialRegistry>,
     key_provider: Arc<dyn KeyProvider>,
     legacy_keys: Vec<(String, Arc<EncryptionKey>)>,
-    metrics_registry: Arc<MetricsRegistry>,
+    metrics: Arc<MetricsRegistry>,
 ) -> Result<CredentialRuntime, CredentialCompositionError> {
+    let encryption = CredentialEncryptionConfig {
+        key_provider,
+        legacy_keys,
+    };
     let pool = match database {
         DeploymentDatabase::Memory(pool) => pool,
         DeploymentDatabase::Sqlite(deployment) => deployment.pool(),
         #[cfg(feature = "postgres")]
         DeploymentDatabase::Postgres(pool) => {
-            return compose_postgres_runtime(pool, key_provider, legacy_keys, metrics_registry)
-                .await;
+            let store = PgCredentialPersistence::connect_pool(pool.clone())
+                .await
+                .map_err(CredentialCompositionError::Store)?;
+            tracing::info!(
+                backend = database.backend(),
+                "credential store opened on the deployment database"
+            );
+            return compose_runtime(CredentialRuntimeParts {
+                types,
+                refresh_ports: refresh_runtime_ports(
+                    store.refresh_schedule(),
+                    store.refresh_claim_repo(),
+                ),
+                pending: postgres_pending_store(&store, &encryption),
+                store,
+                encryption,
+                metrics,
+            });
         },
     };
     let store = SqliteCredentialPersistence::connect_pool(pool.clone())
         .await
         .map_err(CredentialCompositionError::Store)?;
-    let refresh_ports = refresh_runtime_ports(store.refresh_schedule(), store.refresh_claim_repo());
-    let pending = sqlite_pending_store(&store, Arc::clone(&key_provider), legacy_keys.clone());
     // Database locators can carry credentials or tenant-specific filesystem
     // paths. Record only the closed backend class.
     tracing::info!(
         backend = database.backend(),
         "credential store opened on the deployment database"
     );
-    compose_runtime(
-        store,
-        refresh_ports,
-        pending,
-        key_provider,
-        legacy_keys,
-        metrics_registry,
-    )
+    compose_runtime(CredentialRuntimeParts::sqlite(
+        types, store, encryption, metrics,
+    ))
 }
 
-#[cfg(feature = "postgres")]
-async fn compose_postgres_runtime(
-    pool: &sqlx::PgPool,
-    key_provider: Arc<dyn KeyProvider>,
-    legacy_keys: Vec<(String, Arc<EncryptionKey>)>,
-    metrics_registry: Arc<MetricsRegistry>,
-) -> Result<CredentialRuntime, CredentialCompositionError> {
-    let store = PgCredentialPersistence::connect_pool(pool.clone())
-        .await
-        .map_err(CredentialCompositionError::Store)?;
-    let refresh_ports = refresh_runtime_ports(store.refresh_schedule(), store.refresh_claim_repo());
-    let pending = postgres_pending_store(&store, Arc::clone(&key_provider), legacy_keys.clone());
-    tracing::info!(
-        backend = "postgres",
-        "credential store opened on the deployment database"
-    );
-    compose_runtime(
-        store,
-        refresh_ports,
-        pending,
-        key_provider,
-        legacy_keys,
-        metrics_registry,
-    )
+/// What one credential runtime is composed from.
+struct CredentialRuntimeParts<P> {
+    types: Arc<CredentialRegistry>,
+    store: P,
+    refresh_ports: CredentialRefreshRuntimePorts,
+    pending: ErasedPendingStore,
+    encryption: CredentialEncryptionConfig,
+    metrics: Arc<MetricsRegistry>,
+}
+
+impl CredentialRuntimeParts<SqliteCredentialPersistence> {
+    /// The refresh, reclaim and pending-flow stores `store`'s database also
+    /// holds, beside `store` itself.
+    fn sqlite(
+        types: Arc<CredentialRegistry>,
+        store: SqliteCredentialPersistence,
+        encryption: CredentialEncryptionConfig,
+        metrics: Arc<MetricsRegistry>,
+    ) -> Self {
+        Self {
+            types,
+            refresh_ports: refresh_runtime_ports(
+                store.refresh_schedule(),
+                store.refresh_claim_repo(),
+            ),
+            pending: sqlite_pending_store(&store, &encryption),
+            store,
+            encryption,
+            metrics,
+        }
+    }
 }
 
 fn compose_runtime<P>(
-    raw_store: P,
-    refresh_ports: CredentialRefreshRuntimePorts,
-    pending: ErasedPendingStore,
-    key_provider: Arc<dyn KeyProvider>,
-    legacy_keys: Vec<(String, Arc<EncryptionKey>)>,
-    metrics_registry: Arc<MetricsRegistry>,
+    parts: CredentialRuntimeParts<P>,
 ) -> Result<CredentialRuntime, CredentialCompositionError>
 where
     P: CredentialPersistence + 'static,
@@ -267,45 +273,10 @@ where
         ReqwestOAuthTransport::new()
             .map_err(|error| CredentialCompositionError::RefreshTransport(error.to_string()))?,
     );
-    compose_runtime_with_transport(
-        raw_store,
-        refresh_ports,
-        pending,
-        key_provider,
-        legacy_keys,
-        metrics_registry,
-        oauth_transport,
-    )
+    compose_runtime_with(parts, oauth_transport, CredentialLifecyclePolicy::default())
 }
 
-// The concrete transport retains first-party egress policy. Tests supply its
-// existing TLS/DNS fixture constructor; production always enters above.
-fn compose_runtime_with_transport<P>(
-    raw_store: P,
-    refresh_ports: CredentialRefreshRuntimePorts,
-    pending: ErasedPendingStore,
-    key_provider: Arc<dyn KeyProvider>,
-    legacy_keys: Vec<(String, Arc<EncryptionKey>)>,
-    metrics_registry: Arc<MetricsRegistry>,
-    oauth_transport: Arc<ReqwestOAuthTransport>,
-) -> Result<CredentialRuntime, CredentialCompositionError>
-where
-    P: CredentialPersistence + 'static,
-{
-    compose_runtime_with_policy_and_transport(
-        raw_store,
-        refresh_ports,
-        pending,
-        CredentialEncryptionConfig {
-            key_provider,
-            legacy_keys,
-        },
-        metrics_registry,
-        oauth_transport,
-        CredentialLifecyclePolicy::default(),
-    )
-}
-
+/// Keys that seal stored credentials and pending flows.
 struct CredentialEncryptionConfig {
     key_provider: Arc<dyn KeyProvider>,
     legacy_keys: Vec<(String, Arc<EncryptionKey>)>,
@@ -317,64 +288,41 @@ struct CredentialLifecyclePolicy {
     scheduler: CredentialRefreshSchedulerConfig,
 }
 
-#[cfg(test)]
-fn compose_runtime_with_test_policy<P>(
-    raw_store: P,
-    refresh_ports: CredentialRefreshRuntimePorts,
-    pending: ErasedPendingStore,
-    key_provider: Arc<dyn KeyProvider>,
-    metrics_registry: Arc<MetricsRegistry>,
+// The concrete transport retains first-party egress policy. Tests supply its
+// existing TLS/DNS fixture constructor and their own timing; production always
+// enters through `compose_runtime`.
+fn compose_runtime_with<P>(
+    parts: CredentialRuntimeParts<P>,
     oauth_transport: Arc<ReqwestOAuthTransport>,
     policy: CredentialLifecyclePolicy,
 ) -> Result<CredentialRuntime, CredentialCompositionError>
 where
     P: CredentialPersistence + 'static,
 {
-    compose_runtime_with_policy_and_transport(
-        raw_store,
-        refresh_ports,
+    let CredentialRuntimeParts {
+        types,
+        store: raw_store,
+        refresh_ports:
+            CredentialRefreshRuntimePorts {
+                schedule: refresh_schedule,
+                claims: claim_repo,
+                reclaimer,
+                adjudicator,
+            },
         pending,
-        CredentialEncryptionConfig {
-            key_provider,
-            legacy_keys: Vec::new(),
-        },
-        metrics_registry,
-        oauth_transport,
-        policy,
-    )
-}
-
-fn compose_runtime_with_policy_and_transport<P>(
-    raw_store: P,
-    refresh_ports: CredentialRefreshRuntimePorts,
-    pending: ErasedPendingStore,
-    encryption: CredentialEncryptionConfig,
-    metrics_registry: Arc<MetricsRegistry>,
-    oauth_transport: Arc<ReqwestOAuthTransport>,
-    policy: CredentialLifecyclePolicy,
-) -> Result<CredentialRuntime, CredentialCompositionError>
-where
-    P: CredentialPersistence + 'static,
-{
-    let CredentialEncryptionConfig {
-        key_provider,
-        legacy_keys,
-    } = encryption;
+        encryption:
+            CredentialEncryptionConfig {
+                key_provider,
+                legacy_keys,
+            },
+        metrics: metrics_registry,
+    } = parts;
     let CredentialLifecyclePolicy {
         refresh: refresh_config,
         scheduler: scheduler_config,
     } = policy;
-    let CredentialRefreshRuntimePorts {
-        schedule: refresh_schedule,
-        claims: claim_repo,
-        reclaimer,
-        adjudicator,
-    } = refresh_ports;
-    let registry = Arc::new(first_party_registry()?);
     let catalog: Arc<dyn CredentialSchemaPort> =
-        Arc::new(RegistryCredentialSchema::new(Arc::clone(&registry))?);
-    let ops = Arc::new(first_party_ops()?);
-    validate_capability_dispatch(&registry, &ops)?;
+        Arc::new(RegistryCredentialSchema::new(Arc::clone(&types))?);
 
     tracing::warn!(
         "credential audit sink is trace-only; durable audit persistence is scheduled for K3"
@@ -427,8 +375,7 @@ where
                 oauth_transport.clone(),
                 lease,
                 pending,
-                registry,
-                ops,
+                types,
                 observer,
                 oauth_transport,
                 StateSource::LocalEncrypted,
@@ -446,23 +393,23 @@ where
 
 fn sqlite_pending_store(
     store: &SqliteCredentialPersistence,
-    key_provider: Arc<dyn KeyProvider>,
-    legacy_keys: Vec<(String, Arc<EncryptionKey>)>,
+    encryption: &CredentialEncryptionConfig,
 ) -> ErasedPendingStore {
-    ErasedPendingStore::new(Arc::new(
-        store.pending_state_store(key_provider, legacy_keys),
-    ))
+    ErasedPendingStore::new(Arc::new(store.pending_state_store(
+        Arc::clone(&encryption.key_provider),
+        encryption.legacy_keys.clone(),
+    )))
 }
 
 #[cfg(feature = "postgres")]
 fn postgres_pending_store(
     store: &PgCredentialPersistence,
-    key_provider: Arc<dyn KeyProvider>,
-    legacy_keys: Vec<(String, Arc<EncryptionKey>)>,
+    encryption: &CredentialEncryptionConfig,
 ) -> ErasedPendingStore {
-    ErasedPendingStore::new(Arc::new(
-        store.pending_state_store(key_provider, legacy_keys),
-    ))
+    ErasedPendingStore::new(Arc::new(store.pending_state_store(
+        Arc::clone(&encryption.key_provider),
+        encryption.legacy_keys.clone(),
+    )))
 }
 
 /// Group due-scan, request, reclaim, and adjudication capabilities for one
@@ -502,64 +449,15 @@ fn server_replica_id() -> ReplicaId {
     ReplicaId::new(format!("nebula-server:{}", Uuid::new_v4()))
 }
 
-fn first_party_registry() -> Result<CredentialRegistry, nebula_credential::RegisterError> {
-    let mut registry = CredentialRegistry::new();
-    registry.register(ApiKeyCredential, "nebula-credential")?;
-    registry.register(BasicAuthCredential, "nebula-credential")?;
-    registry.register(BearerTokenCredential, "nebula-credential")?;
-    registry.register(OAuth2Credential, "nebula-credential")?;
-    registry.register(SigningKeyCredential, "nebula-credential")?;
-    Ok(registry)
-}
-
-fn first_party_ops() -> Result<DispatchOps<ErasedPendingStore>, DispatchError> {
-    let mut ops = DispatchOps::new();
-    register_runtime_ops::<ApiKeyCredential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<BasicAuthCredential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<BearerTokenCredential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
-    register_interactive_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
-    register_refreshable_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<SigningKeyCredential, ErasedPendingStore>(&mut ops)?;
-    Ok(ops)
-}
-
-fn validate_capability_dispatch(
-    registry: &CredentialRegistry,
-    ops: &DispatchOps<ErasedPendingStore>,
-) -> Result<(), CredentialServiceError> {
-    let modeled = Capabilities::REFRESHABLE
-        | Capabilities::TESTABLE
-        | Capabilities::REVOCABLE
-        | Capabilities::INTERACTIVE;
-    for key in registry.iter_keys() {
-        let advertised = registry
-            .capabilities_of(key)
-            .unwrap_or_default()
-            .intersection(modeled);
-        let missing = advertised.difference(ops.capabilities_of(key));
-        if !missing.is_empty() {
-            return Err(CredentialServiceError::CapabilityWithoutOps {
-                capability: first_missing_capability(missing).to_owned(),
-                key: key.to_owned(),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn first_missing_capability(missing: Capabilities) -> &'static str {
-    if missing.contains(Capabilities::REFRESHABLE) {
-        "refresh"
-    } else if missing.contains(Capabilities::TESTABLE) {
-        "test"
-    } else if missing.contains(Capabilities::REVOCABLE) {
-        "revoke"
-    } else if missing.contains(Capabilities::INTERACTIVE) {
-        "interactive"
-    } else {
-        "unknown"
-    }
+/// Test fixture: the credential types of the linked plugin set, as the process
+/// admits them.
+#[cfg(test)]
+pub(crate) fn linked_credential_types() -> Arc<CredentialRegistry> {
+    let plugins =
+        nebula_deployment::CoreRelease::new(nebula_core::ArtifactSetDigest::from_bytes([0; 32]))
+            .expect("the linked plugins are admitted")
+            .into_registry();
+    Arc::clone(plugins.credential_registry())
 }
 
 struct TracingAuditSink;
@@ -674,41 +572,31 @@ mod tests {
         assert!(second.as_str().starts_with("nebula-server:"));
     }
 
-    /// A plan may name any credential type the linked plugins contribute, so
-    /// this process has to know every one of them.
+    /// The types a tenant can store without installing anything. Their keys are
+    /// in stored rows and workflow plans, so a key that leaves the set strands
+    /// both.
     #[test]
-    fn the_plugin_set_contributes_exactly_the_registered_credential_types() {
-        let registry = first_party_registry().expect("first-party registry composes");
-        let release = nebula_deployment::CoreRelease::new(
-            nebula_core::ArtifactSetDigest::from_bytes([0; 32]),
-        )
-        .expect("the linked plugins are admitted")
-        .into_registry();
-        let contributed: std::collections::BTreeSet<String> = release
-            .all_credentials()
-            .map(|(_, credential)| credential.key().to_string())
-            .collect();
-        assert_eq!(
-            contributed,
-            registry.iter_keys().map(str::to_owned).collect()
-        );
-    }
-
-    #[test]
-    fn first_party_composition_admits_universal_oauth2_capabilities() {
-        let registry = first_party_registry().expect("first-party registry composes");
-        let ops = first_party_ops().expect("first-party dispatch composes");
+    fn the_linked_plugins_contribute_the_built_in_credential_types() {
+        let types = linked_credential_types();
+        let keys: std::collections::BTreeSet<&str> = types.iter_keys().collect();
 
         assert_eq!(
-            registry.capabilities_of("oauth2"),
-            Some(Capabilities::INTERACTIVE | Capabilities::REFRESHABLE)
+            keys,
+            std::collections::BTreeSet::from([
+                "api_key",
+                "basic_auth",
+                "bearer_token",
+                "oauth2",
+                "signing_key",
+            ])
         );
         assert_eq!(
-            ops.capabilities_of("oauth2"),
-            Capabilities::INTERACTIVE | Capabilities::REFRESHABLE
+            types.capabilities_of("oauth2"),
+            Some(
+                nebula_credential::Capabilities::INTERACTIVE
+                    | nebula_credential::Capabilities::REFRESHABLE
+            )
         );
-        validate_capability_dispatch(&registry, &ops)
-            .expect("every advertised OAuth2 capability has runtime dispatch");
     }
 
     #[tokio::test]
@@ -719,19 +607,12 @@ mod tests {
         let store = SqliteCredentialPersistence::connect_pool(pool)
             .await
             .expect("ready in-memory credential store");
-        let refresh_ports =
-            refresh_runtime_ports(store.refresh_schedule(), store.refresh_claim_repo());
-        let key_provider: Arc<dyn KeyProvider> =
-            Arc::new(EnvKeyProvider::from_base64(TEST_KEY_BASE64).expect("valid fixed test key"));
-        let pending = sqlite_pending_store(&store, Arc::clone(&key_provider), Vec::new());
-        let mut runtime = compose_runtime(
+        let mut runtime = compose_runtime(CredentialRuntimeParts::sqlite(
+            linked_credential_types(),
             store,
-            refresh_ports,
-            pending,
-            key_provider,
-            Vec::new(),
+            encryption(TEST_KEY_BASE64),
             Arc::new(MetricsRegistry::new()),
-        )
+        ))
         .expect("credential runtime composes");
 
         assert!(
@@ -793,21 +674,15 @@ mod tests {
             )),
         )
         .await;
-        let first_key = test_provider(19);
-        let first_pending = sqlite_pending_store(&first_store, Arc::clone(&first_key), Vec::new());
-        let first_refresh_ports = refresh_runtime_ports(
-            first_store.refresh_schedule(),
-            first_store.refresh_claim_repo(),
-        );
-        let mut first_runtime = compose_runtime(
+        let first_parts = CredentialRuntimeParts::sqlite(
+            linked_credential_types(),
             first_store,
-            first_refresh_ports,
-            first_pending.clone(),
-            first_key,
-            Vec::new(),
+            encryption(&encoded_key(19)),
             Arc::new(MetricsRegistry::new()),
-        )
-        .expect("first credential runtime composes");
+        );
+        let first_pending = first_parts.pending.clone();
+        let mut first_runtime =
+            compose_runtime(first_parts).expect("first credential runtime composes");
         let token = first_pending
             .put(
                 OAuth2Pending::KIND,
@@ -825,22 +700,15 @@ mod tests {
         let second_store = SqliteCredentialPersistence::connect(database_url)
             .await
             .expect("credential store reopens after restart");
-        let second_key = test_provider(19);
-        let second_pending =
-            sqlite_pending_store(&second_store, Arc::clone(&second_key), Vec::new());
-        let second_refresh_ports = refresh_runtime_ports(
-            second_store.refresh_schedule(),
-            second_store.refresh_claim_repo(),
-        );
-        let mut second_runtime = compose_runtime(
+        let second_parts = CredentialRuntimeParts::sqlite(
+            linked_credential_types(),
             second_store,
-            second_refresh_ports,
-            second_pending.clone(),
-            second_key,
-            Vec::new(),
+            encryption(&encoded_key(19)),
             Arc::new(MetricsRegistry::new()),
-        )
-        .expect("second credential runtime composes");
+        );
+        let second_pending = second_parts.pending.clone();
+        let mut second_runtime =
+            compose_runtime(second_parts).expect("second credential runtime composes");
 
         let wrong_binding = second_pending
             .consume::<OAuth2Pending>(OAuth2Pending::KIND, &token, OWNER, "wrong-session")
@@ -858,6 +726,15 @@ mod tests {
         assert_eq!(consumed.state, "restart-state");
 
         second_runtime.shutdown().await;
+    }
+}
+
+/// Test fixture: one current key and no legacy ones.
+#[cfg(test)]
+fn encryption(key: &str) -> CredentialEncryptionConfig {
+    CredentialEncryptionConfig {
+        key_provider: Arc::new(EnvKeyProvider::from_base64(key).expect("valid fixed test key")),
+        legacy_keys: Vec::new(),
     }
 }
 
@@ -888,14 +765,15 @@ pub(crate) async fn compose_runtime_on_pool(
         .expect("credential store on the deployment database");
     let key: Arc<dyn KeyProvider> =
         Arc::new(EnvKeyProvider::from_base64(DEVELOPMENT_KEY_BASE64).expect("fixed fixture key"));
-    let runtime = compose_runtime_with_transport(
-        store.clone(),
-        refresh_runtime_ports(store.refresh_schedule(), store.refresh_claim_repo()),
-        sqlite_pending_store(&store, Arc::clone(&key), Vec::new()),
-        Arc::clone(&key),
-        Vec::new(),
-        Arc::new(MetricsRegistry::new()),
+    let runtime = compose_runtime_with(
+        CredentialRuntimeParts::sqlite(
+            linked_credential_types(),
+            store.clone(),
+            encryption(DEVELOPMENT_KEY_BASE64),
+            Arc::new(MetricsRegistry::new()),
+        ),
         Arc::new(transport),
+        CredentialLifecyclePolicy::default(),
     )
     .expect("first-party runtime composes");
     (runtime, Arc::new(EncryptionLayer::new(store, key)))
@@ -920,6 +798,10 @@ pub(crate) async fn provision_file_owner(path: &str, owner: &nebula_storage_port
 #[cfg(test)]
 #[path = "credential_acquisition_restart_tests.rs"]
 mod acquisition_restart_tests;
+
+#[cfg(test)]
+#[path = "credential_plugin_type_tests.rs"]
+mod plugin_type_tests;
 
 #[cfg(test)]
 #[path = "credential_refresh_restart_tests.rs"]

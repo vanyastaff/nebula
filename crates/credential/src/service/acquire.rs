@@ -51,23 +51,14 @@ impl CredentialService {
         props: Value,
     ) -> Result<Acquisition, CredentialServiceError> {
         self.ensure_local_source()?;
-        if !self.registry.contains(credential_key) {
-            return Err(CredentialServiceError::TypeUnknown {
-                key: credential_key.to_owned(),
-            });
-        }
+        let registered = self.registered(credential_key)?;
+        let intent = AcquisitionIntent::create_for_key(credential_key);
         let ctx = self.owner_context(scope);
-        let outcome = self
-            .ops
-            .acquire(credential_key, props, &ctx, &self.pending)
+        let outcome = registered
+            .acquire(props, &ctx, &self.pending, intent.clone())
             .await?;
-        self.finish_acquire(
-            scope,
-            credential_key,
-            outcome,
-            &AcquisitionIntent::create_for_key(credential_key),
-        )
-        .await
+        self.finish_acquire(scope, credential_key, outcome, &intent)
+            .await
     }
 
     /// Begin authorization again for one existing owner-bound aggregate.
@@ -83,6 +74,9 @@ impl CredentialService {
         self.ensure_operation_open(&scope.selector(credential_id))
             .await?;
         let key = existing.credential_key();
+        let registered = self.registered(key)?;
+        // Material that needs no user is replaced with an update.
+        registered.interactive()?;
         let intent = AcquisitionIntent::ReauthorizeExisting {
             credential_id: credential_id.to_string(),
             observed_version: existing.version().get() as u64,
@@ -90,9 +84,8 @@ impl CredentialService {
             credential_key: key.to_owned(),
         };
         let ctx = self.owner_context(scope);
-        let outcome = self
-            .ops
-            .acquire_with_intent(key, props, &ctx, &self.pending, intent.clone())
+        let outcome = registered
+            .acquire(props, &ctx, &self.pending, intent.clone())
             .await?;
         self.finish_acquire(scope, key, outcome, &intent).await
     }
@@ -119,11 +112,7 @@ impl CredentialService {
         user_input: UserInput,
     ) -> Result<Acquisition, CredentialServiceError> {
         self.ensure_local_source()?;
-        if !self.registry.contains(credential_key) {
-            return Err(CredentialServiceError::TypeUnknown {
-                key: credential_key.to_owned(),
-            });
-        }
+        let registered = self.registered(credential_key)?;
         // A continuation is structurally dead without a Plane-A
         // authentication binding: the
         // engine's `execute_continue` requires `ctx.session_id()` and the
@@ -139,23 +128,19 @@ impl CredentialService {
         let token = PendingToken::parse(pending_token).ok_or_else(|| {
             CredentialServiceError::validation("/pending_token", "credential.pending_token_invalid")
         })?;
+        let interactive = registered.interactive()?;
         let ctx = self.owner_context(scope);
-        let intent = self
-            .ops
-            .pending_intent(credential_key, &token, &ctx, &self.pending)
-            .await?;
+        let intent = (interactive.pending_intent)(&token, &ctx, &self.pending).await?;
         self.validate_acquisition_intent(scope, credential_key, &intent)
             .await?;
-        let outcome = self
-            .ops
-            .continue_with_intent(
-                &token,
-                &user_input,
-                &ctx,
-                &self.pending,
-                intent.expectation(),
-            )
-            .await?;
+        let outcome = (interactive.resume)(
+            &token,
+            &user_input,
+            &ctx,
+            &self.pending,
+            intent.expectation(),
+        )
+        .await?;
         self.finish_acquire(scope, credential_key, outcome, &intent)
             .await
     }

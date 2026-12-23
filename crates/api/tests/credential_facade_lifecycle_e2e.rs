@@ -40,10 +40,9 @@ use nebula_credential::resolve::StaticResolveResult;
 use nebula_credential::{
     CredentialActor, CredentialCommand, CredentialCommandResult, CredentialContext,
     CredentialControllerError, CredentialDisplay, CredentialDisplayPatch, CredentialRegistry,
-    CredentialService, CredentialServiceError, DispatchOps, ErasedPendingStore,
-    ManagementRefreshReport, Metadata, RefreshAttempt, RefreshReport, SecretString,
-    StateWireFingerprint, TenantScope, ValidatedCredentialBindingError, identity_state,
-    register_refreshable_ops, register_revocable_ops, register_runtime_ops,
+    CredentialService, CredentialServiceError, ManagementRefreshReport, Metadata, RefreshAttempt,
+    RefreshReport, SecretString, StateWireFingerprint, TenantScope,
+    ValidatedCredentialBindingError, identity_state,
 };
 use nebula_schema::Schema;
 use nebula_storage::credential::EnvKeyProvider;
@@ -222,33 +221,25 @@ fn test_key() -> Arc<EnvKeyProvider> {
     Arc::new(EnvKeyProvider::from_base64(TEST_KEY_B64).expect("valid 32-byte AES key"))
 }
 
-fn test_registry_and_ops() -> (CredentialRegistry, DispatchOps<ErasedPendingStore>) {
+fn test_registry() -> CredentialRegistry {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(TestLifecycleCred, "nebula-api-test")
+        .register(&TestLifecycleCred)
         .expect("test_lifecycle registers (unique key)");
 
-    let mut ops = DispatchOps::<ErasedPendingStore>::new();
-    register_runtime_ops::<TestLifecycleCred, ErasedPendingStore>(&mut ops).expect("runtime ops");
-    register_refreshable_ops::<TestLifecycleCred, ErasedPendingStore>(&mut ops)
-        .expect("refreshable ops");
-    register_revocable_ops::<TestLifecycleCred, ErasedPendingStore>(&mut ops)
-        .expect("revocable ops");
-    (registry, ops)
+    registry
 }
 
 async fn build_service() -> Arc<CredentialService> {
-    let (registry, ops) = test_registry_and_ops();
-    with_memory_store_parts(test_key(), registry, ops)
+    with_memory_store_parts(test_key(), test_registry())
         .await
-        .expect("service composes (advertised caps match ops)")
+        .expect("service composes")
 }
 
 /// A service whose state source is an external provider with no resolution
 /// bridge wired — every resolution path must fail closed.
 async fn build_external_service() -> Arc<CredentialService> {
-    let (registry, ops) = test_registry_and_ops();
-    with_memory_store_external(test_key(), registry, ops, Arc::new(StubExternalProvider))
+    with_memory_store_external(test_key(), test_registry(), Arc::new(StubExternalProvider))
         .await
         .expect("service composes over an external (unwired) source")
 }

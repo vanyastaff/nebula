@@ -1,16 +1,13 @@
 //! Opaque bearer-token credential — static, non-interactive.
 //!
 //! Resolves a single secret token into [`SecretToken`]. `State = Scheme`
-//! (identity projection). Reference impl mirroring the contract crate's
-//! `BasicAuthCredential` shape.
+//! (identity projection).
 
 use nebula_schema::Schema;
 use serde::Deserialize;
 
-use crate::{Component, kind};
 use crate::{
-    Credential, CredentialContext, CredentialError, Metadata, SecretString,
-    contract::plugin_capability_report, contract::resolve::StaticResolveResult,
+    CredentialContext, CredentialError, Metadata, SecretString, resolve::StaticResolveResult,
     scheme::SecretToken,
 };
 
@@ -26,11 +23,11 @@ pub struct BearerTokenProperties {
 /// directly as the auth scheme.
 pub struct BearerTokenCredential;
 
-impl Component for BearerTokenCredential {
-    type Kind = kind::Credential;
+#[nebula_credential::credential(key = "bearer_token")]
+impl BearerTokenCredential {
     type Config = BearerTokenProperties;
-
-    const KEY: &'static str = "bearer_token";
+    type Scheme = SecretToken;
+    type State = SecretToken;
 
     fn metadata() -> Metadata {
         Metadata::new(
@@ -39,11 +36,6 @@ impl Component for BearerTokenCredential {
         )
         .with_icon(nebula_metadata::Icon::inline("key"))
     }
-}
-
-impl Credential for BearerTokenCredential {
-    type Scheme = SecretToken;
-    type State = SecretToken;
 
     fn project(state: &SecretToken) -> SecretToken {
         state.clone()
@@ -59,26 +51,10 @@ impl Credential for BearerTokenCredential {
     }
 }
 
-impl plugin_capability_report::IsInteractive for BearerTokenCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRefreshable for BearerTokenCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRevocable for BearerTokenCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsTestable for BearerTokenCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsDynamic for BearerTokenCredential {
-    const VALUE: bool = false;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CredentialContext, credentials::resolve_properties};
+    use crate::{Component, Credential, CredentialContext, credentials::resolve_properties};
 
     #[test]
     fn key_is_bearer_token() {

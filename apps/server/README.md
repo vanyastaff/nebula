@@ -97,9 +97,11 @@ global server administrator. It is an operator command, never a public first-vis
 HTTP endpoint. Stop older writers before upgrading; mixed-version writers are not
 supported. Setup is not a migration/import or recovery mechanism for existing users.
 
-Credential composition admits the complete registry and exports its catalog before
-starting runtime maintenance. Registration or schema-export failure propagates as
-a typed bootstrap error; no partial catalog or permissive schema is served.
+The credential types a server runs are the ones its frozen plugin set contributes;
+composition lists none of its own. Credential composition exports their catalog
+before starting runtime maintenance. A type the freeze refuses or a schema that
+cannot be exported is a typed bootstrap error; no partial catalog or permissive
+schema is served.
 
 ## Runtime-repair RED profile
 
