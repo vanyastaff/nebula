@@ -444,8 +444,8 @@ pub(crate) async fn run() -> Result<(), WorkerRunError> {
     // share its pool.
     let credential_resolver = credential_config.compose(&deployment_database).await?;
 
-    // Assemble the core-flavor builder (boots CorePlugin + wires into engine).
-    let (builder, _metrics, plugin_key) = build_core_flavor_runtime(
+    // Assemble the core-flavor builder (wires the linked plugins into the engine).
+    let (builder, _metrics) = build_core_flavor_runtime(
         execution_stores,
         turn_handoff,
         turn_recovery,
@@ -457,7 +457,7 @@ pub(crate) async fn run() -> Result<(), WorkerRunError> {
             bundles,
             credential_resolver,
         },
-        resource_fanout,
+        resource_fanout.with_http_addresses(config.http_addresses),
     )?;
 
     let polling = config.control_polling;
@@ -479,10 +479,7 @@ pub(crate) async fn run() -> Result<(), WorkerRunError> {
     };
     let runtime = builder.build()?;
 
-    tracing::info!(
-        plugin = %plugin_key,
-        "core-flavor runtime ready"
-    );
+    tracing::info!("core-flavor runtime ready");
 
     // Wire graceful shutdown: SIGINT (Ctrl-C) and SIGTERM on Unix.
     let handle = runtime.spawn(cancel.clone());
@@ -773,6 +770,7 @@ mod tests {
             db_path: "nebula-worker-MUST-NOT-BE-OPENED.db".to_owned(),
             db_max_connections: nebula_worker_bin::config::DEFAULT_DB_MAX_CONNECTIONS,
             control_polling: nebula_worker_bin::config::ControlPollingConfig::default(),
+            http_addresses: nebula_deployment::AddressPolicy::PublicOnly,
             processor_id: [0u8; 16],
         };
 
@@ -796,6 +794,7 @@ mod tests {
             db_path: database_path.to_string_lossy().into_owned(),
             db_max_connections: nebula_worker_bin::config::DEFAULT_DB_MAX_CONNECTIONS,
             control_polling: nebula_worker_bin::config::ControlPollingConfig::default(),
+            http_addresses: nebula_deployment::AddressPolicy::PublicOnly,
             processor_id: [0x24; 16],
         };
         let metrics = nebula_metrics::MetricsRegistry::new();
@@ -824,7 +823,7 @@ mod tests {
             #[cfg(feature = "postgres")]
             other => panic!("expected the SQLite deployment pool, got {other:?}"),
         };
-        let (builder, _, _) = nebula_deployment::worker::build_core_flavor_runtime(
+        let (builder, _) = nebula_deployment::worker::build_core_flavor_runtime(
             execution_stores,
             turn_handoff,
             turn_recovery,

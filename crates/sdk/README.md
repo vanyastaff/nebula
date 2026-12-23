@@ -310,8 +310,9 @@ value or transport error reaches `Debug`, errors or logs. The SDK-only fixture
 compiles a GitHub-style resource against it (`resource_http`) and proves the
 raw client is private (`http_no_raw_client`); `tests/resource_http.rs` drives
 it against a raw TCP server through a real `Manager`. Out of scope: following
-next-page URLs, query-parameter keys, mTLS, a generic `Http<C>` resource,
-streaming request bodies and a `401` / `403` credential signal.
+next-page URLs, query-parameter keys, mTLS, streaming request bodies and a
+`401` / `403` credential signal. The ready resource for any API is `http.api` of
+`nebula-plugin-http`, written on this adapter.
 
 **Resource handle and sessions:** the same persona re-exports
 `ResourceHandle` — the facade checking out an instance per

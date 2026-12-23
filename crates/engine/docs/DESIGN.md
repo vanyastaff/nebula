@@ -228,8 +228,8 @@ slot/tenant authority; semantic decoupling требует будущей version
   The worker starts and supervises this driver before consuming commands, reports typed startup
   failures, and cancels and joins it before resource-manager teardown. Unexpected completion
   stops the worker rather than leaving resource rows without reconciliation.
-  The core plugin currently has no resource kinds, so supported wiring does not close end-user
-  resource integration or justify promoting the resource crate to stable.
+  One first-party kind uses it, `http.api` of `nebula-plugin-http`; that alone does not justify
+  promoting the resource crate to stable.
 - **Схлопнуть двойной store seam — закрыто (ADR-0072).** Двойной seam схлопнут: остался только
   spec-16 storage-port (`ExecutionStore::acquire_lease` / `commit`, CAS на `version` +
   `FencingToken`); legacy `ExecutionRepo`-ветка удалена — без сконфигурированных store'ов движок

@@ -15,8 +15,8 @@ credential state and its owning runtime remain authoritative.
 
 The worker starts reconciliation before consuming execution commands. Stored rows
 activate lazily through the linked plugins' factories and bind their resolved
-credential slots before becoming discoverable. The core plugin currently contributes
-no resource kinds; this wiring supports plugins with resource factories.
+credential slots before becoming discoverable. The linked `http` plugin contributes
+one kind, `http.api`.
 
 The driver can run without hint buses. Closing a hint bus leaves resolver-backed
 durable scans running. Startup input or manager-affinity errors are typed failures;

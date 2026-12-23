@@ -270,6 +270,7 @@ same SQLite file. `memory` is rejected before creating storage.
 |----------|------|---------|-------|
 | `API_EXECUTION_BACKEND` | enum | `sqlite` | Case-insensitive: `sqlite`, `postgres`. |
 | `NEBULA_EXECUTION` | enum | `in-process` | `in-process` or `separate-workers`; CLI `--execution` takes precedence. |
+| `NEBULA_HTTP_PRIVATE_NETWORK` | enum | `deny` | `allow` lets an `http.api` resource connect to private, loopback and link-local addresses, so everyone who may create a resource reaches the network the worker runs in. Read by `nebula-worker` too. |
 | `API_EXECUTION_DB_PATH` | string | `nebula-server-execution.db` | SQLite only. Path relative to the working directory. |
 | `DATABASE_URL` | string | — | Postgres only. Standard sqlx DSN (`postgres://user:pass@host/db`). Required when `API_EXECUTION_BACKEND=postgres`. |
 | `API_EXECUTION_MAX_CONNECTIONS` | integer | `8` | Postgres only. Size of the one pool every store, the control consumer and HTTP handlers share; 1 to 1000. |

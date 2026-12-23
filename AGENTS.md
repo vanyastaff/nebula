@@ -14,7 +14,7 @@ it is a starting point, not an exhaustive gate or a claim that those tests passe
 Run package commands from the workspace root unless stated otherwise. These guides add
 only crate-specific rules; everything in this file applies everywhere.
 
-`worker`, `plugin-core`, `apps/server`, and `apps/worker` have no
+`worker`, `plugin-core`, `plugin-http`, `apps/server`, and `apps/worker` have no
 `AGENTS.md` yet — read their `README.md` where present, otherwise the crate-root docs in
 `src/lib.rs` or `src/main.rs`, plus the invariants below.
 
@@ -144,7 +144,7 @@ are normal; upward dependencies and undeclared lateral coupling are CI failures.
 
 | Layer | Crates |
 |-------|--------|
-| **API / Surfaces** | `api`, `sdk` |
+| **API / Surfaces** | `api`, `sdk`, `plugin-http` |
 | **Exec** | `engine`, `worker`, `storage`, `storage-loom-probe` |
 | **Business** | `resource`, `action`, `plugin`, `plugin-core`, `tenancy` |
 | **Core / shared-infra** | `api-contract`, `component`, `core`, `validator`, `expression`, `workflow`, `execution`, `schema`, `metadata`, `storage-port`, `credential` |
@@ -185,7 +185,8 @@ architecture change, not a refactor.
   ownership, admission, or tenant authority.
 - **Plugins are statically linked, trusted in-process adapters** (ADR-0091); WASM/process
   isolation is a non-goal (canon §12.6). `nebula-plugin-core` (Business) is the
-  first-party `core` plugin built on `action`/`plugin`.
+  first-party `core` plugin built on `action`/`plugin`. `nebula-plugin-http` is the
+  first-party `http` plugin; it uses the SDK's HTTP adapter, so it sits above the SDK.
 - **Each `+macros` companion lives at the same layer as its parent** and ships derives
   only — no runtime code.
 - **CI package selection comes only from Cargo metadata** through `cargo xtask ci-plan`;

@@ -2,9 +2,9 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | `frontier` — stored activation and credential reconciliation are implemented; first-party resource kinds and remaining admission limits are not complete |
+| **Status** | `frontier` — stored activation and credential reconciliation are implemented; one first-party resource kind ships (`http.api`), and remaining admission limits are not complete |
 | **Layer** | Domain (engine-owned resource lifecycle; depends on credential/schema/eventbus, consumed by action/engine/sdk/plugin) |
-| **Redesign role** | **Touched — фронт текущего credential/resource redesign.** Уже принял ADR-0093 (teardown-контракт + topology bind-inversion) и шаг 5 ADR-0092 (перенос `credential_fanout/` из engine). Stored activation связывает credential slots до публикации строки, если работает reconciliation driver. Core plugin пока не предоставляет resource kinds. |
+| **Redesign role** | **Touched — фронт текущего credential/resource redesign.** Уже принял ADR-0093 (teardown-контракт + topology bind-inversion) и шаг 5 ADR-0092 (перенос `credential_fanout/` из engine). Stored activation связывает credential slots до публикации строки, если работает reconciliation driver. Один вид поставляется с workspace: `http.api` из `nebula-plugin-http`. |
 | **Related** | ADR-0092 step 5, ADR-0093, PRODUCT_CANON L2-§11.4 (release best-effort on crash) / L2-§13.3 (attributable lifecycle) / §3.5 (что есть «Resource») |
 
 ---
@@ -147,14 +147,15 @@ and supervises its task. Optional event buses accelerate durable scans; their cl
 does not stop a resolver-backed driver. Shutdown joins the driver and its child work
 before manager teardown. The first-party worker refuses a credential resolver without
 both availability-observer forms, so its admission path cannot silently become interim.
-This completes deployment wiring, not a catalog of first-party resource integrations.
+This completes deployment wiring, not a catalog of first-party resource integrations:
+the one kind that ships is `http.api` of `nebula-plugin-http`.
 
 - **Сохранённые строки ресурсов активируются (2026-09-23).** Движок регистрирует строки, которые
   называет манифест выполнения, через `ResourceActivatorRegistry::register` с `RegisterRequest::row_id`;
   `SlotIdentity::from_row_bindings` включает id строки в ключ реестра, так что две строки одного вида
   в одном scope не заменяют друг друга. Путь без `rotation`: reverse index по-прежнему не наполняется.
-- **Stored activation and credential reconciliation.** `StoredResourceActivator` resolves a stored row's credential slots and calls `register_and_bind` while a resolver-backed driver is live. Bindings are staged before publication and removed when the row retires. Durable credential projection drives reconciliation; optional events only wake it. New material goes into the running row in place, whether the fan-out or an activation resolved it: handles and leases stay, and an instance behind the live credential is brought up to date or replaced at checkout. A host without that driver opts out of the rotation index. The worker supplies the plugin factory allowlist, but the core plugin currently contributes no resource kinds; this is generic integration support, not a shipped catalog of resource providers.
-- **Чего не хватает для назначения из §1.** Ни один resource kind не поставляется с workspace, а плагин, написанный только на `nebula-sdk`, не может добавить свой в готовые бинарники. У активированных строк нет `RecoveryGate`. `reload_config` не вызывается из production-кода: изменённая строка перерегистрируется целиком. Статус строки описывает её фазу, а не доступность бэкенда.
+- **Stored activation and credential reconciliation.** `StoredResourceActivator` resolves a stored row's credential slots and calls `register_and_bind` while a resolver-backed driver is live. Bindings are staged before publication and removed when the row retires. Durable credential projection drives reconciliation; optional events only wake it. New material goes into the running row in place, whether the fan-out or an activation resolved it: handles and leases stay, and an instance behind the live credential is brought up to date or replaced at checkout. A host without that driver opts out of the rotation index. The worker supplies the plugin factory allowlist, and `nebula-plugin-http` contributes its one kind, `http.api`; this is generic integration support, not a shipped catalog of resource providers.
+- **Чего не хватает для назначения из §1.** С workspace поставляется один вид, `http.api`; другой добавляет только плагин, который прилинкован к бинарникам. У активированных строк нет `RecoveryGate`. `reload_config` не вызывается из production-кода: изменённая строка перерегистрируется целиком. Статус строки описывает её фазу, а не доступность бэкенда.
 - **Несинхронизированные breaking-коммиты.** На ветке `dreamy-kare-8698d4` лежат ещё 4 breaking-коммита redesign API, не влитые в этот worktree; их надо re-derive против пост-0093 состояния перед мержем (риск дрейфа `RegistrationSpec`/topology API).
 - ~~**Долг по докам — это риск онбординга, а не косметика.**~~ **Closed by Batch D (2026-07-02)** — see §6 above.
 - **Phase-5 target design, implementation pending** —
