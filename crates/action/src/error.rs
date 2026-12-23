@@ -416,24 +416,11 @@ impl From<CoreError> for ActionError {
                 action_id,
             },
             CoreError::ResourceUnavailable {
-                key,
-                detail,
                 retryable: true,
-                retry_after: Some(backoff),
-            } => ActionError::retryable_with_backoff(format!("{key}: {detail}"), backoff),
-            CoreError::ResourceUnavailable {
-                key,
-                detail,
-                retryable: true,
-                retry_after: None,
-            } => ActionError::retryable(format!("{key}: {detail}")),
-            CoreError::ResourceUnavailable {
-                key,
-                detail,
-                retryable: false,
+                retry_after,
                 ..
-            } => ActionError::fatal(format!("{key}: {detail}")),
-            CoreError::CredentialUnavailable {
+            }
+            | CoreError::CredentialUnavailable {
                 retryable: true,
                 retry_after,
                 ..
@@ -450,8 +437,16 @@ impl From<nebula_resource::call::OperationError> for ActionError {
     /// without being replay safe
     /// ([`OutcomeUnknown`](nebula_resource::ErrorKind::OutcomeUnknown)) is
     /// fatal, so the engine never retries it blindly.
+    ///
+    /// The typed error stays the source. Its text is static, so the engine
+    /// quotes it on the execution's record.
     fn from(err: nebula_resource::call::OperationError) -> Self {
-        nebula_resource::Error::from(err).to_core_error().into()
+        if err.is_retryable() {
+            let retry_after = err.retry_after();
+            Self::retryable_after(err, retry_after)
+        } else {
+            Self::fatal_from(err)
+        }
     }
 }
 

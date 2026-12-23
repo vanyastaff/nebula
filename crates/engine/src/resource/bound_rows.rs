@@ -9,8 +9,8 @@
 use std::{borrow::Cow, collections::HashMap, time::Duration};
 
 use nebula_core::{CoreError, NodeKey, ResourceKey};
-use nebula_error::Classify;
-use nebula_resource::SlotIdentity;
+use nebula_error::{Classify, ErrorCode};
+use nebula_resource::{RegistrarError, SlotIdentity};
 
 use super::StoredResourceActivationError;
 
@@ -33,6 +33,7 @@ pub(crate) enum BoundRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RowRefusal {
     detail: Cow<'static, str>,
+    code: ErrorCode,
     retry: Retry,
 }
 
@@ -48,14 +49,19 @@ impl RowRefusal {
     /// The row could not be activated.
     pub(crate) fn activation_failed(error: &StoredResourceActivationError) -> Self {
         let detail = match error {
-            // The typed registration's own text may quote the config.
-            StoredResourceActivationError::Register(source) => {
-                format!("{error} ({})", source.code())
+            // The typed registration's own text may quote the config; the
+            // detail its author gave cannot.
+            StoredResourceActivationError::Register(source) => match source {
+                RegistrarError::Register { source, .. } if let Some(detail) = source.detail() => {
+                    format!("{error}: {detail} ({})", source.code())
+                },
+                _ => format!("{error} ({})", source.code()),
             },
             _ => error.to_string(),
         };
         Self {
             detail: detail.into(),
+            code: error.code(),
             retry: if error.is_retryable() {
                 Retry::After(error.retry_hint().and_then(|hint| hint.after))
             } else {
@@ -68,6 +74,7 @@ impl RowRefusal {
     /// which one it means.
     pub(crate) const fn several_rows() -> Self {
         Self::fixed(
+            "ENGINE:RESOURCE_ROWS_AMBIGUOUS",
             "the node binds several stored resources of this kind, and an action asks for a \
              resource by its kind",
         )
@@ -75,12 +82,16 @@ impl RowRefusal {
 
     /// This engine cannot activate stored rows at all.
     pub(crate) const fn no_activator() -> Self {
-        Self::fixed("this engine is not configured to activate stored resources")
+        Self::fixed(
+            "ENGINE:RESOURCE_ACTIVATION_UNAVAILABLE",
+            "this engine is not configured to activate stored resources",
+        )
     }
 
-    const fn fixed(detail: &'static str) -> Self {
+    const fn fixed(code: &'static str, detail: &'static str) -> Self {
         Self {
             detail: Cow::Borrowed(detail),
+            code: ErrorCode::new(code),
             retry: Retry::Never,
         }
     }
@@ -88,6 +99,19 @@ impl RowRefusal {
     /// Whether activating the row again may succeed.
     pub(crate) const fn is_retryable(&self) -> bool {
         matches!(self.retry, Retry::After(_))
+    }
+
+    /// The code of the reason.
+    pub(crate) fn code(&self) -> &ErrorCode {
+        &self.code
+    }
+
+    /// Whether `detail` is this refusal's own text.
+    ///
+    /// A [`CoreError`] says nothing about who wrote its detail. One that comes
+    /// back equal to what the engine handed out quotes nothing foreign.
+    pub(crate) fn wrote(&self, detail: &str) -> bool {
+        self.detail == detail
     }
 
     /// The refusal as an action sees it when it asks for `key`.
@@ -108,7 +132,6 @@ impl RowRefusal {
 #[cfg(test)]
 mod tests {
     use nebula_credential::CredentialSlotResolveError;
-    use nebula_resource::RegistrarError;
 
     use super::*;
 
@@ -130,6 +153,20 @@ mod tests {
         assert!(text.contains(code.as_str()), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
         assert!(!error.is_retryable());
+    }
+
+    #[test]
+    fn a_refused_registration_gives_the_detail_of_its_author() {
+        let error = seen_by_an_action(&StoredResourceActivationError::Register(
+            RegistrarError::Register {
+                kind: "db".to_owned(),
+                source: nebula_resource::Error::permanent("password `hunter2` is too short")
+                    .with_detail("the password is too short"),
+            },
+        ));
+        let text = error.to_string();
+        assert!(text.contains(": the password is too short ("), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
     }
 
     #[test]

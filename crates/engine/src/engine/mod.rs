@@ -628,6 +628,8 @@ impl Drop for RunningRegistration {
 
 mod checkpoint;
 pub use checkpoint::inspect_execution_outputs;
+mod failure_cause;
+use failure_cause::failure_cause;
 mod frontier;
 mod handoff;
 mod input_ports;
@@ -4280,7 +4282,16 @@ fn mark_node_failed(
     node_key: NodeKey,
     err: &EngineError,
 ) -> ErrorEnvelope {
-    let envelope = durable_error_envelope(err);
+    mark_node_failed_as(exec_state, node_key, err, durable_error_envelope(err))
+}
+
+/// [`mark_node_failed`] with the failure record already built.
+fn mark_node_failed_as(
+    exec_state: &mut ExecutionState,
+    node_key: NodeKey,
+    err: &EngineError,
+    envelope: ErrorEnvelope,
+) -> ErrorEnvelope {
     if exec_state
         .transition_node(node_key.clone(), NodeState::Failed)
         .is_ok()
@@ -4326,9 +4337,9 @@ fn mark_node_failed(
 /// rendering that chain is exactly how provider text, and any secret the
 /// provider chose to quote, reached `executions.state`, the journal, API
 /// bodies, and every log line that re-read them. A cause the engine *can* name
-/// survives as a typed code in `source_codes` instead of as prose. A credential
-/// slot that could not be filled is the one cause whose text joins the message
-/// ([`failed_credential_slot`]).
+/// survives as a typed code in `source_codes` instead of as prose. That is what
+/// a credential slot or a resource failed the action with ([`failure_cause`]),
+/// and its text joins the message only where no provider could have written it.
 ///
 /// Bounding and control-character escaping are [`ErrorEnvelope`]'s job, so a
 /// message that arrives here oversized or containing a newline cannot forge a
@@ -4344,7 +4355,17 @@ fn mark_node_failed(
 /// The frontier constructs `TaskPanicked` with engine-authored text, never a
 /// formatted `JoinError` or its foreign panic payload.
 fn durable_error_envelope(error: &EngineError) -> ErrorEnvelope {
-    // `source_codes` names a failed credential slot and nothing else. `EngineError::Action` and
+    durable_error_envelope_for(error, None)
+}
+
+/// [`durable_error_envelope`] for a node whose stored resources resolved to
+/// `rows`.
+fn durable_error_envelope_for(
+    error: &EngineError,
+    rows: Option<&HashMap<ResourceKey, BoundRow>>,
+) -> ErrorEnvelope {
+    // `source_codes` names what a credential slot or a resource failed the action with, and
+    // nothing else. `EngineError::Action` and
     // `EngineError::Execution` do delegate `Classify::code` straight to their
     // inner error's code, so echoing it as a source would duplicate the
     // record's own code and tell a reader nothing. The remaining typed causes
@@ -4353,10 +4374,11 @@ fn durable_error_envelope(error: &EngineError) -> ErrorEnvelope {
     // not invent one. A cause the engine cannot name stays out of the record;
     // the durable reader gets the outer code and nothing fabricated.
     //
-    // Walking `.source()` to collect codes is not the fix it looks like: `Classify` is not a
-    // supertrait of `Error`, so once a cause is behind `&dyn Error` its code is only reachable
+    // Walking `.source()` to collect every code is not the fix it looks like: `Classify` is not
+    // a supertrait of `Error`, so once a cause is behind `&dyn Error` its code is only reachable
     // by downcasting to a concrete type, one arm per type. That list would have to be kept in
-    // step with every error type in the workspace by hand.
+    // step with every error type in the workspace by hand. A credential slot fails an action with
+    // one type and a resource with one of two, whatever the credential or the resource is.
     let (code, category, retryable) = match error.as_action_error() {
         // See the fn-level doc: `RuntimeError::ActionError`'s derived
         // classification is a constant that shadows the wrapped action's
@@ -4373,19 +4395,18 @@ fn durable_error_envelope(error: &EngineError) -> ErrorEnvelope {
         ),
     };
     let envelope = ErrorEnvelope::new(code, category, retryable);
-    match error.as_action_error().and_then(failed_credential_slot) {
-        Some(slot) => envelope
-            .with_redacted_message(format!("{error}: {slot}"))
-            .with_source_codes([slot.code().clone()]),
+    match error
+        .as_action_error()
+        .and_then(|error| failure_cause(error, rows))
+    {
+        Some(cause) => envelope
+            .with_redacted_message(match cause.text {
+                Some(text) => format!("{error}: {text}"),
+                None => error.to_string(),
+            })
+            .with_source_codes([cause.code]),
         None => envelope.with_redacted_message(error.to_string()),
     }
-}
-
-/// The credential slot that failed the action, if one did. Its text is a slot
-/// key and a static reason, so unlike an action's own text it cannot quote a
-/// provider and may go on the record.
-fn failed_credential_slot(error: &ActionError) -> Option<&nebula_action::CredentialSlotError> {
-    std::error::Error::source(error)?.downcast_ref()
 }
 
 /// Failure record for a setup condition the frontier recognised itself.

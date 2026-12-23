@@ -120,13 +120,18 @@ impl fmt::Debug for ApiConfig {
     }
 }
 
+/// A refusal of the configuration, told to whoever saves it.
+fn refused(detail: &'static str) -> Error {
+    Error::permanent(detail).with_detail(detail)
+}
+
 impl ResourceConfig for ApiConfig {
     fn validate(&self) -> Result<(), Error> {
         self.transport().validate()?;
         let name = http::HeaderName::from_bytes(self.api_key_header().as_bytes())
-            .map_err(|_| Error::permanent("api_key_header is not a valid header name"))?;
+            .map_err(|_| refused("api_key_header is not a valid header name"))?;
         if framing_header(&name) {
-            return Err(Error::permanent(
+            return Err(refused(
                 "api_key_header names a header the connection sets itself",
             ));
         }

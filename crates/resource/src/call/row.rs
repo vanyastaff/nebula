@@ -637,14 +637,15 @@ fn evict_unfit<R: Provider>(
 }
 
 /// The refusal of a row attempt whose checkout failed: the acquire
-/// pipeline's kind, unsent.
+/// pipeline's kind, unsent, and why a provider could not be opened if its
+/// author says so.
 fn checkout_refusal(error: Error) -> OperationError {
     let detail = match error.kind() {
         ErrorKind::Backpressure => "row checkout refused: no capacity or not accepting",
         ErrorKind::Cancelled => "row checkout refused: row closing",
         ErrorKind::Revoked => "row checkout refused: credential revoked",
         ErrorKind::CredentialUnavailable { .. } => "row checkout refused: credential unavailable",
-        _ => "row checkout failed",
+        _ => error.detail().unwrap_or("row checkout failed"),
     };
     OperationError::new(error.kind().clone(), detail)
 }
