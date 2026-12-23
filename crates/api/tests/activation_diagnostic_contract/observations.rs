@@ -151,9 +151,12 @@ fn fixture(scenario: &str, workflow: WorkflowId) -> Value {
         "invalid_parameter_contract" | "invalid_reference_contract" => {
             definition["nodes"][0]["action_key"] = json!("string_input");
             definition["nodes"][0]["parameters"] = if scenario == "invalid_parameter_contract" {
-                json!({"value":{"type":"literal", "value":123}})
+                json!({"data":{"value":123}})
             } else {
-                json!({"value":{"type":"reference", "node_key":"absent", "output_path":"/value"}})
+                json!({
+                    "data":{"value":null},
+                    "sources":[{"kind":"reference", "path":"/value", "node":"absent", "output":"/value"}]
+                })
             };
         },
         "invalid_trigger_configuration" => {
@@ -711,7 +714,10 @@ fn checked_record_observations() -> Vec<ScenarioObservation> {
                 input["connections"] = json!([{"from_node":"step_a", "to_node":"step_a"}]);
             },
             "reference_without_connection" => {
-                input["nodes"][0]["parameters"] = json!({"value":{"type":"reference", "node_key":"step_a", "output_path":"/value"}});
+                input["nodes"][0]["parameters"] = json!({
+                    "data":{"value":null},
+                    "sources":[{"kind":"reference", "path":"/value", "node":"step_a", "output":"/value"}]
+                });
             },
             "invalid_retry" => {
                 input["config"]["retry_policy"] = json!({"max_attempts":0, "initial_delay_ms":100, "max_delay_ms":1000, "backoff_multiplier":2.0});

@@ -19,7 +19,7 @@
   "scenarios": [
     {
       "scenario": "missing_action",
-      "input_sha256": "af3fc3aa7c3a01bb65c90077488fea4212037d13f1f862ae3ea7e2b2571f6e40",
+      "input_sha256": "b51c86542db205c83b6d91262757e401bd40fd600bda50c359466886ccd43bea",
       "events": [
         {
           "sequence": 0,
@@ -47,7 +47,7 @@
     },
     {
       "scenario": "missing_plugin",
-      "input_sha256": "a393022defc5ed26688c8537de444f6cd6bb665566be91350abbacb0e7a0d547",
+      "input_sha256": "0ed96160f8b6b4f6cf3ab53618df76264deee8d0d7f1dd9796baf5e604350c95",
       "events": [
         {
           "sequence": 0,
@@ -75,7 +75,7 @@
     },
     {
       "scenario": "unsupported_schema",
-      "input_sha256": "9bec78c77cc3f6ed2609526399ff53f0c58cffdfd205e19255000afe90616f2a",
+      "input_sha256": "f99420784b697f656b335c537a51ca7780e0c7a6a3009ba8d306405b162b1e40",
       "events": [
         {
           "sequence": 0,
@@ -84,7 +84,7 @@
           "http_status": null,
           "code": "PLUGIN_PLAN_GRAPH_V1:UNSUPPORTED_WORKFLOW_SCHEMA",
           "path": "/schema_version",
-          "expected": "2",
+          "expected": "3",
           "actual": "99",
           "remediation": "migrate the workflow to the current schema version"
         },
@@ -95,7 +95,7 @@
           "http_status": 422,
           "code": "PLUGIN_PLAN_GRAPH_V1:UNSUPPORTED_WORKFLOW_SCHEMA",
           "path": "/schema_version",
-          "expected": "2",
+          "expected": "3",
           "actual": "99",
           "remediation": "migrate the workflow to the current schema version"
         }
@@ -103,7 +103,7 @@
     },
     {
       "scenario": "duplicate_node",
-      "input_sha256": "fd758dbf8f72cbc3e0d7da03bba42a3ab97aacead00023ffd837c5c524a7cbe6",
+      "input_sha256": "5f31d4966d996e36f252563e1072f0f40a194736422e5ff43c989b8e82c196a8",
       "events": [
         {
           "sequence": 0,
@@ -131,7 +131,7 @@
     },
     {
       "scenario": "missing_endpoint",
-      "input_sha256": "ce362e9ba8cf219f819133a263e3f3c6daa4d7f20b59b7bdb99addf6acc97d03",
+      "input_sha256": "9913e964b2c08b593361b14f0148d6616a24071e1a770c879cccf9cdcacd8f54",
       "events": [
         {
           "sequence": 0,
@@ -159,7 +159,7 @@
     },
     {
       "scenario": "duplicate_connection",
-      "input_sha256": "f2be73ff54fcfde94465208ecf3e1af17289713e9889de2b8138e139a7b84175",
+      "input_sha256": "ecfa8b619ab46d32438723359bc7a82255abec1e0b91bd59db0ff559eabfcc21",
       "events": [
         {
           "sequence": 0,
@@ -187,7 +187,7 @@
     },
     {
       "scenario": "graph_cycle",
-      "input_sha256": "ed53add082df55e5937f5516855ed23b9b80c9c507d9db8960a3492212ac556f",
+      "input_sha256": "3af7eed410d182ac8a85c4da443427caab323fed9b727980b1cd7bac21a67b5b",
       "events": [
         {
           "sequence": 0,
@@ -215,7 +215,7 @@
     },
     {
       "scenario": "unsupported_node_kind",
-      "input_sha256": "77346fca70635f134b75f4a9269f7b0dd3833faebf0456f1b07becb62c5cf4a6",
+      "input_sha256": "4545e58a0115498ba2a67b8083bd59a185d8c865d900a69d28c0aef779fe1c26",
       "events": [
         {
           "sequence": 0,
@@ -243,7 +243,7 @@
     },
     {
       "scenario": "action_version_mismatch",
-      "input_sha256": "45d60e1cb1f9c8e3439be0764e168425062e384208cc224ca23cd242260b2692",
+      "input_sha256": "0b9561231494d56775a31c3ce36797fe87f9a98657d7bdefae5f13c6d8ce1547",
       "events": [
         {
           "sequence": 0,
@@ -271,7 +271,7 @@
     },
     {
       "scenario": "disabled_node_edge",
-      "input_sha256": "1cd77790b3f3df05205efada259f22796af1c42513995d9b80aa525ba80915c8",
+      "input_sha256": "3576ef5f03105502dfe466139a9e6e7cde94c55e99b905282e1c5ce8f20228d9",
       "events": [
         {
           "sequence": 0,
@@ -299,7 +299,7 @@
     },
     {
       "scenario": "unsupported_source_port",
-      "input_sha256": "977e58a091145d46a3bc68ed8a0e14bfb25a9b4aa20b659488c94ae87deee617",
+      "input_sha256": "38188a53104cb0dda1b7926c7eea772461185a271bf7abaee9f6c5d171e6571e",
       "events": [
         {
           "sequence": 0,
@@ -327,7 +327,7 @@
     },
     {
       "scenario": "unsupported_target_port",
-      "input_sha256": "a0b6e6580f5ec8bc8905c2da125874f5feff30de76e31938e98d3cd3b3f14194",
+      "input_sha256": "f0140f30c9760248993d90a05c87486bf32f634937bd3647dec8a71939a8fa1d",
       "events": [
         {
           "sequence": 0,
@@ -355,7 +355,7 @@
     },
     {
       "scenario": "trigger_kind_mismatch",
-      "input_sha256": "919eed2bd4f02b2b019dafdaee5e34c14303a479a5b4de5acc88187048f55aad",
+      "input_sha256": "24f5d81e798be2bac3a65bec9673b684b72b7fc1c5344ae215a9b893e68d6d4a",
       "events": [
         {
           "sequence": 0,
@@ -383,7 +383,7 @@
     },
     {
       "scenario": "duplicate_trigger",
-      "input_sha256": "b39f7f296fba80f1c47f65e942a57cb1cc7682ab74ad7e7fcec8225fa8e83b4c",
+      "input_sha256": "5cf683189d771d846c805497d109c4995dad94a05861f1ba041e0f90edc9f4ee",
       "events": [
         {
           "sequence": 0,
@@ -433,7 +433,7 @@
     },
     {
       "scenario": "unknown_slot_override",
-      "input_sha256": "56b8b83c799a459a4526fe2ebcf91c0de9523e88e95cea6dcc70d8840910397b",
+      "input_sha256": "0ebd14155829b3ffde0b2fd180bb0f7a34ac2f2c964a29067b34ac08c24a09e4",
       "events": [
         {
           "sequence": 0,
@@ -461,7 +461,7 @@
     },
     {
       "scenario": "invalid_parameter_contract",
-      "input_sha256": "bdc1e2fd5ff2caac222b878f4b6a055e3c2c8c13b49a3964286baf2a669ed5df",
+      "input_sha256": "c9901e5e5cdf6e4489662a49c79343755868ae72ff15f12957d3879e2d9ab0e9",
       "events": [
         {
           "sequence": 0,
@@ -489,7 +489,7 @@
     },
     {
       "scenario": "invalid_reference_contract",
-      "input_sha256": "c29430334a3f4901d9399082dc1b97dde2e045be533701b1fc0594c342dcf1fa",
+      "input_sha256": "cee82fdcb59276e3a57a77bffce06e961fd609a777ef1cab169b2dd7fe7b4e79",
       "events": [
         {
           "sequence": 0,
@@ -517,7 +517,7 @@
     },
     {
       "scenario": "invalid_trigger_configuration",
-      "input_sha256": "13c557760ad6f78b96040af17b1ac5f2fddd1b18c5bcd9dc1b1a1c04289a9333",
+      "input_sha256": "5cb65e2624e88a980b6358d8f7dfdbd91e027fa561d9bcc54057da573b31e42b",
       "events": [
         {
           "sequence": 0,
@@ -545,7 +545,7 @@
     },
     {
       "scenario": "missing_resource_contract",
-      "input_sha256": "a7beb8d16f1e2ae1b130f8ae7dd04fb55d59d2862345f602ceeaca5a23398a72",
+      "input_sha256": "19bb2abc146a60e55ffdf71fd44a7ee0b375bd10345534dab03772286c094f6c",
       "events": [
         {
           "sequence": 0,
@@ -595,7 +595,7 @@
     },
     {
       "scenario": "missing_credential_contract",
-      "input_sha256": "85192a82f656a69953c0ae8b92da87a20966eb349bd089995aca1599368712cb",
+      "input_sha256": "2afdd87942997d859760a3081f7f041be0f085a8722bbd09eb055f117f3a3361",
       "events": [
         {
           "sequence": 0,
@@ -645,7 +645,7 @@
     },
     {
       "scenario": "empty_selector",
-      "input_sha256": "dbc8a715ad2719e9bb3e331bbebd1244de0f121cd38bb031949ac3b977c1d1b4",
+      "input_sha256": "a37958f58ce6643bc9671fe85471787849075d03cfeabb36712b38b8cebd4cf7",
       "events": [
         {
           "sequence": 0,
@@ -695,7 +695,7 @@
     },
     {
       "scenario": "slot_kind_mismatch",
-      "input_sha256": "6f6076dd2f61bf35512cc387cb73023d23ae69c6ea5662c9723acee33a0046b9",
+      "input_sha256": "19de9a71ff4c95064f95cd368129500ca37b9f4fdef1e04a7a7fa8cbb7a21062",
       "events": [
         {
           "sequence": 0,
@@ -745,7 +745,7 @@
     },
     {
       "scenario": "tag_filter",
-      "input_sha256": "13de917dc62cdafd02684caa53d20898bc9c353c52c9d579a5b2c1f254be7007",
+      "input_sha256": "3edc216d8e8ac2978672aebda8ef6414c6f573c98a235b0d740a8b6efa79c353",
       "events": [
         {
           "sequence": 0,
@@ -773,7 +773,7 @@
     },
     {
       "scenario": "node_filter",
-      "input_sha256": "315ba1d671495d3d60b99ea3ace73e2f415eb9952113ba620ab3b749b8cc3433",
+      "input_sha256": "2b8dbe9f10c70143fc986df6a48d58646bb5352af8a5c47a7bc43d0ec1d292d1",
       "events": [
         {
           "sequence": 0,
@@ -801,7 +801,7 @@
     },
     {
       "scenario": "support_required",
-      "input_sha256": "75aeccecfa973ac4df3c4ff07866bed0782683d165a8c430e4c15cabe5f194a3",
+      "input_sha256": "b8ab9cc54d36a50f01bed037a17b4bff79bb38f38fee18dc51ef566b78dbea22",
       "events": [
         {
           "sequence": 0,
@@ -829,7 +829,7 @@
     },
     {
       "scenario": "invalid_projection",
-      "input_sha256": "c5527495dab705d7591d0ce333818ca80dfb82d27d2b63de8055842747259679",
+      "input_sha256": "92d545c8f952f9881da2d6bf0ce0cec0bb084e925579301ead6bf52fc9b4c403",
       "events": [
         {
           "sequence": 0,
@@ -857,7 +857,7 @@
     },
     {
       "scenario": "wrong_dependency_type",
-      "input_sha256": "5f7222a8ab8d261fe644c6c1dc35492e4d60a34e7abbe21ffc145d265d8bf709",
+      "input_sha256": "01ac34cf58352270bc6e667852f92f9f7de1646f43f7af45c96a83e6ea999146",
       "events": [
         {
           "sequence": 0,
@@ -885,7 +885,7 @@
     },
     {
       "scenario": "undeclared_dependency",
-      "input_sha256": "9e23a391f1979e6084c545a8d210c1e9b5053151657b6577c043547c9d63c937",
+      "input_sha256": "df6b6fcf3721d24f28631043a51d39b852819893f833a64bdab50297b9efbb18",
       "events": [
         {
           "sequence": 0,
@@ -913,7 +913,7 @@
     },
     {
       "scenario": "schema_incompatible",
-      "input_sha256": "415ad825383cb71bed15a7de8c8a90bb54f0fddf804c39d04657b7a92b91a5cf",
+      "input_sha256": "2e0580bd8dea465cae1065d24470b29796b848dd61f1bfeb2824e4709512673e",
       "events": [
         {
           "sequence": 0,
@@ -941,7 +941,7 @@
     },
     {
       "scenario": "compiled_record_depth",
-      "input_sha256": "676966fa4701f6755b746b8427bf68d89d555ed40f845f57a6063704cfca0ea2",
+      "input_sha256": "5b0d3f03b633d7f72e3c29943d60fa3a09d23654af613b1b504294f60f438bab",
       "events": [
         {
           "sequence": 0,
@@ -969,7 +969,7 @@
     },
     {
       "scenario": "plan_integrity.legacy_compiler_1",
-      "input_sha256": "1e53bf9f9eeb329ef80b4ab0a201033e0d6deee590a0282d26086d6d96a1b5f2",
+      "input_sha256": "1e29f576b9ad08295292e2e9b87add08700a70856edd639a0106fede1120fc4b",
       "events": [
         {
           "sequence": 0,
@@ -986,7 +986,7 @@
     },
     {
       "scenario": "plan_integrity.unsupported_compiler_2",
-      "input_sha256": "bd49eff38edcf7a3a92c8d2031fc64707401590aee01a4f21629fe3af3aaac2b",
+      "input_sha256": "91c6a083ec175fe77c0060d078703c9e712dd9f7dc55514b0f467e35edb91560",
       "events": [
         {
           "sequence": 0,
@@ -1003,7 +1003,7 @@
     },
     {
       "scenario": "registry_compatibility.plugin_set_mismatch",
-      "input_sha256": "f1aeafc4305587c6ed6d58b45416ddb06aaccd3b3caaae4cf97c40f2db65eee8",
+      "input_sha256": "e37807557ff2e69fa6b6bd61aea6df8e06d0d824342050265acedf2c927ef45a",
       "events": [
         {
           "sequence": 0,
@@ -1020,7 +1020,7 @@
     },
     {
       "scenario": "registry_compatibility.worker_flavor_mismatch",
-      "input_sha256": "13165fb46726491fb2b04458c2569d66adf81524a9b5077875e32c6ebe3d9a3c",
+      "input_sha256": "d8c3115d546e280782cd7e4e56421e9acc34df897dd4e19b3c08b1dc1b71efae",
       "events": [
         {
           "sequence": 0,
@@ -1037,7 +1037,7 @@
     },
     {
       "scenario": "registry_compatibility.contract_mismatch",
-      "input_sha256": "814056088fd88d3014b9f6bc0da3bedcbc4349fd297453156ead0d6bd9ca5775",
+      "input_sha256": "14872cc203d2c3d86d0ca5db6eddfc932e5d02e41d5f86139379c3380302d426",
       "events": [
         {
           "sequence": 0,
@@ -1054,7 +1054,7 @@
     },
     {
       "scenario": "plan_integrity.unsupported_format",
-      "input_sha256": "9b5abac95cf19c84af0058a01fe91980c9d260f6b655b496f38c065d34dcdc7f",
+      "input_sha256": "e12ddd366de3887e9ae1915024f0f59b632a858ee35e5cfb36bb8b3217a66141",
       "events": [
         {
           "sequence": 0,
@@ -1071,7 +1071,7 @@
     },
     {
       "scenario": "plan_integrity.noncanonical",
-      "input_sha256": "c3404e3013e780073ae27f09ed5fd0dff5eeff773ff97afc77064ae6b65aacce",
+      "input_sha256": "8b59581bfccb20864216fee1bed1c6b6f21ea07e4e7d1d5448f2535857e750de",
       "events": [
         {
           "sequence": 0,
@@ -1088,7 +1088,7 @@
     },
     {
       "scenario": "plan_integrity.converters_unsupported",
-      "input_sha256": "bc9d3fb688a0e49c480e50b4d023ac714f5eaeeb81c92a74a0b24195178688b3",
+      "input_sha256": "a3627304921f3dd84dcc49354c25ecdd58240fe74e54093a5e9ae758e229b2e2",
       "events": [
         {
           "sequence": 0,
@@ -1105,7 +1105,7 @@
     },
     {
       "scenario": "plan_integrity.revision_mismatch",
-      "input_sha256": "713f3faa6186e95403e82db4f579f3260de4244da8b4f38f71ffb7a5c8a565c9",
+      "input_sha256": "01cd007ec3dd20b9ccca98e5c3093aab0d27f0a75131400edb734b0d2a5b8a6c",
       "events": [
         {
           "sequence": 0,
@@ -1114,7 +1114,7 @@
           "http_status": null,
           "code": "PLUGIN_PLAN_INTEGRITY:REVISION_ID_MISMATCH",
           "path": "/plan/id",
-          "expected": "561fdf75072fed637c3599718ffb159b16b46fc197b67af100867bb303988909",
+          "expected": "1aa857691cf328d75230f5927fa6741f93336d2c7778e2641b2cccde0c80f2ad",
           "actual": "9999999999999999999999999999999999999999999999999999999999999999",
           "remediation": "discard the record: its claimed identity does not match its own content"
         }
@@ -1122,7 +1122,7 @@
     },
     {
       "scenario": "plan_integrity.unknown_capability",
-      "input_sha256": "ae62c981578e7851117dbf592dea30e3f7230e3343015e9ebcab720764913ed0",
+      "input_sha256": "5fe80fd4967fa9c77b18f8f2c765f6b94ade3f87a98cee9a0c75b455a1835bff",
       "events": [
         {
           "sequence": 0,
@@ -1139,7 +1139,7 @@
     },
     {
       "scenario": "plan_integrity.canonical_encoding_depth",
-      "input_sha256": "0bb2e4ebaa3e95374ad0efaaadfe01088f53300f0eb8f00ef775626c719f6065",
+      "input_sha256": "4f166ace7dbe2db0b69412ea6509d1b370dd1710a3ddbd4790733970b20b3ddd",
       "events": [
         {
           "sequence": 0,
@@ -1207,7 +1207,7 @@
     },
     {
       "scenario": "workflow_validation.empty_name",
-      "input_sha256": "03efcf8be8a94bca8d59d9dcfdbcf365512eb342a57a563b4c90ed184b8297ee",
+      "input_sha256": "13206a5c0fdc1031d1fa795b90b6db8dee6d42641b1c1573921bbbb4768afc0c",
       "events": [
         {
           "sequence": 0,
@@ -1224,7 +1224,7 @@
     },
     {
       "scenario": "workflow_validation.no_nodes",
-      "input_sha256": "73d72efeaa7c4580a441982358e14990abf7bd658a9bb67c23cec1f584afdac0",
+      "input_sha256": "00a0de21c97e47127dbd8a9c4b5bd2e7566a86f9d219d28cd2579a22b41c02cb",
       "events": [
         {
           "sequence": 0,
@@ -1241,7 +1241,7 @@
     },
     {
       "scenario": "workflow_validation.self_loop",
-      "input_sha256": "c3fb77d62dc2152b10f57e34e043f3400292955b25cfd8c357489329e56c2127",
+      "input_sha256": "8d4f75795e92fa49f723a8cc82014def750de28e9f35851087b31c009bdbbb6f",
       "events": [
         {
           "sequence": 0,
@@ -1269,7 +1269,7 @@
     },
     {
       "scenario": "workflow_validation.duplicate_node",
-      "input_sha256": "de44c468f724ede6ac0b9fd03a714a9dbe95cf055853890dc946c07def7744c9",
+      "input_sha256": "ceedf9c16711990bf52f27d79867f24bcfa9341360c39c92fb14e99682cf7ce2",
       "events": [
         {
           "sequence": 0,
@@ -1297,7 +1297,7 @@
     },
     {
       "scenario": "workflow_validation.missing_endpoint",
-      "input_sha256": "e044d479dfeaae4b63b69b65825403e43198207f68ee2bfb87e0b7c354605a15",
+      "input_sha256": "83b1d00146fc24bb551893e4f9bc28a5f47a5516fa10f673eceb510abf43cbad",
       "events": [
         {
           "sequence": 0,
@@ -1325,7 +1325,7 @@
     },
     {
       "scenario": "workflow_validation.duplicate_connection",
-      "input_sha256": "4edde7a26a487fc692b545d885b0c65e38204815322b14d2421d2152b8c6c5b1",
+      "input_sha256": "66d754a53116e9b919d406663ce570545ee0cfd504306759736633ae18604575",
       "events": [
         {
           "sequence": 0,
@@ -1342,7 +1342,7 @@
     },
     {
       "scenario": "workflow_validation.graph_cycle",
-      "input_sha256": "30820e980a75ad12ec06b9e7e6702af184d7ed662dffffce8bbcca5bdafa2f68",
+      "input_sha256": "47d8cb07e6e45b4ffa247f1e97512e4243e6dd4c4c6fe91a09635eefca27b4f7",
       "events": [
         {
           "sequence": 0,
@@ -1370,7 +1370,7 @@
     },
     {
       "scenario": "workflow_validation.invalid_reference_contract",
-      "input_sha256": "5edb5b8ca0b1e32253cf482ec5e6c68b6db32005d6265bd79518705f55bae99e",
+      "input_sha256": "da1ca446c50c8599554cd2c3839798ff5df24cf344d7a5f9d85557214dadcd8b",
       "events": [
         {
           "sequence": 0,
@@ -1378,7 +1378,7 @@
           "boundary": "workflow_validation",
           "http_status": null,
           "code": "WORKFLOW:INVALID_PARAM_REF",
-          "path": "/nodes/step_a/parameters",
+          "path": "/nodes/step_a/parameters/value",
           "expected": "a reference to a declared node",
           "actual": "absent",
           "remediation": "declare the referenced node, or point the parameter at an existing one"
@@ -1387,7 +1387,7 @@
     },
     {
       "scenario": "workflow_validation.unsupported_schema",
-      "input_sha256": "0e1f90466166b4a6e2ab9e0c5beb32394477d41da90b402e8a2f9d7129ebb09a",
+      "input_sha256": "3b39ae00740d3150a5552c781b27479b4c4e0b421f038f3f692f8681f6b70add",
       "events": [
         {
           "sequence": 0,
@@ -1396,7 +1396,7 @@
           "http_status": null,
           "code": "WORKFLOW:UNSUPPORTED_SCHEMA",
           "path": "/schema_version",
-          "expected": "at most 2",
+          "expected": "at most 3",
           "actual": "99",
           "remediation": "re-export the workflow from a version this runtime supports"
         }
@@ -1404,7 +1404,7 @@
     },
     {
       "scenario": "workflow_validation.duplicate_trigger",
-      "input_sha256": "cf033e1cb6843deb06c04c749d5e42b3a2f6472e439ba904f1342bc1629b5f52",
+      "input_sha256": "d522c5513aa3d44b7f5ff7cf6816c831929b0a7407067f7507904b0cc7fad98d",
       "events": [
         {
           "sequence": 0,
@@ -1421,7 +1421,7 @@
     },
     {
       "scenario": "workflow_validation.reference_without_connection",
-      "input_sha256": "d11a6162c094e171701845f9f1af6b3c2fcf260c0947710fbafc5b354f9ca77a",
+      "input_sha256": "fd666510d02b6d8769410bc794eef1d91244163b1ab084268af464d518d28119",
       "events": [
         {
           "sequence": 0,
@@ -1429,7 +1429,7 @@
           "boundary": "workflow_validation",
           "http_status": null,
           "code": "WORKFLOW:REFERENCE_WITHOUT_CONNECTION",
-          "path": "/nodes/step_a/parameters",
+          "path": "/nodes/step_a/parameters/value",
           "expected": "a connection from step_a",
           "actual": "a reference with no connection edge behind it",
           "remediation": "add the connection so the scheduler can see the dependency and order the nodes"
@@ -1438,7 +1438,7 @@
     },
     {
       "scenario": "workflow_validation.invalid_retry",
-      "input_sha256": "e5f3497567fb5249eec6c12dfeb82177af88ccde962f67526e3a8ce36d4b1a15",
+      "input_sha256": "17b1238a226ad19563998ceaf1bde1ccfcd159d124be564d651c7554f94e3bf8",
       "events": [
         {
           "sequence": 0,
@@ -1506,7 +1506,7 @@
     },
     {
       "scenario": "workflow_validation.port_incompatible",
-      "input_sha256": "68bf8ca35925a61a0d4af19b8f06f14e1649a692788dfe241789c3a726e20f13",
+      "input_sha256": "8ea8ab2313c15d1505af70c4c1e8f2912500de71e68518ebbf2cc425a04d4b9a",
       "events": [
         {
           "sequence": 0,
@@ -1523,7 +1523,7 @@
     },
     {
       "scenario": "workflow_validation.port_undecidable",
-      "input_sha256": "42dbcf8eb9985bdd59086ada7e006fff01d4e0ef7a390599e6861993543e0ebd",
+      "input_sha256": "7817ade54ff290e9e65ba5881c9a89681bc91174a09a3d5864e607e720b1fd11",
       "events": [
         {
           "sequence": 0,
@@ -1540,7 +1540,7 @@
     },
     {
       "scenario": "workflow_validation.reference_path",
-      "input_sha256": "b9cac2f9630bbdd8dccfc1cbc53fed4ebc76075be2467368b24604d1d0174377",
+      "input_sha256": "a1d1254aed93cd4e55c64a64de1636951d18dda18c5b92ff1394ce7fd5766f77",
       "events": [
         {
           "sequence": 0,
@@ -1557,7 +1557,7 @@
     },
     {
       "scenario": "workflow_validation.reference_incompatible",
-      "input_sha256": "6ed777d4e04a4096dfdecbed74d43f4fb69cabcee80332cb4bd7120807108f78",
+      "input_sha256": "8fce4cf2eb01de3f938bedcc8d8ab93db44c64077d124fb0f5778e9f9f959b3b",
       "events": [
         {
           "sequence": 0,
@@ -1574,7 +1574,7 @@
     },
     {
       "scenario": "workflow_validation.reference_undecidable",
-      "input_sha256": "7c81b87e2f3ee7200be12afab036741246682a827dca72f32d4225cf967aa270",
+      "input_sha256": "741e7c2c89f68c26dc863672c41aa52c598812892f13fb17d691152aaab2c406",
       "events": [
         {
           "sequence": 0,

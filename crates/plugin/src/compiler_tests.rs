@@ -15,7 +15,7 @@ use nebula_metadata::PluginManifest;
 use nebula_schema::{
     ObjectField, Property, Schema, SecretField, ValidSchema, ValuePath, field_key,
 };
-use nebula_workflow::{NodeDefinition, ParamValue, WorkflowBuilder};
+use nebula_workflow::{NodeDefinition, WorkflowBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -368,14 +368,12 @@ fn reference_discriminator_error(
         .expect("fixture source node is valid");
     let target = NodeDefinition::new(node_key!("target"), "Target", "demo", "conditional")
         .expect("fixture target node is valid")
-        .with_parameter(
+        .with_reference(
             "mode",
-            ParamValue::reference(
-                node_key!("source"),
-                ValuePath::from_pointer("/mode").unwrap(),
-            ),
+            node_key!("source"),
+            ValuePath::from_pointer("/mode").unwrap(),
         )
-        .with_parameter(nested_key, ParamValue::literal(nested_value));
+        .with_parameter(nested_key, nested_value);
     let workflow = WorkflowBuilder::new("Reference-backed nested condition")
         .id(WorkflowId::from_bytes([identity_byte; 16]))
         .add_node(source)
@@ -474,18 +472,6 @@ fn compile_error(
 }
 
 #[test]
-fn reference_paths_are_typed_as_canonical_rfc6901_before_compilation() {
-    let path = ValuePath::from_pointer("/payload/0").unwrap();
-    let reference = ParamValue::reference(node_key!("source"), path.clone());
-    let ParamValue::Reference { output_path, .. } = reference else {
-        panic!("reference constructor must preserve its variant");
-    };
-    assert_eq!(output_path, path);
-    assert!(ValuePath::from_pointer("$.payload.0").is_err());
-    assert!(ValuePath::from_pointer("payload.0").is_err());
-}
-
-#[test]
 fn json_pointer_escapes_dynamic_identifier_segments() {
     assert_eq!(
         JsonPointer::root("nodes")
@@ -538,7 +524,7 @@ fn tagged_literal_is_not_reclassified_but_expression_is_rejected() {
     )]);
     let literal = NodeDefinition::new(node_key!("run"), "Run", "demo", "literal")
         .expect("fixture node is valid")
-        .with_parameter("value", ParamValue::literal(json!("{{ $workflow.input }}")));
+        .with_parameter("value", "{{ $workflow.input }}");
     registry
         .compile_graph_v1(
             WorkflowVersionId::from_bytes([0x64; 16]),
@@ -548,7 +534,7 @@ fn tagged_literal_is_not_reclassified_but_expression_is_rejected() {
 
     let expression = NodeDefinition::new(node_key!("run"), "Run", "demo", "literal")
         .expect("fixture node is valid")
-        .with_parameter("value", ParamValue::expression("{{ $workflow.input }}"));
+        .with_expression("value", "$workflow.input");
     let error = compile_error(&registry, &one_node_workflow(expression));
     assert!(error.diagnostics().iter().any(|diagnostic| {
         diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
@@ -566,11 +552,8 @@ fn gradual_any_accepts_canonical_arbitrary_parameters() {
     )]);
     let node = NodeDefinition::new(node_key!("run"), "Run", "demo", "dynamic")
         .expect("fixture node is valid")
-        .with_parameter("mode", ParamValue::literal(json!("for")))
-        .with_parameter(
-            "payload",
-            ParamValue::literal(json!({"nested": [true, 7, null]})),
-        );
+        .with_parameter("mode", "for")
+        .with_parameter("payload", json!({"nested": [true, 7, null]}));
 
     registry
         .compile_graph_v1(
@@ -604,10 +587,7 @@ fn gradual_any_accepts_a_whole_output_reference_under_an_arbitrary_key() {
         .expect("fixture source node is valid");
     let target = NodeDefinition::new(node_key!("target"), "Target", "demo", "dynamic")
         .expect("fixture target node is valid")
-        .with_parameter(
-            "arbitrary_payload",
-            ParamValue::root_reference(node_key!("source")),
-        );
+        .with_reference("arbitrary_payload", node_key!("source"), ValuePath::root());
     let workflow = WorkflowBuilder::new("Gradual whole-output reference")
         .id(WorkflowId::from_bytes([0x69; 16]))
         .add_node(source)
@@ -645,12 +625,10 @@ fn gradual_any_accepts_an_existing_authored_path_under_an_arbitrary_key() {
         .expect("fixture source node is valid");
     let target = NodeDefinition::new(node_key!("target"), "Target", "demo", "dynamic")
         .expect("fixture target node is valid")
-        .with_parameter(
+        .with_reference(
             "arbitrary_value",
-            ParamValue::reference(
-                node_key!("source"),
-                ValuePath::from_pointer("/value").unwrap(),
-            ),
+            node_key!("source"),
+            ValuePath::from_pointer("/value").unwrap(),
         );
     let workflow = WorkflowBuilder::new("Gradual authored-path reference")
         .id(WorkflowId::from_bytes([0x6b; 16]))
@@ -675,9 +653,9 @@ fn conditional_parameter_contract_is_checked_with_the_complete_parameter_bag() {
     )]);
     let node = NodeDefinition::new(node_key!("run"), "Run", "demo", "conditional")
         .expect("fixture node is valid")
-        .with_parameter("mode", ParamValue::literal(json!("for")))
-        .with_parameter("amount", ParamValue::literal(json!(60_000)))
-        .with_parameter("unit", ParamValue::literal(json!("milliseconds")));
+        .with_parameter("mode", "for")
+        .with_parameter("amount", json!(60_000))
+        .with_parameter("unit", "milliseconds");
 
     registry
         .compile_graph_v1(
@@ -697,15 +675,19 @@ fn conditional_parameter_contract_rejects_a_value_outside_the_field_rules() {
     )]);
     let node = NodeDefinition::new(node_key!("run"), "Run", "demo", "conditional")
         .expect("fixture node is valid")
-        .with_parameter("mode", ParamValue::literal(json!("for")))
-        .with_parameter("amount", ParamValue::literal(json!(0)))
-        .with_parameter("unit", ParamValue::literal(json!("milliseconds")));
+        .with_parameter("mode", "for")
+        .with_parameter("amount", 0)
+        .with_parameter("unit", "milliseconds");
 
     let error = compile_error(&registry, &one_node_workflow(node));
-    assert!(error.diagnostics().iter().any(|diagnostic| {
-        diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
-            && diagnostic.path() == "/nodes/run/parameters"
-    }));
+    assert!(
+        error.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
+                && diagnostic.path() == "/nodes/run/parameters/amount"
+        }),
+        "{:?}",
+        error.diagnostics()
+    );
 }
 
 #[test]
@@ -732,15 +714,13 @@ fn conditional_parameter_contract_rejects_a_reference_backed_discriminator() {
         .expect("fixture source node is valid");
     let target = NodeDefinition::new(node_key!("target"), "Target", "demo", "conditional")
         .expect("fixture target node is valid")
-        .with_parameter(
+        .with_reference(
             "mode",
-            ParamValue::reference(
-                node_key!("source"),
-                ValuePath::from_pointer("/mode").unwrap(),
-            ),
+            node_key!("source"),
+            ValuePath::from_pointer("/mode").unwrap(),
         )
-        .with_parameter("amount", ParamValue::literal(json!(60_000)))
-        .with_parameter("unit", ParamValue::literal(json!("milliseconds")));
+        .with_parameter("amount", json!(60_000))
+        .with_parameter("unit", "milliseconds");
     let workflow = WorkflowBuilder::new("Reference-backed conditional discriminator")
         .id(WorkflowId::from_bytes([0x6e; 16]))
         .add_node(source)
@@ -750,10 +730,14 @@ fn conditional_parameter_contract_rejects_a_reference_backed_discriminator() {
         .expect("fixture workflow is structurally valid");
 
     let error = compile_error(&registry, &workflow);
-    assert!(error.diagnostics().iter().any(|diagnostic| {
-        diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
-            && diagnostic.path() == "/nodes/target/parameters"
-    }));
+    assert!(
+        error.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
+                && diagnostic.path() == "/nodes/target/parameters/amount"
+        }),
+        "{:?}",
+        error.diagnostics()
+    );
 }
 
 #[test]
@@ -768,10 +752,14 @@ fn nested_object_condition_cannot_depend_on_a_reference_backed_discriminator() {
             .expect("fixture nested-object schema is valid");
 
     let error = reference_discriminator_error(schema, "config", json!({}), 0x6f);
-    assert!(error.diagnostics().iter().any(|diagnostic| {
-        diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
-            && diagnostic.path() == "/nodes/target/parameters"
-    }));
+    assert!(
+        error.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
+                && diagnostic.path() == "/nodes/target/parameters/config"
+        }),
+        "{:?}",
+        error.diagnostics()
+    );
 }
 
 #[test]
@@ -787,10 +775,14 @@ fn nested_list_condition_cannot_depend_on_a_reference_backed_discriminator() {
         .expect("fixture nested-list schema is valid");
 
     let error = reference_discriminator_error(schema, "items", json!([{}]), 0x70);
-    assert!(error.diagnostics().iter().any(|diagnostic| {
-        diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
-            && diagnostic.path() == "/nodes/target/parameters"
-    }));
+    assert!(
+        error.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
+                && diagnostic.path() == "/nodes/target/parameters/items"
+        }),
+        "{:?}",
+        error.diagnostics()
+    );
 }
 
 #[test]
@@ -809,17 +801,14 @@ fn nested_secret_parameter_is_rejected_without_payload_disclosure() {
     )]);
     let node = NodeDefinition::new(node_key!("run"), "Run", "demo", "secret")
         .expect("fixture node is valid")
-        .with_parameter(
-            "auth",
-            ParamValue::literal(json!({"token": SECRET_PAYLOAD})),
-        );
+        .with_parameter("auth", json!({"token": SECRET_PAYLOAD}));
     let error = compile_error(&registry, &one_node_workflow(node));
     let diagnostic = error
         .diagnostics()
         .iter()
         .find(|diagnostic| {
             diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
-                && diagnostic.path() == "/nodes/run/parameters/auth"
+                && diagnostic.path() == "/nodes/run/parameters/auth/token"
         })
         .expect("secret parameter has an exact safe diagnostic");
     for field in [
@@ -952,7 +941,7 @@ fn scalar_flow_edges_use_root_assignability_and_retain_empty_parameter_maps() {
 fn flow_edge(
     output: ValidSchema,
     input: ValidSchema,
-    parameter: Option<ParamValue>,
+    parameters: impl FnOnce(NodeDefinition) -> NodeDefinition,
 ) -> (FrozenPluginRegistry, WorkflowDefinition) {
     let registry = frozen(vec![
         action_factory(
@@ -963,10 +952,8 @@ fn flow_edge(
         ),
         action_factory("target", ActionKind::Stateless, input, ValidSchema::empty()),
     ]);
-    let mut target = NodeDefinition::new(node_key!("target"), "Target", "demo", "target").unwrap();
-    if let Some(parameter) = parameter {
-        target = target.with_parameter("value", parameter);
-    }
+    let target =
+        parameters(NodeDefinition::new(node_key!("target"), "Target", "demo", "target").unwrap());
     let workflow = WorkflowBuilder::new("Flow edge")
         .add_node(NodeDefinition::new(node_key!("source"), "Source", "demo", "source").unwrap())
         .add_node(target)
@@ -992,16 +979,15 @@ fn a_node_with_parameters_follows_a_node_with_any_output() {
         mistyped,
         nebula_schema::schema_of::<u8>().unwrap(),
     ] {
-        for parameter in [
-            ParamValue::literal(json!("fixture")),
-            ParamValue::expression("{{ $input }}"),
-            ParamValue::template("got {{ $input }}"),
+        for parameters in [
+            |node: NodeDefinition| node.with_parameter("value", "fixture"),
+            |node: NodeDefinition| node.with_expression("value", "$input"),
+            |node: NodeDefinition| node.with_template("value", "got {{ $input }}"),
         ] {
-            let (registry, workflow) =
-                flow_edge(output.clone(), input.clone(), Some(parameter.clone()));
+            let (registry, workflow) = flow_edge(output.clone(), input.clone(), parameters);
             let plan = registry
                 .compile_graph_v1(WorkflowVersionId::new(), &workflow)
-                .unwrap_or_else(|error| panic!("{parameter:?}: {:?}", error.diagnostics()));
+                .unwrap_or_else(|error| panic!("{:?}: {:?}", workflow.nodes, error.diagnostics()));
             let encoded = serde_json::to_vec(plan.recorded()).unwrap();
             let loaded = ExecutablePlanRevision::try_from_recorded_v1(
                 serde_json::from_slice(&encoded).unwrap(),
@@ -1023,13 +1009,13 @@ fn a_node_without_parameters_must_fit_the_output_it_follows() {
         .property(Property::boolean(field_key!("value")))
         .build()
         .unwrap();
-    let (registry, workflow) = flow_edge(input.clone(), input.clone(), None);
+    let (registry, workflow) = flow_edge(input.clone(), input.clone(), |node| node);
     registry
         .compile_graph_v1(WorkflowVersionId::new(), &workflow)
         .expect("the output fits as the whole input");
 
     for output in [ValidSchema::any(), mistyped] {
-        let (registry, workflow) = flow_edge(output, input.clone(), None);
+        let (registry, workflow) = flow_edge(output, input.clone(), |node| node);
         let error = compile_error(&registry, &workflow);
         let [diagnostic] = error.diagnostics() else {
             panic!("one refused edge: {:?}", error.diagnostics());
@@ -1076,12 +1062,10 @@ fn reference_alias_is_normalized_and_bad_contract_has_exact_path() {
         .expect("fixture source node is valid");
     let target = NodeDefinition::new(node_key!("target"), "Target", "demo", "target")
         .expect("fixture target node is valid")
-        .with_parameter(
+        .with_reference(
             "value",
-            ParamValue::reference(
-                node_key!("source"),
-                ValuePath::from_pointer("/value").unwrap(),
-            ),
+            node_key!("source"),
+            ValuePath::from_pointer("/value").unwrap(),
         );
     let workflow = WorkflowBuilder::new("Compiler reference contract")
         .id(WorkflowId::from_bytes([0x66; 16]))
@@ -1100,20 +1084,17 @@ fn reference_alias_is_normalized_and_bad_contract_has_exact_path() {
         .iter()
         .find(|node| node.id == "target")
         .expect("target node is recorded");
-    assert!(matches!(
-        &target.parameters[0].value,
-        RecordedParameterValueV1::Reference { output_path, .. }
-            if output_path.as_str() == "/value"
-    ));
+    assert_eq!(
+        serde_json::to_value(&target.parameters).unwrap()["sources"][0]["output"],
+        "/value"
+    );
 
     let bad_target = NodeDefinition::new(node_key!("target"), "Target", "demo", "target")
         .expect("fixture target node is valid")
-        .with_parameter(
+        .with_reference(
             "value",
-            ParamValue::reference(
-                node_key!("source"),
-                ValuePath::from_pointer("/missing").unwrap(),
-            ),
+            node_key!("source"),
+            ValuePath::from_pointer("/missing").unwrap(),
         );
     let bad_workflow = WorkflowBuilder::new("Compiler bad reference contract")
         .id(WorkflowId::from_bytes([0x68; 16]))

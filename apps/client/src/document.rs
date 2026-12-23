@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 pub(crate) enum EditError {
     #[error("This server does not expose an editable workflow document.")]
     UnsupportedDocument,
-    #[error("The selected node or literal parameter no longer exists.")]
+    #[error("The selected parameter no longer exists or is computed when the node runs.")]
     MissingParameter,
     #[error("Enter a valid JSON value for the parameter.")]
     InvalidValue,
@@ -50,14 +50,27 @@ fn parameter_mut<'a>(
         .iter_mut()
         .find(|entry| entry["id"].as_str() == Some(node))
         .ok_or(EditError::MissingParameter)?;
-    let value = entry
-        .get_mut("parameters")
-        .and_then(|parameters| parameters.get_mut(parameter))
-        .ok_or(EditError::MissingParameter)?;
-    if value["type"].as_str() != Some("literal") {
+    if source_kind(&entry["parameters"], parameter).is_some() {
         return Err(EditError::MissingParameter);
     }
-    value.get_mut("value").ok_or(EditError::MissingParameter)
+    entry
+        .pointer_mut("/parameters/data")
+        .and_then(|data| data.get_mut(parameter))
+        .ok_or(EditError::MissingParameter)
+}
+
+/// The kind of source that fills a parameter, or a place inside it, when the node
+/// runs. Such a parameter is not edited as plain data.
+pub(crate) fn source_kind<'a>(parameters: &'a Value, parameter: &str) -> Option<&'a str> {
+    let sources = parameters["sources"].as_array()?;
+    let source = sources.iter().find(|source| {
+        source["path"]
+            .as_str()
+            .and_then(|path| path.strip_prefix('/'))
+            .and_then(|path| path.split('/').next())
+            .is_some_and(|key| key.replace("~1", "/").replace("~0", "~") == parameter)
+    })?;
+    Some(source["kind"].as_str().unwrap_or("unknown"))
 }
 
 impl Draft {
@@ -176,7 +189,10 @@ impl Draft {
 pub(crate) mod tests {
     use super::*;
     pub(crate) fn snapshot(revision: u64, value: i64) -> WorkflowDocumentResponse {
-        serde_json::from_value(json!({"id":"wf_test","name":"Echo","created_at":0,"updated_at":0,"revision":revision,"definition":{"id":"wf_test","nodes":[{"id":"echo","parameters":{"message":{"type":"literal","value":value}}}],"unknown_future_field":true}})).unwrap()
+        serde_json::from_value(json!({"id":"wf_test","name":"Echo","created_at":0,"updated_at":0,"revision":revision,"definition":{"id":"wf_test","nodes":[{"id":"echo","parameters":{
+            "data":{"message":value,"computed":null},
+            "sources":[{"kind":"expression","path":"/computed","text":"$input"}]
+        }}],"unknown_future_field":true}})).unwrap()
     }
     #[test]
     fn typed_edits_undo_redo_and_wire_patch_preserve_server_identity() {
@@ -189,15 +205,28 @@ pub(crate) mod tests {
         let request = draft.save_request();
         assert_eq!(request.expected_revision, Some(1));
         assert_eq!(
-            request.update.definition.unwrap()["nodes"][0]["parameters"]["message"]["value"],
+            request.update.definition.unwrap()["nodes"][0]["parameters"]["data"]["message"],
             8
         );
         assert_eq!(draft.definition["unknown_future_field"], true);
         assert!(draft.edit("echo", "message", "invalid json").is_err());
         assert_eq!(
-            draft.definition["nodes"][0]["parameters"]["message"]["value"],
+            draft.edit("echo", "computed", "8"),
+            Err(EditError::MissingParameter)
+        );
+        assert_eq!(
+            draft.definition["nodes"][0]["parameters"]["data"]["message"],
             8
         );
+    }
+    #[test]
+    fn a_source_inside_a_parameter_makes_all_of_it_computed() {
+        let parameters = json!({
+            "data": {"a/b": {"rows": [null]}, "a": 1},
+            "sources": [{"kind": "template", "path": "/a~1b/rows/0", "text": ""}]
+        });
+        assert_eq!(source_kind(&parameters, "a/b"), Some("template"));
+        assert_eq!(source_kind(&parameters, "a"), None);
     }
     #[test]
     fn conflict_recovery_reapplies_commands_without_losing_other_remote_changes() {
@@ -211,7 +240,7 @@ pub(crate) mod tests {
         assert_eq!(draft.definition["new_remote_field"], 42);
         draft.undo().unwrap();
         assert_eq!(
-            draft.definition["nodes"][0]["parameters"]["message"]["value"],
+            draft.definition["nodes"][0]["parameters"]["data"]["message"],
             8
         );
     }

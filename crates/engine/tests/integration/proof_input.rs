@@ -14,7 +14,7 @@ use nebula_execution::context::ExecutionBudget;
 use nebula_schema::{
     HasSchema, Property, Rule, Schema, Transformer, ValidSchema, ValidationReport, field_key,
 };
-use nebula_workflow::{NodeDefinition, ParamValue};
+use nebula_workflow::NodeDefinition;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -113,18 +113,16 @@ impl HasSchema for TransformedInput {
 
 async fn execute_parameters<T>(
     wire: Value,
-    parameters: &[(&str, ParamValue)],
+    parameters: impl FnOnce(NodeDefinition) -> NodeDefinition,
 ) -> (ExecutionResult, usize)
 where
     T: HasSchema + DeserializeOwned + Serialize + Send + Sync + 'static,
 {
     let (registry, calls) = registry::<T>();
     let (engine, _) = make_engine(registry);
-    let mut node =
-        NodeDefinition::new(node_key!("proof"), "Proof", "test", "test.root_echo").unwrap();
-    for (key, value) in parameters {
-        node = node.with_parameter(*key, value.clone());
-    }
+    let node = parameters(
+        NodeDefinition::new(node_key!("proof"), "Proof", "test", "test.root_echo").unwrap(),
+    );
     let result = engine
         .execute_workflow(
             &nebula_engine::store_seam::single_tenant_scope(),
@@ -153,48 +151,64 @@ fn assert_rejected_before_execute(result: &ExecutionResult, calls: usize) {
 
 #[tokio::test]
 async fn required_expression_rejects_raw_and_named_literals() {
-    for parameters in [vec![], vec![("value", ParamValue::literal(json!(7)))]] {
-        let (result, calls) =
-            execute_parameters::<RequiredInput>(json!({"value": 7}), &parameters).await;
+    for named in [false, true] {
+        let (result, calls) = execute_parameters::<RequiredInput>(json!({"value": 7}), |node| {
+            if named {
+                node.with_parameter("value", 7)
+            } else {
+                node
+            }
+        })
+        .await;
         assert_rejected_before_execute(&result, calls);
     }
 }
 
 #[tokio::test]
 async fn forbidden_expression_is_not_authorized_by_a_resolved_number() {
-    let (result, calls) = execute_parameters::<ForbiddenInput>(
-        json!({"value": 7}),
-        &[("value", ParamValue::expression("{{ $input.value }}"))],
-    )
+    let (result, calls) = execute_parameters::<ForbiddenInput>(json!({"value": 7}), |node| {
+        node.with_expression("value", "$input.value")
+    })
     .await;
     assert_rejected_before_execute(&result, calls);
 }
 
 #[tokio::test]
-async fn any_and_undeclared_opaque_fields_do_not_authorize_expressions() {
-    let parameters = [("undeclared", ParamValue::expression("{{ 7 }}"))];
-    let (result, calls) = execute_parameters::<Value>(Value::Null, &parameters).await;
-    assert_rejected_before_execute(&result, calls);
-    let (result, calls) = execute_parameters::<OpaqueInput>(Value::Null, &parameters).await;
+async fn an_expression_needs_a_declared_place_unless_the_input_is_untyped() {
+    let undeclared = |node: NodeDefinition| node.with_expression("undeclared", "7");
+    let (result, calls) = execute_parameters::<Value>(Value::Null, undeclared).await;
+    assert!(result.is_success(), "{result:?}");
+    assert_eq!(
+        result.node_output(&node_key!("proof")),
+        Some(&json!({"undeclared": 7}))
+    );
+    assert_eq!(calls, 1);
+    let (result, calls) = execute_parameters::<OpaqueInput>(Value::Null, undeclared).await;
     assert_rejected_before_execute(&result, calls);
 }
 
 #[tokio::test]
 async fn template_lone_expression_stays_string_and_output_is_never_reparsed() {
-    for (parameter, wire, expected) in [
-        (ParamValue::template("{{ 7 }}"), Value::Null, json!("7")),
+    type Parameters = fn(NodeDefinition) -> NodeDefinition;
+    let cases: [(Parameters, Value, Value); 3] = [
         (
-            ParamValue::expression("{{ $input }}"),
+            |node| node.with_template("value", "{{ 7 }}"),
+            Value::Null,
+            json!("7"),
+        ),
+        (
+            |node| node.with_expression("value", "$input"),
             json!("{{ 7 }}"),
             json!("{{ 7 }}"),
         ),
         (
-            ParamValue::literal(json!("{{ 7 }}")),
+            |node| node.with_parameter("value", "{{ 7 }}"),
             Value::Null,
             json!("{{ 7 }}"),
         ),
-    ] {
-        let (result, calls) = execute_parameters::<TextInput>(wire, &[("value", parameter)]).await;
+    ];
+    for (parameters, wire, expected) in cases {
+        let (result, calls) = execute_parameters::<TextInput>(wire, parameters).await;
         assert!(result.is_success(), "{result:?}");
         assert_eq!(
             result.node_output(&node_key!("proof")),
@@ -206,14 +220,12 @@ async fn template_lone_expression_stays_string_and_output_is_never_reparsed() {
 
 #[tokio::test]
 async fn expression_and_literal_transforms_are_consumed_once() {
-    let (result, calls) = execute_parameters::<TransformedInput>(
-        json!({"label": "xready"}),
-        &[
-            ("legacy_label", ParamValue::expression("{{ $input.label }}")),
-            ("literal", ParamValue::literal(json!("xdata"))),
-        ],
-    )
-    .await;
+    let (result, calls) =
+        execute_parameters::<TransformedInput>(json!({"label": "xready"}), |node| {
+            node.with_expression("legacy_label", "$input.label")
+                .with_parameter("literal", "xdata")
+        })
+        .await;
     assert!(result.is_success(), "{result:?}");
     assert_eq!(
         result.node_output(&node_key!("proof")),
@@ -292,8 +304,8 @@ async fn stateful_iterations_reuse_the_resolved_proof() {
         "test.iteration_probe",
     )
     .unwrap()
-    .with_parameter("legacy_label", ParamValue::expression("{{ $input.label }}"))
-    .with_parameter("literal", ParamValue::literal(json!("xdata")));
+    .with_expression("legacy_label", "$input.label")
+    .with_parameter("literal", "xdata");
     let result = engine
         .execute_workflow(
             &nebula_engine::store_seam::single_tenant_scope(),
@@ -337,17 +349,17 @@ impl HasSchema for RuledInput {
 /// Activation leaves a root rule that reads an expression to the engine.
 #[tokio::test]
 async fn a_root_rule_is_checked_on_what_the_expression_gave() {
-    let parameters = [
-        ("data", ParamValue::expression("$input.rows")),
-        ("limit", ParamValue::literal(json!(3))),
-    ];
-    let (result, calls) = execute_parameters::<RuledInput>(json!({"rows": [1]}), &parameters).await;
+    let parameters = |node: NodeDefinition| {
+        node.with_expression("data", "$input.rows")
+            .with_parameter("limit", 3)
+    };
+    let (result, calls) = execute_parameters::<RuledInput>(json!({"rows": [1]}), parameters).await;
     assert!(result.is_success(), "{result:?}");
     assert_eq!(calls, 1);
 
     for rows in [json!(null), json!([])] {
         let (result, calls) =
-            execute_parameters::<RuledInput>(json!({"rows": rows}), &parameters).await;
+            execute_parameters::<RuledInput>(json!({"rows": rows}), parameters).await;
         assert!(!result.is_success(), "{result:?}");
         assert!(
             result.node_errors[&node_key!("proof")].starts_with("ENGINE:PARAM_RESOLUTION"),

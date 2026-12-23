@@ -7,6 +7,7 @@ use axum::{
 };
 use chrono::Utc;
 use nebula_core::{TenantContext, WorkflowId};
+use nebula_workflow::WorkflowDefinition;
 use serde_json::Value;
 
 use crate::{
@@ -250,7 +251,7 @@ pub async fn create_workflow(
     // (its `created_at`/`updated_at` are `DateTime<Utc>`, which serde
     // encodes as RFC 3339 strings). Writing raw Unix-seconds integers
     // here produces a JSON object that *looks* like a workflow but fails
-    // `serde_json::from_str::<WorkflowDefinition>` — the parse the
+    // `WorkflowDefinition::from_document` — the parse the
     // activate path performs before flipping the active flag. Persist the
     // RFC 3339 form; the `WorkflowResponse` API field stays Unix seconds
     // and is derived from the same instant.
@@ -263,6 +264,12 @@ pub async fn create_workflow(
     // null into an outer metadata object creates JSON that cannot
     // deserialize as `WorkflowDefinition` on activation.
     let mut definition = payload.definition.clone();
+    // An older client says which format it wrote. Without a number the document
+    // has to be in the current one.
+    if definition.get("schema_version").is_some() {
+        nebula_workflow::upgrade_document(&mut definition)?;
+    }
+    nebula_workflow::check_document_parameters(&definition)?;
     let Some(obj) = definition.as_object_mut() else {
         return Err(ApiError::validation_message(
             "Workflow definition must be a JSON object",
@@ -278,7 +285,7 @@ pub async fn create_workflow(
     // server-authoritative values, not stripped: `id` / `version` /
     // `schema_version` are required by the canonical
     // `WorkflowDefinition` schema, so removing them would yield a
-    // blob that fails the `from_str::<WorkflowDefinition>` parse the
+    // blob that fails the `WorkflowDefinition::from_document` parse the
     // activate path performs. A client-supplied `owner_id` is
     // dropped (the field is optional; create assigns no owner here).
     obj.insert("id".to_string(), serde_json::json!(workflow_id.to_string()));
@@ -374,6 +381,18 @@ pub async fn update_workflow(
     // the response timestamp is derived via `extract_timestamp`, which
     // accepts both encodings.
     let now_rfc3339 = Utc::now().to_rfc3339();
+
+    if let Some(replacement) = &payload.definition {
+        nebula_workflow::check_document_parameters(replacement)?;
+        // New nodes are in the current format. A stored document that could not
+        // be moved there because of its old nodes can be now.
+        if replacement.get("nodes").is_some()
+            && let Some(stored) = definition.as_object_mut()
+        {
+            stored.insert("nodes".to_owned(), serde_json::json!([]));
+            nebula_workflow::upgrade_document(&mut definition)?;
+        }
+    }
 
     // Update definition with new values
     if let Some(obj) = definition.as_object_mut() {
@@ -552,16 +571,7 @@ pub async fn activate_workflow(
         ));
     }
 
-    // NOTE: `serde_json::from_value` cannot zero-copy borrow `&str` from a
-    // `Value::String`, which causes failures for types like `domain_key::Key<T>`
-    // that use `<&str>::deserialize` on human-readable formats.  Round-tripping
-    // through a JSON string (`to_string` → `from_str`) gives a proper streaming
-    // deserializer that does support `visit_borrowed_str`, so all key types
-    // parse correctly.
-    let raw_json = serde_json::to_string(&definition)
-        .map_err(|_| ApiError::Internal("Invalid stored workflow definition".into()))?;
-    let workflow_def: nebula_workflow::WorkflowDefinition = serde_json::from_str(&raw_json)
-        .map_err(|_| ApiError::validation_message("Workflow definition cannot be parsed"))?;
+    let workflow_def = WorkflowDefinition::from_document(definition)?;
 
     let service = state.workflow_activation.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("Workflow activation is not configured".into())
@@ -569,9 +579,7 @@ pub async fn activate_workflow(
     let receipt = service
         .activate(&scope, workflow_id, version, workflow_def)
         .await?;
-    let persisted = serde_json::to_vec(&receipt.version().definition)
-        .map_err(|_| ApiError::Internal("Invalid persisted activation receipt".into()))?;
-    let persisted: nebula_workflow::WorkflowDefinition = serde_json::from_slice(&persisted)
+    let persisted = WorkflowDefinition::from_document(receipt.version().definition.clone())
         .map_err(|_| ApiError::Internal("Invalid persisted activation receipt".into()))?;
 
     Ok(Json(WorkflowResponse {
@@ -672,17 +680,10 @@ pub async fn validate_workflow_handler(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
 
-    // Use the same streaming decode and frozen compiler snapshot as activation.
-    // A mutable authoring registry can otherwise accept a definition that the
-    // exact activation compiler rejects.
-    let raw_json = serde_json::to_string(&definition)
-        .map_err(|e| ApiError::Internal(format!("Failed to serialize workflow definition: {e}")))?;
-    let workflow_def: nebula_workflow::WorkflowDefinition = serde_json::from_str(&raw_json)
-        .map_err(|e| {
-            ApiError::validation_message(format!(
-                "Workflow definition cannot be parsed as WorkflowDefinition: {e}"
-            ))
-        })?;
+    // Use the same decoding and frozen compiler snapshot as activation. A mutable
+    // authoring registry can otherwise accept a definition that the exact
+    // activation compiler rejects.
+    let workflow_def = WorkflowDefinition::from_document(definition)?;
 
     let service = state.workflow_activation.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("Workflow activation is not configured".into())

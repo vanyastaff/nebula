@@ -61,8 +61,7 @@ use nebula_execution::{ExecutionStatus, context::ExecutionBudget};
 use nebula_metrics::MetricsRegistry;
 use nebula_plugin_core::CorePlugin;
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, Version, WorkflowConfig,
-    WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 use serde_json::{Value, json};
 
@@ -279,10 +278,10 @@ fn build_delay_workflow(
     let delay_node =
         NodeDefinition::new(delay_key.clone(), "Park on a timer", "core", "core.delay")
             .expect("delay NodeDefinition has valid keys")
-            .with_parameter("mode", ParamValue::literal(json!("for")))
-            .with_parameter("amount", ParamValue::literal(json!(DELAY_MILLIS)))
-            .with_parameter("unit", ParamValue::literal(json!("milliseconds")))
-            .with_parameter("data", ParamValue::literal(payload.clone()));
+            .with_parameter("mode", "for")
+            .with_parameter("amount", json!(DELAY_MILLIS))
+            .with_parameter("unit", "milliseconds")
+            .with_parameter("data", payload.clone());
 
     let resumed_node = NodeDefinition::new(
         resumed_key.clone(),
@@ -293,7 +292,7 @@ fn build_delay_workflow(
     .expect("set_fields NodeDefinition has valid keys")
     .with_parameter(
         "assignments",
-        ParamValue::literal(json!([{ "name": "resumed_after_delay", "value": true }])),
+        json!([{ "name": "resumed_after_delay", "value": true }]),
     );
 
     let edge = Connection::new(delay_key, resumed_key);

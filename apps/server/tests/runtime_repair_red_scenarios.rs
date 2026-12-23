@@ -142,12 +142,11 @@ impl AuthenticatedClient {
                         "plugin_key": "core",
                         "action_key": "core.delay",
                         "parameters": {
-                            "mode": {"type": "literal", "value": "for"},
-                            "amount": {"type": "literal", "value": 60_000},
-                            "unit": {"type": "literal", "value": "milliseconds"},
                             "data": {
-                                "type": "literal",
-                                "value": {"scenario": scenario}
+                                "mode": "for",
+                                "amount": 60_000,
+                                "unit": "milliseconds",
+                                "data": {"scenario": scenario}
                             }
                         },
                         "enabled": true

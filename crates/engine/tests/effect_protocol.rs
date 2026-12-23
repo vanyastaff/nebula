@@ -309,13 +309,13 @@ struct Fixture {
 
 impl Fixture {
     async fn new(behavior: ProviderBehavior, ports: Ports) -> Self {
-        Self::with_typed_input::<Value>(behavior, ports, &[]).await
+        Self::with_typed_input::<Value>(behavior, ports, |node| node).await
     }
 
     async fn with_typed_input<I>(
         behavior: ProviderBehavior,
         ports: Ports,
-        parameters: &[(&str, nebula_workflow::ParamValue)],
+        parameters: impl FnOnce(NodeDefinition) -> NodeDefinition,
     ) -> Self
     where
         I: nebula_schema::HasSchema + DeserializeOwned + Serialize + Send + Sync + 'static,
@@ -406,10 +406,8 @@ impl Fixture {
                 )
                 .unwrap(),
         );
-        let mut node = NodeDefinition::new(node_key!("send"), "Send", "provider", "send").unwrap();
-        for (key, value) in parameters {
-            node = node.with_parameter(*key, value.clone());
-        }
+        let node =
+            parameters(NodeDefinition::new(node_key!("send"), "Send", "provider", "send").unwrap());
         let definition = WorkflowBuilder::new("Provider effect")
             .add_node(node)
             .build()

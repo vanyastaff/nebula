@@ -48,6 +48,8 @@ pub enum WorkflowError {
     InvalidParameterReference {
         /// The node containing the bad reference.
         node_key: NodeKey,
+        /// The place of the reference in the parameters of that node.
+        parameter: nebula_schema::ValuePath,
         /// The referenced node that does not exist.
         source_node_key: NodeKey,
     },
@@ -70,6 +72,8 @@ pub enum WorkflowError {
     ReferenceWithoutConnection {
         /// The node containing the reference.
         node_key: NodeKey,
+        /// The place of the reference in the parameters of that node.
+        parameter: nebula_schema::ValuePath,
         /// The referenced producer node that is not connected.
         source_node_key: NodeKey,
     },
@@ -196,7 +200,7 @@ pub enum WorkflowError {
         reason: String,
     },
 
-    /// A `ParamValue::Reference`'s `output_path` cannot be admitted because it
+    /// A `ValueSource::Reference`'s `output` cannot be admitted because it
     /// either provably fails to resolve through the producer output schema or
     /// returned a path-walk outcome this workflow version does not understand
     /// (ADR-0100 TypeDAG, W0 U5 — correctness only; see
@@ -222,7 +226,7 @@ pub enum WorkflowError {
     #[error("reference path unresolved: {0}")]
     ReferencePathUnresolved(Box<ReferencePathUnresolvedDetails>),
 
-    /// A `ParamValue::Reference`'s `output_path` resolves through the
+    /// A `ValueSource::Reference`'s `output` resolves through the
     /// producer's output schema (a fully-closed field path or concrete
     /// [`nebula_schema::PathWalk::ResolvedRoot`]), but the resolved field or
     /// complete root is provably **not assignable** to the consumer parameter's
@@ -303,18 +307,18 @@ fn write_edge(
     )
 }
 
-/// Render a parameter reference as `consumer.param ← producer{path}: detail`.
+/// Render a parameter reference as `consumer{parameter} ← producer{path}: detail`.
 fn write_reference_edge(
     f: &mut std::fmt::Formatter<'_>,
     consumer_node: &NodeKey,
-    param_key: &str,
+    parameter: &nebula_schema::ValuePath,
     producer_node: &NodeKey,
     output_path: &nebula_schema::ValuePath,
     detail: &str,
 ) -> std::fmt::Result {
     write!(
         f,
-        "{consumer_node}.{param_key} \u{2190} {producer_node}{output_path}: {detail}"
+        "{consumer_node}{parameter} \u{2190} {producer_node}{output_path}: {detail}"
     )
 }
 
@@ -379,8 +383,8 @@ impl std::fmt::Display for PortSchemaUndecidableDetails {
 pub struct ReferencePathUnresolvedDetails {
     /// The node whose parameter carries the unresolved reference.
     pub consumer_node: NodeKey,
-    /// The parameter key on `consumer_node`.
-    pub param_key: String,
+    /// The place of the reference in the parameters of `consumer_node`.
+    pub parameter: nebula_schema::ValuePath,
     /// The referenced producer node.
     pub producer_node: NodeKey,
     /// The authored `output_path` that failed to resolve.
@@ -394,7 +398,7 @@ impl std::fmt::Display for ReferencePathUnresolvedDetails {
         write!(
             f,
             "node {} parameter `{}` references {}{}, which does not resolve: {}",
-            self.consumer_node, self.param_key, self.producer_node, self.output_path, self.reason
+            self.consumer_node, self.parameter, self.producer_node, self.output_path, self.reason
         )
     }
 }
@@ -408,8 +412,8 @@ impl std::fmt::Display for ReferencePathUnresolvedDetails {
 pub struct ReferenceTypeIncompatDetails {
     /// The node whose parameter carries the reference.
     pub consumer_node: NodeKey,
-    /// The parameter key on `consumer_node`.
-    pub param_key: String,
+    /// The place of the reference in the parameters of `consumer_node`.
+    pub parameter: nebula_schema::ValuePath,
     /// The referenced producer node.
     pub producer_node: NodeKey,
     /// The authored `output_path` the reference resolved through.
@@ -424,7 +428,7 @@ impl std::fmt::Display for ReferenceTypeIncompatDetails {
         write_reference_edge(
             f,
             &self.consumer_node,
-            &self.param_key,
+            &self.parameter,
             &self.producer_node,
             &self.output_path,
             &join_display(&self.incompatibilities),
@@ -441,8 +445,8 @@ impl std::fmt::Display for ReferenceTypeIncompatDetails {
 pub struct ReferenceTypeUndecidableDetails {
     /// The node whose parameter carries the reference.
     pub consumer_node: NodeKey,
-    /// The parameter key on `consumer_node`.
-    pub param_key: String,
+    /// The place of the reference in the parameters of `consumer_node`.
+    pub parameter: nebula_schema::ValuePath,
     /// The referenced producer node.
     pub producer_node: NodeKey,
     /// The authored `output_path` the reference resolved through.
@@ -459,7 +463,7 @@ impl std::fmt::Display for ReferenceTypeUndecidableDetails {
         write_reference_edge(
             f,
             &self.consumer_node,
-            &self.param_key,
+            &self.parameter,
             &self.producer_node,
             &self.output_path,
             &join_display(&self.reasons),
@@ -534,9 +538,9 @@ fn diagnostic(
         .expect("the final fallback is const-asserted non-empty and bounded, so its construction cannot fail")
 }
 
-/// Path to one node's parameter, or to the node when the parameter is unknown.
-fn parameter_path(node: &NodeKey, param_key: &str) -> String {
-    format!("/nodes/{node}/parameters/{param_key}")
+/// Address of one value in a node's parameters.
+fn parameter_path(node: &NodeKey, parameter: &nebula_schema::ValuePath) -> String {
+    format!("/nodes/{node}/parameters{parameter}")
 }
 
 /// Path to one connection, named by the endpoints it wires.
@@ -602,20 +606,22 @@ impl nebula_error::ActivationDiagnostics for WorkflowError {
             ),
             Self::InvalidParameterReference {
                 node_key,
+                parameter,
                 source_node_key,
             } => diagnostic(
                 "WORKFLOW:INVALID_PARAM_REF",
-                format!("/nodes/{node_key}/parameters"),
+                parameter_path(node_key, parameter),
                 "a reference to a declared node".to_owned(),
                 source_node_key.to_string(),
                 "declare the referenced node, or point the parameter at an existing one",
             ),
             Self::ReferenceWithoutConnection {
                 node_key,
+                parameter,
                 source_node_key,
             } => diagnostic(
                 "WORKFLOW:REFERENCE_WITHOUT_CONNECTION",
-                format!("/nodes/{node_key}/parameters"),
+                parameter_path(node_key, parameter),
                 format!("a connection from {source_node_key}"),
                 "a reference with no connection edge behind it".to_owned(),
                 "add the connection so the scheduler can see the dependency and order the nodes",
@@ -695,7 +701,7 @@ impl nebula_error::ActivationDiagnostics for WorkflowError {
             ),
             Self::ReferencePathUnresolved(details) => diagnostic(
                 "WORKFLOW:REFERENCE_PATH_UNRESOLVED",
-                parameter_path(&details.consumer_node, &details.param_key),
+                parameter_path(&details.consumer_node, &details.parameter),
                 format!(
                     "a path resolvable through the output schema of {}",
                     details.producer_node
@@ -705,7 +711,7 @@ impl nebula_error::ActivationDiagnostics for WorkflowError {
             ),
             Self::ReferenceTypeIncompatible(details) => diagnostic(
                 "WORKFLOW:REFERENCE_TYPE_INCOMPATIBLE",
-                parameter_path(&details.consumer_node, &details.param_key),
+                parameter_path(&details.consumer_node, &details.parameter),
                 format!(
                     "a leaf at {} assignable to this parameter",
                     details.output_path
@@ -715,7 +721,7 @@ impl nebula_error::ActivationDiagnostics for WorkflowError {
             ),
             Self::ReferenceTypeUndecidable(details) => diagnostic(
                 "WORKFLOW:REFERENCE_TYPE_UNDECIDABLE",
-                parameter_path(&details.consumer_node, &details.param_key),
+                parameter_path(&details.consumer_node, &details.parameter),
                 format!("a statically decidable leaf at {}", details.output_path),
                 join_or_sentinel(&details.reasons),
                 "type the dynamic or opaque field, or validate in Gradual mode",
@@ -761,10 +767,12 @@ mod activation_diagnostic_tests {
             WorkflowError::NoEntryNodes,
             WorkflowError::InvalidParameterReference {
                 node_key: node("a"),
+                parameter: nebula_schema::ValuePath::single("input"),
                 source_node_key: node("b"),
             },
             WorkflowError::ReferenceWithoutConnection {
                 node_key: node("a"),
+                parameter: nebula_schema::ValuePath::single("input"),
                 source_node_key: node("b"),
             },
             WorkflowError::InvalidActionKey {
@@ -803,21 +811,21 @@ mod activation_diagnostic_tests {
             },
             WorkflowError::ReferencePathUnresolved(Box::new(ReferencePathUnresolvedDetails {
                 consumer_node: node("b"),
-                param_key: "input".to_owned(),
+                parameter: nebula_schema::ValuePath::single("input"),
                 producer_node: node("a"),
                 output_path: nebula_schema::ValuePath::from_pointer("/items/0").unwrap(),
                 reason: "descend past leaf".to_owned(),
             })),
             WorkflowError::ReferenceTypeIncompatible(Box::new(ReferenceTypeIncompatDetails {
                 consumer_node: node("b"),
-                param_key: "input".to_owned(),
+                parameter: nebula_schema::ValuePath::single("input"),
                 producer_node: node("a"),
                 output_path: nebula_schema::ValuePath::from_pointer("/count").unwrap(),
                 incompatibilities: Vec::new(),
             })),
             WorkflowError::ReferenceTypeUndecidable(Box::new(ReferenceTypeUndecidableDetails {
                 consumer_node: node("b"),
-                param_key: "input".to_owned(),
+                parameter: nebula_schema::ValuePath::single("input"),
                 producer_node: node("a"),
                 output_path: nebula_schema::ValuePath::from_pointer("/count").unwrap(),
                 reasons: Vec::new(),
@@ -931,7 +939,7 @@ mod activation_diagnostic_tests {
         let reported =
             WorkflowError::ReferenceTypeIncompatible(Box::new(ReferenceTypeIncompatDetails {
                 consumer_node: node("consumer"),
-                param_key: "input".to_owned(),
+                parameter: nebula_schema::ValuePath::single("input"),
                 producer_node: node("producer"),
                 output_path: nebula_schema::ValuePath::from_pointer("/count").unwrap(),
                 incompatibilities: Vec::new(),

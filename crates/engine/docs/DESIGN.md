@@ -87,7 +87,7 @@ plugin-registry — и рискует разойтись с canon §12.2 control
 - `resource/` — registrar: kind-string → typed activation в `Manager`.
 - `runtime/` — поглощённый `nebula-runtime`: ActionRuntime-диспатч, ActionRegistry,
   InProcessRunner, очередь, blob, data-policy, backpressure.
-- `resolver.rs` (`pub(crate)`) — `ParamResolver`: Literal / Expression / Template / Reference → JSON.
+- `resolver.rs` (`pub(crate)`) — `ParamResolver`: `NodeParameters` (данные + источники) → JSON.
 - `scoped_resources.rs` — M6.1/M6.2 per-branch ресурсы; `store_seam.rs` — фабрики записей/Scope для
   storage-port.
 - Мелкие типы: `node_output.rs`, `result.rs`, `error.rs`, `event.rs`, `resource_status.rs`.

@@ -12,7 +12,7 @@ fn make_resolver() -> ParamResolver {
 
 async fn resolved_data(
     schema: &ValidSchema,
-    params: &HashMap<String, ParamValue>,
+    params: &NodeParameters,
     input: serde_json::Value,
     outputs: &DashMap<NodeKey, serde_json::Value>,
 ) -> Result<serde_json::Value, EngineError> {
@@ -39,7 +39,7 @@ async fn empty_params_preserve_predecessor_data() {
     let outputs = DashMap::new();
     let schema = nebula_schema::schema_of::<serde_json::Value>().unwrap();
     for input in [json!(null), json!(7), json!({"literal": "{{ 7 }}"})] {
-        let result = resolved_data(&schema, &HashMap::new(), input.clone(), &outputs)
+        let result = resolved_data(&schema, &NodeParameters::default(), input.clone(), &outputs)
             .await
             .unwrap();
         assert_eq!(result, input);
@@ -53,11 +53,8 @@ async fn literal_resolution_passthrough() {
         .build()
         .unwrap();
     let outputs = DashMap::new();
-    let mut params = HashMap::new();
-    params.insert(
-        "url".to_owned(),
-        ParamValue::literal(json!("https://example.com")),
-    );
+    let mut params = NodeParameters::default();
+    params.set_value("url", "https://example.com");
 
     let result = resolved_data(&schema, &params, json!(null), &outputs)
         .await
@@ -72,11 +69,8 @@ async fn expression_resolution_evaluates() {
         .build()
         .unwrap();
     let outputs = DashMap::new();
-    let mut params = HashMap::new();
-    params.insert(
-        "count".to_owned(),
-        ParamValue::expression("$input.count + 1"),
-    );
+    let mut params = NodeParameters::default();
+    params.set_expression("count", "$input.count + 1");
 
     let input = json!({"count": 5});
     let result = resolved_data(&schema, &params, input, &outputs)
@@ -93,8 +87,8 @@ async fn expression_resolution_observes_cancellation_before_evaluation() {
         .unwrap();
     let outputs = DashMap::new();
     let shared_outputs = DashMap::new();
-    let mut params = HashMap::new();
-    params.insert("count".to_owned(), ParamValue::expression("1 + 1"));
+    let mut params = NodeParameters::default();
+    params.set_expression("count", "1 + 1");
     let cancellation = CancellationToken::new();
     let prepared = make_resolver()
         .prepare(NodeInputRequest {
@@ -125,8 +119,8 @@ fn expression_snapshot_rejects_deep_output_before_admission() {
     }
     outputs.insert(source_id, nested);
     let shared_outputs = DashMap::new();
-    let mut params = HashMap::new();
-    params.insert("value".to_owned(), ParamValue::expression("$node.source"));
+    let mut params = NodeParameters::default();
+    params.set_expression("value", "$node.source");
 
     let error = make_resolver()
         .prepare(NodeInputRequest {
@@ -150,8 +144,8 @@ fn expression_snapshot_rejects_aggregate_before_populating_shared_cache() {
     outputs.insert(node_key!("first"), json!("a".repeat(600_000)));
     outputs.insert(node_key!("second"), json!("b".repeat(600_000)));
     let shared_outputs = DashMap::new();
-    let mut params = HashMap::new();
-    params.insert("value".to_owned(), ParamValue::expression("$node.first"));
+    let mut params = NodeParameters::default();
+    params.set_expression("value", "$node.first");
 
     let error = make_resolver()
         .prepare(NodeInputRequest {
@@ -176,11 +170,8 @@ async fn template_resolution_renders() {
         .build()
         .unwrap();
     let outputs = DashMap::new();
-    let mut params = HashMap::new();
-    params.insert(
-        "greeting".to_owned(),
-        ParamValue::template("Hello {{ $input.name }}!"),
-    );
+    let mut params = NodeParameters::default();
+    params.set_template("greeting", "Hello {{ $input.name }}!");
 
     let input = json!({"name": "World"});
     let result = resolved_data(&schema, &params, input, &outputs)
@@ -202,8 +193,8 @@ async fn reference_resolution_looks_up_output() {
     let outputs = DashMap::new();
     outputs.insert(source_id.clone(), json!({"data": "fetched"}));
 
-    let mut params = HashMap::new();
-    params.insert("input".to_owned(), ParamValue::root_reference(source_id));
+    let mut params = NodeParameters::default();
+    params.set_reference("input", source_id, ValuePath::root());
 
     let result = resolved_data(&schema, &params, json!(null), &outputs)
         .await
@@ -221,10 +212,11 @@ async fn reference_with_path_navigates_output() {
     let outputs = DashMap::new();
     outputs.insert(source_id.clone(), json!({"nested": {"value": 42}}));
 
-    let mut params = HashMap::new();
-    params.insert(
-        "val".to_owned(),
-        ParamValue::reference(source_id, ValuePath::from_pointer("/nested/value").unwrap()),
+    let mut params = NodeParameters::default();
+    params.set_reference(
+        "val",
+        source_id,
+        ValuePath::from_pointer("/nested/value").unwrap(),
     );
 
     let result = resolved_data(&schema, &params, json!(null), &outputs)
@@ -233,51 +225,41 @@ async fn reference_with_path_navigates_output() {
     assert_eq!(result["val"], json!(42));
 }
 
-#[test]
-fn reference_path_uses_rfc6901_escaping() {
+/// What the parameter `/rows/0/value` takes from `path` of this output.
+fn referenced(output: serde_json::Value, path: &str) -> Result<serde_json::Value, EngineError> {
     let source_id = node_key!("source");
     let outputs = DashMap::new();
-    outputs.insert(source_id.clone(), json!({"a/b": {"~key": 42}}));
-    let parameter =
-        ParamValue::reference(source_id, ValuePath::from_pointer("/a~1b/~0key").unwrap());
+    outputs.insert(source_id.clone(), output);
+    referenced_value(
+        &ValuePath::from_pointer("/rows/0/value").unwrap(),
+        &source_id,
+        &ValuePath::from_pointer(path).unwrap(),
+        &outputs,
+    )
+    .map_err(|fault| fault.at_node(&node_key!("consumer")))
+}
 
-    let authored =
-        ParamResolver::author_parameter(&node_key!("consumer"), "val", &parameter, &outputs)
-            .unwrap();
-    let AuthoredValue::Literal(value) = authored else {
-        panic!("expected literal reference output");
-    };
-    assert_eq!(value.as_json(), &json!(42));
+#[test]
+fn reference_path_uses_rfc6901_escaping() {
+    assert_eq!(
+        referenced(json!({"a/b": {"~key": 42}}), "/a~1b/~0key").unwrap(),
+        json!(42)
+    );
 }
 
 #[test]
 fn reference_to_explicit_null_preserves_null() {
-    let source_id = node_key!("source");
-    let outputs = DashMap::new();
-    outputs.insert(source_id.clone(), json!({"nested": null}));
-    let parameter = ParamValue::reference(source_id, ValuePath::from_pointer("/nested").unwrap());
-
-    let authored =
-        ParamResolver::author_parameter(&node_key!("consumer"), "val", &parameter, &outputs)
-            .unwrap();
-    let AuthoredValue::Literal(value) = authored else {
-        panic!("expected literal reference output");
-    };
-    assert_eq!(value.as_json(), &serde_json::Value::Null);
+    assert_eq!(
+        referenced(json!({"nested": null}), "/nested").unwrap(),
+        json!(null)
+    );
 }
 
 fn assert_reference_path_error(output: serde_json::Value, output_path: &str) {
-    let source_id = node_key!("source");
-    let outputs = DashMap::new();
-    outputs.insert(source_id.clone(), output);
-    let parameter = ParamValue::reference(source_id, ValuePath::from_pointer(output_path).unwrap());
-
-    let error =
-        ParamResolver::author_parameter(&node_key!("consumer"), "val", &parameter, &outputs)
-            .unwrap_err();
+    let error = referenced(output, output_path).unwrap_err();
     let EngineError::ParameterResolution {
         node_key,
-        param_key,
+        parameter,
         error: detail,
         source,
     } = error
@@ -285,7 +267,7 @@ fn assert_reference_path_error(output: serde_json::Value, output_path: &str) {
         panic!("expected ParameterResolution, got {error:?}");
     };
     assert_eq!(node_key, node_key!("consumer"));
-    assert_eq!(param_key, "val");
+    assert_eq!(parameter.as_str(), "/rows/0/value");
     assert!(detail.contains(output_path), "unexpected detail: {detail}");
     assert!(source.is_none());
 }
@@ -314,8 +296,8 @@ async fn reference_to_missing_node_returns_error() {
     let missing_id = node_key!("missing");
     let outputs = DashMap::new();
 
-    let mut params = HashMap::new();
-    params.insert("data".to_owned(), ParamValue::root_reference(missing_id));
+    let mut params = NodeParameters::default();
+    params.set_reference("data", missing_id, ValuePath::root());
 
     let err = resolved_data(&schema, &params, json!(null), &outputs)
         .await
@@ -331,12 +313,9 @@ async fn expression_eval_failure_returns_error() {
         .build()
         .unwrap();
     let outputs = DashMap::new();
-    let mut params = HashMap::new();
+    let mut params = NodeParameters::default();
     // invalid expression: accessing property on undefined variable
-    params.insert(
-        "bad".to_owned(),
-        ParamValue::expression("$nonexistent.foo.bar"),
-    );
+    params.set_expression("bad", "$nonexistent.foo.bar");
 
     let err = resolved_data(&schema, &params, json!(null), &outputs)
         .await
@@ -358,8 +337,8 @@ async fn expression_past_its_time_budget_is_a_clear_resolution_error() {
         elements.join(",")
     );
     let outputs = DashMap::new();
-    let mut params = HashMap::new();
-    params.insert("slow".to_owned(), ParamValue::expression(expression));
+    let mut params = NodeParameters::default();
+    params.set_expression("slow", expression);
 
     let started = std::time::Instant::now();
     let err = resolved_data(&schema, &params, json!(null), &outputs)
@@ -387,9 +366,9 @@ async fn template_parse_failure_returns_error() {
         .build()
         .unwrap();
     let outputs = DashMap::new();
-    let mut params = HashMap::new();
+    let mut params = NodeParameters::default();
     // Unclosed template delimiter
-    params.insert("bad".to_owned(), ParamValue::template("Hello {{ unclosed"));
+    params.set_template("bad", "Hello {{ unclosed");
 
     let err = resolved_data(&schema, &params, json!(null), &outputs)
         .await
@@ -407,11 +386,8 @@ async fn expression_resolution_error_preserves_typed_source() {
         .build()
         .unwrap();
     let outputs = DashMap::new();
-    let mut params = HashMap::new();
-    params.insert(
-        "bad".to_owned(),
-        ParamValue::expression("$NONEXISTENT_SECRET_CANARY.foo"),
-    );
+    let mut params = NodeParameters::default();
+    params.set_expression("bad", "$NONEXISTENT_SECRET_CANARY.foo");
 
     let err = resolved_data(&schema, &params, json!(null), &outputs)
         .await
@@ -451,11 +427,8 @@ async fn reference_resolution_error_has_no_source() {
         .build()
         .unwrap();
     let outputs = DashMap::new();
-    let mut params = HashMap::new();
-    params.insert(
-        "data".to_owned(),
-        ParamValue::root_reference(node_key!("missing")),
-    );
+    let mut params = NodeParameters::default();
+    params.set_reference("data", node_key!("missing"), ValuePath::root());
 
     let err = resolved_data(&schema, &params, json!(null), &outputs)
         .await

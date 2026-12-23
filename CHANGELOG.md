@@ -143,6 +143,41 @@ changes are expected between minor releases — call them out here.
   contains itself no longer derives a schema; use `serde_json::Value` for the
   nested part ([details](crates/schema/CHANGELOG.md)).
 
+- **The parameters of a node are data plus sources.** A parameter used to be a
+  tagged value (`ParamValue`), so an expression or a reference could only fill a
+  whole parameter. Now `NodeParameters` holds plain `data` and a list of
+  `sources`, each with the address of the value it computes, at any depth:
+
+  ```json
+  {
+    "data": {"to": "ops@example.com", "order": {"id": null}, "subject": null},
+    "sources": [
+      {"kind": "reference", "path": "/order/id", "node": "load", "output": "/body/id"},
+      {"kind": "template", "path": "/subject", "text": "Order {{ $input.number }}"}
+    ]
+  }
+  ```
+
+  | Before | After |
+  |---|---|
+  | `with_parameter(key, ParamValue::literal(value))` | `with_parameter(key, value)` |
+  | `with_parameter(key, ParamValue::expression("{{ $input.id }}"))` | `with_expression(key, "$input.id")` |
+  | `with_parameter(key, ParamValue::template(text))` | `with_template(key, text)` |
+  | `with_parameter(key, ParamValue::reference(node, path))` | `with_reference(key, node, path)` |
+  | `{"to": {"type": "literal", "value": 1}}` | `{"data": {"to": 1}}` |
+
+  - Stored workflows are read as before: the server moves them to the new format
+    (`schema_version` 3) when it reads them. Published plans stay as they are and
+    run as they did.
+  - A client that creates a workflow in the old format has to say so with
+    `"schema_version": 2`. Without it, and on every update, old parameters are
+    refused with their address.
+  - An older build cannot read what this one has saved or published. Before
+    going back to one, restore the database from before the upgrade.
+  - Errors about a parameter carry its address, such as `/rows/0/sku`:
+    `EngineError::ParameterResolution::parameter` replaces `param_key`, and the
+    reference errors of `WorkflowError` have a `parameter` too.
+
 - **A resource provider is a `Component`.** `Provider` now has
   `Component<Kind = kind::Resource, Config: ResourceConfig>` as its supertrait
   and keeps `Instance`, `Topology`, `create` and the lifecycle hooks. The key,
@@ -546,18 +581,20 @@ changes are expected between minor releases — call them out here.
   - A connection may leave any main port of its source, such as `true` and
     `false` of `core.if`, a case of `core.switch` and its `default`. Only `out`
     and `error` were accepted (`UNSUPPORTED_SOURCE_PORT`). The ports of a list,
-    such as `cases`, are known only while the list is a literal value. An edge
+    such as `cases`, are known only while the list and its labels are plain data. An edge
     from `error` is refused when the source also has a case with this name,
     because it would fire for the case and for a failure of the node.
   - `core.map`, `core.filter`, `core.sort`, `core.dedupe`, `core.aggregate` and
-    `core.array` take `data` from an expression, so also from the previous node.
+    `core.array` take `data` from an expression or a reference, so also from the
+    previous node.
     Activation refused it (`INVALID_PARAMETER_CONTRACT`), because it could not
     prove that the value is a list. The engine checks the value before the action
     runs, and a value that is not a list fails the node. What is already known,
     such as missing `operations`, is still refused at activation.
   - A condition or a row of data written as a literal value is accepted. An
-    object property that declares no fields takes any key; a misspelled key in an
-    object that declares its fields is still refused.
+    object property that declares no fields takes any key, and an expression at
+    any of them; a misspelled key in an object that declares its fields is still
+    refused.
     `ValidSchema::first_undeclared_path_outside_open_objects` is this check.
   - A node hands on one value for all its ports: `main_output` of `MultiOutput`,
     or what the `out` port or all of its ports carry. A node after a named port
@@ -580,6 +617,15 @@ changes are expected between minor releases — call them out here.
   rename or a finished refresh between the two reads of a slot projection
   answered `InvalidState`. The row is now read again, up to three times, and
   then the answer is the retryable `Unavailable`.
+
+- **Activation says which value of a node is wrong.** Each
+  `PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT` points at the value, such as
+  `/nodes/mail/parameters/rows/0/sku`. It used to point at all parameters of the
+  node.
+
+- **An expression works in the parameters of an untyped action.** An action that
+  takes any JSON passed activation with an expression in its parameters, and the
+  node then failed when it ran.
 
 - **A whole number from an expression fills an integer field.** `{{ 10 / 2 }}` is
   `5.0`, and a node with such a field passed validation and then failed to read

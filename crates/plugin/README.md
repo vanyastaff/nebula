@@ -150,9 +150,11 @@ metadata admission errors without substituting an empty schema or partial compon
 Intrinsic schema construction failures also remain typed causes of compilation and recorded-plan
 integrity errors.
 
-Recorded literal JSON is converted with `AuthoredValue::from_data`, so template-looking strings
-and `$expr`-shaped objects stay data. Only the record's explicit expression and template variants
-create expression nodes. Schema validation consumes the owned authored tree; the compiler still
+A plan records the parameters of a node as the workflow has them: `data`, and the `sources` of its
+computed values. The data is converted with `AuthoredValue::from_data`, so template-looking strings
+and `$expr`-shaped objects stay data; only a source creates an expression node. Plans of compiler
+version 7 and older record one tagged value per parameter. They load, keep their identity and run as
+they did. Schema validation consumes the owned authored tree; the compiler still
 grants neither runtime admission nor a resolved-value proof.
 Literal secret checks include every read alias, even aliases shadowed by canonical keys: the
 persisted record retains raw JSON, so preparation discarding a shadowed alias cannot erase its
@@ -180,7 +182,7 @@ Record is never reinterpreted as null on load. Logical
 `PluginSetId` and flavor hashing remain unchanged; deployment provenance and runtime-contract
 pins still belong to the composition root.
 
-Scalar node inputs require an empty named-parameter map, which preserves the incoming root
+Scalar node inputs require a node without parameters, which preserves the incoming root
 payload. A flow edge into a node without parameters uses whole-schema assignability, because
 the output of the previous node is that node's whole input. A node with parameters takes them
 as its input and reads the output only as `$input`, so its edge accepts any output schema.
@@ -189,8 +191,9 @@ Compilation, recorded-plan checking and `nebula-workflow` validation follow the 
 An edge leaves the `error` port or a main port that the source node has. Those are the main
 flow ports its action declares, such as `true` and `false` of `core.if`. A dynamic output adds
 one port for each item of the list at its `source_field`, and `default` when it has a fallback.
-The list must be a literal parameter, such as `cases` of `core.switch`: nobody can name the
-ports of a list that an expression makes during the run. The names are the labels the action
+The list must be plain data, such as `cases` of `core.switch`: nobody can name the ports of a
+list that an expression makes during the run. An expression inside the list hides a port only
+when it computes the label. The names are the labels the action
 gets, after the transformers of its schema. When the source has a main port of its own named
 `error`, compilation refuses an edge from it, because the edge would fire for that port and
 for a failure of the node.
@@ -199,16 +202,16 @@ Whole-output references into named scalar fields remain unsupported without a
 schema-to-field assignability proof. New trigger plans
 validate and retain the actual JSON root; only legacy plan checking retains null-to-object
 normalization. Node compilation and recorded-plan checking refuse parameters that already
-break a root rule. A root rule that waits for an expression, such as "`data` is a list" with
-`data: {{ $input }}`, is left to the engine: it validates the complete input before the action
-runs and fails the node when the rule does not hold. A rule that reads only literal values is
-decided here, whatever the other parameters are. Refused are root rules together with a
-reference or without any parameters, a root rule that reads a secret supplied by an expression
-(rules see a secret as absent), and a root rule over the whole object that is still open, such
-as `unique_by`. Compiler
+break a root rule. A root rule that waits for a source, such as "`data` is a list" with an
+expression or a reference to another node in `data`, is left to the engine: it validates the
+complete input before the action runs and fails the node when the rule does not hold. A rule
+that reads only plain data is decided here, whatever the other parameters are. Refused are root
+rules without any parameters, a root rule that reads a secret supplied by a source (rules see a
+secret as absent), and a root rule over the whole object that is still open, such as
+`unique_by`. Compiler
 epochs 1 and 3 retain their blanket node root-rule rejection. Compilation never completes deferred root rules or grants runtime proofs.
 
-A literal parameter may hold only keys the schema declares, so that a misspelled key is
+Parameters may hold only keys the schema declares, so that a misspelled key is
 refused. An object property that declares no fields takes any key: a condition, a row of data.
 
 ## Maturity

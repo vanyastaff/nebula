@@ -166,7 +166,7 @@ pub(super) fn validate_input(
     schema: &ValidSchema,
     values: AuthoredValue,
 ) -> Result<ValidValues, ValidationReport> {
-    let prepared = preparation::prepare_input(values, schema)?;
+    let prepared = preparation::prepare_input(values, schema, &[])?;
     let checked = validation::validate_tree(
         schema,
         &prepared.values,
@@ -192,6 +192,25 @@ pub(super) fn prepare_data(
     data: Value,
 ) -> Result<ResolvedValue, ValidationError> {
     preparation::prepare_result(Scope::Root(schema.properties()), data, &ValuePath::root())
+}
+
+pub(super) fn validate_partial(
+    schema: &ValidSchema,
+    values: AuthoredValue,
+    later: &[ValuePath],
+) -> Result<Vec<PendingValidation>, ValidationReport> {
+    let prepared = preparation::prepare_input(values, schema, later)?;
+    let checked = validation::validate_tree(
+        schema,
+        &prepared.values,
+        &prepared.expression_paths,
+        ExecutionMode::StaticOnly,
+        None,
+    );
+    if checked.report.has_errors() {
+        return Err(checked.report);
+    }
+    Ok(checked.pending)
 }
 
 pub(super) fn validate_output(
@@ -281,7 +300,7 @@ impl ValidValues {
         let mut budget = ResolutionBudget::default();
         let values = resolve_node(
             self.values,
-            Scope::Root(self.schema.properties()),
+            Scope::root(&self.schema),
             ValuePath::root(),
             0,
             context,

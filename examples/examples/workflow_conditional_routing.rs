@@ -59,9 +59,9 @@ use nebula_engine::{
 use nebula_execution::{ExecutionStatus, context::ExecutionBudget};
 use nebula_metrics::MetricsRegistry;
 use nebula_plugin_core::CorePlugin;
+use nebula_schema::ValuePath;
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, Version, WorkflowConfig,
-    WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 use serde_json::{Value, json};
 
@@ -233,12 +233,10 @@ fn build_routing_workflow() -> WorkflowDefinition {
     let triage_node =
         NodeDefinition::new(triage_key.clone(), "Triage by amount", "core", "core.if")
             .expect("triage NodeDefinition has valid keys")
-            .with_parameter("data", ParamValue::expression("$input"))
+            .with_expression("data", "$input")
             .with_parameter(
                 "condition",
-                ParamValue::literal(
-                    json!({ "field": "amount", "op": "gte", "value": PRIORITY_THRESHOLD }),
-                ),
+                json!({ "field": "amount", "op": "gte", "value": PRIORITY_THRESHOLD }),
             );
 
     // True port: priority handling — merge tier + a review flag onto the order
@@ -251,13 +249,13 @@ fn build_routing_workflow() -> WorkflowDefinition {
         "core.set_fields",
     )
     .expect("priority NodeDefinition has valid keys")
-    .with_parameter("data", ParamValue::root_reference(triage_key.clone()))
+    .with_reference("data", triage_key.clone(), ValuePath::root())
     .with_parameter(
         "assignments",
-        ParamValue::literal(json!([
+        json!([
             { "name": "tier", "value": "priority" },
             { "name": "needs_review", "value": true },
-        ])),
+        ]),
     );
 
     // False port: standard handling — merge tier only onto the routed order.
@@ -268,10 +266,10 @@ fn build_routing_workflow() -> WorkflowDefinition {
         "core.set_fields",
     )
     .expect("standard NodeDefinition has valid keys")
-    .with_parameter("data", ParamValue::root_reference(triage_key.clone()))
+    .with_reference("data", triage_key.clone(), ValuePath::root())
     .with_parameter(
         "assignments",
-        ParamValue::literal(json!([{ "name": "tier", "value": "standard" }])),
+        json!([{ "name": "tier", "value": "standard" }]),
     );
 
     // Port-qualified edges drive routing: the engine fires only the matched port.

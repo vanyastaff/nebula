@@ -38,12 +38,14 @@ delivery lifecycle.
 
 ## Input Admission
 
-Named workflow parameters are schema-internal authored fields. The engine retains
-explicit `Expression` versus `Template` intent, admits the tree directly with the
-selected action schema's `validate`, and evaluates its retained programs once.
-A lone Template expression still produces a string. Evaluator output is data and
-is never parsed as another expression. Undeclared fields and Any roots do not
-implicitly authorize expressions.
+The parameters of a node are schema-internal authored fields: the `data` of its
+`NodeParameters`, with every expression, template and referenced output put in the
+place its source names. The engine admits that tree directly with the selected action
+schema's `validate` and evaluates its retained programs once. A Template always
+produces a string. Evaluator output is data and is never parsed as another
+expression. An expression needs a declared field that allows it, a place inside a
+`json` or `dynamic` field or an object without declared fields that does, or an input
+of any shape.
 
 Whole predecessor values and raw runtime ingress use the schema's serde-wire
 converter instead; internal union parameters are not interpreted as external enum

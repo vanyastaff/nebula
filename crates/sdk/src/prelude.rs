@@ -182,8 +182,8 @@ pub use nebula_validator::foundation::{Validate, ValidateExt};
 pub use nebula_workflow::Version;
 // Workflow traits and types
 pub use nebula_workflow::{
-    ParamValue, WorkflowBuilder as CoreWorkflowBuilder, WorkflowDefinition, connection::Connection,
-    node::NodeDefinition,
+    NodeParameters, ParametersError, ValueSource, WorkflowBuilder as CoreWorkflowBuilder,
+    WorkflowDefinition, connection::Connection, node::NodeDefinition,
 };
 // Serialization
 pub use serde::{Deserialize, Serialize};

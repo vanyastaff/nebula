@@ -14,10 +14,10 @@ use nebula_sdk::{
     integration::credential::{TestFailureCode, TestResult},
     prelude::{
         Action, ActionMetadata, ActionResult, AuthoredValue, Component, Deserialize, Error,
-        Expression, PoolProvider, Pooled, ProgramSyntax, Provider, RemoteDestinationGuarantee,
-        RemoteEffectPolicy, Resource, ResourceContext, Schema, Serialize, TeardownCx,
-        TeardownReason, TriggerHealthSnapshot, Value, WorkflowBuilder, kind, metadata_name,
-        no_credential_slots,
+        Expression, NodeParameters, PoolProvider, Pooled, ProgramSyntax, Provider,
+        RemoteDestinationGuarantee, RemoteEffectPolicy, Resource, ResourceContext, Schema,
+        Serialize, TeardownCx, TeardownReason, TriggerHealthSnapshot, Value, ValueSource,
+        WorkflowBuilder, kind, metadata_name, no_credential_slots,
     },
     simple_action,
 };
@@ -312,14 +312,17 @@ fn main() {
         .add_node("invoke", "example", "perimeter")
         .build()
         .expect("the supported builder must accept one valid node");
+    let mut parameters = NodeParameters::default();
+    parameters.set_value("message", "hello");
+    parameters.set_template("title", "Order {{ $input.number }}");
+    assert_eq!(parameters.data()["message"], "hello");
+    assert!(matches!(
+        parameters.sources(),
+        [ValueSource::Template { text, .. }] if text == "Order {{ $input.number }}"
+    ));
     let connected = WorkflowBuilder::new("normalized_node_keys")
         .add_node(" extract ", "example", "perimeter")
-        .add_node_with_params(
-            "Extract",
-            "example",
-            "perimeter",
-            std::collections::HashMap::new(),
-        )
+        .add_node_with_params("Extract", "example", "perimeter", parameters)
         .connect(" extract ", "Extract")
         .build()
         .expect("padded author ids and case-distinct node keys remain supported");
@@ -332,12 +335,7 @@ fn main() {
     for (first, second) in [("extract", " extract "), (" extract ", "extract")] {
         let error = WorkflowBuilder::new("normalized_collision")
             .add_node(first, "example", "perimeter")
-            .add_node_with_params(
-                second,
-                "example",
-                "perimeter",
-                std::collections::HashMap::new(),
-            )
+            .add_node_with_params(second, "example", "perimeter", NodeParameters::default())
             .connect(first, second)
             .build()
             .expect_err("normalized node key collisions must fail during authoring");

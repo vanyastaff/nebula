@@ -4,16 +4,15 @@
 //! [`File`] object. An output that has no JSON form is withheld: the node that
 //! reads it fails with the reason instead of running on `null`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use nebula_action::{ActionOutput, ActionResult, BinaryData, BinaryStorage};
 use nebula_core::{NodeKey, PortKey};
 use nebula_execution::{
     ExecutionCheckpoint, NodeCheckpoint, OutputWithheld, state::ExecutionState,
 };
-use nebula_expression::CompiledProgram;
-use nebula_schema::{File, FileError};
-use nebula_workflow::{DependencyGraph, NodeDefinition, ParamValue};
+use nebula_schema::{CompiledProgram, File, FileError};
+use nebula_workflow::{DependencyGraph, NodeDefinition, NodeParameters, ValueSource};
 use serde_json::Value;
 
 use super::{ActivatedEdges, checkpoint, primary_output};
@@ -203,31 +202,29 @@ pub(super) fn refuse_withheld(
 
 /// The flow input is the whole input of a node without parameters; otherwise
 /// only an expression reads it.
-fn reads_flow_input(parameters: &HashMap<String, ParamValue>) -> bool {
+fn reads_flow_input(parameters: &NodeParameters) -> bool {
     parameters.is_empty()
         || parameters
-            .values()
-            .any(|parameter| program(parameter).is_some_and(|program| program.may_read_input()))
+            .sources()
+            .iter()
+            .any(|source| runs(source, CompiledProgram::may_read_input))
 }
 
 /// Whether a parameter may read the output of `node`, by a reference or in an
 /// expression.
-fn names_node(parameters: &HashMap<String, ParamValue>, node: &NodeKey) -> bool {
-    parameters.values().any(|parameter| match parameter {
-        ParamValue::Reference { node_key, .. } => node_key == node,
-        _ => program(parameter).is_some_and(|program| program.may_read_node(node.as_str())),
+fn names_node(parameters: &NodeParameters, node: &NodeKey) -> bool {
+    parameters.sources().iter().any(|source| match source {
+        ValueSource::Reference { node: read, .. } => read == node,
+        _ => runs(source, |program| program.may_read_node(node.as_str())),
     })
 }
 
-/// The program of a parameter. One that does not compile reads nothing: resolving
-/// the parameter reports the mistake.
-fn program(parameter: &ParamValue) -> Option<CompiledProgram> {
-    match parameter {
-        ParamValue::Expression { expr } => CompiledProgram::compile(expr),
-        ParamValue::Template { template } => CompiledProgram::compile_template(template),
-        _ => return None,
-    }
-    .ok()
+/// Whether `source` has a program for which `test` holds. One that does not
+/// compile reads nothing: resolving the parameter reports the mistake.
+fn runs(source: &ValueSource, test: impl Fn(&CompiledProgram) -> bool) -> bool {
+    source
+        .program()
+        .is_some_and(|program| program.parse().is_ok_and(test))
 }
 
 fn value_of(output: &ActionOutput<Value>) -> Result<Option<Value>, OutputWithheld> {

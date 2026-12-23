@@ -30,8 +30,7 @@ use nebula_metrics::MetricsRegistry;
 use nebula_plugin::ResolvedPlugin;
 use nebula_plugin_core::CorePlugin;
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, Version, WorkflowConfig,
-    WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 
 // ── Engine + plugin assembly ───────────────────────────────────────────────────
@@ -69,7 +68,7 @@ fn scope() -> nebula_storage_port::Scope {
 ///
 /// `delay` is a `core.delay` node carrying the given wait parameters
 /// (`mode`/`amount`/`unit`, plus an optional `data` payload) as
-/// `ParamValue::literal`s. `downstream` is a `core.set_fields` node that stamps
+/// literals. `downstream` is a `core.set_fields` node that stamps
 /// a marker so we can prove it ran after — and only after — the timer fires.
 ///
 /// Returns `(workflow, delay_node_key, downstream_node_key)`.
@@ -92,7 +91,7 @@ fn delay_then_downstream_workflow(
         NodeDefinition::new(delay_node_key.clone(), "Delay step", "core", "core.delay")
             .expect("NodeDefinition must build with valid keys");
     for (key, value) in params_map {
-        delay_node = delay_node.with_parameter(key.as_str(), ParamValue::literal(value.clone()));
+        delay_node = delay_node.with_parameter(key.as_str(), value.clone());
     }
 
     let downstream_node = NodeDefinition::new(
@@ -104,7 +103,7 @@ fn delay_then_downstream_workflow(
     .expect("NodeDefinition must build with valid keys")
     .with_parameter(
         "assignments",
-        ParamValue::literal(serde_json::json!([{"name": "ran_after_delay", "value": true}])),
+        serde_json::json!([{"name": "ran_after_delay", "value": true}]),
     );
 
     let edge = Connection::new(delay_node_key.clone(), downstream_node_key.clone());

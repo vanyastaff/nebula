@@ -281,6 +281,8 @@ A field of `input.type` `mode` always submits `{"mode": "<key>", "value": payloa
 
 A field of `input.type` `json` takes any JSON value, and `null` too unless it is
 required. Offer a JSON editor, and leave the key out while the editor is empty.
+Where its `expression` is `allowed`, an expression may also stand at any place
+inside the value.
 
 A field of `input.type` `list` with `widget` `key_value` holds items of exactly
 two fields. Show a table of two columns, the key and the value.

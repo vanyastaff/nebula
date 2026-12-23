@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use nebula_action::{
     DataReference, DeferredOutput, ExpectedOutput, Producer, ProducerKind, Resolution,
 };
@@ -166,8 +168,7 @@ fn a_node_after_a_port_never_runs_on_the_output_of_another(
 ) {
     let node = |key| NodeDefinition::new(key, "Step", "demo", "demo.step").unwrap();
     let source = node_key!("source");
-    let reader =
-        node(node_key!("reader")).with_parameter("value", ParamValue::expression(expression));
+    let reader = node(node_key!("reader")).with_expression("value", expression);
     let connection = Connection::new(source.clone(), reader.id.clone())
         .with_from_port(PortKey::new(port).unwrap());
     let graph = DependencyGraph::from_parts(&[node(source.clone()), reader.clone()], &[connection])
@@ -257,21 +258,23 @@ fn a_resumed_execution_still_knows_what_it_withholds() {
     );
 }
 
+fn parameters(set: impl FnOnce(&mut NodeParameters)) -> NodeParameters {
+    let mut parameters = NodeParameters::default();
+    set(&mut parameters);
+    parameters
+}
+
 #[rstest]
-#[case::no_parameters(None, true)]
-#[case::literal(Some(ParamValue::literal(json!("$input"))), false)]
-#[case::input(Some(ParamValue::expression("$input.name")), true)]
-#[case::json(Some(ParamValue::template("Hi {{ $json.name }}")), true)]
-#[case::other_node(Some(ParamValue::expression("$node.a.name")), false)]
-#[case::only_text(Some(ParamValue::expression("'$input'")), false)]
+#[case::no_parameters(parameters(|_| {}), true)]
+#[case::literal(parameters(|node| node.set_value("value", "$input")), false)]
+#[case::input(parameters(|node| node.set_expression("value", "$input.name")), true)]
+#[case::json(parameters(|node| node.set_template("value", "Hi {{ $json.name }}")), true)]
+#[case::other_node(parameters(|node| node.set_expression("value", "$node.a.name")), false)]
+#[case::only_text(parameters(|node| node.set_expression("value", "'$input'")), false)]
 fn the_flow_input_is_read_whole_or_by_an_expression(
-    #[case] parameter: Option<ParamValue>,
+    #[case] parameters: NodeParameters,
     #[case] reads: bool,
 ) {
-    let parameters = parameter
-        .map(|value| ("value".to_owned(), value))
-        .into_iter()
-        .collect();
     assert_eq!(reads_flow_input(&parameters), reads);
 }
 
@@ -288,11 +291,10 @@ fn the_flow_input_is_read_whole_or_by_an_expression(
 #[case::only_text("$node.other + '$node.source'", false)]
 #[case::does_not_compile("$node.source +", false)]
 fn an_expression_names_the_node_it_reads(#[case] expression: &str, #[case] reads: bool) {
-    for parameter in [
-        ParamValue::expression(expression),
-        ParamValue::template(format!("{{{{ {expression} }}}}")),
+    for parameters in [
+        parameters(|node| node.set_expression("value", expression)),
+        parameters(|node| node.set_template("value", format!("{{{{ {expression} }}}}"))),
     ] {
-        let parameters = HashMap::from([("value".to_owned(), parameter)]);
         assert_eq!(names_node(&parameters, &node_key!("source")), reads);
     }
 }

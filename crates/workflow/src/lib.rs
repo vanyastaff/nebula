@@ -14,7 +14,7 @@
 //! ## Core Types
 //!
 //! - [`WorkflowDefinition`] — top-level workflow; carries nodes, connections, config, UI metadata.
-//! - [`NodeDefinition`] and [`ParamValue`] — individual steps and typed parameter values.
+//! - [`NodeDefinition`] and [`NodeParameters`] — individual steps, their data and its [sources](ValueSource).
 //! - [`TriggerBinding`] — plugin-action reference that starts a workflow (parallel to [`NodeDefinition`]).
 //! - [`Connection`] — directed edges wired port-to-port (spec 28 port-driven routing).
 //! - [`DependencyGraph`] — `petgraph` wrapper; topological sort + per-level batching.
@@ -30,9 +30,11 @@
 pub mod builder;
 pub mod connection;
 pub mod definition;
+pub mod document;
 pub mod error;
 pub mod graph;
 pub mod node;
+pub mod parameters;
 pub mod resolver;
 pub mod state;
 pub mod validate;
@@ -44,11 +46,13 @@ pub use definition::{
     Annotation, CURRENT_SCHEMA_VERSION, CheckpointingConfig, ErrorStrategy, NodePosition,
     RetryConfig, TriggerBinding, UiMetadata, Viewport, WorkflowConfig, WorkflowDefinition,
 };
+pub use document::{DocumentError, check_document_parameters, settle, upgrade_document};
 pub use error::{PortSchemaIncompatDetails, PortSchemaUndecidableDetails, WorkflowError};
 pub use graph::DependencyGraph;
 /// Re-export the shared serde helper so internal `crate::serde_duration_opt` still resolves.
 pub(crate) use nebula_core::serde_helpers::duration_opt_ms as serde_duration_opt;
-pub use node::{NodeDefinition, ParamValue, RateLimit, SlotBinding};
+pub use node::{NodeDefinition, RateLimit, SlotBinding};
+pub use parameters::{NodeParameters, ParametersError, ValueSource};
 pub use resolver::{NodeIoSchemas, NodeSchemaResolver};
 pub use state::NodeState;
 pub use validate::{

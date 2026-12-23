@@ -69,6 +69,7 @@ fn workflow_rejections() -> Vec<(&'static str, nebula_workflow::WorkflowError)> 
             "WorkflowError::InvalidParameterReference",
             WorkflowError::InvalidParameterReference {
                 node_key: a.clone(),
+                parameter: nebula_schema::ValuePath::single("value"),
                 source_node_key: b.clone(),
             },
         ),
@@ -76,6 +77,7 @@ fn workflow_rejections() -> Vec<(&'static str, nebula_workflow::WorkflowError)> 
             "WorkflowError::ReferenceWithoutConnection",
             WorkflowError::ReferenceWithoutConnection {
                 node_key: a.clone(),
+                parameter: nebula_schema::ValuePath::single("value"),
                 source_node_key: b.clone(),
             },
         ),

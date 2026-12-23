@@ -310,8 +310,9 @@ All value sources enter the same consuming preparation boundary. Literal JSON in
 
 Inside the runtime, erased action dispatch may carry raw transport data or a
 completed schema-bound proof. `ActionInput` and `PreparedActionInput` name that
-technical seam; they are not SDK authoring types. Named workflow parameters are
-already in the schema's internal authored form; transport JSON and whole
+technical seam; they are not SDK authoring types. The parameters of a workflow
+node (`data` plus the `sources` of its computed values) are already in the
+schema's internal authored form; transport JSON and whole
 predecessor wire values instead enter through `values_from_wire`. The selected
 action handle verifies full schema equality, performs the trusted typed decode,
 and mints an opaque proof bound to that exact handle. Equal schemas from two

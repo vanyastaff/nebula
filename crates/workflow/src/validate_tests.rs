@@ -9,7 +9,7 @@ use crate::{
     Version,
     connection::Connection,
     definition::{CURRENT_SCHEMA_VERSION, RetryConfig, WorkflowConfig, WorkflowDefinition},
-    node::{NodeDefinition, ParamValue},
+    node::NodeDefinition,
     resolver::{NodeIoSchemas, NodeSchemaResolver},
 };
 
@@ -108,17 +108,14 @@ fn detects_invalid_parameter_reference() {
     let a = node_key!("a");
     let ghost = node_key!("ghost");
     let mut n = node(a);
-    n.parameters.insert(
-        "input".into(),
-        ParamValue::reference(ghost, ValuePath::from_pointer("/data").unwrap()),
-    );
+    n.parameters
+        .set_reference("input", ghost, ValuePath::single("data"));
     let def = make_definition("ref", vec![n], vec![]);
     let errors = validate_workflow(&def);
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e, WorkflowError::InvalidParameterReference { .. }))
-    );
+    assert!(errors.iter().any(
+        |e| matches!(e, WorkflowError::InvalidParameterReference { parameter, .. }
+                if parameter.as_str() == "/input")
+    ));
 }
 
 #[test]
@@ -129,10 +126,9 @@ fn reference_without_connection_is_rejected() {
     let a = node_key!("a");
     let b = node_key!("b");
     let mut consumer = node(a);
-    consumer.parameters.insert(
-        "input".into(),
-        ParamValue::reference(b.clone(), ValuePath::from_pointer("/data").unwrap()),
-    );
+    consumer
+        .parameters
+        .set_reference("input", b.clone(), ValuePath::single("data"));
     let def = make_definition("ref-no-conn", vec![consumer, node(b)], vec![]);
     let errors = validate_workflow(&def);
     assert!(
@@ -150,10 +146,9 @@ fn reference_with_coincident_connection_passes() {
     let a = node_key!("a");
     let b = node_key!("b");
     let mut consumer = node(a.clone());
-    consumer.parameters.insert(
-        "input".into(),
-        ParamValue::reference(b.clone(), ValuePath::from_pointer("/data").unwrap()),
-    );
+    consumer
+        .parameters
+        .set_reference("input", b.clone(), ValuePath::single("data"));
     let def = make_definition(
         "ref-with-conn",
         vec![consumer, node(b.clone())],
@@ -1168,10 +1163,7 @@ fn a_consumer_with_parameters_accepts_any_output_on_its_edge() {
             .find(|node| node.id == consumer)
             .expect("the consumer is in the definition")
             .parameters
-            .insert(
-                parameter.to_owned(),
-                ParamValue::literal(serde_json::json!("own value")),
-            );
+            .set_value(parameter, "own value");
 
         for mode in [SchemaCheckMode::Gradual, SchemaCheckMode::Strict] {
             let errors = validate_workflow_with_resolver_mode(&with_parameters, &resolver, mode);
@@ -1249,12 +1241,10 @@ fn two_node_reference_def(
     let b = node_key!("b");
     let mut consumer =
         NodeDefinition::new(b.clone(), "Consumer", "core", "consumer.action").unwrap();
-    consumer.parameters.insert(
-        param_key.to_owned(),
-        ParamValue::Reference {
-            node_key: a.clone(),
-            output_path: ValuePath::from_pointer(output_path).unwrap(),
-        },
+    consumer.parameters.set_reference(
+        param_key,
+        a.clone(),
+        ValuePath::from_pointer(output_path).unwrap(),
     );
     let def = make_definition(
         "reference-edge-test",
@@ -1700,7 +1690,7 @@ fn reference_producer_unregistered_fails_open() {
 
 /// The consumer field is bound by its serde WIRE key (`"to"`), not the
 /// Rust field identifier (`recipient`) — guards the Q2 binding
-/// (`consumer_schemas.input.as_schema().find_property(&FieldKey::new(param_key))`)
+/// (`consumer_schemas.input.as_schema().walk_reference_path(place)`)
 /// against regression. The consumer field's type is deliberately wrong
 /// (`bool` vs. the producer's `String`) so a successful wire-key lookup
 /// PRODUCES a hard error: if the binding ever regressed to look up the
@@ -1739,4 +1729,55 @@ fn renamed_consumer_field_binds_by_wire_key() {
              the Rust field name `recipient` — got: {errors:?}"
         );
     }
+}
+
+/// A reference anywhere in the data is checked against the field at its place,
+/// and the diagnostic leads the author there.
+#[test]
+fn a_reference_inside_a_list_is_checked_against_the_field_at_its_place() {
+    #[derive(nebula_schema::Schema)]
+    #[expect(dead_code, reason = "fields exercised via derive")]
+    struct Resp {
+        name: String,
+    }
+
+    #[derive(nebula_schema::Schema, serde::Deserialize)]
+    #[expect(dead_code, reason = "fields exercised via derive")]
+    struct Row {
+        count: u8,
+        label: String,
+    }
+
+    #[derive(nebula_schema::Schema, serde::Deserialize)]
+    #[expect(dead_code, reason = "fields exercised via derive")]
+    struct ConsumerParams {
+        rows: Vec<Row>,
+    }
+
+    let (mut def, producer, _) = two_node_reference_def("rows", "/name");
+    let reference = |place| ValueSource::Reference {
+        path: ValuePath::from_pointer(place).unwrap(),
+        node: producer.clone(),
+        output: ValuePath::single("name"),
+    };
+    def.nodes[1].parameters = crate::NodeParameters::new(
+        serde_json::json!({"rows": [{"count": 1, "label": null}, {"count": null, "label": "b"}]})
+            .as_object()
+            .unwrap()
+            .clone(),
+        vec![reference("/rows/0/label"), reference("/rows/1/count")],
+    )
+    .unwrap();
+    let resolver = resolver_with(
+        schema_of::<Resp>().expect("valid test catalog definition"),
+        schema_of::<ConsumerParams>().expect("valid test catalog definition"),
+    );
+
+    let errors = validate_workflow_with_resolver(&def, &resolver);
+    let paths: Vec<_> = errors
+        .iter()
+        .flat_map(nebula_error::ActivationDiagnostics::activation_diagnostics)
+        .map(|diagnostic| diagnostic.path().to_owned())
+        .collect();
+    assert_eq!(paths, ["/nodes/b/parameters/rows/1/count"], "{errors:?}");
 }

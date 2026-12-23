@@ -3,10 +3,11 @@
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use super::{ValidSchema, scalar::exact_integer};
+use super::{Declaration, ValidSchema, scalar::exact_integer};
 use crate::{
-    AuthoredValue, CompiledValue, ExpressionMode, Property, ResolvedValue, ScalarValue,
-    SecretValue, ValidationError, ValidationReport, ValuePath, ValueTree,
+    AuthoredValue, CompiledValue, Expression, ExpressionMode, ProgramSyntax, Property,
+    ResolvedValue, ScalarValue, SchemaKind, SecretValue, ValidationError, ValidationReport,
+    ValuePath, ValueTree,
 };
 
 /// The declaration governing this exact data node. Inherited expression
@@ -14,10 +15,15 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) enum Scope<'a> {
     Root(&'a [Property]),
+    /// The root of an untyped input. It is not computed as a whole; the values
+    /// in it may be.
+    AnyRoot,
     Property(&'a Property),
-    /// Inside a record whose loader describes its fields: they exist only while
-    /// the form is open, so the record's own policy speaks for all of them.
-    Loaded,
+    /// Inside a value of any shape, a record that declares no fields, or a record
+    /// whose fields a loader describes while the form is open. The schema cannot
+    /// name what is in there, so the policy of the field around it speaks for all
+    /// of it.
+    Open,
     Opaque,
 }
 
@@ -25,11 +31,18 @@ pub(super) enum Scope<'a> {
 pub(super) enum Properties<'a> {
     Fields(&'a [Property]),
     Mode(Option<&'a Property>),
-    Loaded,
+    Open,
     Opaque,
 }
 
 impl<'a> Scope<'a> {
+    pub(super) fn root(schema: &'a ValidSchema) -> Self {
+        match schema.kind() {
+            SchemaKind::Any => Self::AnyRoot,
+            _ => Self::Root(schema.properties()),
+        }
+    }
+
     pub(super) fn field(self) -> Option<&'a Property> {
         match self {
             Self::Property(field) => Some(field),
@@ -37,44 +50,56 @@ impl<'a> Scope<'a> {
         }
     }
 
-    fn permits_expression(self) -> bool {
+    pub(super) fn declaration(self) -> Option<Declaration<'a>> {
         match self {
-            Self::Property(field) => !matches!(field.expression(), ExpressionMode::Forbidden),
-            Self::Loaded => true,
-            Self::Root(_) | Self::Opaque => false,
+            Self::Property(field) => Some(Declaration::Field(field)),
+            Self::AnyRoot | Self::Open => Some(Declaration::Open),
+            Self::Root(_) | Self::Opaque => None,
         }
     }
 
+    fn permits_expression(self) -> bool {
+        match self {
+            Self::Property(field) => !matches!(field.expression(), ExpressionMode::Forbidden),
+            Self::Open => true,
+            Self::Root(_) | Self::AnyRoot | Self::Opaque => false,
+        }
+    }
+
+    /// Fold the read aliases of a record and tell how its fields are declared.
     pub(super) fn properties<E>(
         self,
         values: &mut IndexMap<String, ValueTree<E>>,
     ) -> Properties<'a> {
-        let fields = match self {
-            Self::Root(fields) => Some(fields),
-            Self::Property(Property::Object(object)) => Some(object.fields.as_slice()),
-            _ => None,
-        };
-        if let Some(fields) = fields {
+        if let Properties::Fields(fields) = self.fields(values) {
             fold_aliases(fields, values);
-            return Properties::Fields(fields);
         }
-        if let Self::Property(Property::Mode(mode)) = self {
-            let selected = values.get("mode").and_then(ValueTree::as_str).or_else(|| {
-                (!values.contains_key("mode"))
-                    .then_some(mode.default_variant.as_deref())
-                    .flatten()
-            });
-            return Properties::Mode(selected.and_then(|key| {
-                mode.variants
-                    .iter()
-                    .find(|variant| variant.key == key)
-                    .map(|variant| variant.field.as_ref())
-            }));
-        }
+        self.fields(values)
+    }
+
+    fn fields<E>(self, values: &IndexMap<String, ValueTree<E>>) -> Properties<'a> {
         match self {
-            Self::Loaded => Properties::Loaded,
-            Self::Property(Property::Dynamic(field)) if field.loader.is_some() => {
-                Properties::Loaded
+            Self::Root(fields) => Properties::Fields(fields),
+            Self::Property(Property::Object(object)) if !object.fields.is_empty() => {
+                Properties::Fields(&object.fields)
+            },
+            Self::Property(Property::Mode(mode)) => {
+                let selected = values.get("mode").and_then(ValueTree::as_str).or_else(|| {
+                    (!values.contains_key("mode"))
+                        .then_some(mode.default_variant.as_deref())
+                        .flatten()
+                });
+                Properties::Mode(selected.and_then(|key| {
+                    mode.variants
+                        .iter()
+                        .find(|variant| variant.key == key)
+                        .map(|variant| variant.field.as_ref())
+                }))
+            },
+            Self::AnyRoot
+            | Self::Open
+            | Self::Property(Property::Object(_) | Property::Json(_) | Property::Dynamic(_)) => {
+                Properties::Open
             },
             _ => Properties::Opaque,
         }
@@ -85,7 +110,9 @@ impl<'a> Scope<'a> {
             Self::Property(Property::List(list)) => {
                 list.item.as_deref().map_or(Self::Opaque, Self::Property)
             },
-            Self::Loaded => Self::Loaded,
+            Self::AnyRoot
+            | Self::Open
+            | Self::Property(Property::Json(_) | Property::Dynamic(_)) => Self::Open,
             _ => Self::Opaque,
         }
     }
@@ -99,10 +126,32 @@ impl<'a> Properties<'a> {
                 .find(|field| field.key().as_str() == key)
                 .map_or(Scope::Opaque, Scope::Property),
             Self::Mode(Some(field)) if key == "value" => Scope::Property(field),
-            Self::Loaded => Scope::Loaded,
+            Self::Open => Scope::Open,
             _ => Scope::Opaque,
         }
     }
+}
+
+/// What governs `place` in `values`. The place itself may still be missing, the
+/// values around it may not.
+pub(super) fn scope_at<'a, E>(
+    schema: &'a ValidSchema,
+    values: &ValueTree<E>,
+    place: &ValuePath,
+) -> Scope<'a> {
+    let mut scope = Scope::root(schema);
+    let mut around = Some(values);
+    let mut here = ValuePath::root();
+    for segment in place.segments() {
+        scope = match around {
+            Some(ValueTree::Object(values)) => scope.fields(values).child(&segment),
+            Some(ValueTree::List(_)) => scope.item(),
+            _ => return Scope::Opaque,
+        };
+        here = here.push(&segment);
+        around = values.get_path(&here);
+    }
+    scope
 }
 
 /// Canonical key wins; otherwise the first declared alias wins. All aliases
@@ -123,28 +172,55 @@ pub(super) struct PreparedValues {
     pub(super) expression_paths: Vec<ValuePath>,
 }
 
-#[tracing::instrument(level = "debug", skip_all, fields(property_count = schema.properties().len()))]
+/// Admission of one authored tree.
+struct Admission<'a> {
+    /// Places whose data another node supplies at run time.
+    later: &'a [ValuePath],
+    expression_paths: Vec<ValuePath>,
+    /// What is wrong inside containers, so that one bad value does not hide the
+    /// others.
+    refused: ValidationReport,
+}
+
+impl Admission<'_> {
+    fn child(&mut self, child: Result<CompiledValue, ValidationError>) -> Option<CompiledValue> {
+        child.map_err(|error| self.refused.push(error)).ok()
+    }
+}
+
+/// `later` names the places whose data is not there yet: they are pending like
+/// an expression, whatever stands there now and whether or not the field takes
+/// expressions.
+#[tracing::instrument(level = "debug", skip_all, fields(property_count = schema.properties().len(), later = later.len()))]
 pub(super) fn prepare_input(
     values: AuthoredValue,
     schema: &ValidSchema,
+    later: &[ValuePath],
 ) -> Result<PreparedValues, ValidationReport> {
     values.check_budget(|expression| expression.source())?;
     let values = match schema.scalar_schema() {
         Some(scalar) => scalar.prepare_value(values, &ValuePath::root())?,
         None => values,
     };
-    let mut expression_paths = Vec::new();
+    let mut admission = Admission {
+        later,
+        expression_paths: Vec::new(),
+        refused: ValidationReport::new(),
+    };
     let values = compile_node(
         values,
-        Scope::Root(schema.properties()),
+        Scope::root(schema),
         &ValuePath::root(),
-        &mut expression_paths,
+        &mut admission,
         false,
     )?;
+    if admission.refused.has_errors() {
+        return Err(admission.refused);
+    }
     values.check_budget(|program| program.source())?;
     Ok(PreparedValues {
         values,
-        expression_paths,
+        expression_paths: admission.expression_paths,
     })
 }
 
@@ -152,7 +228,7 @@ fn compile_node(
     value: AuthoredValue,
     scope: Scope<'_>,
     path: &ValuePath,
-    expressions: &mut Vec<ValuePath>,
+    admission: &mut Admission<'_>,
     ancestor_forbids_expressions: bool,
 ) -> Result<CompiledValue, ValidationError> {
     let expressions_forbidden = ancestor_forbids_expressions
@@ -169,40 +245,43 @@ fn compile_node(
             .message("field requires an authored expression")
             .build());
     }
+    if admission.later.contains(path) {
+        let stand_in = Expression::with_syntax("null", ProgramSyntax::Expression);
+        admission.expression_paths.push(path.clone());
+        return Ok(ValueTree::Expression(stand_in.parse_at(path)?.clone()));
+    }
     match value {
         ValueTree::Literal(value) => prepare_scalar(value, scope, path),
         ValueTree::Secret(secret) => prepare_secret(secret, scope, path),
         ValueTree::Object(mut values) => {
             let properties = scope.properties(&mut values);
-            values
-                .into_iter()
-                .map(|(key, value)| {
-                    let child = compile_node(
-                        value,
-                        properties.child(&key),
-                        &path.push(&key),
-                        expressions,
-                        expressions_forbidden,
-                    )?;
-                    Ok((key, child))
-                })
-                .collect::<Result<_, _>>()
-                .map(ValueTree::Object)
+            let mut compiled = IndexMap::with_capacity(values.len());
+            for (key, value) in values {
+                let child = compile_node(
+                    value,
+                    properties.child(&key),
+                    &path.push(&key),
+                    admission,
+                    expressions_forbidden,
+                );
+                compiled.extend(admission.child(child).map(|child| (key, child)));
+            }
+            Ok(ValueTree::Object(compiled))
         },
-        ValueTree::List(values) => values
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| {
-                compile_node(
+        ValueTree::List(values) => {
+            let mut compiled = Vec::with_capacity(values.len());
+            for (index, value) in values.into_iter().enumerate() {
+                let child = compile_node(
                     value,
                     scope.item(),
                     &path.push(index.to_string()),
-                    expressions,
+                    admission,
                     expressions_forbidden,
-                )
-            })
-            .collect::<Result<_, _>>()
-            .map(ValueTree::List),
+                );
+                compiled.extend(admission.child(child));
+            }
+            Ok(ValueTree::List(compiled))
+        },
         ValueTree::Expression(expression) => {
             if expressions_forbidden || !scope.permits_expression() {
                 return Err(ValidationError::builder("expression.forbidden")
@@ -211,7 +290,7 @@ fn compile_node(
                     .build());
             }
             let program = expression.parse_at(path)?.clone();
-            expressions.push(path.clone());
+            admission.expression_paths.push(path.clone());
             Ok(ValueTree::Expression(program))
         },
     }

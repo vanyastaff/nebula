@@ -54,9 +54,9 @@ use nebula_engine::{
 use nebula_execution::{ExecutionStatus, context::ExecutionBudget};
 use nebula_metrics::MetricsRegistry;
 use nebula_plugin_core::CorePlugin;
+use nebula_schema::ValuePath;
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, Version, WorkflowConfig,
-    WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 use serde_json::{Value, json};
 
@@ -206,10 +206,10 @@ fn build_reshape_workflow() -> WorkflowDefinition {
         "core.json_transform",
     )
     .expect("normalize NodeDefinition has valid keys")
-    .with_parameter("data", ParamValue::expression("$input"))
+    .with_expression("data", "$input")
     .with_parameter(
         "operations",
-        ParamValue::literal(json!([
+        json!([
             { "op": "flatten", "separator": "." },
             { "op": "omit", "fields": ["user.password", "_internal.trace"] },
             { "op": "rename", "from": "user.id", "to": "id" },
@@ -217,7 +217,7 @@ fn build_reshape_workflow() -> WorkflowDefinition {
             { "op": "rename", "from": "account.tier", "to": "tier" },
             { "op": "rename", "from": "account.region", "to": "region" },
             { "op": "pick", "fields": ["id", "name", "tier", "region"] },
-        ])),
+        ]),
     );
 
     let finalize_node = NodeDefinition::new(
@@ -227,10 +227,10 @@ fn build_reshape_workflow() -> WorkflowDefinition {
         "core.set_fields",
     )
     .expect("finalize NodeDefinition has valid keys")
-    .with_parameter("data", ParamValue::root_reference(normalize_key.clone()))
+    .with_reference("data", normalize_key.clone(), ValuePath::root())
     .with_parameter(
         "assignments",
-        ParamValue::literal(json!([{ "name": "normalized", "value": true }])),
+        json!([{ "name": "normalized", "value": true }]),
     );
 
     let edge = Connection::new(normalize_key, finalize_key);

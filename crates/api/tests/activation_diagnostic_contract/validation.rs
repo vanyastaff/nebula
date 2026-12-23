@@ -2,7 +2,7 @@
 use nebula_core::{ActionKey, node_key};
 use nebula_schema::{Property, Schema, ValidSchema, ValuePath, field_key};
 use nebula_workflow::{
-    NodeDefinition, NodeIoSchemas, NodeSchemaResolver, ParamValue, SchemaCheckMode, WorkflowBuilder,
+    NodeDefinition, NodeIoSchemas, NodeSchemaResolver, SchemaCheckMode, WorkflowBuilder,
 };
 use serde_json::json;
 
@@ -121,9 +121,10 @@ pub(super) fn observations() -> Vec<ScenarioObservation> {
         let mut target =
             NodeDefinition::new(node_key!("target"), "Target", "core", "target").unwrap();
         if let Some(path) = reference {
-            target = target.with_parameter(
+            target = target.with_reference(
                 "input",
-                ParamValue::reference(node_key!("source"), ValuePath::from_pointer(path).unwrap()),
+                node_key!("source"),
+                ValuePath::from_pointer(path).unwrap(),
             );
         }
         let workflow = WorkflowBuilder::new("Schema fixture")

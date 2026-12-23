@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use nebula_core::{NodeKey, WorkflowId};
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, ParamValue, Version, WorkflowConfig, WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, NodeParameters, Version, WorkflowConfig, WorkflowDefinition,
     connection::Connection, node::NodeDefinition,
 };
 
@@ -59,7 +59,7 @@ struct NodeConfig {
     name: String,
     plugin_key: String,
     action_key: String,
-    parameters: HashMap<String, ParamValue>,
+    parameters: NodeParameters,
 }
 
 impl WorkflowBuilder {
@@ -118,18 +118,32 @@ impl WorkflowBuilder {
             name: id_str,
             plugin_key: plugin_key.into(),
             action_key: action_key.into(),
-            parameters: HashMap::new(),
+            parameters: NodeParameters::default(),
         });
         self
     }
 
-    /// Add a node with initial parameters.
+    /// Add a node with its parameters.
+    ///
+    /// ```
+    /// use nebula_sdk::{prelude::*, workflow::WorkflowBuilder};
+    ///
+    /// let mut parameters = NodeParameters::default();
+    /// parameters.set_value("to", "ops@example.com");
+    /// parameters.set_template("subject", "Order {{ $input.number }}");
+    ///
+    /// let workflow = WorkflowBuilder::new("notify")
+    ///     .add_node_with_params("mail", "email", "send", parameters)
+    ///     .build()?;
+    /// assert_eq!(workflow.nodes[0].parameters.data()["to"], "ops@example.com");
+    /// # Ok::<(), nebula_sdk::Error>(())
+    /// ```
     pub fn add_node_with_params(
         mut self,
         id: impl Into<String>,
         plugin_key: impl Into<String>,
         action_key: impl Into<String>,
-        parameters: HashMap<String, ParamValue>,
+        parameters: NodeParameters,
     ) -> Self {
         let id_str = id.into();
         self.nodes.push(NodeConfig {
@@ -242,12 +256,7 @@ impl WorkflowBuilder {
                 )
                 .map_err(|e| crate::Error::workflow(e.to_string()))?;
 
-                let node = config
-                    .parameters
-                    .into_iter()
-                    .fold(node, |n, (k, v)| n.with_parameter(k, v));
-
-                Ok(node)
+                Ok(node.with_parameters(config.parameters))
             })
             .collect::<crate::Result<Vec<_>>>()?;
 
@@ -362,7 +371,7 @@ mod tests {
         for (first, second) in [("extract", " extract "), (" extract ", "extract")] {
             let error = WorkflowBuilder::new("test")
                 .add_node(first, "core", "echo")
-                .add_node_with_params(second, "core", "echo", HashMap::new())
+                .add_node_with_params(second, "core", "echo", NodeParameters::default())
                 .connect(first, second)
                 .build()
                 .expect_err("distinct author ids must not produce duplicate graph keys");

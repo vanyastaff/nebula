@@ -8,7 +8,7 @@ use nebula_plugin::{
     ResolvedPlugin,
 };
 use nebula_plugin_core::CorePlugin;
-use nebula_workflow::{Connection, NodeDefinition, ParamValue, WorkflowBuilder};
+use nebula_workflow::{Connection, NodeDefinition, WorkflowBuilder};
 use serde_json::{Value, json};
 
 fn core_registry() -> FrozenPluginRegistry {
@@ -29,7 +29,7 @@ fn core_registry() -> FrozenPluginRegistry {
 fn node(id: NodeKey, action: &str, parameters: &Value) -> NodeDefinition {
     let mut node = NodeDefinition::new(id, "Core input contract", "core", action).unwrap();
     for (key, value) in parameters.as_object().unwrap() {
-        node = node.with_parameter(key, ParamValue::literal(value.clone()));
+        node = node.with_parameter(key, value.clone());
     }
     node
 }
@@ -127,11 +127,31 @@ fn an_edge_leaves_the_ports_that_a_branching_action_has() {
 /// missing is known now.
 #[test]
 fn an_expression_does_not_hide_a_missing_list() {
-    let source = || {
-        node(node_key!("source"), "map", &json!({}))
-            .with_parameter("data", ParamValue::expression("$input"))
-    };
+    let source = || node(node_key!("source"), "map", &json!({})).with_expression("data", "$input");
     assert_eq!(refusals(source(), "out").len(), 1);
-    let complete = source().with_parameter("operations", ParamValue::literal(json!([])));
+    let complete = source().with_parameter("operations", json!([]));
     assert_eq!(refusals(complete, "out"), []);
+}
+
+/// A condition declares no fields, so a number in it may be computed. The port of
+/// a case may be too, and then nobody can connect to it.
+#[test]
+fn a_literal_condition_takes_a_computed_value() {
+    let switch = |computed: &str| {
+        let parameters = json!({
+            "data": {"cases": [
+                {"condition": {"field": "total", "op": "gte", "value": null}, "port": null},
+                {"condition": {"field": "kind", "op": "eq", "value": "book"}, "port": "books"},
+            ]},
+            "sources": [
+                {"kind": "expression", "path": "/cases/0/condition/value", "text": "$input.limit"},
+                {"kind": "expression", "path": "/cases/0/port", "text": computed},
+            ],
+        });
+        node(node_key!("source"), "switch", &json!({}))
+            .with_parameters(serde_json::from_value(parameters).unwrap())
+    };
+    assert_eq!(refusals(switch("$input.port"), "books"), []);
+    assert_eq!(refusals(switch("$input.port"), "default"), []);
+    assert_eq!(refusals(switch("'large'"), "large").len(), 1);
 }

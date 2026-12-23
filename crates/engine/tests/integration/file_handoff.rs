@@ -10,8 +10,8 @@ use nebula_action::{
 use nebula_core::{Dependencies, NodeKey, node_key};
 use nebula_engine::{ActionRegistry, ExecutionResult};
 use nebula_execution::context::ExecutionBudget;
-use nebula_schema::File;
-use nebula_workflow::{Connection, NodeDefinition, ParamValue};
+use nebula_schema::{File, ValuePath};
+use nebula_workflow::{Connection, NodeDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -122,8 +122,17 @@ fn letter() -> NodeKey {
     node_key!("letter")
 }
 
-/// Run `source` and then `letter` with these parameters.
-async fn run(output: ActionOutput<Value>, parameters: &[(&str, ParamValue)]) -> ExecutionResult {
+type Parameters = fn(NodeDefinition) -> NodeDefinition;
+
+/// The ways a node reads what `source` returned.
+const READS_SOURCE: [Parameters; 3] = [
+    |letter| letter.with_expression("attachment", "$input"),
+    |letter| letter.with_expression("attachment", "$node.source"),
+    |letter| letter.with_reference("attachment", source(), ValuePath::root()),
+];
+
+/// Run `source` and then `letter` with this text and these parameters.
+async fn run(output: ActionOutput<Value>, text: &str, parameters: Parameters) -> ExecutionResult {
     let registry = Arc::new(ActionRegistry::new());
     registry
         .register_stateless_instance(Produce(output))
@@ -131,9 +140,10 @@ async fn run(output: ActionOutput<Value>, parameters: &[(&str, ParamValue)]) -> 
     registry.register_stateless_instance(Send).unwrap();
     let (engine, _) = make_engine(registry);
     let produce = NodeDefinition::new(source(), "Source", "test", "test.produce").unwrap();
-    let send = parameters.iter().fold(
-        NodeDefinition::new(letter(), "Letter", "test", "test.send").unwrap(),
-        |node, (key, value)| node.with_parameter(*key, value.clone()),
+    let send = parameters(
+        NodeDefinition::new(letter(), "Letter", "test", "test.send")
+            .unwrap()
+            .with_template("text", text),
     );
     engine
         .execute_workflow(
@@ -149,25 +159,13 @@ async fn run(output: ActionOutput<Value>, parameters: &[(&str, ParamValue)]) -> 
         .unwrap()
 }
 
-fn text(value: &str) -> (&'static str, ParamValue) {
-    ("text", ParamValue::template(value))
-}
-
 #[tokio::test]
 async fn the_next_node_receives_the_file() {
     let file = File::inline("report.csv", b"a;b".to_vec())
         .unwrap()
         .with_mime_type("text/csv");
-    for attachment in [
-        ParamValue::expression("$input"),
-        ParamValue::expression("$node.source"),
-        ParamValue::root_reference(source()),
-    ] {
-        let result = run(
-            report(),
-            &[text("See {{ $input.name }}"), ("attachment", attachment)],
-        )
-        .await;
+    for attachment in READS_SOURCE {
+        let result = run(report(), "See {{ $input.name }}", attachment).await;
 
         assert!(result.is_success(), "{result:?}");
         assert_eq!(
@@ -179,23 +177,19 @@ async fn the_next_node_receives_the_file() {
 
 #[tokio::test]
 async fn a_node_that_reads_an_unfinished_file_fails_with_the_reason() {
-    for attachment in [
-        ParamValue::expression("$input"),
-        ParamValue::expression("$node.source"),
-        ParamValue::root_reference(source()),
-    ] {
-        let result = run(drawing(), &[text("Hi"), ("attachment", attachment.clone())]).await;
+    for (way, attachment) in READS_SOURCE.into_iter().enumerate() {
+        let result = run(drawing(), "Hi", attachment).await;
 
-        assert!(!result.is_success(), "{attachment:?}: {result:?}");
+        assert!(!result.is_success(), "{way}: {result:?}");
         assert!(!result.node_errors.contains_key(&source()));
         let error = &result.node_errors[&letter()];
-        assert!(error.contains("not ready yet"), "{attachment:?}: {error}");
+        assert!(error.contains("not ready yet"), "{way}: {error}");
     }
 }
 
 #[tokio::test]
 async fn a_node_that_does_not_read_it_still_runs() {
-    let result = run(drawing(), &[text("Hi")]).await;
+    let result = run(drawing(), "Hi", |letter| letter).await;
 
     assert!(result.is_success(), "{result:?}");
     assert_eq!(result.node_output(&source()), None);

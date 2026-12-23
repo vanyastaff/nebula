@@ -393,13 +393,10 @@ async fn assert_execution_survives_restart(
                 let csrf = login["csrf_token"].as_str().unwrap();
                 let (action, parameters) = match reopen {
                     ReopenMoment::Completed => ("core.set_fields", json!({
-                        "data":{"type":"literal","value":{"answer":42}}
+                        "data":{"data":{"answer":42}}
                     })),
                     ReopenMoment::TimerParked => ("core.delay", json!({
-                        "data":{"type":"literal","value":{"answer":42}},
-                        "mode":{"type":"literal","value":"for"},
-                        "amount":{"type":"literal","value":2000},
-                        "unit":{"type":"literal","value":"milliseconds"}
+                        "data":{"data":{"answer":42}, "mode":"for", "amount":2000, "unit":"milliseconds"}
                     })),
                 };
                 let response = client.post(format!("{prefix}/workflows"))

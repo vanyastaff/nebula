@@ -2310,8 +2310,6 @@ async fn graph_preflight_rejects_undeclared_ports_for_warm_execution() {
 ///      the node from scratch.
 #[tokio::test]
 async fn setup_failure_persists_before_final_checkpoint() {
-    use nebula_workflow::ParamValue;
-
     let registry = Arc::new(ActionRegistry::new());
     registry
         .register_stateless_instance(SetupFailureHandler)
@@ -2328,7 +2326,7 @@ async fn setup_failure_persists_before_final_checkpoint() {
         vec![
             NodeDefinition::new(b.clone(), "B", "core", "echo")
                 .unwrap()
-                .with_parameter("bad", ParamValue::expression("1 / 0")),
+                .with_expression("bad", "1 / 0"),
         ],
         vec![],
         WorkflowConfig {
@@ -2808,7 +2806,6 @@ async fn ignore_errors_persists_recovered_completed_state() {
 /// OnError successor.
 #[tokio::test]
 async fn setup_failure_checkpoint_error_aborts_before_edge_routing() {
-    use nebula_workflow::ParamValue;
     let registry = Arc::new(ActionRegistry::new());
     registry
         .register_stateless_instance(CoreEchoEntry3(SetupFailureHandler))
@@ -2820,7 +2817,7 @@ async fn setup_failure_checkpoint_error_aborts_before_edge_routing() {
         vec![
             NodeDefinition::new(a.clone(), "A", "core", "echo")
                 .unwrap()
-                .with_parameter("bad", ParamValue::expression("1 / 0")),
+                .with_expression("bad", "1 / 0"),
             NodeDefinition::new(b.clone(), "B", "core", "echo").unwrap(),
         ],
         vec![Connection::new(a.clone(), b.clone()).with_from_port(port_key!("error"))],
@@ -3891,13 +3888,9 @@ async fn setup_failure_checkpoints_execution_state() {
     let (engine, _) = make_engine(registry);
 
     let n1 = node_key!("n1");
-    let mut params: HashMap<String, nebula_workflow::ParamValue> = HashMap::new();
-    params.insert(
-        "input".into(),
-        nebula_workflow::ParamValue::expression("1 / 0"),
-    );
-    let mut node = NodeDefinition::new(n1.clone(), "A", "core", "echo").unwrap();
-    node.parameters = params;
+    let node = NodeDefinition::new(n1.clone(), "A", "core", "echo")
+        .unwrap()
+        .with_expression("input", "1 / 0");
 
     let wf = make_workflow(vec![node], vec![]);
 

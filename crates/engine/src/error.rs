@@ -182,12 +182,13 @@ pub enum EngineError {
     /// Schema admission and expression failures retain a typed, redacted
     /// [`nebula_schema::ValidationError`] source. Missing predecessor references
     /// have no upstream cause and carry `None`.
-    #[error("parameter resolution failed for node {node_key}, param '{param_key}': {error}")]
+    #[error("parameter resolution failed for node {node_key}, param '{parameter}': {error}")]
     ParameterResolution {
         /// The node whose parameter could not be resolved.
         node_key: NodeKey,
-        /// The parameter key that failed.
-        param_key: String,
+        /// The place in the parameters that failed; the root when it is not one
+        /// value.
+        parameter: nebula_schema::ValuePath,
         /// Human-readable description of the failure.
         error: String,
         /// Typed schema-bound failure with private payloads and evaluator causes

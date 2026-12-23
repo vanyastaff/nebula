@@ -18,7 +18,7 @@ use nebula_plugin::{
 use nebula_schema::{
     ObjectField, Property, Schema, SecretField, ValidSchema, ValuePath, field_key,
 };
-use nebula_workflow::{NodeDefinition, ParamValue, WorkflowBuilder};
+use nebula_workflow::{NodeDefinition, WorkflowBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -377,14 +377,12 @@ fn intrinsic_error_edge_uses_runtime_payload_schema_and_survives_record_roundtri
         .add_node(
             NodeDefinition::new(node_key!("handler"), "Handler", "demo", "target")
                 .unwrap()
-                .with_parameter(
+                .with_reference(
                     "error",
-                    ParamValue::reference(
-                        node_key!("source"),
-                        ValuePath::from_pointer("/error").unwrap(),
-                    ),
+                    node_key!("source"),
+                    ValuePath::from_pointer("/error").unwrap(),
                 )
-                .with_parameter("node_id", ParamValue::literal(serde_json::json!("source"))),
+                .with_parameter("node_id", "source"),
         )
         .build()
         .unwrap();
@@ -406,12 +404,10 @@ fn intrinsic_error_edge_uses_runtime_payload_schema_and_survives_record_roundtri
     assert!(graph.connections()[0].to_port.is_none());
     assert_eq!(loaded.id(), plan.id());
     let mut wrong_reference = workflow.clone();
-    wrong_reference.nodes[1].parameters.insert(
-        "error".into(),
-        ParamValue::reference(
-            node_key!("source"),
-            ValuePath::from_pointer("/success_only").unwrap(),
-        ),
+    wrong_reference.nodes[1].parameters.set_reference(
+        "error",
+        node_key!("source"),
+        ValuePath::from_pointer("/success_only").unwrap(),
     );
     let error = frozen
         .compile_graph_v1(WorkflowVersionId::new(), &wrong_reference)
@@ -435,9 +431,7 @@ fn intrinsic_error_edge_uses_runtime_payload_schema_and_survives_record_roundtri
     );
     let handler =
         NodeDefinition::new(node_key!("handler"), "Handler", "demo", "incompatible").unwrap();
-    workflow.nodes[1] = handler
-        .clone()
-        .with_parameter("error", ParamValue::literal(serde_json::json!(true)));
+    workflow.nodes[1] = handler.clone().with_parameter("error", true);
     frozen
         .compile_graph_v1(WorkflowVersionId::new(), &workflow)
         .unwrap_or_else(|error| {
@@ -458,12 +452,13 @@ fn intrinsic_error_edge_uses_runtime_payload_schema_and_survives_record_roundtri
     );
 }
 
-fn workflow_with_parameter(value: Option<ParamValue>) -> nebula_workflow::WorkflowDefinition {
-    let mut node = NodeDefinition::new(node_key!("echo"), "Echo", "demo", "echo")
-        .expect("fixture node is valid");
-    if let Some(value) = value {
-        node = node.with_parameter("value", value);
-    }
+fn workflow_with(
+    parameters: impl FnOnce(NodeDefinition) -> NodeDefinition,
+) -> nebula_workflow::WorkflowDefinition {
+    let node = parameters(
+        NodeDefinition::new(node_key!("echo"), "Echo", "demo", "echo")
+            .expect("fixture node is valid"),
+    );
     WorkflowBuilder::new("Graph parameter plan")
         .id(WorkflowId::from_bytes([0x12; 16]))
         .add_node(node)
@@ -527,7 +522,7 @@ fn newly_compiled_plan_records_explicit_effect_protocol() {
         .compile_graph_v1(WorkflowVersionId::new(), &workflow)
         .unwrap();
     let record = serde_json::to_value(RecordedExecutablePlanRevisionV1::from(&plan)).unwrap();
-    assert_eq!(record["compiler_version"], 7);
+    assert_eq!(record["compiler_version"], 8);
     assert_eq!(record["canonical_hash_version"], 3);
     assert_eq!(
         record["content"]["actions"][0]["effect_contract"],
@@ -546,7 +541,7 @@ fn scalar_contracts_roundtrip_under_the_new_epoch_without_named_parameters() {
             .compile_graph_v1(WorkflowVersionId::new(), &workflow_with_variables(&[]))
             .unwrap();
         let wire = serde_json::to_value(RecordedExecutablePlanRevisionV1::from(&plan)).unwrap();
-        assert_eq!(wire["compiler_version"], 7);
+        assert_eq!(wire["compiler_version"], 8);
         assert_eq!(wire["canonical_hash_version"], 3);
         assert_eq!(
             wire["content"]["actions"][0]["input_schema"],
@@ -566,9 +561,7 @@ fn scalar_contracts_roundtrip_under_the_new_epoch_without_named_parameters() {
         );
 
         let mut workflow = workflow_with_variables(&[]);
-        workflow.nodes[0]
-            .parameters
-            .insert("value".into(), ParamValue::literal(serde_json::json!(42)));
+        workflow.nodes[0].parameters.set_value("value", 42);
         assert!(
             registry
                 .compile_graph_v1(WorkflowVersionId::new(), &workflow)
@@ -709,7 +702,7 @@ fn an_agent_action_compiles_into_a_plan_that_records_its_kind() {
         .expect("an agent node compiles");
     plan.validate_against(&registry).unwrap();
     let record = serde_json::to_value(RecordedExecutablePlanRevisionV1::from(&plan)).unwrap();
-    assert_eq!(record["compiler_version"], 7);
+    assert_eq!(record["compiler_version"], 8);
     assert_eq!(record["content"]["actions"][0]["kind"], "agent");
     assert_eq!(
         record["content"]["actions"][0]["effect_contract"],
@@ -767,12 +760,9 @@ fn recorded_templates_use_template_grammar_and_preserve_parameter_bytes() {
         0x87,
     );
     for source in ["plain text", r"\{{ incomplete", "{{ 7 }}", "'{{ 7 }}'"] {
-        let authored = ParamValue::template(source);
+        let workflow = workflow_with(|node| node.with_template("value", source));
         let plan = registry
-            .compile_graph_v1(
-                WorkflowVersionId::from_bytes([0x88; 16]),
-                &workflow_with_parameter(Some(authored.clone())),
-            )
+            .compile_graph_v1(WorkflowVersionId::from_bytes([0x88; 16]), &workflow)
             .unwrap();
         let bytes = serde_json::to_vec(&RecordedExecutablePlanRevisionV1::from(&plan)).unwrap();
         let loaded =
@@ -784,12 +774,12 @@ fn recorded_templates_use_template_grammar_and_preserve_parameter_bytes() {
             bytes
         );
         let graph = loaded.execution_graph().unwrap();
-        assert_eq!(graph.nodes()[0].parameters["value"], authored);
+        assert_eq!(graph.nodes()[0].parameters, workflow.nodes[0].parameters);
     }
 }
 
 #[test]
-fn recorded_expression_auto_priority_does_not_make_malformed_templates_valid() {
+fn text_that_is_an_expression_is_not_therefore_a_template() {
     let registry = frozen(
         Schema::builder()
             .property(Property::string(field_key!("value")))
@@ -798,20 +788,18 @@ fn recorded_expression_auto_priority_does_not_make_malformed_templates_valid() {
         0x89,
     );
     let source = "'{{ incomplete'";
+    let workflow = workflow_with(|node| node.with_expression("value", source));
     let plan = registry
-        .compile_graph_v1(
-            WorkflowVersionId::from_bytes([0x90; 16]),
-            &workflow_with_parameter(Some(ParamValue::expression(source))),
-        )
+        .compile_graph_v1(WorkflowVersionId::from_bytes([0x90; 16]), &workflow)
         .unwrap();
     assert_eq!(
-        plan.execution_graph().unwrap().nodes()[0].parameters["value"],
-        ParamValue::expression(source)
+        plan.execution_graph().unwrap().nodes()[0].parameters,
+        workflow.nodes[0].parameters
     );
     let error = registry
         .compile_graph_v1(
             WorkflowVersionId::from_bytes([0x91; 16]),
-            &workflow_with_parameter(Some(ParamValue::template(source))),
+            &workflow_with(|node| node.with_template("value", source)),
         )
         .unwrap_err();
     assert!(
@@ -831,12 +819,12 @@ fn compiler_validates_the_complete_parameter_set_and_redacts_secret_payloads() {
     let error = registry
         .compile_graph_v1(
             WorkflowVersionId::from_bytes([0x62; 16]),
-            &workflow_with_parameter(None),
+            &workflow_with(|node| node),
         )
         .expect_err("a missing required parameter cannot reach a recorded plan");
     assert!(error.diagnostics().iter().any(|diagnostic| {
         diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
-            && diagnostic.path() == "/nodes/echo/parameters"
+            && diagnostic.path() == "/nodes/echo/parameters/value"
     }));
 
     let literal_schema = Schema::builder()
@@ -847,15 +835,13 @@ fn compiler_validates_the_complete_parameter_set_and_redacts_secret_payloads() {
     literal_registry
         .compile_graph_v1(
             WorkflowVersionId::from_bytes([0x64; 16]),
-            &workflow_with_parameter(Some(ParamValue::literal(serde_json::json!(
-                "{{ $workflow.input }}"
-            )))),
+            &workflow_with(|node| node.with_parameter("value", "{{ $workflow.input }}")),
         )
-        .expect("a tagged literal remains a literal");
+        .expect("data stays data, whatever it looks like");
     let expression_error = literal_registry
         .compile_graph_v1(
             WorkflowVersionId::from_bytes([0x65; 16]),
-            &workflow_with_parameter(Some(ParamValue::expression("{{ $workflow.input }}"))),
+            &workflow_with(|node| node.with_expression("value", "$workflow.input")),
         )
         .expect_err("an expression-forbidden field rejects an expression");
     assert_eq!(
@@ -874,11 +860,15 @@ fn compiler_validates_the_complete_parameter_set_and_redacts_secret_payloads() {
     let secret_error = secret_registry
         .compile_graph_v1(
             WorkflowVersionId::from_bytes([0x67; 16]),
-            &workflow_with_parameter(Some(ParamValue::literal(
-                serde_json::json!({"token": SECRET_PAYLOAD}),
-            ))),
+            &workflow_with(|node| {
+                node.with_parameter("value", serde_json::json!({"token": SECRET_PAYLOAD}))
+            }),
         )
         .expect_err("secret material cannot enter a Graph-v1 record");
+    assert_eq!(
+        secret_error.diagnostics()[0].path(),
+        "/nodes/echo/parameters/value/token"
+    );
     for diagnostic in secret_error.diagnostics() {
         assert!(!diagnostic.expected().contains(SECRET_PAYLOAD));
         assert!(!diagnostic.actual().contains(SECRET_PAYLOAD));
@@ -900,9 +890,8 @@ fn execution_graph_preserves_recorded_runtime_configuration() {
             .unwrap(),
         0x73,
     );
-    let mut workflow = workflow_with_parameter(Some(ParamValue::literal(serde_json::json!(
-        "projection-secret-canary"
-    ))));
+    let mut workflow =
+        workflow_with(|node| node.with_parameter("value", "projection-secret-canary"));
     workflow.variables.insert(
         "private".into(),
         serde_json::json!("projection-secret-canary"),
@@ -987,35 +976,20 @@ fn execution_graph_preserves_parameter_variants_and_canonical_reference_ports() 
         .unwrap();
     let source = NodeDefinition::new(node_key!("source"), "Source", "demo", "echo")
         .unwrap()
-        .with_parameter(
-            "value",
-            ParamValue::literal(serde_json::json!("secret-canary")),
-        );
+        .with_parameter("value", "secret-canary");
+    let node = |key| NodeDefinition::new(key, "Consumer", "demo", "echo").unwrap();
     let mut builder = WorkflowBuilder::new("Projected parameters").add_node(source);
-    for (key, value) in [
-        (
-            node_key!("expression"),
-            ParamValue::expression("variables.value"),
-        ),
-        (
-            node_key!("template"),
-            ParamValue::template("hello {{ variables.value }}"),
-        ),
-        (
-            node_key!("reference"),
-            ParamValue::reference(
-                node_key!("source"),
-                ValuePath::from_pointer("/value").unwrap(),
-            ),
+    for consumer in [
+        node(node_key!("expression")).with_expression("value", "variables.value"),
+        node(node_key!("template")).with_template("value", "hello {{ variables.value }}"),
+        node(node_key!("reference")).with_reference(
+            "value",
+            node_key!("source"),
+            ValuePath::from_pointer("/value").unwrap(),
         ),
     ] {
-        builder = builder
-            .add_node(
-                NodeDefinition::new(key.clone(), "Consumer", "demo", "echo")
-                    .unwrap()
-                    .with_parameter("value", value),
-            )
-            .connect(node_key!("source"), key);
+        let key = consumer.id.clone();
+        builder = builder.add_node(consumer).connect(node_key!("source"), key);
     }
     let workflow = builder.build().unwrap();
     let plan = frozen
@@ -1034,17 +1008,7 @@ fn execution_graph_preserves_parameter_variants_and_canonical_reference_ports() 
             .iter()
             .find(|node| node.id == authored.id)
             .unwrap();
-        if authored.id == node_key!("reference") {
-            assert_eq!(
-                projected.parameters["value"],
-                ParamValue::reference(
-                    node_key!("source"),
-                    ValuePath::from_pointer("/value").unwrap(),
-                )
-            );
-        } else {
-            assert_eq!(projected.parameters, authored.parameters);
-        }
+        assert_eq!(projected.parameters, authored.parameters);
     }
     assert_eq!(graph.connections().len(), 3);
     for connection in graph.connections() {

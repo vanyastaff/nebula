@@ -1,7 +1,7 @@
 //! Egui presentation and host scheduling. Session/draft invariants live below this module.
 
 use crate::{
-    document::Draft,
+    document::{Draft, source_kind},
     session::{DraftKey, RequestStamp, Session, SessionContext},
     theme,
     transport::{Connection, Failure, SignIn, SignedIn},
@@ -643,18 +643,18 @@ impl ClientApp {
                 ))
                 .default_open(true)
                 .show(ui, |ui| {
-                    let Some(parameters) = node["parameters"].as_object() else {
+                    let Some(parameters) = node["parameters"]["data"].as_object() else {
                         ui.label("This node has no configured parameters.");
                         return;
                     };
                     for (name, value) in parameters {
-                        let literal = value["type"].as_str() == Some("literal");
+                        let source = source_kind(&node["parameters"], name);
                         ui.horizontal_wrapped(|ui| {
                             let selected =
                                 self.selected_node == node_id && self.selected_parameter == *name;
                             if ui
                                 .add_enabled(
-                                    literal,
+                                    source.is_none(),
                                     egui::Button::new(name)
                                         .selected(selected)
                                         .min_size(egui::vec2(120.0, 34.0)),
@@ -663,20 +663,17 @@ impl ClientApp {
                             {
                                 self.selected_node = node_id.into();
                                 self.selected_parameter.clone_from(name);
-                                self.parameter_text = serde_json::to_string_pretty(&value["value"])
-                                    .unwrap_or_default();
+                                self.parameter_text =
+                                    serde_json::to_string_pretty(value).unwrap_or_default();
                             }
-                            if literal {
-                                let preview = value["value"].to_string();
+                            if source.is_none() {
+                                let preview = value.to_string();
                                 let preview: String = preview.chars().take(64).collect();
                                 theme::caption(ui, preview);
                             }
                         });
-                        if !literal {
-                            ui.label(format!(
-                                "{} parameter (read only in this slice)",
-                                value["type"].as_str().unwrap_or("Unknown")
-                            ));
+                        if let Some(kind) = source {
+                            ui.label(format!("Computed by {kind} (read only in this slice)"));
                         }
                     }
                 });

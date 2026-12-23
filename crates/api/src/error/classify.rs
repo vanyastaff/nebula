@@ -5,7 +5,9 @@
 //! (`nebula_storage::*`, `nebula_core::*`, `nebula_validator::*`,
 //! `nebula_workflow::*`) into [`ApiError`].
 
+use nebula_error::Classify;
 use nebula_validator::foundation::{ValidationError, ValidationErrors};
+use nebula_workflow::DocumentError;
 
 use super::{ApiError, problem::ValidationFieldError};
 
@@ -55,7 +57,33 @@ pub(super) fn flatten_validation_error(
     }
 }
 
-// ── Map a WorkflowError to a JSON Pointer ───────────────────────────────────
+// ── From<DocumentError> ─────────────────────────────────────────────────────
+
+impl From<DocumentError> for ApiError {
+    fn from(error: DocumentError) -> Self {
+        let (code, detail) = match &error {
+            DocumentError::Source { source, .. } => (source.code(), source.to_string()),
+            DocumentError::Decode(source) => {
+                return Self::validation_message(format!(
+                    "Workflow definition cannot be parsed: {source}"
+                ));
+            },
+            _ => (error.code(), error.to_string()),
+        };
+        Self::Validation {
+            detail: error.to_string(),
+            errors: vec![ValidationFieldError {
+                code: code.to_string(),
+                detail,
+                pointer: None,
+                path: error.address().map(ToOwned::to_owned),
+                expected: None,
+                actual: None,
+                remediation: None,
+            }],
+        }
+    }
+}
 
 // ── From<ValidationError> ────────────────────────────────────────────────────
 

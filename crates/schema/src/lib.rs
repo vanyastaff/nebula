@@ -330,9 +330,9 @@ pub use secret::{
 pub use source_request::SourceRequest;
 pub use transformer::{RegexCapture, Transformer};
 pub use validated::{
-    DisclosedData, FieldHandle, PathResolveError, PathWalk, PendingValidation, RecordShape,
-    ResolvedLookup, ResolvedValues, RootShape, ScalarKind, ScalarSchema, SchemaFlags, SchemaKind,
-    SerdeTagging, UnionShape, ValidSchema, ValidValues, ValidatedOutput, WithheldData,
+    Declaration, DisclosedData, FieldHandle, PathResolveError, PathWalk, PendingValidation,
+    RecordShape, ResolvedLookup, ResolvedValues, RootShape, ScalarKind, ScalarSchema, SchemaFlags,
+    SchemaKind, SerdeTagging, UnionShape, ValidSchema, ValidValues, ValidatedOutput, WithheldData,
     WithheldReason, is_opaque_field_node,
 };
 pub use value::{

@@ -26,7 +26,7 @@
 //! ```
 //!
 //! Each downstream node pulls its `data` from the upstream node's output via
-//! `ParamValue::root_reference(<upstream node>)`, while its operation config
+//! a reference to it (`with_reference`), while its operation config
 //! (`condition` / `keys` / `aggregations`) is supplied as a literal parameter.
 //! The connections give the engine the execution order and make each
 //! predecessor's output available to the next node.
@@ -56,9 +56,9 @@ use nebula_engine::{
 use nebula_execution::{ExecutionStatus, context::ExecutionBudget};
 use nebula_metrics::MetricsRegistry;
 use nebula_plugin_core::CorePlugin;
+use nebula_schema::ValuePath;
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, Version, WorkflowConfig,
-    WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 use serde_json::{Value, json};
 
@@ -211,10 +211,10 @@ fn build_pipeline_workflow() -> WorkflowDefinition {
         "core.filter",
     )
     .expect("filter NodeDefinition has valid keys")
-    .with_parameter("data", ParamValue::expression("$input"))
+    .with_expression("data", "$input")
     .with_parameter(
         "condition",
-        ParamValue::literal(json!({ "field": "status", "op": "eq", "value": "shipped" })),
+        json!({ "field": "status", "op": "eq", "value": "shipped" }),
     );
 
     // Sort the shipped orders by amount, highest first.
@@ -225,11 +225,8 @@ fn build_pipeline_workflow() -> WorkflowDefinition {
         "core.sort",
     )
     .expect("sort NodeDefinition has valid keys")
-    .with_parameter("data", ParamValue::root_reference(filter_key.clone()))
-    .with_parameter(
-        "keys",
-        ParamValue::literal(json!([{ "field": "amount", "order": "desc" }])),
-    );
+    .with_reference("data", filter_key.clone(), ValuePath::root())
+    .with_parameter("keys", json!([{ "field": "amount", "order": "desc" }]));
 
     // Group the sorted orders by region: count orders and sum amounts.
     let aggregate_node = NodeDefinition::new(
@@ -239,14 +236,14 @@ fn build_pipeline_workflow() -> WorkflowDefinition {
         "core.aggregate",
     )
     .expect("aggregate NodeDefinition has valid keys")
-    .with_parameter("data", ParamValue::root_reference(sort_key.clone()))
-    .with_parameter("group_by", ParamValue::literal(json!(["region"])))
+    .with_reference("data", sort_key.clone(), ValuePath::root())
+    .with_parameter("group_by", json!(["region"]))
     .with_parameter(
         "aggregations",
-        ParamValue::literal(json!([
+        json!([
             { "fn": "count", "out": "order_count" },
             { "fn": "sum", "field": "amount", "out": "total_amount" },
-        ])),
+        ]),
     );
 
     // Connections drive execution order and publish each predecessor's output.

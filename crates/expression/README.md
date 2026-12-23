@@ -63,6 +63,8 @@ it. Evaluation works on `RuntimeValue` — JSON shapes plus typed date-times and
 - `CompiledProgram` — immutable retained syntax: `compile(source)` (auto),
   `compile_expression(source)` (raw), `compile_template(source)` (text),
   `compile_with_syntax(source, syntax)`, `source()`, and `syntax()`.
+  `settle_auto(source)` names the grammar that `compile` picks, for a caller that
+  stores it.
 - `ProgramSyntax` - closed authored grammar: `Auto`, `Expression` (raw), or
   `Template` (always string). Retained independently of the resulting AST/body.
 - `has_expression_marker(source)` — lexical shorthand classification, including

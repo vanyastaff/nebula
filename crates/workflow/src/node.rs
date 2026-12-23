@@ -6,8 +6,9 @@ use nebula_core::{ActionKey, NodeKey, PluginKey, prelude::KeyParseError};
 use nebula_schema::ValuePath;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::definition::RetryConfig;
+use crate::{definition::RetryConfig, parameters::NodeParameters};
 
 /// A single action step inside a workflow graph.
 ///
@@ -36,7 +37,7 @@ pub struct NodeDefinition {
     pub interface_version: Option<Version>,
     /// Parameters passed to the action at runtime.
     #[serde(default)]
-    pub parameters: HashMap<String, ParamValue>,
+    pub parameters: NodeParameters,
     /// Node-level retry policy (overrides the workflow default).
     #[serde(default)]
     pub retry_policy: Option<RetryConfig>,
@@ -125,7 +126,7 @@ impl NodeDefinition {
             plugin_key: parsed_plugin,
             action_key: parsed_key,
             interface_version: None,
-            parameters: HashMap::new(),
+            parameters: NodeParameters::default(),
             retry_policy: None,
             timeout: None,
             description: None,
@@ -191,10 +192,44 @@ impl NodeDefinition {
         self
     }
 
-    /// Add a parameter.
+    /// Set the parameter `key` to plain data.
     #[must_use]
-    pub fn with_parameter(mut self, key: impl Into<String>, value: ParamValue) -> Self {
-        self.parameters.insert(key.into(), value);
+    pub fn with_parameter(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.parameters.set_value(key, value);
+        self
+    }
+
+    /// Compute the parameter `key` with an expression, written without `{{ }}`.
+    #[must_use]
+    pub fn with_expression(mut self, key: impl Into<String>, text: impl Into<String>) -> Self {
+        self.parameters.set_expression(key, text);
+        self
+    }
+
+    /// Fill the parameter `key` from a template.
+    #[must_use]
+    pub fn with_template(mut self, key: impl Into<String>, text: impl Into<String>) -> Self {
+        self.parameters.set_template(key, text);
+        self
+    }
+
+    /// Take the parameter `key` from the `output` of `node`. A connection has
+    /// to lead from that node to this one.
+    #[must_use]
+    pub fn with_reference(
+        mut self,
+        key: impl Into<String>,
+        node: NodeKey,
+        output: ValuePath,
+    ) -> Self {
+        self.parameters.set_reference(key, node, output);
+        self
+    }
+
+    /// Replace all parameters, for sources deeper than a parameter of its own.
+    #[must_use]
+    pub fn with_parameters(mut self, parameters: NodeParameters) -> Self {
+        self.parameters = parameters;
         self
     }
 
@@ -242,72 +277,6 @@ pub enum SlotBinding {
     ResourceId(String),
     /// Bind a credential slot to the named credential id.
     CredentialId(String),
-}
-
-/// A parameter value that can be a literal, expression, template, or reference.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ParamValue {
-    /// A static JSON value.
-    Literal {
-        /// The literal value.
-        value: serde_json::Value,
-    },
-    /// An expression to be evaluated at runtime.
-    Expression {
-        /// The expression string.
-        expr: String,
-    },
-    /// A template string with interpolation placeholders.
-    Template {
-        /// The template string.
-        template: String,
-    },
-    /// A reference to the output of another node.
-    Reference {
-        /// The source node producing the output.
-        node_key: NodeKey,
-        /// Canonical RFC6901 path into the source node's output.
-        output_path: ValuePath,
-    },
-}
-
-impl ParamValue {
-    /// Construct a literal parameter.
-    #[must_use]
-    pub fn literal(value: serde_json::Value) -> Self {
-        Self::Literal { value }
-    }
-
-    /// Construct an expression parameter.
-    #[must_use]
-    pub fn expression(expr: impl Into<String>) -> Self {
-        Self::Expression { expr: expr.into() }
-    }
-
-    /// Construct a template parameter.
-    #[must_use]
-    pub fn template(template: impl Into<String>) -> Self {
-        Self::Template {
-            template: template.into(),
-        }
-    }
-
-    /// Construct a reference parameter.
-    #[must_use]
-    pub fn reference(node_key: NodeKey, output_path: ValuePath) -> Self {
-        Self::Reference {
-            node_key,
-            output_path,
-        }
-    }
-
-    /// Construct a reference to the complete output of another node.
-    #[must_use]
-    pub fn root_reference(node_key: NodeKey) -> Self {
-        Self::reference(node_key, ValuePath::root())
-    }
 }
 
 #[cfg(test)]
@@ -359,16 +328,13 @@ mod tests {
         let node = NodeDefinition::new(id, "fetch", "core", "http_request")
             .unwrap()
             .with_interface_version(Version::new(1, 0, 0))
-            .with_parameter(
-                "url",
-                ParamValue::literal(serde_json::json!("https://example.com")),
-            )
+            .with_parameter("url", "https://example.com")
             .with_retry(RetryConfig::fixed(3, 500))
             .with_timeout(Duration::from_secs(10))
             .with_description("Fetches data from the API");
 
         assert_eq!(node.interface_version, Some(Version::new(1, 0, 0)));
-        assert_eq!(node.parameters.len(), 1);
+        assert_eq!(node.parameters.data().len(), 1);
         assert!(node.retry_policy.is_some());
         assert_eq!(node.timeout, Some(Duration::from_secs(10)));
         assert_eq!(
@@ -378,84 +344,11 @@ mod tests {
     }
 
     #[test]
-    fn param_value_literal() {
-        let pv = ParamValue::literal(serde_json::json!(42));
-        match pv {
-            ParamValue::Literal { value } => assert_eq!(value, serde_json::json!(42)),
-            _ => panic!("expected Literal"),
-        }
-    }
-
-    #[test]
-    fn param_value_expression() {
-        let pv = ParamValue::expression("{{ nodes.a.output.count + 1 }}");
-        match pv {
-            ParamValue::Expression { expr } => {
-                assert_eq!(expr, "{{ nodes.a.output.count + 1 }}");
-            },
-            _ => panic!("expected Expression"),
-        }
-    }
-
-    #[test]
-    fn param_value_template() {
-        let pv = ParamValue::template("Hello, {{ name }}!");
-        match pv {
-            ParamValue::Template { template } => assert_eq!(template, "Hello, {{ name }}!"),
-            _ => panic!("expected Template"),
-        }
-    }
-
-    #[test]
-    fn param_value_reference() {
-        let source = node_key!("source");
-        let path = ValuePath::from_pointer("/data/items").unwrap();
-        let pv = ParamValue::reference(source.clone(), path.clone());
-        match pv {
-            ParamValue::Reference {
-                node_key,
-                output_path,
-            } => {
-                assert_eq!(node_key, source);
-                assert_eq!(output_path, path);
-            },
-            _ => panic!("expected Reference"),
-        }
-    }
-
-    #[test]
-    fn param_value_serde_roundtrip_all_variants() {
-        let source = node_key!("source");
-        let values = [
-            ParamValue::literal(serde_json::json!({"key": "value"})),
-            ParamValue::expression("1 + 2"),
-            ParamValue::template("Hello {{ world }}"),
-            ParamValue::reference(source, ValuePath::from_pointer("/out").unwrap()),
-        ];
-
-        for original in &values {
-            let json = serde_json::to_string(original).unwrap();
-            let back: ParamValue = serde_json::from_str(&json).unwrap();
-            // Compare via re-serialization
-            let json_back = serde_json::to_string(&back).unwrap();
-            assert_eq!(json, json_back);
-        }
-    }
-
-    #[test]
-    fn param_value_serde_tagged_format() {
-        let pv = ParamValue::literal(serde_json::json!(true));
-        let json = serde_json::to_value(&pv).unwrap();
-        assert_eq!(json["type"], "literal");
-        assert_eq!(json["value"], true);
-    }
-
-    #[test]
     fn node_definition_serde_roundtrip() {
         let id = node_key!("test");
         let node = NodeDefinition::new(id.clone(), "transform", "core", "echo")
             .unwrap()
-            .with_parameter("input", ParamValue::literal(serde_json::json!("data")))
+            .with_parameter("input", "data")
             .with_timeout(Duration::from_secs(30));
 
         let json = serde_json::to_string(&node).unwrap();
@@ -466,7 +359,7 @@ mod tests {
         assert_eq!(back.plugin_key.as_str(), "core");
         assert_eq!(back.action_key.as_str(), "echo");
         assert_eq!(back.timeout, Some(Duration::from_secs(30)));
-        assert_eq!(back.parameters.len(), 1);
+        assert_eq!(back.parameters, node.parameters);
     }
 
     #[test]
