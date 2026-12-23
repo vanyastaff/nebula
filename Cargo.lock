@@ -4396,6 +4396,7 @@ dependencies = [
  "nebula-metrics",
  "nebula-plugin",
  "nebula-plugin-core",
+ "nebula-plugin-http",
  "nebula-storage-port",
  "nebula-worker",
  "thiserror 2.0.21",
@@ -4711,6 +4712,34 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "nebula-plugin-http"
+version = "0.40.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "http 1.5.0",
+ "nebula-action",
+ "nebula-core",
+ "nebula-credential",
+ "nebula-expression",
+ "nebula-metadata",
+ "nebula-plugin",
+ "nebula-resource",
+ "nebula-schema",
+ "nebula-sdk",
+ "nebula-workflow",
+ "rstest",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "url",
+ "wiremock",
+ "zeroize",
 ]
 
 [[package]]
@@ -5071,7 +5100,6 @@ dependencies = [
  "nebula-execution",
  "nebula-metrics",
  "nebula-plugin",
- "nebula-plugin-core",
  "nebula-storage",
  "nebula-storage-port",
  "nebula-worker",

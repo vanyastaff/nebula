@@ -400,8 +400,8 @@ Each item carries the ADR's own state as of 2026-06-12, then what the tree shows
   `ResourceFactory::register_and_bind` while the worker's reconciliation driver is live;
   bindings are installed before registration is published and removed during retirement.
   The worker enables rotation and supervises durable credential scans without requiring
-  an event bus. This serves linked plugins with resource factories; CorePlugin still
-  supplies no resource kinds.
+  an event bus. This serves linked plugins with resource factories, such as the
+  `http` plugin and its `http.api` kind.
 
 ADR-0088 lives in the maintainers' private design vault rather than this repository, so its own
 2026-06-12 status table cannot be amended here. What this section does instead is put the residue

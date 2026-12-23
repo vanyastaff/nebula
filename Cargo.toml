@@ -41,6 +41,7 @@ members = [
   "crates/credential/macros",
   "crates/plugin/macros",
   "crates/plugin-core",
+  "crates/plugin-http",
   "crates/validator/macros",
   "examples",
   "tools/xtask",

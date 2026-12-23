@@ -69,8 +69,6 @@ postgres = ["nebula-storage/postgres"]
 runtime-repair-red = ["dep:nebula-eventbus", "nebula-deployment/runtime-repair-red"]
 
 [dev-dependencies]
-# Independently construct the expected release identity in execution smoke tests.
-nebula-plugin-core = { path = "../../crates/plugin-core" }
 nebula-plugin = { path = "../../crates/plugin" }
 # In-memory adapters for the smoke test (avoids SQLite file I/O in tests).
 nebula-storage = { path = "../../crates/storage" }
@@ -81,7 +79,9 @@ nebula-storage-port = { path = "../../crates/storage-port" }
 
 serde_json = { workspace = true }
 tokio = { workspace = true, features = [
+  "io-util",
   "macros",
+  "net",
   "rt",
   "rt-multi-thread",
   "time",

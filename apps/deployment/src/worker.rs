@@ -10,7 +10,7 @@ use nebula_core::ArtifactSetDigest;
 use nebula_credential::CredentialSlotResolver;
 use nebula_engine::{
     ActionRegistry, ActionRuntime, DataPassingPolicy, EngineError, ExecutionStores,
-    InProcessRunner, PluginKey, PluginWiringError, ResourceFanoutCoordinator,
+    InProcessRunner, PluginWiringError, ResourceFanoutCoordinator,
     ResourceFanoutCoordinatorBuildError, WorkflowEngine, WorkflowStartBuildError,
     WorkflowStartService, WorkflowStores,
 };
@@ -26,7 +26,7 @@ use nebula_storage_port::{
 };
 use nebula_worker::{WorkerBuildError, WorkerRuntimeBuilder};
 
-use crate::{CoreRelease, CoreReleaseError};
+use crate::{AddressPolicy, CoreRelease, CoreReleaseError};
 
 #[cfg(feature = "runtime-repair-red")]
 pub use nebula_worker::WorkerRuntimeError;
@@ -100,6 +100,8 @@ pub struct ResourceFanoutInputs {
     /// Store of rate limits every worker shares; `None` keeps each limit in
     /// this process.
     shared_limits: Option<Arc<dyn nebula_engine::resource::rate_limit::ErasedLimitStore>>,
+    /// Where `http.api` rows may connect.
+    http_addresses: AddressPolicy,
 }
 
 impl std::fmt::Debug for ResourceFanoutInputs {
@@ -137,6 +139,7 @@ impl ResourceFanoutInputs {
             fanout: runtime.clone(),
             handoffs: runtime,
             shared_limits: None,
+            http_addresses: AddressPolicy::PublicOnly,
         }
     }
 
@@ -152,24 +155,31 @@ impl ResourceFanoutInputs {
         self.shared_limits = Some(store);
         self
     }
+
+    /// Sets where `http.api` rows may connect; public addresses only without
+    /// it. See [`http_addresses`](crate::http_addresses).
+    #[must_use]
+    pub fn with_http_addresses(mut self, addresses: AddressPolicy) -> Self {
+        self.http_addresses = addresses;
+        self
+    }
 }
 
 /// Assemble a core-flavor `WorkerRuntime` from the supplied durable stores.
 ///
 /// Steps performed:
-/// 1. Admit the linked [`CoreRelease`] and its [`nebula_plugin::ResolvedPlugin`].
+/// 1. Admit the linked [`CoreRelease`] and its plugins.
 /// 2. Build a [`WorkflowEngine`] with an [`ActionRuntime`] and attach the
 ///    durable execution stores.
-/// 3. Wire the resolved plugin via [`WorkflowEngine::with_plugin`] so the
-///    engine can dispatch `core.*` actions.
+/// 3. Wire each plugin via [`WorkflowEngine::with_plugin`] so the engine can
+///    dispatch its actions.
 /// 4. Retain the release's frozen registry with the exact catalog loader in the engine. The
 ///    [`WorkerRuntimeBuilder`] derives its routing context from this configuration.
 /// 5. Build the workflow-start owner and durable resource coordinator from the
 ///    same backend roles and frozen registry, then attach it to the worker.
 ///
-/// Returns a ready-to-configure [`WorkerRuntimeBuilder`], the shared
-/// [`MetricsRegistry`], and the [`PluginKey`]
-/// advertised by this flavor (`"core"`). The engine is captured inside the
+/// Returns a ready-to-configure [`WorkerRuntimeBuilder`] and the shared
+/// [`MetricsRegistry`]. The engine is captured inside the
 /// builder's `Arc<WorkflowEngine>`; callers apply optional tuning via the
 /// builder's `with_*` methods and then call `.build()` to materialise the
 /// `WorkerRuntime`.
@@ -198,7 +208,7 @@ pub fn build_core_flavor_runtime(
     processor_id: [u8; 16],
     revisions: CoreFlavorRevisionInputs,
     resource_fanout: ResourceFanoutInputs,
-) -> Result<(WorkerRuntimeBuilder, MetricsRegistry, PluginKey), ComposeError> {
+) -> Result<(WorkerRuntimeBuilder, MetricsRegistry), ComposeError> {
     build_core_flavor_runtime_impl(
         execution_stores,
         turn_handoff,
@@ -234,7 +244,7 @@ pub fn build_core_flavor_runtime_for_runtime_repair_red(
     revisions: CoreFlavorRevisionInputs,
     resource_fanout: ResourceFanoutInputs,
     evidence: RuntimeRepairEvidenceInputs,
-) -> Result<(WorkerRuntimeBuilder, MetricsRegistry, PluginKey), ComposeError> {
+) -> Result<(WorkerRuntimeBuilder, MetricsRegistry), ComposeError> {
     build_core_flavor_runtime_impl(
         execution_stores,
         turn_handoff,
@@ -311,12 +321,14 @@ fn build_core_flavor_runtime_impl(
     revisions: CoreFlavorRevisionInputs,
     resource_fanout: ResourceFanoutInputs,
     evidence_inputs: EngineEvidenceInputs,
-) -> Result<(WorkerRuntimeBuilder, MetricsRegistry, PluginKey), ComposeError> {
+) -> Result<(WorkerRuntimeBuilder, MetricsRegistry), ComposeError> {
     let CoreRelease {
-        plugin: resolved,
+        plugins,
         registry: frozen,
-    } = CoreRelease::new(revisions.artifact_set_digest)?;
-    let plugin_key = resolved.key().clone();
+    } = CoreRelease::connecting_to(
+        revisions.artifact_set_digest,
+        resource_fanout.http_addresses,
+    )?;
 
     // Build the action runtime and workflow engine.
     let metrics = revisions.metrics;
@@ -364,8 +376,10 @@ fn build_core_flavor_runtime_impl(
             .with_event_bus(evidence.event_bus),
     };
 
-    // Wire the core plugin into the engine.
-    let engine = engine.with_plugin(Arc::clone(&resolved))?;
+    let mut engine = engine;
+    for plugin in &plugins {
+        engine = engine.with_plugin(Arc::clone(plugin))?;
+    }
     let start_service = Arc::new(WorkflowStartService::new(
         resource_fanout.workflows,
         Arc::clone(&execution_stores.execution),
@@ -423,13 +437,14 @@ fn build_core_flavor_runtime_impl(
     .with_resource_fanout(resource_fanout)
     .with_resource_status_store(resource_status);
 
+    let plugins: Vec<&str> = plugins.iter().map(|plugin| plugin.key().as_str()).collect();
     tracing::info!(
-        plugin = %plugin_key,
+        ?plugins,
         processor = %hex_id(&processor_id),
-        "core-flavor plugin wired; worker runtime builder ready"
+        "core-flavor plugins wired; worker runtime builder ready"
     );
 
-    Ok((builder, metrics, plugin_key))
+    Ok((builder, metrics))
 }
 
 /// Hex-encode a processor-id byte slice for structured log fields.

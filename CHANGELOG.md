@@ -296,6 +296,15 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **The first ready resource: an HTTP API.** The new `http` plugin
+  (`nebula-plugin-http`) is linked into the server and the worker.
+  - `http.api` is the resource: a base URL, limits of a request and at most one
+    credential of the types `bearer_token`, `api_key`, `basic_auth` and `oauth2`.
+    Every run that uses it shares its connections.
+  - `http.request` is the action: a method, a path, a query, headers and a body
+    in; the status, the headers and the body out.
+  - It connects to public addresses only. `NEBULA_HTTP_PRIVATE_NETWORK=allow` on
+    the server and on `nebula-worker` opens the network they run in.
 - **A resource or an action can take a built-in credential type.** The `core`
   plugin contributes `api_key`, `basic_auth`, `bearer_token`, `oauth2` and
   `signing_key`, and a plugin that uses one of them declares a dependency on

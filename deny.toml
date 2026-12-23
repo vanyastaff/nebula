@@ -200,7 +200,8 @@ deny = [
   ], reason = "Tenancy is the Business-tier security boundary; only the declared API/engine/app-composition policy consumers and scoped-conformance dev-dep may depend on it" },
   { crate = "nebula-sdk", wrappers = [
     "nebula-examples",
-  ], reason = "SDK is the external integration surface; only the examples workspace member may depend on it" },
+    "nebula-plugin-http",
+  ], reason = "SDK is the external integration surface; inside the workspace only the examples and a first-party integration plugin, written on the same adapter as anyone else's, may depend on it" },
 
   # ---- Layer enforcement: Business / shared infra ----
   # nebula-resource is the runtime resource framework consumed by both business
@@ -212,6 +213,7 @@ deny = [
     "nebula-engine",
     "nebula-examples",
     "nebula-plugin",
+    "nebula-plugin-http",
     "nebula-sdk",
     # Worker integration tests exercise physical provider retirement.
     "nebula-worker",
@@ -225,6 +227,7 @@ deny = [
     "nebula-api",
     "nebula-engine",
     "nebula-plugin-core",
+    "nebula-plugin-http",
     "nebula-sdk",
     "nebula-server",
     "nebula-worker",
@@ -248,6 +251,7 @@ deny = [
     # The core plugin contributes the built-in credential types to the plugin
     # registry, so a plan can name them.
     "nebula-plugin-core",
+    "nebula-plugin-http",
     "nebula-resource",
     "nebula-sdk",
     # Dev-only: the examples member hosts the live SDK→API credential contract
@@ -282,6 +286,7 @@ deny = [
     # ExpressionContext through a real engine so Phase 9 pipeline probes
     # exercise the same evaluator the runtime uses.
     "nebula-action",
+    "nebula-plugin-http",  # dev-only: registers a row as the engine does
   ], reason = "ADR-0043 §9 / Phase 9: register_from_value bridges resource config to expression engine for {{ }} template resolution; schema uses it for parse validation; engine resolver evaluates node parameters; examples consume both" },
 
   # ---- Layer enforcement: every other depended-on crate ----
@@ -295,6 +300,7 @@ deny = [
     "nebula-examples",
     "nebula-plugin",
     "nebula-plugin-core",
+    "nebula-plugin-http",
     "nebula-sdk",
     "nebula-server",  # dev-only
     "nebula-worker",  # dev-only
@@ -314,6 +320,7 @@ deny = [
     "nebula-metadata",
     "nebula-plugin",
     "nebula-plugin-core",
+    "nebula-plugin-http",
     "nebula-resource",
     "nebula-resource-macros",  # dev-only
     "nebula-sdk",
@@ -402,6 +409,7 @@ deny = [
     "nebula-credential",
     "nebula-plugin",
     "nebula-plugin-core",
+    "nebula-plugin-http",
     "nebula-resource",
     "nebula-sdk",
     "nebula-server",
@@ -422,8 +430,10 @@ deny = [
   { crate = "nebula-plugin-core", wrappers = [
     "nebula-deployment",
     "nebula-examples",
-    "nebula-worker-bin",  # dev-only
   ], reason = "Built-in plugin is wired only by deployment roots and examples" },
+  { crate = "nebula-plugin-http", wrappers = [
+    "nebula-deployment",
+  ], reason = "First-party plugin is wired only by the shared deployment release" },
   { crate = "nebula-plugin-macros", wrappers = [
     "nebula-plugin",
   ], reason = "Derive crate; only nebula-plugin re-exports it" },
@@ -447,6 +457,7 @@ deny = [
     "nebula-metadata",
     "nebula-plugin",
     "nebula-plugin-core",
+    "nebula-plugin-http",
     "nebula-resource",
     "nebula-sdk",
     "nebula-server",
@@ -471,6 +482,7 @@ deny = [
     "nebula-execution",
     "nebula-plugin",
     "nebula-plugin-core",
+    "nebula-plugin-http",
     "nebula-sdk",
     "nebula-worker",  # dev-only
     "nebula-worker-bin",  # dev-only
