@@ -25,8 +25,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::oauth2_config;
 use crate::{
-    CredentialContext, CredentialPolicy, CredentialState, Metadata, PendingState, RefreshAttempt,
-    RefreshReport, RefreshStrategy, RevokeStrategy, SecretString, StateWireFingerprint,
+    CredentialContext, CredentialState, Metadata, PendingState, RefreshAttempt, RefreshReport,
+    SecretString, StateWireFingerprint,
     error::{
         CredentialError, ProviderErrorContext, ProviderErrorKind, RefreshDiagnosticCode,
         RefreshErrorKind, RefreshFailureSpec, RetryAdvice, SecretFreeMessage,
@@ -332,10 +332,6 @@ pub struct OAuth2ClientCredentialsProperties {
 // `#[credential]` sees `begin` + `continue_resolve` (+ `type Pending`) and
 // `refresh`, and emits only the implemented `Interactive` + `Refreshable`
 // capability impls.
-// The hand-written `policy()` is relocated verbatim because OAuth2's refresh
-// strategy is state-dependent (`RefreshToken` while a refresh token is held,
-// else `ReAcquire`), and the macro's synthesized policy emits a constant
-// `RefreshStrategy`.
 // The `initiate_authorization_code` building block stays in its own inherent
 // `impl` block below. It is not part of the credential contract and does not
 // imply a public provider-specific HTTP kickoff surface.
@@ -526,33 +522,6 @@ impl OAuth2Credential {
             },
             CompletedTokenRefresh::AmbiguousDenial { .. }
             | CompletedTokenRefresh::MalformedSuccess { .. } => proof.outcome_unknown(),
-        }
-    }
-
-    // OAuth2 is a refresh-pair credential (ADR-0088 D2). The policy is computed
-    // from live state: `RefreshToken` while renewable secret state is held,
-    // including the private client-credentials reacquisition marker; otherwise
-    // `ReAcquire`. Provider revocation is not implemented; expiry
-    // is the access token's inline `expires_at`. The hand-written `policy` is kept
-    // (not macro-synthesized) because the strategy depends on live state: the
-    // synthesized default reads state for its expiry but emits a constant
-    // `RefreshStrategy`, so it cannot express the `RefreshToken`/`ReAcquire` split
-    // above.
-    fn policy(state: &OAuth2State) -> CredentialPolicy {
-        CredentialPolicy {
-            expires_at: state.expires_at,
-            lease: None,
-            refresh: if state.refresh_token.is_some() {
-                RefreshStrategy::RefreshToken
-            } else {
-                // No refresh token: re-acquisition is a human-gated OAuth2
-                // re-authorization, not a federated exchange of another credential.
-                RefreshStrategy::ReAcquire {
-                    from: None,
-                    interactive: true,
-                }
-            },
-            revoke: RevokeStrategy::None,
         }
     }
 }

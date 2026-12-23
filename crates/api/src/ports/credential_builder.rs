@@ -2,7 +2,7 @@
 //!
 //! The first-party production composition lives in `apps/server`. This helper
 //! remains inside the `test-util` surface so API integration tests can compose
-//! the real storage, resolver, and lease machinery without copying setup.
+//! the real storage, refresh, and lease machinery without copying setup.
 //!
 //! Panel-refined shape (spec §5): every mandatory collaborator is a
 //! by-value argument to [`CredentialServiceBuilder::new`], so omitting
@@ -10,14 +10,14 @@
 //! [`build`](CredentialServiceBuilder::build) is infallible and holds
 //! **no `Option`/`unwrap`** for mandatory state. `build()` performs the
 //! secure composition `Audit(Encryption(raw))` +
-//! the engine resolver + lease lifecycle — so an unencrypted or
+//! the refresh coordinator + lease lifecycle — so an unencrypted or
 //! mis-composed service cannot be constructed.
 
 use std::sync::Arc;
 
 use nebula_credential::runtime::{
-    AcquisitionTransport, CredentialResolver, LeaseLifecycle, LeaseLifecycleConfig,
-    RefreshCoordConfig, RefreshCoordinator, RefreshTransport,
+    AcquisitionTransport, LeaseLifecycle, LeaseLifecycleConfig, RefreshCoordConfig,
+    RefreshCoordinator, RefreshTransport,
 };
 use nebula_credential::{
     Capabilities, CredentialObserver, CredentialRegistry, CredentialService,
@@ -111,7 +111,7 @@ impl<B: CredentialPersistence + 'static> CredentialServiceBuilder<B> {
         self
     }
 
-    /// Compose the secure layered store + engine resolver + lease lifecycle
+    /// Compose the secure layered store, refresh coordinator and lease lifecycle
     /// and return the service.
     ///
     /// Runs a startup invariant first: every capability the registry
@@ -162,12 +162,6 @@ impl<B: CredentialPersistence + 'static> CredentialServiceBuilder<B> {
             )
             .map_err(|e| CredentialServiceError::Internal(e.to_string()))?,
         );
-        let resolver = CredentialResolver::with_dependencies(
-            Arc::clone(&store),
-            refresh_coordinator,
-            self.refresh_transport,
-        )
-        .with_event_bus(self.observer.event_bus());
         let lease = LeaseLifecycle::spawn(
             self.lease_config,
             self.observer.lease_bus(),
@@ -176,7 +170,8 @@ impl<B: CredentialPersistence + 'static> CredentialServiceBuilder<B> {
         );
         Ok(CredentialService::from_secure_parts(
             store,
-            resolver,
+            refresh_coordinator,
+            self.refresh_transport,
             lease,
             self.pending_store,
             self.registry,

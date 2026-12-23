@@ -11,21 +11,17 @@
 //!   (`refresh` ⇒ `Refreshable`, `revoke` ⇒ `Revocable`, `test` ⇒ `Testable`,
 //!   `continue_resolve` ⇒ `Interactive`, `release` ⇒ `Dynamic`),
 //! - the five `plugin_capability_report::IsX` consts (`true` exactly for the
-//!   capabilities whose method is present),
-//! - a `CredentialLifecycle::policy` whose `RefreshStrategy`/`RevokeStrategy`
-//!   are derived from those same methods.
+//!   capabilities whose method is present).
 //!
 //! # Why an attribute macro and not a richer `#[derive]`
 //!
 //! Capability is **inferred from method presence**, never declared. There is
 //! no `capabilities(refreshable)` flag that could disagree with the impl — a
 //! credential is `Refreshable` *iff* it has a `refresh` method, so the
-//! capability-report consts and the lifecycle policy can never lie about what
-//! the type implements. This preserves the `E0046` compile-gate that the
+//! capability-report consts can never lie about what the type implements. This preserves the `E0046` compile-gate that the
 //! capability sub-trait split bought (declaring a capability you did not
-//! implement is unrepresentable) while collapsing the old four declaration
-//! sites (trait impl + sub-trait impl + `IsX` const + lifecycle policy) into
-//! one.
+//! implement is unrepresentable) while collapsing the separate declaration
+//! sites (trait impl + sub-trait impl + `IsX` const) into one.
 //!
 //! # Container arguments (`#[credential(...)]`)
 //!
@@ -50,7 +46,6 @@
 //! | `fn test` | `Testable` |
 //! | `fn continue_resolve` | `Interactive` |
 //! | `fn release` (+ `const LEASE_TTL`) | `Dynamic` |
-//! | `fn policy` | `CredentialLifecycle` (optional — synthesized if absent) |
 //!
 //! Any other item is rejected with a compile error, so a typo in a method name
 //! cannot silently drop a capability. Inherent helpers (e.g. an OAuth2
@@ -93,7 +88,6 @@ struct Items {
     test: Option<ImplItem>,
     continue_resolve: Option<ImplItem>,
     release: Option<ImplItem>,
-    policy: Option<ImplItem>,
 }
 
 fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStream2> {
@@ -201,20 +195,6 @@ fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStre
         return Err(diag::error_spanned(
             ttl,
             "`const LEASE_TTL` is only valid alongside a `fn release` (Dynamic)",
-        ));
-    }
-
-    // A leased/dynamic credential's expiry and renewability live in its state
-    // (lease id + duration), which the macro cannot read. A synthesized
-    // `RefreshStrategy::Lease` policy would therefore carry `lease: None` and
-    // report the credential as non-expiring / non-renewable — a lie for a
-    // Vault/k8s-style secret. Require an explicit `fn policy` in that case.
-    if items.release.is_some() && items.policy.is_none() {
-        return Err(diag::error_spanned(
-            &item.self_ty,
-            "a credential with `fn release` (Dynamic/leased) must hand-write `fn policy` — \
-             the macro cannot infer the lease id/duration from state, so it cannot synthesize \
-             a correct `RefreshStrategy::Lease` policy (set `lease: Some(LeaseRef { … })`)",
         ));
     }
 
@@ -403,67 +383,6 @@ fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStre
         { const VALUE: bool = #is_dynamic; }
     };
 
-    // ── lifecycle policy: relocate the author's, or synthesize ────────────
-    let lifecycle_impl = if let Some(policy) = &items.policy {
-        let policy = trait_item(policy.clone());
-        quote! {
-            #fwd
-            impl #impl_generics ::nebula_credential::CredentialLifecycle
-                for #self_ty #where_clause
-            {
-                #policy
-            }
-        }
-    } else {
-        // The synthesized refresh strategy follows the scheme family's declared
-        // refresh classes (`RefreshToken`, else `ReMintLocal` for a local-mode
-        // refresh, else a silent `ReAcquire`), so a credential with `fn refresh` on a `ReAcquire`- or
-        // `ReMintLocal`-only family stays inside the F3 containment law that
-        // `resolve_with_refresh` enforces. A state-dependent strategy still needs
-        // a hand-written `fn policy`.
-        let refresh_strategy = if is_refreshable {
-            quote! {
-                ::nebula_credential::synthesized_refresh_strategy::<
-                    <<Self as ::nebula_credential::Credential>::Scheme
-                        as ::nebula_credential::AuthScheme>::Family,
-                >(<Self as ::nebula_credential::Refreshable>::REFRESH_EXECUTION_MODE)
-            }
-        } else if is_dynamic {
-            quote! { ::nebula_credential::RefreshStrategy::Lease }
-        } else {
-            quote! { ::nebula_credential::RefreshStrategy::Static }
-        };
-        let revoke_strategy = if is_revocable {
-            quote! { ::nebula_credential::RevokeStrategy::HandleBased }
-        } else {
-            quote! { ::nebula_credential::RevokeStrategy::None }
-        };
-        quote! {
-            #fwd
-            impl #impl_generics ::nebula_credential::CredentialLifecycle
-                for #self_ty #where_clause
-            {
-                fn policy(state: &Self::State) -> ::nebula_credential::CredentialPolicy
-                where
-                    Self: Sized,
-                {
-                    // The synthesized policy reads the live state for its expiry
-                    // (it must not be state-blind, or a refreshable credential
-                    // routes on a constant `None` and never enters the refresh
-                    // window). `lease` stays `None`: a leased credential is
-                    // required to hand-write `fn policy` (see the `release`
-                    // guard above), so the synthesized arm never owns a lease.
-                    ::nebula_credential::CredentialPolicy {
-                        expires_at: ::nebula_credential::CredentialState::expires_at(state),
-                        lease: ::core::option::Option::None,
-                        refresh: #refresh_strategy,
-                        revoke: #revoke_strategy,
-                    }
-                }
-            }
-        }
-    };
-
     Ok(quote! {
         #credential_impl
         #refreshable_impl
@@ -472,7 +391,6 @@ fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStre
         #interactive_impl
         #dynamic_impl
         #capability_impls
-        #lifecycle_impl
     })
 }
 
@@ -523,7 +441,6 @@ fn classify_items(item: &ItemImpl) -> syn::Result<Items> {
                     "test" => &mut out.test,
                     "continue_resolve" => &mut out.continue_resolve,
                     "release" => &mut out.release,
-                    "policy" => &mut out.policy,
                     other => {
                         return Err(diag::error_spanned(
                             ident,
@@ -531,7 +448,7 @@ fn classify_items(item: &ItemImpl) -> syn::Result<Items> {
                                 "unrecognized method `{other}` in #[credential] impl — move \
                                  inherent helpers to a separate `impl` block. Recognized \
                                  methods: metadata, project, resolve, refresh, revoke, test, \
-                                 begin, continue_resolve, release, policy"
+                                 begin, continue_resolve, release"
                             ),
                         ));
                     },

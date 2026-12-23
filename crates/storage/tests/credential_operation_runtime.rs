@@ -31,9 +31,9 @@ use nebula_core::{BaseContext, Context, CredentialId, Principal, UserId};
 use nebula_credential::error::CredentialError;
 use nebula_credential::resolve::{StaticResolveResult, TestResult};
 use nebula_credential::runtime::{
-    AcquisitionTransport, AcquisitionTransportError, CredentialResolver, LeaseLifecycle,
-    LeaseLifecycleConfig, RefreshCoordConfig, RefreshCoordinator, RefreshTransport,
-    RefreshTransportError, TokenPostRequest, TokenPostResponse,
+    AcquisitionTransport, AcquisitionTransportError, LeaseLifecycle, LeaseLifecycleConfig,
+    RefreshCoordConfig, RefreshCoordinator, RefreshTransport, RefreshTransportError,
+    TokenPostRequest, TokenPostResponse,
 };
 use nebula_credential::{
     AuthorizationDecision, CredentialActor, CredentialAuthorizationError, CredentialAvailability,
@@ -465,12 +465,7 @@ struct Projections {
 fn compose_runtime<P, C>(
     raw: P,
     claims: Arc<C>,
-) -> (
-    CredentialController,
-    CredentialResolver<dyn CredentialPersistence>,
-    Projections,
-    Arc<FailFirstTombstone>,
-)
+) -> (CredentialController, Projections, Arc<FailFirstTombstone>)
 where
     P: CredentialPersistence + 'static,
     C: RefreshClaimStore + RefreshClaimAdjudicator + 'static,
@@ -489,8 +484,6 @@ where
     let tombstone_fault = Arc::new(FailFirstTombstone::new(encrypted));
     let store: Arc<dyn CredentialPersistence> = tombstone_fault.clone();
     let transport = Arc::new(NoNetworkTransport);
-    let resolver =
-        CredentialResolver::with_dependencies(Arc::clone(&store), coordinator, transport.clone());
     let mut registry = CredentialRegistry::new();
     registry
         .register(ProbeCredential, "nebula-storage-test")
@@ -512,7 +505,8 @@ where
     let base = BaseContext::builder(nebula_core::Scope::default()).build_with(Principal::System);
     let service = Arc::new(CredentialService::from_secure_parts(
         Arc::clone(&store),
-        resolver.clone(),
+        coordinator,
+        transport.clone(),
         LeaseLifecycle::spawn(
             LeaseLifecycleConfig::default(),
             None,
@@ -536,12 +530,11 @@ where
         runtime: projection,
         service,
     };
-    (controller, resolver, projections, tombstone_fault)
+    (controller, projections, tombstone_fault)
 }
 
 struct Fixture {
     controller: CredentialController,
-    resolver: CredentialResolver<dyn CredentialPersistence>,
     projection: CredentialProjectionRuntime,
     service: Arc<CredentialService>,
     tombstone_fault: Arc<FailFirstTombstone>,
@@ -580,12 +573,11 @@ impl Fixture {
             .await
             .expect("inspection pool");
         let claims = Arc::new(raw.refresh_claim_repo());
-        let (controller, resolver, projections, tombstone_fault) =
+        let (controller, projections, tombstone_fault) =
             compose_runtime(raw.clone(), Arc::clone(&claims));
 
         Self {
             controller,
-            resolver,
             projection: projections.runtime,
             service: projections.service,
             tombstone_fault,
@@ -805,24 +797,13 @@ async fn revoke_incident_blocks_use_and_only_matching_adjudication_tombstones() 
 
     assert!(matches!(
         fixture
-            .resolver
-            .resolve_scoped::<ProbeCredential>(&selector)
+            .command(CredentialCommand::Refresh { credential_id: id })
             .await,
-        Err(nebula_credential::runtime::ResolveError::OperationBlocked {
-            operation: CredentialOperationKind::Revoke
-        })
-    ));
-    assert!(matches!(
-        fixture
-            .resolver
-            .resolve_with_refresh::<ProbeCredential>(
-                &selector,
-                &CredentialContext::for_owner(fixture.scope.credential_owner_id())
-            )
-            .await,
-        Err(nebula_credential::runtime::ResolveError::OperationBlocked {
-            operation: CredentialOperationKind::Revoke
-        })
+        Err(CredentialControllerError::Service(
+            CredentialServiceError::OperationBlocked {
+                operation: CredentialOperationKind::Revoke
+            }
+        ))
     ));
     assert!(matches!(
         fixture
@@ -978,9 +959,9 @@ async fn refresh_winner_makes_waiting_revoke_report_version_conflict_without_pro
         .expect("sqlite credential store");
     let claims = Arc::new(raw.refresh_claim_repo());
     let cached = Arc::new(CacheLayer::new(raw.clone(), CacheConfig::default()));
-    let (revoke_controller, _, _, revoke_fault) =
+    let (revoke_controller, _, revoke_fault) =
         compose_runtime(Arc::clone(&cached), Arc::clone(&claims));
-    let (refresh_controller, _, _, _) = compose_runtime(raw.clone(), claims);
+    let (refresh_controller, _, _) = compose_runtime(raw.clone(), claims);
     revoke_fault.disarm();
     let scope = Scope::new("cached-revoke-race", "nebula-storage-test");
     execution_parents::provision_scope(&credential_deployment::file_tenants(&db).await, &scope)
@@ -1454,8 +1435,7 @@ async fn postgres_revoke_incidents_adjudicate_without_provider_replay() {
         .await
         .expect("postgres credential store");
     let claims = Arc::new(raw.refresh_claim_repo());
-    let (controller, _resolver, _projection, fault) =
-        compose_runtime(raw.clone(), Arc::clone(&claims));
+    let (controller, _projection, fault) = compose_runtime(raw.clone(), Arc::clone(&claims));
     let run = uuid::Uuid::new_v4();
     let scope = Scope::new(
         format!("operation-incidents-{run}"),

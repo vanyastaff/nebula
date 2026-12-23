@@ -7,6 +7,8 @@
 //! the service; `refresh_inner` (the coordinated provider + CAS transition)
 //! and `is_transient_failure` stay private to this module.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use crate::resolve::TestResult;
@@ -175,10 +177,7 @@ impl CredentialService {
                 Err(CredentialServiceError::OutcomeUnknown) => MetricResult::OutcomeUnknown,
                 Err(_) => MetricResult::Failure,
             };
-            self.resolver
-                .refresh_coordinator()
-                .metrics()
-                .record_result(outcome);
+            self.refresh_coordinator.metrics().record_result(outcome);
         }
         match result {
             Ok(head) => Ok(ManagementRefreshReport {
@@ -270,11 +269,12 @@ impl CredentialService {
         let observer = self.observer.clone();
         let id_owned = id.to_owned();
         let selector_for_task = selector.clone();
-        let ctx = self.resolver.refresh_context(&self.owner_context(scope));
+        let ctx = self
+            .owner_context(scope)
+            .for_refresh_critical_section(Arc::clone(&self.refresh_transport));
         *reached_coordinator = true;
         let result = self
-            .resolver
-            .refresh_coordinator()
+            .refresh_coordinator
             .refresh_coalesced(
                 &selector,
                 needs_refresh_after_backoff,
@@ -743,8 +743,7 @@ impl CredentialService {
         let id_owned = id.to_owned();
         let ctx = self.owner_context(scope);
         let result = self
-            .resolver
-            .refresh_coordinator()
+            .refresh_coordinator
             .coordinate_operation(
                 &selector,
                 nebula_storage_port::store::CredentialOperationIntent::Revoke {
@@ -816,7 +815,7 @@ impl CredentialService {
             )
             .await;
 
-        let outcome = match result {
+        match result {
             Ok(outcome) => outcome,
             Err(RefreshError::OperationBlocked { operation }) => {
                 Err(CredentialServiceError::OperationBlocked { operation })
@@ -877,10 +876,6 @@ impl CredentialService {
             Err(RefreshError::RetrySuppressed(_)) => Err(CredentialServiceError::Internal(
                 "credential revoke received an invalid refresh-only retry gate signal".to_owned(),
             )),
-        };
-        // Drop decrypted material cached for this credential whatever the
-        // outcome; a still-live credential is re-read on its next resolve.
-        self.resolver.evict_cached_handles(&selector);
-        outcome
+        }
     }
 }

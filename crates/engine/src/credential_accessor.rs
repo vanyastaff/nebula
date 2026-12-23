@@ -67,8 +67,7 @@ type ResolveFn = Arc<
 /// let allowed = HashSet::from(["github_token".to_string()]);
 /// let accessor = EngineCredentialAccessor::new(
 ///     allowed,
-///     // A real resolver returns the boxed `CredentialSnapshot` for `id`
-///     // (e.g. by delegating to `nebula_credential::runtime::CredentialResolver`).
+///     // A real resolver returns the boxed material for `id`.
 ///     // The synchronous `has` checks below never invoke it.
 ///     |_id: &str| async {
 ///         Ok::<Box<dyn std::any::Any + Send + Sync>, CoreError>(Box::new(()))

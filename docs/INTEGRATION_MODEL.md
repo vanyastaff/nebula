@@ -461,8 +461,8 @@ Long-lived managed object: connection pool, SDK client, file handle. Resource li
 **Management and execution boundaries:** external management callers submit `CredentialCommand`
 through `CredentialController`; `CredentialService` management methods are crate-private.
 Execution workers use the read-only `CredentialProjectionRuntime`, sharing slot projection with
-the service without acquiring refresh/lease authority. The service's unused `scheme_factory`
-wrapper has been removed. Low-level resolver APIs remain technical composition seams; neither
+the service without acquiring refresh/lease authority. A provider is contacted for a refresh from
+one place only, `CredentialService`, on a management command or from its scheduler. Neither
 this visibility boundary nor slot projection provides global operation-ledger enforcement or
 automatic execution-time refresh.
 

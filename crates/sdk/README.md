@@ -95,7 +95,7 @@ Keep the same `CredentialClient` and exact bearer token from a pending response 
 authentication, polls a `Retry` response, or replays acquisition automatically. Refresh, test,
 revoke and reconciliation still have no executor methods.
 
-**Not in the SDK:** HTTP token exchange/refresh against a provider, storage encryption, and engine `CredentialResolver` — those are product/runtime concerns. If a contract needed by integration authors is absent from a curated SDK persona, treat that as an SDK API gap rather than depending directly on an implementation crate.
+**Not in the SDK:** HTTP token exchange/refresh against a provider, and storage encryption — those are product/runtime concerns. If a contract needed by integration authors is absent from a curated SDK persona, treat that as an SDK API gap rather than depending directly on an implementation crate.
 
 `client::credential::v1::ReauthorizeCredentialRequest { data }` describes authorization
 replacement for an existing credential at `POST /credentials/{id}/reauthorize` in the

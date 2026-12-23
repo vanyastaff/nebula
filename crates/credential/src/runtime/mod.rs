@@ -15,15 +15,11 @@ mod lifecycle;
 pub mod oauth_egress;
 pub(crate) mod projection;
 pub mod refresh;
-/// Resolution error taxonomy + fail-closed owner/tombstone gates (split from
-/// `resolver` for size; behaviour-preserving).
-mod resolve_error;
-pub mod resolver;
 /// Configured source of credential material, independent of management authority.
 pub(crate) mod state_source;
 
 pub use acquisition::{AcquisitionTransport, AcquisitionTransportError};
-pub use dispatchers::{dispatch_release, dispatch_revoke, dispatch_test};
+pub use dispatchers::{dispatch_revoke, dispatch_test};
 pub use executor::{
     ExecutorError, ResolveResponse, execute_begin, execute_continue, execute_resolve,
 };
@@ -43,5 +39,3 @@ pub use refresh::{
     RefreshTransportError, SentinelEscalationPolicy, SentinelEscalationPolicyError,
     TokenPostRequest, TokenPostResponse, TokenPostResponseError,
 };
-pub use resolve_error::ResolveError;
-pub use resolver::CredentialResolver;

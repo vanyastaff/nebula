@@ -42,8 +42,7 @@ pub struct BasicAuthCredential;
 
 // ADR-0088 D1: one `impl` block declares the whole credential. `#[credential]`
 // sees only `project` + `resolve` (no capability methods) and emits the
-// `Credential` impl, five all-`false` capability-report consts, and a static
-// `CredentialLifecycle` policy — matching the absent capability sub-traits.
+// `Credential` impl and five all-`false` capability-report consts.
 #[nebula_credential::credential(key = "basic_auth")]
 impl BasicAuthCredential {
     type Config = BasicAuthProperties;
@@ -75,24 +74,15 @@ impl BasicAuthCredential {
 
 #[cfg(test)]
 mod tests {
-    // `Credential` (for `KEY`) and `CredentialLifecycle` (for `policy`) are
-    // only referenced by the tests now that `#[credential]` generates the
-    // trait impls via absolute paths.
-    use crate::{Component, Credential, CredentialLifecycle, credentials::resolve_properties};
+    // Only the tests name these traits: `#[credential]` generates the impls
+    // via absolute paths.
+    use crate::{Component, Credential, credentials::resolve_properties};
 
     use super::*;
 
     #[test]
     fn key_is_basic_auth() {
         assert_eq!(BasicAuthCredential::KEY, "basic_auth");
-    }
-
-    #[test]
-    fn lifecycle_policy_is_static() {
-        let auth = IdentityPassword::new("u", SecretString::new("p"));
-        let p = BasicAuthCredential::policy(&auth);
-        assert!(!p.is_expiring());
-        assert!(!p.is_auto_renewable());
     }
 
     // Capability membership checks moved to compile-time: the absence

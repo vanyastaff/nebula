@@ -56,10 +56,8 @@ pub struct ApiKeyCredential;
 
 // ADR-0088 D1: the whole credential surface is declared in one `impl` block.
 // `#[credential]` reads which methods are present — here only `project` +
-// `resolve`, with no capability methods — and emits the `Credential` impl, the
-// five all-`false` capability-report consts, and a `CredentialLifecycle` whose
-// synthesized policy is static (no refresh, no provider-side revoke), matching
-// the absent capability sub-traits.
+// `resolve`, with no capability methods — and emits the `Credential` impl and
+// the five all-`false` capability-report consts.
 #[nebula_credential::credential(key = "api_key")]
 impl ApiKeyCredential {
     type Config = ApiKeyProperties;
@@ -90,26 +88,15 @@ impl ApiKeyCredential {
 
 #[cfg(test)]
 mod tests {
-    // `Component` (for `KEY` / `Config`) and `CredentialLifecycle` (for
-    // `policy`) are only referenced by the tests now that `#[credential]`
-    // generates the trait impls via absolute paths.
-    use crate::{Component, Credential, CredentialLifecycle, credentials::resolve_properties};
+    // Only the tests name these traits: `#[credential]` generates the impls
+    // via absolute paths.
+    use crate::{Component, Credential, credentials::resolve_properties};
 
     use super::*;
 
     #[test]
     fn key_is_api_key() {
         assert_eq!(ApiKeyCredential::KEY, "api_key");
-    }
-
-    #[test]
-    fn lifecycle_policy_is_static() {
-        let token = SecretToken::new(SecretString::new("x"));
-        let p = ApiKeyCredential::policy(&token);
-        assert!(!p.is_expiring());
-        assert!(!p.is_auto_renewable());
-        assert_eq!(p.refresh, crate::RefreshStrategy::Static);
-        assert_eq!(p.revoke, crate::RevokeStrategy::None);
     }
 
     // Capability membership checks moved to compile-time: the absence

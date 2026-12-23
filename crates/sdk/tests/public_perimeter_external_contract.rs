@@ -70,7 +70,6 @@ const FIXTURE_FILES: &[&str] = &[
     "src/bin/raw_writer.rs",
     "src/bin/admin_repository.rs",
     "src/bin/runtime_constructor.rs",
-    "src/bin/unscoped_resolver.rs",
     "src/bin/operation_protocol.rs",
     "src/bin/turn_handoff.rs",
     "src/bin/removed_field_values.rs",
@@ -124,7 +123,6 @@ const FORBIDDEN: &[(&str, &str)] = &[
     ("raw_writer", "CredentialPersistence"),
     ("admin_repository", "OwnerScopedCredentialRepository"),
     ("runtime_constructor", "CredentialService"),
-    ("unscoped_resolver", "CredentialResolver"),
     ("operation_protocol", "PreparedEffectContract"),
     ("turn_handoff", "ExecutionTurnHandoff"),
     ("removed_field_values", "FieldValues"),
@@ -496,9 +494,8 @@ fn macro_private_surface_matches_the_explicit_allowlist() {
             pub mod credential {
                 pub use nebula_credential::{
                     AuthScheme, Component, Credential, CredentialGuard, CredentialGuardMetadata,
-                    CredentialLifecycle, CredentialPolicy, CredentialState, Dynamic,
-                    ErasedCredentialGuard, Interactive, Metadata, RefreshPolicy, RefreshStrategy,
-                    Refreshable, Revocable, RevokeStrategy, Testable,
+                    CredentialState, Dynamic, ErasedCredentialGuard, Interactive, Metadata,
+                    RefreshPolicy, Refreshable, Revocable, Testable,
                     key_of, kind, metadata_name, schema_of,
                 };
                 pub mod contract {

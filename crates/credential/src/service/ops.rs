@@ -993,11 +993,9 @@ where
     let refresh_fn: RefreshFn = Arc::new(
         |data: &[u8], state_kind: &str, state_version: u32, ctx: &CredentialContext| {
             Box::pin(async move {
-                // Forced refresh: invoke the capability trait method directly
-                // (the same call the engine's internal `perform_refresh`
-                // makes — there is no public engine forced-`dispatch_refresh`;
-                // `resolve_with_refresh` is early-window-gated). The service
-                // re-persists the `Rewrote` bytes under compare-and-swap.
+                // The caller already owns the durable claim and re-persists the
+                // `Rewrote` bytes under compare-and-swap; this closure only
+                // bridges to the capability method.
                 let mut state: C::State = match deserialize_state(data, state_kind, state_version) {
                     Ok(state) => state,
                     Err(error) => {

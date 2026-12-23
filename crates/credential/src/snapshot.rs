@@ -50,9 +50,7 @@
 //! };
 //!
 //! // After resolving a credential the runtime holds the projected scheme; it
-//! // stamps a snapshot with the credential KEY and the runtime record. (The
-//! // live runtime obtains `scheme` from `resolver.resolve::<ApiKeyCredential>(id)`;
-//! // here it is constructed directly.)
+//! // stamps a snapshot with the credential KEY and the runtime record.
 //! let scheme = SecretToken::new(SecretString::new("resolved-token"));
 //! let snapshot = CredentialSnapshot::new(
 //!     ApiKeyCredential::KEY,

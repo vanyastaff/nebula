@@ -22,61 +22,8 @@ use crate::{
     CredentialPersistenceError, StoredCredential, TenantScope,
 };
 
-#[cfg(test)]
-use crate::runtime::{ResolveError, state_source::StateSource};
-
 use super::error::CredentialServiceError;
 use super::facade::CredentialService;
-
-#[cfg(test)]
-fn map_slot_resolve_error(
-    source: &StateSource,
-    requested_id: &str,
-    error: ResolveError,
-) -> CredentialServiceError {
-    match error {
-        ResolveError::OperationBlocked { operation } => {
-            CredentialServiceError::OperationBlocked { operation }
-        },
-        ResolveError::Store(error) => CredentialService::map_store_err_for(requested_id, error),
-        ResolveError::ExternalSourceNotWired => CredentialServiceError::ExternalSourceNotWired {
-            provider: match source {
-                StateSource::External(provider) => provider.provider_name().to_owned(),
-                StateSource::LocalEncrypted => "unknown".to_owned(),
-            },
-        },
-        ResolveError::ReauthRequired {
-            credential_id,
-            reason,
-        } => CredentialServiceError::ReauthRequired {
-            credential_id,
-            reason,
-        },
-        ResolveError::RefreshNotApplied { context, .. } => {
-            CredentialServiceError::RefreshNotApplied(context)
-        },
-        ResolveError::RefreshOutcomePending { .. }
-        | ResolveError::ProviderOutcomeUnknown { .. }
-        | ResolveError::PostProviderPersistence {
-            source: CredentialPersistenceError::OutcomeUnknown,
-            ..
-        } => CredentialServiceError::OutcomeUnknown,
-        ResolveError::RefreshRetryGateFinalization { .. } => {
-            CredentialServiceError::RefreshRetryGateFinalization
-        },
-        ResolveError::RefreshReconciliationRequired { .. } => {
-            CredentialServiceError::RefreshReconciliationRequired
-        },
-        ResolveError::ReauthDecisionFinalization { .. } => {
-            CredentialServiceError::ReauthDecisionFinalization
-        },
-        ResolveError::PostProviderPersistence { .. }
-        | ResolveError::PostProviderStateEncoding { .. } => {
-            CredentialServiceError::RefreshPostProviderPersistence
-        },
-        other => CredentialServiceError::Internal(other.to_string()),
-    }
-}
 
 impl CredentialService {
     async fn resolve_slot_erased(
@@ -170,7 +117,7 @@ impl CredentialService {
         ))
     }
 
-    /// Production execution-time resolver. Consumes a tenant-validated
+    /// Typed slot projection. Consumes a tenant-validated
     /// binding (from [`validate_credential_binding`]) and produces a typed
     /// [`CredentialGuard<C::Scheme>`] for an action slot.
     ///
@@ -201,7 +148,7 @@ impl CredentialService {
     ///
     /// - [`CredentialServiceError::Cancelled`] — `cancel` fired.
     /// - [`CredentialServiceError::NotFound`] — credential absent from store.
-    /// - [`CredentialServiceError::Internal`] — resolver error (kind
+    /// - [`CredentialServiceError::Internal`] — projection error (kind
     ///   mismatch, deserialisation failure, or store error).
     ///
     /// [`validate_credential_binding`]: Self::validate_credential_binding
@@ -331,7 +278,3 @@ impl CredentialAvailabilityObserver for CredentialService {
         ))
     }
 }
-
-#[cfg(test)]
-#[path = "slot_tests.rs"]
-mod tests;

@@ -10,7 +10,7 @@
 //!
 //! The scheme-bearing view stays on the execution plane:
 //! [`CredentialService::resolve_for_slot`](crate::CredentialService::resolve_for_slot)
-//! produces a typed guard, and the engine resolver owns snapshot projection.
+//! produces a typed guard.
 
 use chrono::{DateTime, Utc};
 use nebula_credential::{

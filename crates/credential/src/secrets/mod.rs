@@ -22,8 +22,6 @@
 
 mod crypto;
 mod guard;
-pub mod redacted;
-mod scheme_guard;
 mod secret_string;
 pub mod serde_secret;
 
@@ -31,8 +29,4 @@ pub use crypto::{
     generate_code_challenge, generate_pkce_verifier, generate_random_state, serde_base64,
 };
 pub use guard::CredentialGuard;
-pub use redacted::RedactedSecret;
-pub use scheme_guard::{SchemeFactory, SchemeGuard};
-pub use secret_string::{
-    ExposeSecret, ExposeSecretMut, SecretBox, SecretString, secret_from_string,
-};
+pub use secret_string::{ExposeSecret, ExposeSecretMut, SecretBox, SecretString};

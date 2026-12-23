@@ -1254,30 +1254,6 @@ pub mod refresh_coord_result_outcome {
     pub const FAILURE: &str = "failure";
 }
 
-/// Counter: process-local circuit observations around admitted refresh transport.
-///
-/// The closed outcome labels never carry tenant, credential or provider data.
-pub const NEBULA_CREDENTIAL_REFRESH_COORD_CIRCUIT_TOTAL: &str =
-    "nebula_credential_refresh_coord_circuit_total";
-
-/// Outcome labels for [`NEBULA_CREDENTIAL_REFRESH_COORD_CIRCUIT_TOTAL`].
-pub mod refresh_coord_circuit_outcome {
-    /// A real circuit probe was acquired before durable provider admission.
-    pub const ADMITTED: &str = "admitted";
-    /// An open circuit refused dispatch during its measured cooldown.
-    pub const OPEN: &str = "open";
-    /// The half-open probe limit refused another dispatch.
-    pub const PROBE_BUSY: &str = "probe_busy";
-    /// The provider operation closure returned a complete transport response.
-    pub const TRANSPORT_SUCCESS: &str = "transport_success";
-    /// The provider operation closure returned a transport error.
-    pub const TRANSPORT_FAILURE: &str = "transport_failure";
-    /// An operation was interrupted after the provider boundary.
-    pub const TRANSPORT_CANCELLED: &str = "transport_cancelled";
-    /// A probe was abandoned before the provider operation began.
-    pub const ADMISSION_CANCELLED: &str = "admission_cancelled";
-}
-
 /// Histogram: how long a holder owned the L2 claim row.
 ///
 /// Observed in seconds when the coordinator finalizes or drops its lease.
@@ -1344,24 +1320,6 @@ pub mod refresh_scheduler_candidate_outcome {
     /// The spawned candidate task failed before returning a disposition.
     pub const TASK_FAILED: &str = "task_failed";
 }
-
-/// Counter: `reauth_required = true` persistence attempts that exhausted
-/// their CAS budget without committing.
-///
-/// Incremented in `CredentialResolver::resolve_with_refresh` when all
-/// 3 CAS attempts to flip `reauth_required` on the credential row lose
-/// to a `VersionConflict` and the loop exits without a successful
-/// persist. The post-backoff state-recheck on a different replica then
-/// reads `reauth_required = false`, re-runs the IdP closure, and
-/// produces another `invalid_grant`. Crossing zero is a real signal —
-/// pair with [`NEBULA_CREDENTIAL_REFRESH_COORD_CLAIMS_TOTAL`]
-/// `outcome="acquired"` to see the duplicate-IdP-load amplification.
-///
-/// Sub-spec §3.6 / I1 best-effort persist: this counter exposes the
-/// otherwise-silent failure mode without changing the engine's typed
-/// error contract.
-pub const NEBULA_CREDENTIAL_RESOLVER_REAUTH_PERSIST_CAS_EXHAUSTED_TOTAL: &str =
-    "nebula_credential_resolver_reauth_persist_cas_exhausted_total";
 
 // ---------------------------------------------------------------------------
 // Exact plan/flavor revision catalog (storage crate)

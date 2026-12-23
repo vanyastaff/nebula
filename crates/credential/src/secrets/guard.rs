@@ -75,8 +75,8 @@ impl<S: Zeroize> Drop for CredentialGuard<S> {
 // Pre-removal pattern (incorrect):
 //     let guard = ctx.credential::<S>().await?;
 //     spawn(async move { use_in_other_task(guard.clone()); }); // !!
-// Post-removal pattern (correct): re-acquire via `SchemeFactory<C>` per
-// Tech Spec §15.7, OR keep the guard in a single-task scope.
+// Post-removal pattern (correct): share the guard behind an `Arc`, or project
+// the slot again for the other task.
 
 impl<S: Zeroize + Send + Sync + 'static> Guard for CredentialGuard<S> {
     fn guard_kind(&self) -> &'static str {

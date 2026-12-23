@@ -426,7 +426,6 @@ deny = [
   ], reason = "Derive crate; only nebula-plugin re-exports it" },
   { crate = "nebula-resilience", wrappers = [
     "nebula-api",
-    "nebula-credential",
     "nebula-engine",
     "nebula-resource",
     "nebula-storage",

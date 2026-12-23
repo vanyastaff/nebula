@@ -1,6 +1,6 @@
 //! Credential lifecycle events for cross-crate signaling.
 //!
-//! Emitted via `EventBus<CredentialEvent>` by the credential resolver.
+//! Emitted via `EventBus<CredentialEvent>` by the credential service.
 //! Consumed by `nebula-resource` for pool invalidation and by monitoring tools.
 //!
 //! Events carry credential ID only — **never credential data or secrets**.

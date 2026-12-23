@@ -104,7 +104,7 @@ pub use control_consumer::{
     DEFAULT_BATCH_SIZE, DEFAULT_IDLE_POLL_FACTOR, DEFAULT_POLL_INTERVAL, MAX_CLAIM_ERROR_BACKOFF,
 };
 pub use control_dispatch::EngineControlDispatch;
-// Credential runtime types (`CredentialResolver`, `ResolveResponse`, …) live in
+// Credential runtime types (`RefreshCoordinator`, `ResolveResponse`, …) live in
 // `nebula_credential::runtime` (ADR-0092); consumers import them from there.
 // The engine holds no credential module and no claim-store constructor:
 // `CredentialController` is the sole management writer of refresh-claim state,
