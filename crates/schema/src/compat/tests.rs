@@ -330,6 +330,69 @@ fn select_same_cardinality_is_ok() {
     assert_eq!(is_assignable(&producer, &consumer), Ok(()));
 }
 
+// ── Declared value types of open selects ──────────────────────────────
+
+#[test]
+fn an_open_select_takes_only_values_of_its_declared_type() {
+    let assign = |producer: SelectField, consumer: SelectField| {
+        let schema = |field: SelectField| {
+            crate::Schema::builder()
+                .property(field.required())
+                .build()
+                .unwrap()
+        };
+        explain_assignable(&schema(producer), &schema(consumer))
+    };
+    let pick = || Property::select(fk("pick"));
+    let open = |kind| pick().allow_custom().value_type(kind);
+    let unknown = Assignability::Unknown(vec![UnknownReason::NestedUnknown {
+        key: fk("pick"),
+        inner: Box::new(UnknownReason::OpaqueProducer),
+    }]);
+    let mismatch = |producer, consumer| {
+        Assignability::No(vec![SchemaIncompat::FieldTypeMismatch {
+            key: fk("pick"),
+            producer,
+            consumer,
+        }])
+    };
+
+    let integer = || open(ScalarKind::Integer);
+    assert_eq!(assign(integer(), integer()), Assignability::Yes);
+    assert_eq!(
+        assign(integer(), open(ScalarKind::Number)),
+        Assignability::Yes
+    );
+    assert_eq!(assign(open(ScalarKind::Number), integer()), unknown);
+    assert_eq!(assign(pick().allow_custom(), integer()), unknown);
+    assert_eq!(
+        assign(integer(), open(ScalarKind::String)),
+        mismatch("integer", "string")
+    );
+    assert_eq!(
+        assign(integer(), pick().allow_custom()),
+        Assignability::Yes,
+        "an untyped open consumer takes any value"
+    );
+
+    assert_eq!(
+        assign(pick().option(1, "One"), integer()),
+        Assignability::Yes
+    );
+    assert_eq!(
+        assign(pick().option("a", "A"), integer()),
+        mismatch("select", "integer")
+    );
+    assert_eq!(
+        assign(pick().option("a", "A").option(1, "One"), integer()),
+        unknown
+    );
+    let with_auto = || integer().option("auto", "Automatic");
+    assert_eq!(assign(with_auto(), with_auto()), Assignability::Yes);
+    assert_eq!(assign(with_auto(), integer()), unknown);
+    assert_eq!(assign(open(ScalarKind::String), with_auto()), unknown);
+}
+
 // ── Kind-aware entry point: records and Any stay distinct ──────
 
 /// Build a single-required-field record `ValidSchema`.

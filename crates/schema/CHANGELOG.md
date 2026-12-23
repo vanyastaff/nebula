@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SelectField::value_type` declares the type of a value outside the options. The
   schema checks it, `form()` carries it, and the derive sets it for a field with
   `options(..)`.
+- `explain_assignable` compares the values of two selects when the consumer
+  declares a `value_type`.
 - Schema construction reports `secret.loader_dependency` for a dependency on a
   secret, and `schema.condition.list_item` for one inside a list row.
 
@@ -51,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a loader describes.
 - A producer of any shape is assignable to a `json` consumer. For `dynamic` this
   stays unknown.
+- `SCHEMA_WIRE_VERSION` is 3: a definition can now hold the `json` kind and the
+  `value_type` of a select, and an export can name the `json` kind.
 
 ### Changed: Selects with a Loader
 

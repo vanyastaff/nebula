@@ -652,6 +652,11 @@ impl SelectField {
         !self.allow_custom && !self.dynamic && self.loader.is_none()
     }
 
+    /// Whether `value` is one of the declared options.
+    pub(crate) fn declares(&self, value: &Value) -> bool {
+        self.options.iter().any(|option| option.value == *value)
+    }
+
     /// Mark this field as dynamic without selecting a loader yet.
     #[must_use]
     pub const fn dynamic(mut self) -> Self {
@@ -692,8 +697,9 @@ impl SelectField {
     /// Declare the type of one chosen value.
     ///
     /// It is checked only where the options do not decide what is valid: for
-    /// custom values and for options that come from a loader. The form carries
-    /// it, so a client knows whether typed text stands for a number.
+    /// custom values and for options that come from a loader. A declared option
+    /// stays valid whatever its type. The form carries the type, so a client
+    /// knows whether typed text stands for a number.
     #[must_use]
     pub const fn value_type(mut self, kind: ScalarKind) -> Self {
         self.value_type = Some(kind);

@@ -545,9 +545,24 @@ fn select_item_schema(field: &SelectField) -> Value {
 fn select_item_schema_map(field: &SelectField) -> Map<String, Value> {
     let mut item = Map::new();
     if !field.is_closed() {
-        if let Some(kind) = field.value_type {
-            item.insert("type".to_owned(), Value::String(kind.name().to_owned()));
+        let Some(kind) = field.value_type else {
+            return item;
+        };
+        let typed = primitive_schema(kind.name());
+        // A declared option is valid whatever its type.
+        let others: Vec<_> = field
+            .options
+            .iter()
+            .map(|option| &option.value)
+            .filter(|value| !kind.accepts(value))
+            .collect();
+        if others.is_empty() {
+            return typed;
         }
+        item.insert(
+            "anyOf".to_owned(),
+            serde_json::json!([typed, { "enum": others }]),
+        );
         return item;
     }
     if field.options.is_empty() {

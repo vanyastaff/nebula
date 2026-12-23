@@ -179,7 +179,7 @@ fn scalar_wire_is_versioned_without_changing_historical_roots() {
         serde_json::from_str::<ValidSchema>(r#"{"fields":[]}"#).unwrap(),
         ValidSchema::empty()
     );
-    assert_eq!(nebula_schema::SCHEMA_WIRE_VERSION, 2);
+    assert_eq!(nebula_schema::SCHEMA_WIRE_VERSION, 3);
 }
 
 #[test]

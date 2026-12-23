@@ -10,8 +10,9 @@
 
 use crate::{
     FieldKey, InputSchema, OutputSchema, Property, RequiredMode, RootShape, ScalarKind,
-    ScalarSchema, SchemaKind, SerdeTagging, ValidSchema, context::field_subtree_has_secret,
-    field::ModeField,
+    ScalarSchema, SchemaKind, SerdeTagging, ValidSchema,
+    context::field_subtree_has_secret,
+    field::{ModeField, SelectField},
 };
 use nebula_validator::{DiagnosticDisclosure, ValueRule};
 use serde_json::{Number, Value};
@@ -45,7 +46,8 @@ pub enum SchemaIncompat {
     },
     /// A field present on both sides has incompatible types (different `Property`
     /// variants). The `producer` and `consumer` strings are the
-    /// [`Property::type_name`] values — `"string"`, `"number"`, etc.
+    /// [`Property::type_name`] values — `"string"`, `"number"`, etc. For two
+    /// selects they are the declared value types.
     #[error(
         "field `{key}` type mismatch: producer has `{producer}`, consumer expects `{consumer}`"
     )]
@@ -162,7 +164,8 @@ pub enum SchemaIncompat {
 /// Record matching retains the established structural field contract:
 /// required consumer fields must exist, extra producer fields are ignored,
 /// and display-only notices are ignored. Nested objects and list items recurse.
-/// File/select cardinality must match. Every producer mode variant must exist
+/// File/select cardinality must match, and a select's values must fit the value
+/// type an open consumer select declares. Every producer mode variant must exist
 /// in the consumer, with covariant payloads; root unions also require matching
 /// serde tagging. Dynamic/computed and unrecognized fields are unknown.
 /// Number fields widen integer to number, but narrowing is unknown.
@@ -389,8 +392,8 @@ pub enum UnknownReason {
     /// The producer side is opaque, so it cannot be *proven* to match a typed
     /// consumer: the producer schema is the gradual `Any` ([`SchemaKind::Any`]),
     /// or, wrapped in a [`NestedUnknown`](Self::NestedUnknown) under the field's
-    /// key, a matched producer field is `Json` or a `List` without an item
-    /// schema.
+    /// key, a matched producer field is `Json`, a `List` without an item schema,
+    /// or a `Select` that may emit a value outside the consumer's declared type.
     OpaqueProducer,
     /// Scalar domains overlap, but the producer's kind or inclusive bounds do
     /// not prove containment in the consumer domain.
@@ -740,7 +743,9 @@ fn collect_pair(
             }
         },
         (Property::Select(p), Property::Select(c)) => {
-            if p.multiple != c.multiple {
+            if p.multiple == c.multiple {
+                collect_select_values(key, p, c, acc);
+            } else {
                 acc.incompat.push(SchemaIncompat::CardinalityMismatch {
                     key: key.clone(),
                     producer_multiple: p.multiple,
@@ -808,6 +813,57 @@ fn collect_pair(
             }
         },
     }
+}
+
+/// Compares what a select may emit with the value type an open consumer declares.
+///
+/// The producer emits its options and, when it is open, values of its own
+/// declared type. All accepted is a proof, none accepted is a mismatch, and
+/// anything between stays unknown.
+fn collect_select_values(
+    key: &FieldKey,
+    producer: &SelectField,
+    consumer: &SelectField,
+    acc: &mut Explain,
+) {
+    let Some(expected) = consumer.value_type.filter(|_| !consumer.is_closed()) else {
+        return;
+    };
+    let mut accepted: Vec<Option<bool>> = producer
+        .options
+        .iter()
+        .map(|option| Some(expected.accepts(&option.value) || consumer.declares(&option.value)))
+        .collect();
+    if !producer.is_closed() {
+        accepted.push(producer.value_type.and_then(|emitted| {
+            match (emitted, expected) {
+                (ScalarKind::Integer, ScalarKind::Number) => Some(true),
+                (ScalarKind::Number, ScalarKind::Integer) => None,
+                _ if emitted == expected => Some(true),
+                // The consumer may still declare the emitted value as an option.
+                _ => (!consumer
+                    .options
+                    .iter()
+                    .any(|option| emitted.accepts(&option.value)))
+                .then_some(false),
+            }
+        }));
+    }
+    if accepted.iter().all(|verdict| *verdict == Some(true)) {
+        return;
+    }
+    if accepted.iter().all(|verdict| *verdict == Some(false)) {
+        acc.incompat.push(SchemaIncompat::FieldTypeMismatch {
+            key: key.clone(),
+            producer: producer.value_type.map_or("select", ScalarKind::name),
+            consumer: expected.name(),
+        });
+        return;
+    }
+    acc.unknown.push(UnknownReason::NestedUnknown {
+        key: key.clone(),
+        inner: Box::new(UnknownReason::OpaqueProducer),
+    });
 }
 
 /// Sum-type (tagged-union) variance for a matched `Mode` field pair — the dual

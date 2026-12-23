@@ -390,6 +390,53 @@ fn a_declared_option_decides_before_the_value_type() {
 }
 
 #[test]
+fn a_declared_option_stays_valid_beside_custom_values_of_another_type() {
+    let schema = Schema::builder()
+        .property(
+            Property::select(field_key!("size"))
+                .option("auto", "Automatic")
+                .option(json!({"unit": "rem"}), "Relative")
+                .allow_custom()
+                .value_type(ScalarKind::Integer),
+        )
+        .property(
+            Property::select(field_key!("sizes"))
+                .option("auto", "Automatic")
+                .multiple()
+                .allow_custom()
+                .value_type(ScalarKind::Integer),
+        )
+        .build()
+        .unwrap();
+    let exported = schema.json_schema().unwrap().to_value();
+    let documented = jsonschema::validator_for(&exported).unwrap();
+    for (data, mistake) in [
+        (json!({"size": "auto", "sizes": ["auto", 4]}), None),
+        (json!({"size": {"unit": "rem"}}), None),
+        (json!({"size": 4}), None),
+        (json!({"size": "4"}), Some("/size")),
+        (json!({"size": [4]}), Some("/size")),
+        (json!({"sizes": [[4]]}), Some("/sizes/0")),
+        (json!({"sizes": [4, "4"]}), Some("/sizes/1")),
+    ] {
+        let input = AuthoredValue::from_data(data.clone()).unwrap();
+        let paths = match schema.validate(input) {
+            Ok(_) => Vec::new(),
+            Err(report) => report
+                .errors()
+                .map(|error| (error.code().to_owned(), error.path().to_string()))
+                .collect(),
+        };
+        let expected: Vec<_> = mistake
+            .map(|path| ("type_mismatch".to_owned(), path.to_owned()))
+            .into_iter()
+            .collect();
+        assert_eq!(paths, expected, "{data}");
+        assert_eq!(documented.is_valid(&data), mistake.is_none(), "{data}");
+    }
+}
+
+#[test]
 fn the_definition_graph_keeps_the_plain_value_as_the_domain() {
     let graph = <Target as PropertyTypeContract>::definition(SchemaDirection::Input).unwrap();
     let graph = serde_json::to_value(graph.to_document()).unwrap();

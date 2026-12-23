@@ -21,6 +21,7 @@ use crate::{
     Property, RequiredMode, ScalarKind, SecretValue, SelectOption, ValidationError,
     ValidationReport, ValuePath, ValueTree,
     commitment::{CommitmentKey, write_secret_commitment},
+    field::SelectField,
 };
 
 /// Work which has not been proven against runtime values yet.
@@ -260,7 +261,7 @@ impl Checks {
                         Err(error) => self.result.report.push(error.at(path.clone())),
                     }
                 } else if let Some(kind) = select.value_type
-                    && !self.select_values(kind, value, path)
+                    && !self.select_values(select, kind, value, path)
                 {
                     return;
                 }
@@ -487,25 +488,33 @@ impl Checks {
         }
     }
 
-    /// Checks the declared type of the values an open select was given.
+    /// Checks the values an open select was given: each is a declared option or
+    /// has the declared type.
     fn select_values<E>(
         &mut self,
+        select: &SelectField,
         kind: ScalarKind,
         value: &ValueTree<E>,
         path: &ValuePath,
     ) -> bool {
-        let ValueTree::List(items) = value else {
-            let accepted = value.as_literal().is_some_and(|value| kind.accepts(value));
+        let mut check = |value: &ValueTree<E>, path: &ValuePath| {
+            let accepted = value.as_literal().is_some_and(|value| kind.accepts(value))
+                || RuleInput::new(value).is_ok_and(|value| select.declares(&value.0));
             if !accepted {
                 self.type_error(path, kind.name());
             }
-            return accepted;
+            accepted
         };
-        let mut accepted = true;
-        for (index, item) in items.iter().enumerate() {
-            accepted &= self.select_values(kind, item, &path.push(index.to_string()));
+        match value {
+            ValueTree::List(items) if select.multiple => {
+                let mut accepted = true;
+                for (index, item) in items.iter().enumerate() {
+                    accepted &= check(item, &path.push(index.to_string()));
+                }
+                accepted
+            },
+            value => check(value, path),
         }
-        accepted
     }
 
     fn type_error(&mut self, path: &ValuePath, expected: &'static str) {
