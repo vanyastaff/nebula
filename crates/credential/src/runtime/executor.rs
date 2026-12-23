@@ -340,8 +340,8 @@ mod tests {
     };
     use crate::{
         Component, CredentialContext, OAuth2Credential, OAuth2Pending, PendingState,
-        PendingStateStore, PendingStoreError, PendingToken, SecretString,
-        credentials::OAuth2Config, resolve::UserInput, scheme::AuthStyle,
+        PendingStateStore, PendingStoreError, PendingToken, SecretString, resolve::UserInput,
+        scheme::AuthStyle,
     };
 
     use super::{ExecutorError, execute_continue, execute_continue_with_expectation};
@@ -397,10 +397,8 @@ mod tests {
     #[tokio::test]
     async fn callback_consumes_pending_state_before_credential_dispatch() {
         let pending = OAuth2Pending {
-            config: OAuth2Config::authorization_code("https://client.example/callback")
-                .auth_url("https://provider.example/authorize")
-                .token_url("https://provider.example/token")
-                .build(),
+            token_url: "https://provider.example/token".to_owned(),
+            scopes: Vec::new(),
             client_id: "client".to_owned(),
             client_secret: SecretString::new("secret"),
             auth_style: AuthStyle::Header,
@@ -441,10 +439,8 @@ mod tests {
         let pending = AcquisitionPending::new(
             AcquisitionIntent::create_for_key(OAuth2Credential::KEY),
             OAuth2Pending {
-                config: OAuth2Config::authorization_code("https://client.example/callback")
-                    .auth_url("https://provider.example/authorize")
-                    .token_url("https://provider.example/token")
-                    .build(),
+                token_url: "https://provider.example/token".to_owned(),
+                scopes: Vec::new(),
                 client_id: "client".to_owned(),
                 client_secret: SecretString::new("secret"),
                 auth_style: AuthStyle::Header,

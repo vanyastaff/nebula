@@ -97,12 +97,31 @@ pub enum ProviderErrorKind {
 pub struct ProviderErrorContext {
     kind: ProviderErrorKind,
     message: SecretFreeMessage,
+    code: Option<&'static str>,
 }
 
 impl ProviderErrorContext {
     /// Construct with kind and a secret-free message.
     pub fn new(kind: ProviderErrorKind, message: SecretFreeMessage) -> Self {
-        Self { kind, message }
+        Self {
+            kind,
+            message,
+            code: None,
+        }
+    }
+
+    /// Say what the user has to change, as a fixed code such as
+    /// `oauth.redirect_uri_mismatch`.
+    #[must_use]
+    pub const fn with_code(mut self, code: &'static str) -> Self {
+        self.code = Some(code);
+        self
+    }
+
+    /// The fixed code of this error, if it has one.
+    #[must_use]
+    pub const fn code(&self) -> Option<&'static str> {
+        self.code
     }
 
     /// The kind of provider error.

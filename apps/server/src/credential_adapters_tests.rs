@@ -614,15 +614,22 @@ async fn header_auth_wire_uses_rfc6749_form_encoded_basic_components() {
         "Basic {}",
         BASE64_STANDARD.encode(format!("{ENCODED_CLIENT_ID}:{ENCODED_CLIENT_SECRET}"))
     );
-    let authorization = headers
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-        .map(|(_, value)| value.trim());
+    let header = |wanted: &str| {
+        headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.trim())
+    };
 
     assert!(
-        authorization.is_some_and(|value| value == expected),
+        header("authorization").is_some_and(|value| value == expected),
         "Authorization header must encode each raw component before the Basic join"
+    );
+    assert_eq!(
+        header("accept"),
+        Some("application/json"),
+        "GitHub answers a form to a request that does not ask for JSON"
     );
 }
 

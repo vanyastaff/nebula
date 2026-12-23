@@ -66,6 +66,7 @@ describe ownership, not separate supported APIs:
 | Location | Responsibility |
 |---|---|
 | `contract/`, `scheme/`, `credentials/` | Authoring contracts, projected auth types, and built-in implementations |
+| `oauth2/` | The OAuth2 protocol: composition of requests, reading of answers, stored state. A login and a renewal both go through it |
 | `scope.rs` | Shared tenant identity and interactive authentication binding; neither grants authority |
 | `runtime/projection/` | Read-only slot contract, guarded projection, and worker runtime construction |
 | `runtime/refresh/` | Refresh coordination: single flight, the durable claim, reclaim and scheduling |
@@ -233,8 +234,37 @@ an SDK/HTTP error contract and must never be rendered into public responses or s
 This crate models Plane-B integration credentials. Plane-A user login OAuth belongs to
 `nebula-api` authentication. The public Plane-B HTTP surface is the universal credential command
 and `resolve` / `resolve/continue` model; provider-specific browser ceremony routes remain parked.
-The first-party registry does not advertise `OAuth2Credential` until its universal pending flow is
-wired to a hardened injected transport.
+`OAuth2Credential` runs on it: the `core` plugin contributes the type, and `apps/server` injects the
+hardened transport.
+
+## Connecting an OAuth2 provider
+
+The `oauth2` form takes the addresses of the provider. These come from the documentation of each
+provider; no test in this repository talks to a live one.
+
+| Provider | `auth_url` | `token_url` |
+|---|---|---|
+| GitHub | `https://github.com/login/oauth/authorize` | `https://github.com/login/oauth/access_token` |
+| Google | `https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent` | `https://oauth2.googleapis.com/token` |
+| Microsoft | `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/authorize` | `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token` |
+| Atlassian | `https://auth.atlassian.com/authorize?audience=api.atlassian.com&prompt=consent` | `https://auth.atlassian.com/oauth/token` |
+
+- A parameter that only one provider knows goes into `auth_url`, as in the rows of Google and
+  Atlassian. The parameters of the protocol itself cannot be set there.
+- Microsoft and Atlassian issue a refresh token only for the scope `offline_access`, Google only for
+  `access_type=offline`. Without a refresh token the credential ends with its access token.
+- Scopes are joined with a space. A provider that wants commas gets them from one entry that has
+  commas in it.
+- PKCE is always sent. Slack accepts it from an app that has turned PKCE on, which cannot be undone
+  and makes its refresh tokens expire; its documentation does not say what other apps get.
+
+What a token endpoint answers is read in one of three ways:
+
+| Answer | A login | A renewal |
+|---|---|---|
+| Tokens. Scopes may be separated by spaces or commas or be a list, and may differ from the requested ones; `token_type` may be missing | stored | stored |
+| A known error code with status 2xx, 400, 401 or 403 | fails with a code that names what to change, such as `oauth.redirect_uri_mismatch` | `invalid_grant` needs a new login; any other code is reported and nothing is lost |
+| Anything else | fails; a success that cannot be read is an unknown outcome | the outcome is unknown and the claim is kept, so the refresh token is not sent twice |
 
 ## Invariants
 

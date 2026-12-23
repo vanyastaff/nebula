@@ -105,6 +105,8 @@ async fn post_token(
     let max_response_bytes = request.max_response_bytes();
     let mut builder = client
         .post(request.endpoint().expose_url().clone())
+        // GitHub answers a form unless it is asked for JSON.
+        .header(reqwest::header::ACCEPT, "application/json")
         .form(&form_pairs);
     if let Some((user, password)) = request.basic_auth() {
         builder = builder.basic_auth(user.expose_secret(), Some(password.expose_secret()));
