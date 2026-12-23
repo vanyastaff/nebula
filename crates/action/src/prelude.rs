@@ -19,7 +19,6 @@ pub use nebula_core::{
     accessor::{EventEmitter, LogLevel, Logger, MetricsEmitter, ResourceAccessor},
     context::{HasCredentials, HasEventBus, HasLogger, HasMetrics, HasResources},
 };
-pub use nebula_credential::CredentialGuard;
 pub use nebula_schema::{Property, Schema, ValidSchema, field_key};
 
 pub use crate::{
@@ -27,7 +26,7 @@ pub use crate::{
     agent::AgentAction,
     capability::{ExecutionEmitter, TriggerScheduler},
     context::{
-        ActionContext, ActionRuntimeContext, CredentialContextExt, HasNodeIdentity,
+        ActionContext, ActionRuntimeContext, CredentialHandle, HasNodeIdentity,
         HasTriggerScheduling, TriggerContext, TriggerRuntimeContext,
     },
     control::{ControlAction, ControlActionAdapter, ControlOutcome},
@@ -39,7 +38,7 @@ pub use crate::{
         RemoteEffectDescriptor, RemoteEffectFactory, RemoteEffectPolicy, RemoteEffectPolicyError,
         StableKeyGuarantee,
     },
-    error::{ActionError, ActionErrorExt, RetryHintCode, ValidationReason},
+    error::{ActionError, ActionErrorExt, CredentialSlotError, RetryHintCode, ValidationReason},
     idempotency::IdempotencyKey,
     input::{ActionInput, PreparedActionInput},
     metadata::{

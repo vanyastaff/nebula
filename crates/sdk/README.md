@@ -45,7 +45,7 @@ Integration authors consume credential contracts through curated SDK personas:
 | Surface | What you use |
 |--------|----------------|
 | **Curated integration contract** | `nebula_sdk::integration::credential::{TestFailureCode, TestResult}` for provider credential-test outcomes. This is the supported SDK path for this contract. |
-| **Prelude** | `nebula_sdk::prelude::*` re-exports the common credential and OAuth2 types used in actions (`Credential`, `OAuth2Credential`, `OAuth2Token`, `CredentialContext`, `CredentialSnapshot`, …) — see `prelude.rs`. |
+| **Prelude** | `nebula_sdk::prelude::*` re-exports the common credential and OAuth2 types used in actions (`Credential`, `OAuth2Credential`, `OAuth2Token`, `CredentialContext`, `CredentialHandle`, …) — see `prelude.rs`. |
 | **Remote credential client contract** | `nebula_sdk::client::credential::v1` provides transport-neutral request/response models for credential operations, lifecycle state, RFC 9457 problems, and `Retry-After`. Optional feature `http` provides credential metadata and acquisition methods in `client::http`. Claims, leases, generations, fencing tokens, tenant proofs, and persistence tombstones are not client state. |
 
 ### Remote credential client

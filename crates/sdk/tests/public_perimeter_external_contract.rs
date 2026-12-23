@@ -19,7 +19,9 @@
 //! a session through a `ResourceHandle` (`resource_session`), which must not
 //! deref either (`resource_handle_no_deref`) and whose body cannot keep the
 //! borrowed session (`session_escape`), and an eighth derives an action whose
-//! `#[resource]` fields are resource handles (`action_resource_handle`); the
+//! `#[resource]` fields are resource handles (`action_resource_handle`), and a
+//! ninth one whose `#[credential]` fields are credential handles
+//! (`action_credential_handle`); the
 //! removed `Limited` closure family cannot wrap a client
 //! (`removed_limited_wrap`), and the host-only raw leases are not exported
 //! (`removed_resource_guard`, `removed_lease`): every positive binary reaches
@@ -55,6 +57,7 @@ const FIXTURE_FILES: &[&str] = &[
     "src/bin/resource_handle_no_deref.rs",
     "src/bin/session_escape.rs",
     "src/bin/action_resource_handle.rs",
+    "src/bin/action_credential_handle.rs",
     "src/bin/removed_resource_from_key.rs",
     "src/bin/removed_checkpoint_policy_action.rs",
     "src/bin/removed_checkpoint_policy_prelude.rs",
@@ -92,7 +95,6 @@ const FIXTURE_FILES: &[&str] = &[
     "src/bin/resolved_value.rs",
     "src/bin/resolved_values.rs",
     "src/bin/resolved_lookup.rs",
-    "src/bin/credential_record.rs",
     "src/bin/stateless_action_adapter.rs",
     "src/bin/resource_registration_spec.rs",
     "src/bin/resource_acquire_options.rs",
@@ -145,7 +147,6 @@ const FORBIDDEN: &[(&str, &str)] = &[
     ("resolved_value", "ResolvedValue"),
     ("resolved_values", "ResolvedValues"),
     ("resolved_lookup", "ResolvedLookup"),
-    ("credential_record", "CredentialRecord"),
     ("stateless_action_adapter", "StatelessActionAdapter"),
     ("resource_registration_spec", "RegistrationSpec"),
     ("resource_acquire_options", "AcquireOptions"),
@@ -393,6 +394,7 @@ fn sdk_only_consumer_cannot_name_authority_or_raw_persistence() {
         "resource_credentialed",
         "resource_http",
         "action_resource_handle",
+        "action_credential_handle",
     ];
     let output = cargo_positive_bins(temp.path(), "clippy", &positives);
     assert!(
@@ -464,6 +466,12 @@ fn sdk_only_consumer_cannot_name_authority_or_raw_persistence() {
         "an action with resource handle fields through the SDK alone must compile and execute:\n{}",
         render_output(&action_row)
     );
+    let action_slot = cargo_probe(temp.path(), "run", "action_credential_handle");
+    assert!(
+        action_slot.status.success(),
+        "an action with credential handle fields through the SDK alone must compile and execute:\n{}",
+        render_output(&action_slot)
+    );
 }
 
 #[test]
@@ -486,9 +494,6 @@ fn macro_private_surface_matches_the_explicit_allowlist() {
                     pub use nebula_core::auth::{
                         AuthPattern, AuthScheme, ExternalScheme, PublicScheme, SensitiveScheme,
                     };
-                }
-                pub mod sync {
-                    pub use nebula_core::sync::Lazy;
                 }
             }
             pub mod credential {

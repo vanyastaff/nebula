@@ -86,8 +86,6 @@ mod accessor;
 pub(crate) mod audit;
 /// Credential operation context — CredentialContext, CredentialContextBuilder.
 mod context;
-/// Typed credential reference — `CredentialRef<C>` slot-binding handle (typed ref fields).
-mod credential_ref;
 /// Per-instance credential display metadata — `CredentialDisplay` (name / description / tags).
 mod display;
 /// Authored credential metadata, admitted definition, recorded evidence, and compatibility.
@@ -95,8 +93,6 @@ mod metadata;
 /// The shared component contract a credential is built on.
 pub use nebula_component::{Component, key_of, kind};
 pub use nebula_metadata::{Metadata, MetadataError, MetadataName, metadata_name};
-/// Credential record — runtime operational state (timestamps, version, tags).
-mod record;
 /// Shared tenant identity and interactive authentication binding.
 mod scope;
 
@@ -118,8 +114,6 @@ pub mod runtime;
 /// authenticated HTTP management enters through the controller; technical
 /// service mutations are crate-private. Global ledger enforcement remains K3 work.
 pub(crate) mod service;
-/// Credential snapshot.
-pub(crate) mod snapshot;
 /// Version-envelope wire format for persisted credential state — the single
 /// fail-closed decode/write choke point (ADR-0107 Seam 2).
 pub(crate) mod state_envelope;
@@ -127,8 +121,7 @@ pub(crate) mod state_envelope;
 // ── Root re-exports ─────────────────────────────────────────────────────────
 // Commonly-used types available directly as `nebula_credential::TypeName`.
 
-// Consumer-facing accessor surface — trait (re-exported from core), impls, handle, context,
-// access error
+// Consumer-facing accessor surface — trait (re-exported from core), no-op default, context
 pub use accessor::{NoopCredentialAccessor, default_credential_accessor};
 pub use context::{CredentialContext, CredentialContextBuilder};
 pub use contract::resolve;
@@ -145,7 +138,6 @@ pub use contract::{
     StaticResolveResult, TestFailureCode, TestResult, UserInput,
 };
 // Built-in credential implementations
-pub use credential_ref::CredentialRef;
 pub use credentials::{
     ApiKeyCredential, ApiKeyProperties, BasicAuthCredential, BasicAuthProperties,
     BearerTokenCredential, BearerTokenProperties, OAuth2Credential, OAuth2Pending,
@@ -207,22 +199,20 @@ pub use nebula_metadata::{DeprecationNotice, Icon, MaturityLevel};
 
 /// Serde adapters for credential-owned secret state.
 pub use crate::secrets::serde_secret;
-// Error / event / metadata / snapshot / identifiers
+// Error / event / metadata / identifiers
 pub use crate::{
     display::CredentialDisplay,
     error::{
-        CredentialAccessError, CredentialError, CryptoError, ProviderErrorContext,
-        ProviderErrorKind, RefreshDiagnosticCode, RefreshDiagnosticCodeError, RefreshErrorKind,
-        RefreshFailureSpec, RefreshNotAppliedContext, RefreshNotAppliedPhase, RetryAdvice,
-        RetryDelay, RetryDelayError, SchemeMismatch, SecretFreeMessage, ValidationError,
+        CredentialError, CryptoError, ProviderErrorContext, ProviderErrorKind,
+        RefreshDiagnosticCode, RefreshDiagnosticCodeError, RefreshErrorKind, RefreshFailureSpec,
+        RefreshNotAppliedContext, RefreshNotAppliedPhase, RetryAdvice, RetryDelay, RetryDelayError,
+        SecretFreeMessage, ValidationError,
     },
     event::CredentialEvent,
     metadata::{
         CredentialAdmissionError, CredentialCompatibilityError, CredentialDefinition,
         CredentialReadmissionError, RecordedCredentialDefinition,
     },
-    record::CredentialRecord,
-    snapshot::{CredentialSnapshot, SnapshotError},
     state_envelope::StateEnvelopeError,
 };
 

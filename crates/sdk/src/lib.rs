@@ -90,10 +90,6 @@ pub mod __private {
                 AuthPattern, AuthScheme, ExternalScheme, PublicScheme, SensitiveScheme,
             };
         }
-
-        pub mod sync {
-            pub use nebula_core::sync::Lazy;
-        }
     }
 
     /// Credential contracts referenced by generated implementations.

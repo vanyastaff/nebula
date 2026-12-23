@@ -276,7 +276,7 @@ indistinguishable and key/capability rejection occurs before the encryption laye
 Only after those checks pass does it load material, re-check the id, key, revision, material epoch,
 state kind/version, and reauthentication bit against the validated head, then run the projection
 the credential type was registered with. Callers receive an opaque
-`ErasedCredentialGuard`, never `CredentialSnapshot` or raw `Any`; checked typed extraction is the
+`ErasedCredentialGuard`; checked typed extraction is the
 only way to recover `CredentialGuard<S>`. Its secret-free metadata carries both material epoch and
 aggregate revision so resource slots can reject stale replacement attempts.
 
@@ -352,8 +352,8 @@ stops the freeze.
 
 `nebula-sdk` is the sole supported Rust surface. Its credential authoring contract exposes
 `Credential` on `Component`, the shared `Metadata`, typed `Config`, the `#[credential]` impl
-macro and `AuthScheme` derive, the shared `Icon`/maturity/deprecation vocabulary, built-in credential types, typed
-snapshots/context, and universal OAuth types through the SDK prelude. `integration::credential`
+macro and `AuthScheme` derive, the shared `Icon`/maturity/deprecation vocabulary, built-in credential types, the
+context, `CredentialHandle` for action slots, and universal OAuth types through the SDK prelude. `integration::credential`
 exposes resolve and credential-test outcomes. SDK-only external fixtures compile and execute
 representative credential derives, while perimeter fixtures prove that owner authority, raw
 persistence, runtime constructors, credential records, and unscoped resolvers remain unavailable.

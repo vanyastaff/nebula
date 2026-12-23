@@ -50,7 +50,11 @@ impl ServerExecutionBindingResolver {
         for requirement in requirements {
             match self.resolve_one(scope, requirement).await {
                 Ok(entry) => entries.push(entry),
-                Err(BindingResolutionError::NotFound) if !requirement.required() => {},
+                Err(BindingResolutionError::NotFound)
+                    if may_stay_unbound(
+                        requirement.required(),
+                        requirement.selector_provenance(),
+                    ) => {},
                 Err(error) => {
                     tracing::Span::current().record("outcome", "rejected");
                     return Err(error);
@@ -263,6 +267,15 @@ fn credential_capabilities(
     .filter_map(move |(flag, capability)| capabilities.contains(flag).then_some(capability))
 }
 
+/// Whether a slot that found nothing starts empty.
+///
+/// Only an optional slot the workflow left alone does. A slot whose node names a
+/// credential or a resource was filled by its author: if that one is gone, an
+/// empty slot would let the action run unauthenticated.
+const fn may_stay_unbound(required: bool, provenance: PlanBindingSelectorProvenance) -> bool {
+    !required && matches!(provenance, PlanBindingSelectorProvenance::DefaultName)
+}
+
 fn select_unique<T>(
     values: impl IntoIterator<Item = T>,
     mut matches: impl FnMut(&T) -> bool,
@@ -310,6 +323,18 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn only_an_optional_slot_left_alone_may_stay_empty() {
+        use PlanBindingSelectorProvenance as From;
+
+        assert!(may_stay_unbound(false, From::DefaultName));
+        assert!(!may_stay_unbound(true, From::DefaultName));
+        for chosen in [From::CredentialIdOverride, From::ResourceIdOverride] {
+            assert!(!may_stay_unbound(false, chosen), "{chosen:?}");
+            assert!(!may_stay_unbound(true, chosen), "{chosen:?}");
+        }
+    }
 
     #[test]
     fn unique_selection_distinguishes_missing_and_ambiguous_names() {

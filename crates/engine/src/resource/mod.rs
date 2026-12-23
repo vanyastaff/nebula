@@ -13,14 +13,12 @@ use std::sync::Arc;
 
 pub mod activation;
 mod bound_rows;
-mod failure_cause;
 
 pub use activation::{
     ActivatedResource, ActivationContext, ActiveResourceRow, RETIRE_SWEEP_BATCH, RowState,
     StoredResourceActivationError, StoredResourceActivator,
 };
 pub(crate) use bound_rows::{BoundRow, NodeResourceRows, RowRefusal};
-pub(crate) use failure_cause::resource_cause;
 pub use nebula_resource::{
     KindActivator, Manager, ManagerConfig, RegisterRequest, RegistrarError,
     ResourceActivatorRegistry, ResourceConfigInput, ResourceFactory, ResourceRegistrationOutcome,

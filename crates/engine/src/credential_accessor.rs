@@ -1,380 +1,202 @@
-//! Engine-side `CredentialAccessor` implementation.
+//! The credential slots of one node.
 //!
-//! [`EngineCredentialAccessor`] bridges the engine's credential resolution
-//! infrastructure to the `CredentialAccessor` capability trait consumed by
-//! actions. It enforces an allowlist of declared credential keys so that
-//! actions can only access slot keys present in that node's checked durable
-//! binding manifest.
-//!
-//! # Design
-//!
-//! The credential runtime is kept behind a node-scoped closure captured as a
-//! type-erased `Arc<dyn Fn + Send + Sync>` returning a pinned future. This
-//! keeps the core accessor independent of credential persistence while the
-//! closure retains the exact selected ID, tenant scope, contract, and capabilities.
-//!
-//! # Allowlist semantics (deny-by-default)
-//!
-//! Per `PRODUCT_CANON` (operational honesty) and (secrets and auth):
-//! an action may only acquire a credential it has **explicitly declared**.
-//!
-//! - An **empty** allowlist means **no credentials are permitted**. Every request is rejected with
-//!   [`CoreError::CredentialAccessDenied`]. This is the deny-by-default baseline when the engine
-//!   receives no declaration for the action being dispatched.
-//! - A **non-empty** allowlist only permits the keys in the set. Requests for any key not in the
-//!   set are rejected with [`CoreError::CredentialAccessDenied`].
-//!
-//! The engine populates the allowlist only from the checked V2 manifest for
-//! the current node. Missing durable authority falls through to the deny
-//! baseline; there is no process-local grant or fail-open escape hatch.
+//! An action asks for the credential of a slot it declared; it never names a
+//! credential. Which credential a slot holds was decided when the execution was
+//! admitted and is written in the execution's durable binding manifest.
+//! [`EngineCredentialAccessor`] reads that manifest and nothing else, so a slot
+//! the manifest does not bind for this node is refused, whatever the action
+//! asks for: a node without a manifest gets no credential at all.
 
-use std::{collections::HashSet, fmt, future::Future, pin::Pin, sync::Arc};
+use std::{any::Any, collections::HashMap, fmt, future::Future, pin::Pin, sync::Arc};
 
-use nebula_core::{CoreError, CredentialKey};
+use nebula_core::{CoreError, CredentialId, CredentialKey, accessor::CredentialAccessor};
+use nebula_credential::{
+    Capabilities, CredentialSlotResolveError, CredentialSlotResolver, TenantScope,
+};
+use nebula_execution::{
+    CredentialBindingContractV2, CredentialCapability, ExecutionBindingManifestV2,
+    ExecutionBindingSiteV2, ExecutionBindingTargetV2,
+};
+use nebula_resource::CredentialUnavailableReason;
+use tokio_util::sync::CancellationToken;
 
-/// Type alias for dyn-safe async return.
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Type alias for the boxed async credential-resolution function.
+/// Reads the credentials bound to the slots of one node.
 ///
-/// The function takes a manifest slot key and returns a boxed opaque projected
-/// guard or a `CoreError`.
-type ResolveFn = Arc<
-    dyn Fn(
-            &str,
-        ) -> Pin<
-            Box<
-                dyn Future<Output = Result<Box<dyn std::any::Any + Send + Sync>, CoreError>> + Send,
-            >,
-        > + Send
-        + Sync,
->;
-
-/// Engine-side implementation of [`CredentialAccessor`](nebula_core::accessor::CredentialAccessor).
-///
-/// Validates that the requested credential slot is in the manifest allowlist
-/// before delegating resolution to the underlying resolver function.
-///
-/// # Examples
-///
-/// ```rust
-/// use std::collections::HashSet;
-///
-/// use nebula_core::{CoreError, accessor::CredentialAccessor, credential_key};
-/// use nebula_engine::EngineCredentialAccessor;
-///
-/// // Deny-by-default: only the keys in this allowlist may be resolved.
-/// let allowed = HashSet::from(["github_token".to_string()]);
-/// let accessor = EngineCredentialAccessor::new(
-///     allowed,
-///     // A real resolver returns the boxed material for `id`.
-///     // The synchronous `has` checks below never invoke it.
-///     |_id: &str| async {
-///         Ok::<Box<dyn std::any::Any + Send + Sync>, CoreError>(Box::new(()))
-///     },
-///     "http.request".to_string(),
-/// );
-///
-/// assert!(accessor.has(&credential_key!("github_token")));
-/// assert!(!accessor.has(&credential_key!("unlisted_token")));
-/// ```
+/// Every read goes to the credential store again, so an action retried after a
+/// refresh or a new login gets the new material.
 pub struct EngineCredentialAccessor {
-    /// Set of credential keys this accessor is permitted to resolve.
-    ///
-    /// An empty set means **no** credentials are accessible (deny-by-default).
-    /// Populated from the current node's checked durable manifest.
-    allowed_keys: HashSet<String>,
-    /// Type-erased async resolution function.
-    resolve_fn: ResolveFn,
-    /// Identity of the action this accessor is scoped to, for security attribution.
-    action_id: String,
+    bindings: HashMap<String, (CredentialId, CredentialBindingContractV2)>,
+    source: Option<(Arc<dyn CredentialSlotResolver>, TenantScope)>,
+    cancel: CancellationToken,
+    action: String,
 }
 
 impl EngineCredentialAccessor {
-    /// Creates a new accessor with the given allowlist, resolution function, and action identity.
-    ///
-    /// # Parameters
-    ///
-    /// - `allowed_keys` — the set of credential slot keys this accessor may resolve. An **empty** set
-    ///   denies every request (deny-by-default). A non-empty set
-    ///   permits only the listed keys.
-    /// - `resolve_fn` — async closure that resolves a slot to a boxed opaque guard or a `CoreError`.
-    /// - `action_id` — the action key or node identifier for security attribution in
-    ///   `CoreError::CredentialAccessDenied` events.
-    pub fn new<F, Fut>(allowed_keys: HashSet<String>, resolve_fn: F, action_id: String) -> Self
-    where
-        F: Fn(&str) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Box<dyn std::any::Any + Send + Sync>, CoreError>>
-            + Send
-            + 'static,
-    {
+    /// An accessor for the slots `manifest` binds at `site`, reading them for
+    /// the tenant in `source`. `action` names the action in a refusal.
+    pub(crate) fn new(
+        manifest: Option<&ExecutionBindingManifestV2>,
+        site: &ExecutionBindingSiteV2,
+        source: Option<(Arc<dyn CredentialSlotResolver>, TenantScope)>,
+        cancel: CancellationToken,
+        action: String,
+    ) -> Self {
+        let bindings = manifest
+            .into_iter()
+            .flat_map(ExecutionBindingManifestV2::entries)
+            .filter(|entry| entry.site() == site)
+            .filter_map(|entry| match entry.target() {
+                ExecutionBindingTargetV2::Credential {
+                    credential_id,
+                    contract,
+                } => Some((
+                    entry.slot_key().to_owned(),
+                    (*credential_id, contract.clone()),
+                )),
+                _ => None,
+            })
+            .collect();
         Self {
-            allowed_keys,
-            resolve_fn: Arc::new(move |id: &str| {
-                Box::pin(resolve_fn(id))
-                    as Pin<
-                        Box<
-                            dyn Future<
-                                    Output = Result<
-                                        Box<dyn std::any::Any + Send + Sync>,
-                                        CoreError,
-                                    >,
-                                > + Send,
-                        >,
-                    >
-            }),
-            action_id,
+            bindings,
+            source,
+            cancel,
+            action,
         }
     }
 
-    /// Returns `true` if `id` is permitted by the allowlist.
-    ///
-    /// Deny-by-default: an **empty** allowlist permits nothing.
-    /// A **non-empty** allowlist permits only listed keys.
-    fn is_allowed(&self, id: &str) -> bool {
-        self.allowed_keys.contains(id)
+    /// Resolves `slot`, or `None` when the manifest does not bind it.
+    async fn read(&self, slot: &str) -> Option<Result<Box<dyn Any + Send + Sync>, CoreError>> {
+        let (credential_id, contract) = self.bindings.get(slot)?;
+        let Some((resolver, scope)) = &self.source else {
+            return Some(Err(CoreError::credential_unusable(
+                contract.key().clone(),
+                "this engine has no credential store",
+            )));
+        };
+        let resolved = resolver
+            .resolve_slot(
+                scope,
+                *credential_id,
+                contract.key().clone(),
+                required_capabilities(contract),
+                self.cancel.clone(),
+            )
+            .await;
+        Some(match resolved {
+            Ok(guard) => Ok(Box::new(guard)),
+            Err(error) => {
+                tracing::debug!(
+                    credential.key = contract.key().as_str(),
+                    slot,
+                    %error,
+                    "credential slot could not be read"
+                );
+                Err(slot_error(contract.key().clone(), error))
+            },
+        })
     }
 }
 
 impl fmt::Debug for EngineCredentialAccessor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EngineCredentialAccessor")
-            .field("allowed_keys", &self.allowed_keys)
-            .field("resolve_fn", &"<fn>")
-            .field("action_id", &self.action_id)
-            .finish()
+            .field("slots", &self.bindings.keys())
+            .field("action", &self.action)
+            .finish_non_exhaustive()
     }
 }
 
-impl nebula_core::accessor::CredentialAccessor for EngineCredentialAccessor {
-    /// Check whether a credential key is accessible.
-    ///
-    /// Returns `true` only if `key` is permitted by the allowlist.
-    /// Deny-by-default: an empty allowlist always yields `false`.
-    ///
-    /// Note: this is a synchronous check against the allowlist only.
-    /// It does not verify the credential exists in the store.
-    fn has(&self, key: &CredentialKey) -> bool {
-        self.is_allowed(key.as_str())
+impl CredentialAccessor for EngineCredentialAccessor {
+    /// Whether the slot is bound. Says nothing about whether the credential
+    /// can be used now.
+    fn has(&self, slot: &CredentialKey) -> bool {
+        self.bindings.contains_key(slot.as_str())
     }
 
-    /// Resolve a credential by key.
-    ///
     /// # Errors
     ///
-    /// - [`CoreError::CredentialAccessDenied`] — if `key` is not in the allowlist (including the
-    ///   deny-by-default case of an empty allowlist).
-    /// - Any error returned by the underlying resolver function.
-    ///
-    /// # Cancel safety
-    ///
-    /// This method is cancel-safe. If the future is dropped before completion,
-    /// no state is modified.
+    /// - [`CoreError::CredentialAccessDenied`] when the slot is not bound.
+    /// - [`CoreError::CredentialNotFound`] when the bound credential is gone.
+    /// - [`CoreError::CredentialUnavailable`] when it exists and cannot be used.
     fn resolve_any(
         &self,
-        key: &CredentialKey,
-    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send + Sync>, CoreError>> {
-        let key_str = key.as_str();
-        if !self.is_allowed(key_str) {
-            let capability = format!("credential:{key_str}");
-            let action_id = self.action_id.clone();
-            return Box::pin(async move {
+        slot: &CredentialKey,
+    ) -> BoxFuture<'_, Result<Box<dyn Any + Send + Sync>, CoreError>> {
+        let slot = slot.as_str().to_owned();
+        Box::pin(async move {
+            self.read(&slot).await.unwrap_or_else(|| {
                 Err(CoreError::CredentialAccessDenied {
-                    capability,
-                    action_id,
+                    capability: format!("credential:{slot}"),
+                    action_id: self.action.clone(),
                 })
-            });
-        }
-        let key_owned = key_str.to_owned();
-        let resolve_fn = Arc::clone(&self.resolve_fn);
-        Box::pin(async move { (resolve_fn)(&key_owned).await })
+            })
+        })
     }
 
-    /// Try to resolve a credential by key, returning `None` if not in allowlist.
-    ///
-    /// Unlike `resolve_any`, this does not error on disallowed keys — it
-    /// returns `Ok(None)` instead, matching the "optional dependency" pattern.
+    /// `None` only when the slot is not bound; a bound credential that cannot
+    /// be used is an error, as in [`resolve_any`](Self::resolve_any).
     fn try_resolve_any(
         &self,
-        key: &CredentialKey,
-    ) -> BoxFuture<'_, Result<Option<Box<dyn std::any::Any + Send + Sync>>, CoreError>> {
-        let key_str = key.as_str();
-        if !self.is_allowed(key_str) {
-            return Box::pin(async { Ok(None) });
-        }
-        let key_owned = key_str.to_owned();
-        let resolve_fn = Arc::clone(&self.resolve_fn);
-        Box::pin(async move { (resolve_fn)(&key_owned).await.map(Some) })
+        slot: &CredentialKey,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn Any + Send + Sync>>, CoreError>> {
+        let slot = slot.as_str().to_owned();
+        Box::pin(async move { self.read(&slot).await.transpose() })
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use nebula_core::{accessor::CredentialAccessor, credential_key};
+fn required_capabilities(contract: &CredentialBindingContractV2) -> Capabilities {
+    contract
+        .required_capabilities()
+        .iter()
+        .fold(Capabilities::empty(), |set, capability| {
+            set | match capability {
+                CredentialCapability::Interactive => Capabilities::INTERACTIVE,
+                CredentialCapability::Refreshable => Capabilities::REFRESHABLE,
+                CredentialCapability::Revocable => Capabilities::REVOCABLE,
+                CredentialCapability::Testable => Capabilities::TESTABLE,
+            }
+        })
+}
 
-    use super::*;
-
-    /// Builds an accessor with the given allowed keys and a stub resolver.
-    ///
-    /// The stub resolver always fails with "not implemented in stub". Use
-    /// [`make_succeeding_accessor`] when resolver success is needed.
-    fn make_accessor(allowed: impl IntoIterator<Item = &'static str>) -> EngineCredentialAccessor {
-        let allowed_keys: HashSet<String> = allowed.into_iter().map(str::to_owned).collect();
-        EngineCredentialAccessor::new(
-            allowed_keys,
-            |_id: &str| async {
-                Err(CoreError::CredentialNotConfigured(
-                    "not implemented in stub".to_owned(),
-                ))
-            },
-            "test_action".to_owned(),
-        )
-    }
-
-    /// Builds an accessor whose resolver always returns the given error.
-    fn make_failing_accessor(
-        allowed: impl IntoIterator<Item = &'static str>,
-        err: CoreError,
-    ) -> EngineCredentialAccessor {
-        let allowed_keys: HashSet<String> = allowed.into_iter().map(str::to_owned).collect();
-        EngineCredentialAccessor::new(
-            allowed_keys,
-            move |_id: &str| {
-                let err = err.clone();
-                async move { Err(err) }
-            },
-            "test_action".to_owned(),
-        )
-    }
-
-    #[test]
-    fn has_returns_true_for_allowed_key() {
-        let accessor = make_accessor(["declared_key"]);
-        assert!(accessor.has(&credential_key!("declared_key")));
-    }
-
-    #[test]
-    fn has_returns_false_for_undeclared_key() {
-        let accessor = make_accessor(["declared_key"]);
-        assert!(!accessor.has(&credential_key!("undeclared_key")));
-    }
-
-    #[test]
-    fn has_returns_false_for_empty_allowlist() {
-        let accessor = make_accessor([]);
-        assert!(!accessor.has(&credential_key!("anything")));
-    }
-
-    #[tokio::test]
-    async fn rejects_undeclared_key() {
-        let accessor = make_accessor(["declared_key"]);
-        let result = accessor
-            .resolve_any(&credential_key!("undeclared_key"))
-            .await;
-        assert!(
-            matches!(result, Err(CoreError::CredentialAccessDenied { .. })),
-            "expected CredentialAccessDenied, got {result:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn allows_declared_key_and_delegates_to_resolver() {
-        let allowed_keys: HashSet<String> = HashSet::from(["my_credential".to_string()]);
-
-        let accessor = EngineCredentialAccessor::new(
-            allowed_keys,
-            |_id: &str| async {
-                Err(CoreError::credential_not_found(credential_key!(
-                    "resolver_reached"
-                )))
-            },
-            "test_action".to_owned(),
-        );
-
-        let result = accessor
-            .resolve_any(&credential_key!("my_credential"))
-            .await;
-        // The resolver was called — we get CredentialNotFound, not AccessDenied.
-        assert!(
-            matches!(result, Err(CoreError::CredentialNotFound { .. })),
-            "expected CredentialNotFound from resolver, got {result:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn resolve_any_denies_every_key_when_allowlist_is_empty() {
-        let accessor = make_accessor([]);
-        let result = accessor.resolve_any(&credential_key!("any_key")).await;
-        assert!(
-            matches!(result, Err(CoreError::CredentialAccessDenied { .. })),
-            "empty allowlist must deny; got {result:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn access_denied_contains_credential_capability_name_and_action_id() {
-        let accessor = make_accessor(["allowed"]);
-        let err = accessor
-            .resolve_any(&credential_key!("secret_key"))
-            .await
-            .unwrap_err();
-        match err {
-            CoreError::CredentialAccessDenied {
-                capability,
-                action_id,
-            } => {
-                assert_eq!(capability, "credential:secret_key");
-                assert_eq!(action_id, "test_action");
-            },
-            other => panic!("expected CredentialAccessDenied, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn resolver_error_propagates_for_allowed_key() {
-        let accessor = make_failing_accessor(
-            ["my_key"],
-            CoreError::credential_not_found(credential_key!("transient_failure")),
-        );
-        let result = accessor.resolve_any(&credential_key!("my_key")).await;
-        assert!(
-            matches!(result, Err(CoreError::CredentialNotFound { .. })),
-            "expected CredentialNotFound, got {result:?}"
-        );
-    }
-
-    #[test]
-    fn debug_redacts_resolve_fn() {
-        let accessor = make_accessor(["k"]);
-        let debug = format!("{accessor:?}");
-        assert!(debug.contains("<fn>"));
-        assert!(!debug.contains("resolve_fn: Arc"));
-    }
-
-    #[tokio::test]
-    async fn denied_request_never_invokes_resolver() {
-        use std::sync::atomic::{AtomicU32, Ordering as AOrdering};
-        let calls = Arc::new(AtomicU32::new(0));
-        let calls_inner = calls.clone();
-        let accessor = EngineCredentialAccessor::new(
-            HashSet::new(), // deny-by-default
-            move |_id: &str| {
-                let calls = calls_inner.clone();
-                async move {
-                    calls.fetch_add(1, AOrdering::Relaxed);
-                    Err(CoreError::credential_not_found(credential_key!(
-                        "resolver_not_called"
-                    )))
-                }
-            },
-            "test_action".to_owned(),
-        );
-
-        let _ = accessor.resolve_any(&credential_key!("anything")).await;
-        assert_eq!(
-            calls.load(AOrdering::Relaxed),
-            0,
-            "resolver must not run when denied"
-        );
-    }
+/// What a failed read means to the node.
+///
+/// The text ends up in the node's record, so every text here is static. The
+/// waits are those a resource with the same credential would ask for.
+fn slot_error(key: CredentialKey, error: CredentialSlotResolveError) -> CoreError {
+    use CredentialSlotResolveError as E;
+    let (detail, retry_after) = match error {
+        E::NotFound => return CoreError::credential_not_found(key),
+        E::RefreshInFlight { retry_after } => {
+            ("the credential is being refreshed", Some(retry_after))
+        },
+        E::ReauthRequired => (
+            "the account owner has to log in again",
+            Some(CredentialUnavailableReason::ReauthRequired.retry_after()),
+        ),
+        E::OperationBlocked { .. } => (
+            "an operation on the credential has not finished",
+            Some(CredentialUnavailableReason::OperationBlocked.retry_after()),
+        ),
+        E::Unavailable => (
+            "the credential store is unavailable",
+            Some(CredentialUnavailableReason::CheckUnavailable.retry_after()),
+        ),
+        E::Cancelled => ("the read was cancelled", None),
+        E::Revoked => return CoreError::credential_unusable(key, "the credential is revoked"),
+        E::WrongCredentialKey => {
+            return CoreError::credential_unusable(key, "the credential is of another type");
+        },
+        E::MissingCapabilities => {
+            return CoreError::credential_unusable(
+                key,
+                "the credential type lacks an operation this slot needs",
+            );
+        },
+        _ => {
+            return CoreError::credential_unusable(key, "the stored credential cannot be read");
+        },
+    };
+    CoreError::credential_retry_later(key, detail, retry_after)
 }

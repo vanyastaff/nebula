@@ -57,7 +57,7 @@
 | `ActionResult<T>`, `TerminationReason`, `WaitCondition`, `BranchKey` | `src/result.rs:40,195,297` |
 | `ActionOutput<T>`, `OutputEnvelope`, `DeferredOutput` | `src/output.rs` |
 | `ActionContext`/`TriggerContext` + `ActionRuntimeContext`/`TriggerRuntimeContext` | `src/context.rs:81,108,144,397` |
-| `#[derive(Action)]` + `#[action_phantom]` (proc-macro) | `macros/src/lib.rs` (re-export `lib.rs:126`) |
+| `#[derive(Action)]` (proc-macro) | `macros/src/lib.rs` |
 | `TestActionContext`, `Spy*`, `StatefulTestHarness` | `src/testing.rs` |
 | Webhook-провайдеры Slack/Stripe/Generic + `WebhookActionFactory` | `src/webhook/providers/`, `src/webhook/factory.rs:163` |
 
@@ -87,7 +87,7 @@ Dev: `nebula-credential-macros`, `nebula-expression`, `trybuild`, `insta`, `rste
 - `context.rs` — capability-трейты контекстов + runtime-реализации.
 - `error.rs` / `result.rs` / `output.rs` — типизированные ошибки, flow-control результат, выходные данные.
 - `metadata.rs` / `port.rs` / `idempotency.rs` / `capability.rs` / `validation.rs` / `testing.rs` / `macros.rs` / `prelude.rs` — метаданные, порты, дедуп-ключ, Noop/default capability, валидация пакета, тест-утилиты, assert-макросы.
-- `macros/` (крейт `nebula-action-macros`) — derive `Action`, `#[action_phantom]`, field_slots-парсер `#[resource]`/`#[credential]`.
+- `macros/` (крейт `nebula-action-macros`) — derive `Action`, field_slots-парсер `#[resource]`/`#[credential]`.
 
 ## 5. Инварианты и контракты
 
@@ -147,9 +147,11 @@ Dev: `nebula-credential-macros`, `nebula-expression`, `trybuild`, `insta`, `rste
 `nebula-action` — **consumer-сторона** обоих редизайнов, не их площадка. Его контракт авторинга прямо опирается
 на типы из credential/resource, поэтому консолидация затрагивает его dep-пути и типы guard'ов.
 
-- **Credential-слоты.** `#[credential(key = "…")]`-поле держит `CredentialGuard<C::Scheme>` —
-  **спроецированную auth-схему**, не сам тип credential. Фреймворк проецирует state→scheme до заполнения слота.
-  Re-export `CredentialGuard`/`CredentialRef` живёт в `lib.rs:132`. После ADR-0092 credential схлопывается в
+- **Credential-слоты.** `#[credential(key = "…")]`-поле имеет тип `CredentialHandle<C>`: автор называет **тип
+  credential**, а в поле лежит его готовый материал (`CredentialGuard<C::Scheme>`). Фреймворк проецирует state→scheme
+  до заполнения слота. Отказ слота несёт причину: временная (идёт обновление, хранилище недоступно, нужен новый вход)
+  остаётся retryable, постоянная (отозван, удалён, другой тип) — fatal. Необязательный слот равен `None`, только если
+  ничего не привязано. После ADR-0092 credential схлопывается в
   ОДИН крейт (contract+runtime+`CredentialService`+builtin); крейты `credential-runtime`/`builtin`/`testutil`/`vault`
   УДАЛЕНЫ. Для `nebula-action` это означает: те же типы guard'а, но из единого `nebula-credential` — точка
   проекции state→scheme должна уважать correction «policy(&State) driving routing» и `CredentialSelector` owner-isolation
@@ -162,14 +164,14 @@ Dev: `nebula-credential-macros`, `nebula-expression`, `trybuild`, `insta`, `rste
   потребляет уже-резолвленный/уже-ротированный guard, не участвует в fan-out-механике.
 - **Bind-population seam (M12.4).** `FromWorkflowNode::from_workflow_node` — **то самое место**, где slot-bindings
   резолвятся: derive читает `node.resource_binding(slot)` / `node.credential_binding(slot)` (fallback на
-  provider contract key для resource-слота), зовёт `ctx.resource_handle_by_id::<R>` / `ctx.resolve_credential_by_id::<C>`,
+  provider contract key для resource-слота), зовёт `ctx.resource_handle_by_id::<R>` / `ctx.credential_by_slot::<C>`,
   собирает `Self`. Это consumer-конец producer-gap'а bind-population — `slot_bindings` отделены от `parameters`,
   привязка к конкретному `CredentialId`/resource-id идёт через ADR-0042 hybrid-механизм (default=slot key,
   override через `node.slot_bindings`). Values-only persistence: схема приходит из зарегистрированных типов
   (`HasSchema` → `nebula-metadata` → API catalog), не из inline-значений.
 - **Что меняется:** dep-пути (всё credential — из одного крейта за sole-public-`nebula-sdk`), потенциально
   упрощение re-export-блока в `lib.rs`. **Что остаётся:** сама форма слотов (`#[credential]`/`#[resource]`,
-  `CredentialGuard<Scheme>`, `ResourceHandle<R>`), `FromWorkflowNode`-seam, webhook «секрет не через dyn»-инвариант,
+  `CredentialHandle<C>`, `ResourceHandle<R>`), `FromWorkflowNode`-seam, webhook «секрет не через dyn»-инвариант,
   routing-по-трейту. Lease — first-class на стороне credential; action видит его опосредованно через guard, не как
   собственный примитив. [Phase-5 authoring](../../schema/docs/PHASE5_PROPERTY.md) — target design,
   implementation pending; текущие field-атрибуты слотов остаются implementation baseline.
@@ -179,11 +181,6 @@ Dev: `nebula-credential-macros`, `nebula-expression`, `trybuild`, `insta`, `rste
 - ~~Заменить `nebula-action-types.md` этим DESIGN.md~~ — сделано (Напряжение №2).
 - ~~Починить stale derive-doc~~ — сделано (Напряжение №1).
 - ~~Снять долг Cargo.toml~~ — сделано (Напряжения №5/№6).
-- **Согласовать re-export-блок credential** (`lib.rs:132`) с пост-0092 топологией: после коллапса credential-крейтов
-  проверить, что `CredentialGuard`/`CredentialRef` приходят из единого `nebula-credential`, и нет ли осиротевших путей
-  к удалённым `credential-runtime`/`builtin`.
-  *Сверено 2026-09-29:* `CredentialGuard`/`CredentialRef` реэкспортируются из единого `nebula-credential`
-  (`src/lib.rs`), осиротевших путей к удалённым крейтам нет.
 - **Checkpoint contract:** публичный выбор cadence удалён. Поле `checkpoint_policy` остаётся
   приватным wire evidence: новые metadata и планы записывают `inherit`, исторические значения
   сохраняются при чтении, но non-default не проходят readmission, registry compatibility и

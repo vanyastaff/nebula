@@ -1,17 +1,7 @@
-//! Proc-macro crate for the `Action` derive macro and `#[action_phantom]` attribute macro.
+//! Proc-macro crate for the `Action` derive macro.
 //!
-//! - `#[derive(Action)]` generates `DeclaresDependencies` and `Action` trait impls with
-//!   `metadata()`.
-//! - `#[action_phantom]` rewrites `CredentialRef<dyn X>` field types to `CredentialRef<dyn
-//!   XPhantom>` per Tech Spec 2.7.
-//!
-//! ## Why a separate name from `#[action(...)]`
-//!
-//! `#[derive(Action)]` declares `#[action(key =..., name =...,...)]` as an inert helper
-//! attribute. Naming the rewriter `#[action]` (no args) and putting it in scope would create a
-//! conceptual collision on the same struct - two different `#[action]` mean different things. The
-//! rewriter is therefore named `#[action_phantom]` to match its job (phantom-shim rewrite for
-//! action structs) and to keep the helper attribute's namespace clean.
+//! `#[derive(Action)]` generates the `DeclaresDependencies`, `Action` and
+//! `FromWorkflowNode` implementations of an action struct.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -22,7 +12,6 @@ extern crate proc_macro;
 use proc_macro::TokenStream;
 
 mod action;
-mod action_attr;
 mod action_attrs;
 mod field_slots;
 
@@ -66,51 +55,4 @@ mod field_slots;
 #[proc_macro_derive(Action, attributes(action, nebula, resource, credential))]
 pub fn derive_action(input: TokenStream) -> TokenStream {
     nebula_macro_support::paths::resolve_generated_crate_paths(action::derive(input).into()).into()
-}
-
-/// Attribute macro for action structs with capability-bound credential fields.
-///
-/// Rewrites every `CredentialRef<dyn X>` field on the annotated struct to
-/// `CredentialRef<dyn XPhantom>` in the emitted item. Concrete-typed
-/// fields (Pattern 1: `CredentialRef<ConcreteCredential>`) and any
-/// non-`CredentialRef` field are pass-through.
-///
-/// Apply *before* `#[derive(Action)]` when both are needed - the
-/// attribute rewrites first, then the derive sees the rewritten field
-/// types and generates impls against the phantom-suffixed `dyn`.
-///
-/// The name disambiguates from `#[action(...)]` - that container
-/// attribute is consumed by `#[derive(Action)]` (key / name / etc.).
-/// `#[action_phantom]` is the rewriter; `#[action(...)]` is metadata.
-///
-/// # Example
-///
-/// For a compiling end-to-end example, see the runnable doctest on
-/// `nebula_action::action_phantom` in the parent crate.
-///
-/// ```text
-/// use nebula_action_macros::{action_phantom, Action};
-/// use nebula_credential::CredentialRef;
-///
-/// #[action_phantom]
-/// #[derive(Action)]
-/// #[action(key = "bitbucket.repo.fetch", name = "Fetch Repo")]
-/// pub struct BitbucketRepoFetch {
-/// pub bb: CredentialRef<dyn BitbucketBearer>,
-/// // - emitted as `CredentialRef<dyn BitbucketBearerPhantom>`
-/// }
-/// ```
-///
-/// # Diagnostics
-///
-/// The rewrite is silent - Tech Spec 2.7 line 487 codifies "rewrites
-/// silently". Pattern 1 fields and non-`CredentialRef` fields surface
-/// the standard rustc diagnostics for any errors in their declaration;
-/// no extra error emission from this macro.
-#[proc_macro_attribute]
-pub fn action_phantom(args: TokenStream, input: TokenStream) -> TokenStream {
-    nebula_macro_support::paths::resolve_generated_crate_paths(
-        action_attr::expand(args, input).into(),
-    )
-    .into()
 }

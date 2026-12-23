@@ -67,6 +67,27 @@ changes are expected between minor releases — call them out here.
   | `RefreshStrategyKind::Lease`, `RefreshStrategyKind::Watched` | delete; no scheme family could declare them |
   | metrics `nebula.credential.dynamic_lease_*` | none; nothing counted them |
 
+- **An action can hold a credential.** A `#[credential]` slot of an action never
+  compiled with a real credential type: the derive read the material as the type.
+  The slot is now `CredentialHandle<C>`, which names the credential type and holds
+  its material. A slot that cannot be filled fails the node with its reason, which
+  the node's record now shows ("credential slot `token`: the credential is
+  revoked"): every failure used to say "fatal action failure" and none was retried,
+  not even a refresh in flight, and an optional slot turned each of them into `None`. A
+  workflow that names a deleted credential or resource for an optional slot no
+  longer starts; the slot used to be left empty.
+
+  | Before | After |
+  |---|---|
+  | `#[credential] token: CredentialGuard<..>`, `Option<..>` and `Lazy<..>` of it | `CredentialHandle<C>`, `Option<CredentialHandle<C>>` |
+  | `ActionContextExt::resolve_credential_by_id::<C>(id)` | `credential_by_slot::<C>(slot)`, `try_credential_by_slot::<C>(slot)` |
+  | `CredentialContextExt` (`credential_by_id`, `has_credential_id`) | a slot, or `ctx.credentials()` |
+  | `TestContextBuilder::with_credential(scheme)`, `with_credential_snapshot(key, snapshot)` | `with_credential::<C>(slot, scheme)` |
+  | `CredentialSnapshot`, `SnapshotError`, `CredentialRecord`, `CredentialAccessError`, `SchemeMismatch` | delete; only the test context used them |
+  | `CredentialRef`, `#[action_phantom]`, `#[capability]`, `nebula_core::Lazy` | delete; nothing could resolve them |
+  | `CoreError::CredentialNotFound` for every failed slot | that, or `CoreError::CredentialUnavailable` with a reason and whether to retry |
+  | `EngineCredentialAccessor::new(allowed_keys, resolve_fn, action_id)` | built by the engine from the binding manifest |
+
 - **`Provider::on_credential_refresh` says what it did with the instance.** It
   returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
   `Applied` when the instance works with the new credential, `Replace` when it

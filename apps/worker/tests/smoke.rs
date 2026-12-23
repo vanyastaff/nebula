@@ -457,16 +457,17 @@ async fn run_until(
     let cancel = CancellationToken::new();
     let handle = runtime.spawn(cancel.clone());
 
-    // Bounded poll loop: yield + advance virtual time until `expected` or budget exhausted.
-    // 200 iterations × 10 ms virtual = 2 s virtual time. A worker that never ticks fails here.
+    // Bounded poll loop: 200 iterations × 10 ms virtual = 2 s virtual time. A worker that never
+    // ticks fails here. The paused clock moves a sleep forward only once every task is idle, and
+    // that includes the threads that evaluate expressions; advancing it by hand would use the
+    // budget up while such a thread still waits for a CPU.
     let mut status = None;
     for _ in 0..200 {
-        tokio::task::yield_now().await;
         status = read_status(stores, execution_id).await;
         if status == Some(expected) {
             break;
         }
-        tokio::time::advance(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
     cancel.cancel();

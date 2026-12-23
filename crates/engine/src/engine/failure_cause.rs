@@ -1,36 +1,43 @@
-//! What a failed action's error says about the resource that failed it.
+//! What a failed action's error says about the credential slot or the resource
+//! that failed it.
 
 use std::{collections::HashMap, error::Error as _};
 
-use nebula_action::ActionError;
+use nebula_action::{ActionError, CredentialSlotError};
 use nebula_core::{CoreError, ResourceKey};
 use nebula_error::{Classify, ErrorCode};
 use nebula_resource::call::OperationError;
 
-use super::BoundRow;
+use crate::resource::BoundRow;
 
-/// The part of an action's error that a resource wrote.
+/// The part of an action's error that a credential slot or a resource wrote.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ResourceCause {
+pub(crate) struct FailureCause {
     /// Which failure it was.
     pub(crate) code: ErrorCode,
     /// What happened, where that text is known to quote no provider.
     pub(crate) text: Option<String>,
 }
 
-/// Why a resource failed the action, if one did.
+/// Why a credential slot or a resource failed the action, if one did.
 ///
 /// An action's error may quote a provider's answer, so its text never reaches a
-/// record. Two texts cannot: a managed call's error is a static string and typed
-/// facts, and the refusal of a row in `rows`, the node's stored resources, is
-/// the engine's own.
-pub(crate) fn resource_cause(
+/// record. Three texts cannot: a slot's error is its key and a static reason, a
+/// managed call's error is a static string and typed facts, and the refusal of
+/// a row in `rows`, the node's stored resources, is the engine's own.
+pub(crate) fn failure_cause(
     error: &ActionError,
     rows: Option<&HashMap<ResourceKey, BoundRow>>,
-) -> Option<ResourceCause> {
+) -> Option<FailureCause> {
     let source = error.source()?;
+    if let Some(slot) = source.downcast_ref::<CredentialSlotError>() {
+        return Some(FailureCause {
+            code: slot.code().clone(),
+            text: Some(slot.to_string()),
+        });
+    }
     if let Some(call) = source.downcast_ref::<OperationError>() {
-        return Some(ResourceCause {
+        return Some(FailureCause {
             code: call.code(),
             text: Some(call.to_string()),
         });
@@ -46,12 +53,12 @@ pub(crate) fn resource_cause(
                 _ => None,
             })
     {
-        return Some(ResourceCause {
+        return Some(FailureCause {
             code: refusal.code().clone(),
             text: Some(refused.to_string()),
         });
     }
-    Some(ResourceCause {
+    Some(FailureCause {
         code: refused.code(),
         text: None,
     })
@@ -61,7 +68,8 @@ pub(crate) fn resource_cause(
 mod tests {
     use nebula_resource::ErrorKind;
 
-    use super::{super::RowRefusal, *};
+    use super::*;
+    use crate::resource::RowRefusal;
 
     const PROVIDER_TEXT: &str = "password `hunter2` was refused";
 
@@ -75,7 +83,7 @@ mod tests {
 
     #[test]
     fn a_managed_call_says_what_happened() {
-        let cause = resource_cause(&OperationError::rejected("404 Not Found").into(), None)
+        let cause = failure_cause(&OperationError::rejected("404 Not Found").into(), None)
             .expect("the call failed the action");
         assert_eq!(cause.code.as_str(), "RESOURCE:PERMANENT");
         assert!(
@@ -89,7 +97,7 @@ mod tests {
     fn a_refused_row_says_why() {
         let refusal = RowRefusal::several_rows();
         let error = ActionError::from(refusal.to_core_error(&db()));
-        let cause = resource_cause(&error, Some(&refused(refusal))).expect("the row was refused");
+        let cause = failure_cause(&error, Some(&refused(refusal))).expect("the row was refused");
         assert_eq!(cause.code.as_str(), "ENGINE:RESOURCE_ROWS_AMBIGUOUS");
         assert!(
             cause
@@ -107,10 +115,10 @@ mod tests {
             .to_core_error();
         assert!(foreign.to_string().contains(PROVIDER_TEXT));
         for rows in [None, Some(refused(RowRefusal::several_rows()))] {
-            let cause = resource_cause(&foreign.clone().into(), rows.as_ref()).expect("a cause");
+            let cause = failure_cause(&foreign.clone().into(), rows.as_ref()).expect("a cause");
             assert_eq!(
                 cause,
-                ResourceCause {
+                FailureCause {
                     code: ErrorCode::new("CORE:RESOURCE_UNAVAILABLE"),
                     text: None,
                 }
@@ -118,16 +126,16 @@ mod tests {
         }
         // A managed call drops the text of the error it was made from.
         let call = OperationError::from(nebula_resource::Error::permanent(PROVIDER_TEXT));
-        let cause = resource_cause(&call.into(), None).expect("a cause");
+        let cause = failure_cause(&call.into(), None).expect("a cause");
         assert!(cause.text.is_some_and(|text| !text.contains("hunter2")));
     }
 
     #[test]
-    fn an_actions_own_failure_has_no_resource_cause() {
+    fn an_actions_own_failure_has_no_cause() {
         assert_eq!(
-            resource_cause(&ActionError::fatal(PROVIDER_TEXT), None),
+            failure_cause(&ActionError::fatal(PROVIDER_TEXT), None),
             None
         );
-        assert_eq!(resource_cause(&ActionError::Cancelled, None), None);
+        assert_eq!(failure_cause(&ActionError::Cancelled, None), None);
     }
 }

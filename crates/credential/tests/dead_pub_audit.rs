@@ -5,8 +5,8 @@
 #[expect(unused_imports)]
 use nebula_credential::{
     AuthScheme, CredentialContext, CredentialDefinition, CredentialError, CredentialId,
-    CredentialRecord, CredentialRegistry, CredentialSnapshot, CredentialState, Interactive,
-    PendingStateStore, Refreshable, Revocable, SecretString, TestFailureCode, Testable,
+    CredentialRegistry, CredentialState, Interactive, PendingStateStore, Refreshable, Revocable,
+    SecretString, TestFailureCode, Testable,
 };
 
 #[test]
