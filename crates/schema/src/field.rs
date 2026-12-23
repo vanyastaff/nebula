@@ -875,6 +875,7 @@ impl CodeField {
     }
 }
 
+// The value is a `File`, or a list of them with `multiple`.
 define_field!(FileField {
     accept: Option<String> = None,
     max_size: Option<u64> = None,
@@ -882,14 +883,16 @@ define_field!(FileField {
 } expr: ExpressionMode::Allowed);
 
 impl FileField {
-    /// Limit accepted file MIME patterns.
+    /// Suggest accepted MIME patterns to the form. The server does not check
+    /// them.
     #[must_use]
     pub fn accept(mut self, mime: impl Into<String>) -> Self {
         self.accept = Some(mime.into());
         self
     }
 
-    /// Set maximum file size in bytes.
+    /// Suggest a maximum file size in bytes to the form. The server does not
+    /// check it.
     #[must_use]
     pub const fn max_size(mut self, bytes: u64) -> Self {
         self.max_size = Some(bytes);
@@ -1501,7 +1504,7 @@ impl Property {
         Ok(CodeField::with_key(key))
     }
 
-    /// Create `FileField`.
+    /// Create `FileField`, whose value is a [`File`](crate::File).
     #[must_use]
     pub fn file(key: FieldKey) -> FileField {
         FileField::new(key)

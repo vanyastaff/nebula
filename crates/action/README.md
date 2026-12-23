@@ -227,7 +227,7 @@ Generic factories (`GenericStatelessFactory<A>`, `GenericStatefulFactory<A>`, �
 
 - `ActionDefinition`, `ActionMetadataBuilder` — static type descriptor (key, version, ports, isolation, category).
 - `ActionResult` — execution result with flow-control intent (Success, Skip, Branch, Wait, Stop, Fail).
-- `ActionOutput` — first-class output type: inline value, blob ref, stream.
+- `ActionOutput` — first-class output type: value, binary data, reference, deferred result, collection. The next node reads binary data as a `nebula_schema::File`; an action can also put a `File` in its own `Output`. A node that reads a deferred result or a reference fails, because the engine neither waits nor reads external storage yet.
 - `ActionError`, `RetryHintCode` — typed error distinguishing retryable from fatal.
 - `Context`, `ActionContext`, `TriggerContext`, `ActionContextExt` — execution context traits + extension helpers (`resource_handle_by_id`, `try_resource_handle_by_id`, `resolve_credential_by_id`). `ActionRuntimeContext::has_resource` checks a key; there is no raw resource accessor on the context since 0.27.0.
 - `Dependencies`, `SlotField`, `SlotKind` (re-exported from `nebula-core`) — declarative slot metadata.

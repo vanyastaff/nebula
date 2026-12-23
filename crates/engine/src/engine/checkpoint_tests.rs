@@ -306,6 +306,79 @@ async fn resume_does_not_activate_an_all_dead_join() {
     assert_eq!(saved["node_states"][join.as_str()]["state"], "skipped");
 }
 
+/// The first resume completes the overdue wait; the second one starts from the
+/// evidence that the first left, as after a crash before `b` started.
+#[tokio::test]
+async fn a_completed_wait_keeps_its_unfinished_output_from_the_next_node() {
+    let (a, b) = (node_key!("a"), node_key!("b"));
+    let workflow = make_workflow(
+        vec![
+            NodeDefinition::new(a.clone(), "A", "core", "echo").unwrap(),
+            NodeDefinition::new(b.clone(), "B", "core", "echo").unwrap(),
+        ],
+        vec![Connection::new(a.clone(), b.clone())],
+    );
+    let picture = nebula_action::ActionOutput::Deferred(Box::new(nebula_action::DeferredOutput {
+        handle_id: "job".to_owned(),
+        resolution: nebula_action::Resolution::Await {
+            channel_id: "drawn".to_owned(),
+        },
+        expected: nebula_action::ExpectedOutput::Dynamic,
+        progress: None,
+        producer: nebula_action::Producer {
+            kind: nebula_action::ProducerKind::AiModel,
+            name: None,
+            version: None,
+        },
+        retry: None,
+        timeout: None,
+    }));
+    let wait = ActionResult::Wait {
+        condition: WaitCondition::Duration {
+            duration: Duration::from_secs(1),
+        },
+        timeout: None,
+        partial_output: Some(picture),
+    };
+    let mut evidence = checkpoint::action_checkpoint(&wait).unwrap();
+
+    for state_of_a in [NodeState::Waiting, NodeState::Completed] {
+        let registry = Arc::new(ActionRegistry::new());
+        registry
+            .register_stateless_instance(CheckpointEcho(EchoHandler))
+            .expect("valid test catalog definition");
+        let stores = TestStores::new();
+        let (engine, _) = make_engine(registry);
+        let id = ExecutionId::new();
+        let mut state = ExecutionState::new(id, workflow.id, &[a.clone(), b.clone()]);
+        state.transition_status(ExecutionStatus::Running).unwrap();
+        state.start_node_attempt(a.clone()).unwrap();
+        state.transition_node(a.clone(), state_of_a).unwrap();
+        if state_of_a == NodeState::Waiting {
+            let overdue = Utc::now() - chrono::TimeDelta::seconds(1);
+            let node = state.node_states.get_mut(&a).unwrap();
+            node.arm_wait_completion(overdue);
+        }
+        let nodes = state.checkpoint.as_mut().unwrap();
+        nodes.insert(a.clone(), evidence);
+
+        let engine = stores
+            .attach_exact(engine, &workflow, serde_json::to_value(state).unwrap())
+            .await;
+        let result = engine
+            .resume_execution(&crate::store_seam::single_tenant_scope(), id)
+            .await
+            .unwrap();
+        assert!(!result.is_success(), "a was {state_of_a:?}");
+        assert!(result.node_errors[&b].contains("not ready yet"));
+
+        let (_, saved) = stores.get_state(id).await.unwrap().unwrap();
+        let saved = &saved["checkpoint"]["nodes"][a.as_str()];
+        assert_eq!(saved["kind"], "timer_completed");
+        evidence = serde_json::from_value(saved.clone()).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn resume_counts_distinct_ports_from_same_source_once_each() {
     let registry = Arc::new(ActionRegistry::new());

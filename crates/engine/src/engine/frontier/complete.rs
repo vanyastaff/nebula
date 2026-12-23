@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::checkpoint::action_checkpoint;
 use crate::engine::{
-    WorkflowEngine, extract_primary_output, map_termination_reason, mark_node_completed,
+    WorkflowEngine, handoff::handoff, map_termination_reason, mark_node_completed,
     mark_node_failed, mint_park_token, process_outgoing_edges,
 };
 use crate::error::EngineError;
@@ -86,10 +86,19 @@ impl WorkflowEngine {
         }
         // Replace only this owner-processed node's projection. A
         // prior Wait partial must not survive an outputless result.
-        if let Some(output) = extract_primary_output(&action_result) {
-            ctx.outputs.insert(node_key.clone(), output);
-        } else {
-            ctx.outputs.remove(&node_key);
+        ctx.withheld.remove(&node_key);
+        match handoff(&action_result) {
+            Ok(Some(output)) => {
+                ctx.outputs.insert(node_key.clone(), output);
+            },
+            Ok(None) => {
+                ctx.outputs.remove(&node_key);
+            },
+            Err(reason) => {
+                tracing::debug!(%execution_id, %node_key, %reason, "node output withheld");
+                ctx.outputs.remove(&node_key);
+                ctx.withheld.insert(node_key.clone(), reason);
+            },
         }
         // A replacement or removal invalidates the prior immutable
         // snapshot. The next expression admission validates the
@@ -99,7 +108,7 @@ impl WorkflowEngine {
         // Park path: action returned `ActionResult::Wait`.
         //
         // The `partial_output` was already written into `outputs`
-        // by `extract_primary_output` in the dispatch future, so
+        // by `handoff` in the dispatch future, so
         // `checkpoint_node` will commit it alongside the `Waiting`
         // state in one atomic write. Downstream edges are NOT
         // activated here — they remain gated until the wait

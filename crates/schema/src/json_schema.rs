@@ -7,7 +7,7 @@
 
 #![cfg(feature = "schemars")]
 
-use std::{error::Error as StdError, fmt};
+use std::{collections::BTreeSet, error::Error as StdError, fmt};
 
 use serde_json::{Map, Value};
 
@@ -439,6 +439,9 @@ fn field_schema_value(
         field.rules(),
         field_subtree_has_secret(field),
     );
+    if matches!(field, Property::File(_)) {
+        apply_rule_types(&mut core_schema, field.rules());
+    }
     apply_required_value_constraints(field, &mut core_schema);
     let mut schema = apply_expression_mode(core_schema, *field.expression(), budget)?;
     apply_common_keywords(field, &mut schema);
@@ -665,13 +668,37 @@ fn mode_schema(
     Ok(out)
 }
 
+/// A [`File`](crate::File): an object with its content or a link to it, or a
+/// bare link.
 fn file_schema(multiple: bool) -> Map<String, Value> {
+    use crate::file::{FILE_TYPE, FILE_URL, MAX_FILE_NAME_CHARS};
+    let url = serde_json::json!({"type": "string", "format": "uri", "pattern": FILE_URL});
+    let object = serde_json::json!({
+        "type": "object",
+        "required": ["$type"],
+        "properties": {
+            "$type": {"const": FILE_TYPE},
+            "name": {
+                "type": "string",
+                "maxLength": MAX_FILE_NAME_CHARS,
+                "pattern": r"^[^/\\\x00-\x1f\x7f-\x9f]+$",
+                "not": {"enum": [".", ".."]}
+            },
+            "mime_type": {"type": "string"},
+            "size": {"type": "integer", "minimum": 0, "maximum": crate::MAX_INLINE_FILE_BYTES},
+            "data": {"type": "string", "contentEncoding": "base64"},
+            "url": url
+        },
+        "oneOf": [{"required": ["data"]}, {"required": ["url"]}]
+    });
+    let mut file = Map::new();
+    file.insert("anyOf".to_owned(), Value::Array(vec![url, object]));
     if multiple {
         let mut out = primitive_schema("array");
-        out.insert("items".to_owned(), Value::Object(string_like_schema()));
+        out.insert("items".to_owned(), Value::Object(file));
         out
     } else {
-        string_like_schema()
+        file
     }
 }
 
@@ -693,11 +720,7 @@ fn apply_required_value_constraints(field: &Property, schema: &mut Map<String, V
     let minimum = match field {
         Property::String(_) | Property::Secret(_) | Property::Code(_) => Some("minLength"),
         Property::List(_) => Some("minItems"),
-        Property::File(file) => Some(if file.multiple {
-            "minItems"
-        } else {
-            "minLength"
-        }),
+        Property::File(file) if file.multiple => Some("minItems"),
         Property::Select(select) if select.multiple => Some("minItems"),
         _ => None,
     };
@@ -737,6 +760,37 @@ fn apply_value_rules(
             };
             insert_constraint(schema, keyword, constraint);
         }
+    }
+}
+
+/// State the JSON type that each rule needs.
+///
+/// A rule refuses a value of another type, but its keyword ignores one. A file
+/// is an object or a URL string, so the type of the field does not settle it.
+fn apply_rule_types(schema: &mut Map<String, Value>, rules: &[nebula_validator::Rule]) {
+    use nebula_validator::{RuleView, ValueRule};
+    let types: BTreeSet<&str> = rules
+        .iter()
+        .filter_map(|rule| match rule.view() {
+            RuleView::Value(rule) => Some(rule),
+            _ => None,
+        })
+        .filter_map(|rule| match rule {
+            ValueRule::MinLength(_)
+            | ValueRule::MaxLength(_)
+            | ValueRule::Pattern(_)
+            | ValueRule::Email
+            | ValueRule::Url => Some("string"),
+            ValueRule::Min(_)
+            | ValueRule::Max(_)
+            | ValueRule::GreaterThan(_)
+            | ValueRule::LessThan(_) => Some("number"),
+            ValueRule::MinItems(_) | ValueRule::MaxItems(_) => Some("array"),
+            _ => None,
+        })
+        .collect();
+    for expected in types {
+        insert_constraint(schema, "type", Value::from(expected));
     }
 }
 

@@ -45,6 +45,10 @@ from yet.
 
 ### Added
 
+- **`CompiledProgram::may_read_input` and `may_read_node`.** They tell from the
+  syntax, without evaluating anything, whether a program may read the flow input
+  or the output of a node. `$node` as a whole and a key known only at run time
+  count as every node.
 - **`{% if %}` / `{% for %}` template control flow.** `{% elif %}` / `{% else %}`
   chains, `loop.index` / `index0` / `first` / `last` / `length`, `{% else %}` for
   empty iterables, `{# #}` comments, and `{%- -%}` whitespace control. Blocks

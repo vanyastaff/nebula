@@ -327,6 +327,12 @@ fn collect_root_scalar_field(producer: &ScalarSchema, consumer: &Property, findi
     if is_compatible {
         return;
     }
+    // The text may be a link to a file.
+    if matches!((producer.kind(), consumer), (ScalarKind::String, Property::File(file)) if !file.multiple)
+    {
+        findings.unknown.push(UnknownReason::OpaqueProducer);
+        return;
+    }
     if matches!(
         (producer.kind(), consumer),
         (
@@ -393,7 +399,8 @@ pub enum UnknownReason {
     /// consumer: the producer schema is the gradual `Any` ([`SchemaKind::Any`]),
     /// or, wrapped in a [`NestedUnknown`](Self::NestedUnknown) under the field's
     /// key, a matched producer field is `Json`, a `List` without an item schema,
-    /// or a `Select` that may emit a value outside the consumer's declared type.
+    /// a `Select` that may emit a value outside the consumer's declared type, or
+    /// a `String` that may not be a link where the consumer takes a file.
     OpaqueProducer,
     /// Scalar domains overlap, but the producer's kind or inclusive bounds do
     /// not prove containment in the consumer domain.
@@ -728,6 +735,13 @@ fn collect_pair(
 
     match (producer_field, consumer_field) {
         (Property::Json(_), _) => {
+            acc.unknown.push(UnknownReason::NestedUnknown {
+                key: key.clone(),
+                inner: Box::new(UnknownReason::OpaqueProducer),
+            });
+        },
+        // The text may be a link to a file.
+        (Property::String(_), Property::File(file)) if !file.multiple => {
             acc.unknown.push(UnknownReason::NestedUnknown {
                 key: key.clone(),
                 inner: Box::new(UnknownReason::OpaqueProducer),

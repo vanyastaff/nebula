@@ -29,7 +29,64 @@ expression: exported
   "properties": {
     "attachments": {
       "items": {
-        "type": "string"
+        "anyOf": [
+          {
+            "format": "uri",
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@]*@)?(?:\\[[0-9A-Fa-f:.]+\\]|[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@:<>\\[\\]\\\\^|]+)(?::(?:[0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s\\x00-\\x1f\\x7f-\\x9f?#]*)?(?:[?#][^\\s\\x00-\\x1f\\x7f-\\x9f]*)?$",
+            "type": "string"
+          },
+          {
+            "oneOf": [
+              {
+                "required": [
+                  "data"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              }
+            ],
+            "properties": {
+              "$type": {
+                "const": "file"
+              },
+              "data": {
+                "contentEncoding": "base64",
+                "type": "string"
+              },
+              "mime_type": {
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 255,
+                "not": {
+                  "enum": [
+                    ".",
+                    ".."
+                  ]
+                },
+                "pattern": "^[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+                "type": "string"
+              },
+              "size": {
+                "maximum": 524288,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "url": {
+                "format": "uri",
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@]*@)?(?:\\[[0-9A-Fa-f:.]+\\]|[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@:<>\\[\\]\\\\^|]+)(?::(?:[0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s\\x00-\\x1f\\x7f-\\x9f?#]*)?(?:[?#][^\\s\\x00-\\x1f\\x7f-\\x9f]*)?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "$type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "type": "array",
       "x-nebula-expression-mode": "forbidden",
@@ -39,7 +96,64 @@ expression: exported
       "x-nebula-required-mode": "never",
       "x-nebula-resolved-value-schema": {
         "items": {
-          "type": "string"
+          "anyOf": [
+            {
+              "format": "uri",
+              "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@]*@)?(?:\\[[0-9A-Fa-f:.]+\\]|[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@:<>\\[\\]\\\\^|]+)(?::(?:[0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s\\x00-\\x1f\\x7f-\\x9f?#]*)?(?:[?#][^\\s\\x00-\\x1f\\x7f-\\x9f]*)?$",
+              "type": "string"
+            },
+            {
+              "oneOf": [
+                {
+                  "required": [
+                    "data"
+                  ]
+                },
+                {
+                  "required": [
+                    "url"
+                  ]
+                }
+              ],
+              "properties": {
+                "$type": {
+                  "const": "file"
+                },
+                "data": {
+                  "contentEncoding": "base64",
+                  "type": "string"
+                },
+                "mime_type": {
+                  "type": "string"
+                },
+                "name": {
+                  "maxLength": 255,
+                  "not": {
+                    "enum": [
+                      ".",
+                      ".."
+                    ]
+                  },
+                  "pattern": "^[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+                  "type": "string"
+                },
+                "size": {
+                  "maximum": 524288,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "url": {
+                  "format": "uri",
+                  "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@]*@)?(?:\\[[0-9A-Fa-f:.]+\\]|[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@:<>\\[\\]\\\\^|]+)(?::(?:[0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s\\x00-\\x1f\\x7f-\\x9f?#]*)?(?:[?#][^\\s\\x00-\\x1f\\x7f-\\x9f]*)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "type": "array"
       },
@@ -161,14 +275,128 @@ expression: exported
       "x-nebula-visibility-mode": "always"
     },
     "avatar": {
-      "type": "string",
+      "anyOf": [
+        {
+          "format": "uri",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@]*@)?(?:\\[[0-9A-Fa-f:.]+\\]|[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@:<>\\[\\]\\\\^|]+)(?::(?:[0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s\\x00-\\x1f\\x7f-\\x9f?#]*)?(?:[?#][^\\s\\x00-\\x1f\\x7f-\\x9f]*)?$",
+          "type": "string"
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "url"
+              ]
+            }
+          ],
+          "properties": {
+            "$type": {
+              "const": "file"
+            },
+            "data": {
+              "contentEncoding": "base64",
+              "type": "string"
+            },
+            "mime_type": {
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 255,
+              "not": {
+                "enum": [
+                  ".",
+                  ".."
+                ]
+              },
+              "pattern": "^[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+              "type": "string"
+            },
+            "size": {
+              "maximum": 524288,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "url": {
+              "format": "uri",
+              "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@]*@)?(?:\\[[0-9A-Fa-f:.]+\\]|[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@:<>\\[\\]\\\\^|]+)(?::(?:[0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s\\x00-\\x1f\\x7f-\\x9f?#]*)?(?:[?#][^\\s\\x00-\\x1f\\x7f-\\x9f]*)?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "$type"
+          ],
+          "type": "object"
+        }
+      ],
       "x-nebula-expression-mode": "forbidden",
       "x-nebula-field-kind": "file",
       "x-nebula-file-accept": "image/png",
       "x-nebula-file-max-size": 1048576,
       "x-nebula-required-mode": "never",
       "x-nebula-resolved-value-schema": {
-        "type": "string"
+        "anyOf": [
+          {
+            "format": "uri",
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@]*@)?(?:\\[[0-9A-Fa-f:.]+\\]|[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@:<>\\[\\]\\\\^|]+)(?::(?:[0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s\\x00-\\x1f\\x7f-\\x9f?#]*)?(?:[?#][^\\s\\x00-\\x1f\\x7f-\\x9f]*)?$",
+            "type": "string"
+          },
+          {
+            "oneOf": [
+              {
+                "required": [
+                  "data"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              }
+            ],
+            "properties": {
+              "$type": {
+                "const": "file"
+              },
+              "data": {
+                "contentEncoding": "base64",
+                "type": "string"
+              },
+              "mime_type": {
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 255,
+                "not": {
+                  "enum": [
+                    ".",
+                    ".."
+                  ]
+                },
+                "pattern": "^[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+                "type": "string"
+              },
+              "size": {
+                "maximum": 524288,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "url": {
+                "format": "uri",
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@]*@)?(?:\\[[0-9A-Fa-f:.]+\\]|[^\\s\\x00-\\x1f\\x7f-\\x9f/?#@:<>\\[\\]\\\\^|]+)(?::(?:[0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s\\x00-\\x1f\\x7f-\\x9f?#]*)?(?:[?#][^\\s\\x00-\\x1f\\x7f-\\x9f]*)?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "$type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "x-nebula-visibility-mode": "always"
     },

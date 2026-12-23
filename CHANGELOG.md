@@ -316,6 +316,10 @@ changes are expected between minor releases — call them out here.
   two-field records as a table of keys and values, and
   `validate(unique_by(key))` refuses a repeated key. `core.set_fields` uses the
   widget for its assignments.
+- **Files as values.** `nebula_schema::File` (also in `nebula_sdk::prelude`) has a
+  name, a content type, and up to 512 KiB of content or an `http(s)` URL. As a
+  member of an action's input it is a `file` field of the form. A `file` field no
+  longer takes an arbitrary string.
 - **A form field for any JSON value.** `Property::json` declares it and
   `#[derive(Schema)]` uses it for `serde_json::Value`. The core actions that took
   free data through a `dynamic` field (`core.set_fields`, `core.delay`, the date
@@ -397,6 +401,15 @@ changes are expected between minor releases — call them out here.
   full until the deadline publishes `BackpressureDetected`, and the acquire
   wait includes the time spent in the row's queue. A retired row counts once as
   destroyed.
+
+- **A node receives the file that the node before it returned.** The engine
+  handed on only `ActionOutput::Value`: after a `Binary`, `Collection`,
+  `Reference` or `Deferred` output the next node ran on `null` and the execution
+  succeeded. A `Binary` now arrives as a `File` and a `Collection` as an array.
+  The engine cannot read external storage, wait for a deferred result or carry
+  more than 512 KiB in a value; a node that reads such an output fails with
+  `EngineError::OutputWithheld` (`ENGINE:OUTPUT_WITHHELD`) and the reason. A node
+  that does not read it runs as before.
 
 - `GET /actions` and `GET /actions/{key}` answered 503 on `nebula-server`: the
   action catalog was never filled. It now lists the linked release's actions.

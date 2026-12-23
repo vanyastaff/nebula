@@ -2,6 +2,7 @@
 
 use nebula_action::ActionError;
 use nebula_core::{NodeKey, PortKey, id::ExecutionId};
+use nebula_execution::OutputWithheld;
 use nebula_workflow::NodeState;
 
 /// Errors from the engine layer.
@@ -285,6 +286,18 @@ pub enum EngineError {
         port: PortKey,
     },
 
+    /// A node reads an output that exists and cannot be handed to it.
+    #[error("node {node_key} cannot read the output of node {source_node}: {reason}")]
+    OutputWithheld {
+        /// The node that reads the output.
+        node_key: NodeKey,
+        /// The node that produced it.
+        source_node: NodeKey,
+        /// Why it cannot be handed on.
+        #[source]
+        reason: OutputWithheld,
+    },
+
     /// A budget limit was exceeded.
     #[error("budget exceeded: {0}")]
     BudgetExceeded(String),
@@ -499,7 +512,8 @@ impl nebula_error::Classify for EngineError {
             | Self::UnsupportedInputPort { .. }
             | Self::MissingRequiredSupportInput { .. }
             | Self::SupportInputMultiplicity { .. }
-            | Self::SupportInputFiltered { .. } => nebula_error::ErrorCategory::Validation,
+            | Self::SupportInputFiltered { .. }
+            | Self::OutputWithheld { .. } => nebula_error::ErrorCategory::Validation,
             Self::NodeFailed { .. }
             | Self::TaskPanicked(_)
             | Self::FrontierIntegrity { .. }
@@ -571,6 +585,7 @@ impl nebula_error::Classify for EngineError {
             Self::MissingRequiredSupportInput { .. } => "ENGINE:MISSING_SUPPORT_INPUT",
             Self::SupportInputMultiplicity { .. } => "ENGINE:SUPPORT_INPUT_MULTIPLICITY",
             Self::SupportInputFiltered { .. } => "ENGINE:SUPPORT_INPUT_FILTERED",
+            Self::OutputWithheld { .. } => "ENGINE:OUTPUT_WITHHELD",
             Self::BudgetExceeded(_) => "ENGINE:BUDGET_EXCEEDED",
             Self::Runtime(e) => return nebula_error::Classify::code(e),
             Self::Execution(e) => return nebula_error::Classify::code(e),

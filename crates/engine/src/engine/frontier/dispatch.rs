@@ -160,6 +160,7 @@ impl WorkflowEngine {
                 factory_dispatch,
                 graph,
                 ctx.outputs,
+                &ctx.withheld,
                 &ctx.shared_expression_outputs,
                 semaphore,
                 cancel_token,

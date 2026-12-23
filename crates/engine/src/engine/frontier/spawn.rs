@@ -30,7 +30,9 @@ use tokio_util::sync::CancellationToken;
 use crate::credential_accessor::EngineCredentialAccessor;
 use crate::engine::{
     FactoryDispatch, NodeFactoryDispatch, NodeResourceLayers, NodeTask, WorkflowEngine,
-    durable_error_envelope, resolve_node_input_with_support, setup_refusal,
+    durable_error_envelope,
+    handoff::{Withheld, refuse_withheld},
+    resolve_node_input_with_support, setup_refusal,
 };
 use crate::error::EngineError;
 use crate::resolver::NodeInputRequest;
@@ -52,6 +54,7 @@ impl WorkflowEngine {
         factory_dispatch: &FactoryDispatch<'_>,
         graph: &DependencyGraph,
         outputs: &Arc<DashMap<NodeKey, serde_json::Value>>,
+        withheld: &Withheld,
         shared_expression_outputs: &Arc<DashMap<NodeKey, Arc<nebula_expression::RuntimeValue>>>,
         semaphore: &Arc<Semaphore>,
         cancel_token: &CancellationToken,
@@ -169,6 +172,11 @@ impl WorkflowEngine {
             | NodeFactoryDispatch::Frozen { factory, .. } => factory,
         };
         let metadata = factory.definition();
+
+        if let Err(e) = refuse_withheld(node_def, graph, activated_edges, withheld) {
+            let _ = exec_state.mark_setup_failed(node_key.clone(), durable_error_envelope(&e));
+            return false;
+        }
 
         // Partition incoming connections into flow (to_port=None) and support (to_port=Some)
         let (node_input, support_inputs) = resolve_node_input_with_support(

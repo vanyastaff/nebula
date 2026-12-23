@@ -395,7 +395,13 @@ impl<T> OutputEnvelope<T> {
 ///
 /// An action can return `ActionResult::Success { output: ActionOutput::Deferred(..) }`
 /// meaning: "I successfully initiated generation — here's the handle."
-/// The engine resolves the Deferred before passing data to downstream nodes.
+///
+/// ## What the next node reads
+///
+/// A `Value` as it is, a `Binary` as a [`File`](nebula_schema::File), and a
+/// `Collection` as an array of these. The engine does not wait for a `Deferred`
+/// and does not read the storage behind a `Reference` yet: a node that reads one
+/// fails with `ENGINE:OUTPUT_WITHHELD`.
 ///
 /// ## Stream kind
 ///
@@ -410,14 +416,17 @@ pub enum ActionOutput<T> {
     /// A structured value produced by the action.
     Value(T),
     /// Binary data (files, images, etc.).
+    ///
+    /// The next node reads it as a [`File`](nebula_schema::File), which carries
+    /// at most [`MAX_INLINE_FILE_BYTES`](nebula_schema::MAX_INLINE_FILE_BYTES).
     Binary(BinaryData),
     /// A reference to data stored externally.
     Reference(DataReference),
     /// Output that will be resolved asynchronously.
     ///
     /// The action has kicked off work (AI generation, external API call)
-    /// but the result isn't ready yet. The engine resolves this before
-    /// passing to downstream nodes.
+    /// but the result isn't ready yet. Nothing waits for it so far: a node
+    /// that reads this output fails.
     Deferred(Box<DeferredOutput>),
     /// Multiple outputs in one (batch results, fan-out).
     Collection(Vec<ActionOutput<T>>),
@@ -624,6 +633,8 @@ pub struct BinaryData {
     /// with a falsified `size`.
     pub size: u64,
     /// Optional metadata (e.g. filename, dimensions).
+    ///
+    /// The text under `filename` names the file that the next node reads.
     pub metadata: Option<serde_json::Value>,
 }
 

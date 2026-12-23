@@ -369,31 +369,36 @@ fn nested_field_expr(
     };
     quote! {{
         let nested_key = #key;
-        let nested_schema = <#ty as #crate_path::HasSchema>::schema()?;
-        nested_schema.ensure_current_semantics()?;
-        match nested_schema.root_shape() {
-            #crate_path::RootShape::Any => {
-                let #binding = #crate_path::Property::json(nested_key);
-                #field_property
-            }
-            #crate_path::RootShape::Record(record) => {
-                if !record.root_rules().is_empty() {
-                    return ::core::result::Result::Err(#crate_path::ValidationError::builder("derive.unsupported_nested_rules")
-                        .message("nested record root rules require an explicit field declaration")
+        if <#ty as #crate_path::HasSchema>::IS_FILE {
+            let #binding = #crate_path::Property::file(nested_key);
+            #field_property
+        } else {
+            let nested_schema = <#ty as #crate_path::HasSchema>::schema()?;
+            nested_schema.ensure_current_semantics()?;
+            match nested_schema.root_shape() {
+                #crate_path::RootShape::Any => {
+                    let #binding = #crate_path::Property::json(nested_key);
+                    #field_property
+                }
+                #crate_path::RootShape::Record(record) => {
+                    if !record.root_rules().is_empty() {
+                        return ::core::result::Result::Err(#crate_path::ValidationError::builder("derive.unsupported_nested_rules")
+                            .message("nested record root rules require an explicit field declaration")
+                            .build().into());
+                    }
+                    let nested_fields = #fields;
+                    let #binding = #crate_path::Property::object(nested_key).properties(nested_fields);
+                    #field_property
+                }
+                #crate_path::RootShape::Union(union) => {
+                    let #binding = #mode;
+                    #field_property
+                }
+                #crate_path::RootShape::Scalar(_) => {
+                    return ::core::result::Result::Err(#crate_path::ValidationError::builder("derive.unsupported_nested_root")
+                        .message("a nested scalar root cannot be represented by record field derivation")
                         .build().into());
                 }
-                let nested_fields = #fields;
-                let #binding = #crate_path::Property::object(nested_key).properties(nested_fields);
-                #field_property
-            }
-            #crate_path::RootShape::Union(union) => {
-                let #binding = #mode;
-                #field_property
-            }
-            #crate_path::RootShape::Scalar(_) => {
-                return ::core::result::Result::Err(#crate_path::ValidationError::builder("derive.unsupported_nested_root")
-                    .message("a nested scalar root cannot be represented by record field derivation")
-                    .build().into());
             }
         }
     }}

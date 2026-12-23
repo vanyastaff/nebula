@@ -28,6 +28,10 @@ use crate::{
 /// [`crate::schema::Schema::builder`] and avoid `HasSchema`.
 /// Derived implementations cache both successful schemas and construction errors.
 pub trait HasSchema {
+    /// A member of this type is a file field; only [`File`](crate::File) is one.
+    #[doc(hidden)]
+    const IS_FILE: bool = false;
+
     /// Return the canonical schema for this type.
     ///
     /// # Errors

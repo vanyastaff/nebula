@@ -360,6 +360,7 @@ impl WorkflowEngine {
                                     .map(checkpoint_output)
                                     .transpose()?
                                     .flatten(),
+                                withheld: ctx.withheld.get(&node_key).cloned(),
                             }),
                             ctx.outputs,
                             ctx.exec_state,

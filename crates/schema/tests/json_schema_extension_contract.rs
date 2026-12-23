@@ -123,7 +123,7 @@ fn display_attributes_cannot_override_validation_keywords() {
 }
 
 #[test]
-fn file_hints_preserve_opaque_string_reference_validation() {
+fn file_hints_do_not_check_the_file() {
     let schema = Schema::builder()
         .property(
             Property::file(field_key!("upload"))
@@ -143,7 +143,6 @@ fn file_hints_preserve_opaque_string_reference_validation() {
         .build()
         .unwrap();
     let exported = schema.json_schema().unwrap().to_value();
-    assert_eq!(exported["properties"]["upload"]["type"], "string");
     assert_eq!(
         exported["properties"]["upload"]["x-nebula-file-accept"],
         "image/png"
@@ -152,15 +151,11 @@ fn file_hints_preserve_opaque_string_reference_validation() {
         exported["properties"]["upload"]["x-nebula-file-max-size"],
         0
     );
-    assert_eq!(
-        exported["properties"]["attachments"]["items"],
-        json!({"type": "string"})
-    );
 
-    // No referenced file is opened: these strings provide neither bytes nor MIME evidence.
+    // Neither the content type nor the size is compared with the hints.
     let references = json!({
-        "upload": "opaque:not-an-existing-file.exe",
-        "attachments": ["opaque:text-document.txt", "opaque:another-reference"]
+        "upload": {"$type": "file", "name": "a.exe", "mime_type": "text/plain", "size": 5, "data": "aGVsbG8="},
+        "attachments": ["https://example.com/document.txt"]
     });
     let validator = jsonschema::validator_for(&exported).unwrap();
     assert!(validator.is_valid(&references));
@@ -172,13 +167,13 @@ fn file_hints_preserve_opaque_string_reference_validation() {
     assert_eq!(resolved.values().to_json(), references);
 
     for invalid in [
-        json!({"upload": {"bytes": [1, 2], "mime": "image/png"}, "attachments": ["reference"]}),
-        json!({"upload": ["reference"], "attachments": ["reference"]}),
-        json!({"upload": "reference", "attachments": [42]}),
+        json!({"upload": {"bytes": [1, 2], "mime": "image/png"}, "attachments": []}),
+        json!({"upload": ["https://example.com/a.png"], "attachments": ["https://example.com/a"]}),
+        json!({"upload": "https://example.com/a.png", "attachments": [42]}),
     ] {
         assert!(
             !validator.is_valid(&invalid),
-            "file references retain their declared shape"
+            "files keep their declared shape"
         );
         assert!(
             schema

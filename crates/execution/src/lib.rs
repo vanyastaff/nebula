@@ -78,7 +78,7 @@ pub use bundle_v2::{
     ExecutionBindingSiteV2, ExecutionBindingTargetV2, ExecutionContractBundleIntegrityErrorV2,
     ExecutionContractBundleV2, RecordedExecutionContractBundleV2, ResourceBindingContractV2,
 };
-pub use checkpoint::{ExecutionCheckpoint, NodeCheckpoint};
+pub use checkpoint::{ExecutionCheckpoint, NodeCheckpoint, OutputWithheld};
 pub use context::{ExecutionBudget, ExecutionContext};
 pub use control_observation::{
     EXECUTION_CONTROL_OBSERVATION_VERSION, ExecutionControlAttempt, ExecutionControlObservationV1,

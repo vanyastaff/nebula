@@ -212,7 +212,7 @@ fn mode_has_closed_envelope_and_open_payload(#[case] input: Value, #[case] accep
 #[case::number(Property::number(field_key!("value")).no_expression().into(), json!(2.5))]
 #[case::integer(Property::number(field_key!("value")).integer().no_expression().into(), json!(2.0))]
 #[case::boolean(Property::boolean(field_key!("value")).into(), json!(false))]
-#[case::file(Property::file(field_key!("value")).no_expression().into(), json!("file.txt"))]
+#[case::file(Property::file(field_key!("value")).no_expression().into(), json!("https://example.com/file.txt"))]
 fn scalar_shapes_match(#[case] field: Property, #[case] value: Value) {
     let schema = Schema::builder().property(field).build().unwrap();
     assert_parity(&schema, json!({"value": value}), true);
@@ -311,8 +311,8 @@ fn custom_select_still_enforces_multiplicity(
 #[case::list(Property::list(field_key!("value")).no_expression().required().item(Property::number(field_key!("item")).no_expression()).into(), json!([1]), json!([]))]
 #[case::multi_select(Property::select(field_key!("value")).multiple().allow_custom().required().into(), json!([1]), json!([]))]
 #[case::single_select(Property::select(field_key!("value")).allow_custom().required().into(), json!("ok"), Value::Null)]
-#[case::file(Property::file(field_key!("value")).no_expression().required().into(), json!("file.txt"), json!(""))]
-#[case::multi_file(Property::file(field_key!("value")).no_expression().multiple().required().into(), json!(["file.txt"]), json!([]))]
+#[case::file(Property::file(field_key!("value")).no_expression().required().into(), json!("https://example.com/file.txt"), json!(""))]
+#[case::multi_file(Property::file(field_key!("value")).no_expression().multiple().required().into(), json!(["https://example.com/file.txt"]), json!([]))]
 fn static_required_checks_presence_and_nonempty_values(
     #[case] field: Property,
     #[case] valid: Value,
@@ -323,6 +323,64 @@ fn static_required_checks_presence_and_nonempty_values(
     assert_parity(&schema, json!({}), false);
     assert_parity(&schema, json!({"value": Value::Null}), false);
     assert_parity(&schema, json!({"value": empty}), false);
+}
+
+#[rstest]
+#[case::content(json!({"$type": "file", "name": "a.txt", "mime_type": "text/plain", "size": 5, "data": "aGVsbG8="}), true)]
+#[case::link(json!({"$type": "file", "name": "a.txt", "url": "https://example.com/a.txt"}), true)]
+#[case::extra_key(json!({"$type": "file", "data": "", "note": 1}), true)]
+#[case::path(json!("/tmp/a.txt"), false)]
+#[case::empty(json!(""), false)]
+#[case::unmarked(json!({"name": "a.txt", "data": ""}), false)]
+#[case::no_source(json!({"$type": "file", "name": "a.txt"}), false)]
+#[case::two_sources(json!({"$type": "file", "data": "", "url": "https://example.com/a.txt"}), false)]
+#[case::name_with_a_path(json!({"$type": "file", "name": "../a.txt", "data": ""}), false)]
+#[case::name_is_a_folder(json!({"$type": "file", "name": "..", "data": ""}), false)]
+#[case::name_is_empty(json!({"$type": "file", "name": "", "data": ""}), false)]
+#[case::name_with_a_line_break(json!({"$type": "file", "name": "a\nb", "data": ""}), false)]
+#[case::longest_name(json!({"$type": "file", "name": "а".repeat(255), "data": ""}), true)]
+#[case::name_too_long(json!({"$type": "file", "name": "а".repeat(256), "data": ""}), false)]
+#[case::local_link(json!({"$type": "file", "url": "file:///a.txt"}), false)]
+#[case::link_with_a_bad_port(json!("https://example.com:bad/a.txt"), false)]
+#[case::link_with_a_port(json!("http://[::1]:65535/a.txt?q#top"), true)]
+#[case::link_with_a_space(json!("https://example.com/a b.txt"), false)]
+fn file_objects_match(#[case] value: Value, #[case] accepted: bool) {
+    let single = Schema::builder()
+        .property(Property::file(field_key!("value")).no_expression())
+        .build()
+        .unwrap();
+    assert_parity(&single, json!({"value": value}), accepted);
+
+    let many = Schema::builder()
+        .property(
+            Property::file(field_key!("value"))
+                .no_expression()
+                .multiple(),
+        )
+        .build()
+        .unwrap();
+    assert_parity(&many, json!({"value": [value]}), accepted);
+    assert_parity(&many, json!({"value": value}), false);
+}
+
+#[rstest]
+#[case::pattern(Rule::pattern("txt$").unwrap(), true)]
+#[case::length(Rule::max_length(100), true)]
+#[case::number(Rule::greater_than(5), false)]
+#[case::items(Rule::min_items(1), false)]
+fn a_rule_on_a_file_reads_only_the_bare_link(#[case] rule: Rule, #[case] link_accepted: bool) {
+    let schema = Schema::builder()
+        .property(
+            Property::file(field_key!("value"))
+                .no_expression()
+                .with_rule(rule),
+        )
+        .build()
+        .unwrap();
+    let link = json!("https://example.com/a.txt");
+    assert_parity(&schema, json!({"value": link}), link_accepted);
+    let object = json!({"$type": "file", "name": "a.txt", "url": link});
+    assert_parity(&schema, json!({"value": object}), false);
 }
 
 #[test]
@@ -405,7 +463,7 @@ fn hidden_required_field_remains_required(#[case] input: Value, #[case] accepted
 #[case::list_bounds(Property::list(field_key!("value")).no_expression().item(Property::number(field_key!("item")).no_expression()).min_items(2).with_rule(Rule::min_items(1)).into(), json!([1, 2]), json!([1]))]
 #[case::patterns(Property::string(field_key!("value")).no_expression().with_rule(Rule::pattern("^A").unwrap()).with_rule(Rule::pattern("Z$").unwrap()).into(), json!("AZ"), json!("BZ"))]
 #[case::boolean_rules(Property::boolean(field_key!("value")).with_rule(Rule::one_of(vec![json!(true)]).unwrap()).into(), json!(true), json!(false))]
-#[case::file_rules(Property::file(field_key!("value")).no_expression().with_rule(Rule::min_length(2)).into(), json!("ab"), json!("a"))]
+#[case::file_rules(Property::file(field_key!("value")).no_expression().with_rule(Rule::pattern("txt$").unwrap()).into(), json!("https://example.com/a.txt"), json!("https://example.com/a.pdf"))]
 fn all_declared_basic_constraints_remain_conjunctive(
     #[case] field: Property,
     #[case] accepted: Value,

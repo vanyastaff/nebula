@@ -60,6 +60,32 @@ impl fmt::Debug for ExecutionCheckpoint {
     }
 }
 
+/// Why the nodes after a finished node cannot read its output.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum OutputWithheld {
+    /// The output is a promise, such as an image a model is still drawing.
+    #[error("it is not ready yet, and the engine does not wait for it")]
+    NotReady,
+    /// The output is a reference into storage the engine cannot read.
+    #[error("it is in external storage that the engine cannot read")]
+    External,
+    /// The file does not fit in a value.
+    #[error(
+        "its file is {actual} bytes, and without file storage at most {limit} can be handed on"
+    )]
+    TooLarge {
+        /// File size in bytes.
+        actual: usize,
+        /// Most bytes a value carries.
+        limit: usize,
+    },
+    /// The output is of a kind this engine does not know.
+    #[error("it is of a kind this engine does not support")]
+    Unsupported,
+}
+
 /// Exact routing fact and payload for one processed node.
 ///
 /// A real action result contains its output once. The runtime derives the raw
@@ -79,6 +105,9 @@ pub enum NodeCheckpoint {
     TimerCompleted {
         /// Previously committed partial output retained when the timer completes.
         partial_output: Option<serde_json::Value>,
+        /// Why that partial output, if there was one, cannot be handed on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        withheld: Option<OutputWithheld>,
     },
     /// The node failed; only error edges may activate.
     Failed {
@@ -120,6 +149,34 @@ mod tests {
                 serde_json::from_slice::<NodeCheckpoint>(&encoded).is_err(),
                 "{kind} must reject unknown fields"
             );
+        }
+    }
+
+    #[test]
+    fn a_completed_timer_keeps_why_its_output_is_withheld() {
+        let legacy = serde_json::json!({"kind": "timer_completed", "partial_output": null});
+        let read: NodeCheckpoint = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), legacy);
+
+        for reason in [
+            OutputWithheld::NotReady,
+            OutputWithheld::External,
+            OutputWithheld::TooLarge {
+                actual: 2,
+                limit: 1,
+            },
+            OutputWithheld::Unsupported,
+        ] {
+            let evidence = NodeCheckpoint::TimerCompleted {
+                partial_output: None,
+                withheld: Some(reason.clone()),
+            };
+            let bytes = serde_json::to_vec(&evidence).unwrap();
+            let restored: NodeCheckpoint = serde_json::from_slice(&bytes).unwrap();
+            assert!(matches!(
+                restored,
+                NodeCheckpoint::TimerCompleted { withheld: Some(kept), .. } if kept == reason
+            ));
         }
     }
 

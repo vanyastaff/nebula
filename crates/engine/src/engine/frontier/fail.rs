@@ -94,6 +94,7 @@ impl WorkflowEngine {
             return Err(EngineError::Effect(*effect));
         }
         ctx.outputs.remove(&node_key);
+        ctx.withheld.remove(&node_key);
 
         if let Some(state) = ctx.exec_state.node_states.get_mut(&node_key) {
             state.current_output = None;

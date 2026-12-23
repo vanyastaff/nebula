@@ -204,6 +204,67 @@ impl CompiledProgram {
         self.syntax
     }
 
+    /// Whether evaluation may read the flow input, `$input` or `$json`.
+    ///
+    /// Looks at the syntax and evaluates nothing, so a branch that is never taken
+    /// counts and text that only mentions a name does not.
+    #[must_use]
+    pub fn may_read_input(&self) -> bool {
+        self.reads(|expression| match expression {
+            Expr::Variable(name) => Some(matches!(&**name, "input" | "json")),
+            _ => None,
+        })
+    }
+
+    /// Whether evaluation may read the output of `node`.
+    ///
+    /// Like [`Self::may_read_input`], it looks at the syntax alone. `$node` as a
+    /// whole and a key known only at run time, such as `$node[$input.key]`, may
+    /// read any node.
+    ///
+    /// ```
+    /// use nebula_expression::CompiledProgram;
+    ///
+    /// let program = CompiledProgram::compile("$node.source.name + ' $node.other'")?;
+    /// assert!(program.may_read_node("source"));
+    /// assert!(!program.may_read_node("other"));
+    /// # Ok::<(), nebula_expression::ExpressionError>(())
+    /// ```
+    #[must_use]
+    pub fn may_read_node(&self, node: &str) -> bool {
+        let is_nodes = |object: &Expr| matches!(object, Expr::Variable(name) if &**name == "node");
+        self.reads(|expression| match expression {
+            Expr::PropertyAccess {
+                object, property, ..
+            } if is_nodes(object) => Some(**property == *node),
+            Expr::IndexAccess { object, index, .. } if is_nodes(object) => {
+                Some(match index.as_ref() {
+                    Expr::Literal(key) => key.as_str().is_none_or(|key| key == node),
+                    _ => true,
+                })
+            },
+            whole => is_nodes(whole).then_some(true),
+        })
+    }
+
+    /// Whether `decide` answers `true` for any expression of the program. `None`
+    /// leaves the answer to the operands.
+    fn reads(&self, decide: impl Fn(&Expr) -> Option<bool>) -> bool {
+        let mut pending = Vec::new();
+        match self.body.as_ref() {
+            ProgramBody::Expression(expression) => pending.push(expression.as_ref()),
+            ProgramBody::Template(nodes) => push_expressions(nodes, &mut pending),
+        }
+        while let Some(expression) = pending.pop() {
+            match decide(expression) {
+                Some(true) => return true,
+                Some(false) => {},
+                None => expression.for_each_child(|child| pending.push(child)),
+            }
+        }
+        false
+    }
+
     pub(crate) fn from_template_parts(
         source: Arc<str>,
         parts: &[TemplatePart],
@@ -266,6 +327,37 @@ impl CompiledProgram {
             ProgramBody::Expression(expression) => evaluator
                 .eval_borrowed_with_frame(expression, context, frame)
                 .map(|value| value.to_display_string()),
+        }
+    }
+}
+
+/// Collect the expressions of a template, conditions and iterables included.
+fn push_expressions<'a>(nodes: &'a [TemplateNode], expressions: &mut Vec<&'a Expr>) {
+    for node in nodes {
+        match node {
+            TemplateNode::Text(_) => {},
+            TemplateNode::Expression { expression, .. } => expressions.push(expression),
+            TemplateNode::If {
+                branches,
+                otherwise,
+                ..
+            } => {
+                for branch in branches {
+                    expressions.push(&branch.condition);
+                    push_expressions(&branch.body, expressions);
+                }
+                push_expressions(otherwise, expressions);
+            },
+            TemplateNode::For {
+                iterable,
+                body,
+                otherwise,
+                ..
+            } => {
+                expressions.push(iterable);
+                push_expressions(body, expressions);
+                push_expressions(otherwise, expressions);
+            },
         }
     }
 }

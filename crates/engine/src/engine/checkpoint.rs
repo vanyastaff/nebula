@@ -1,6 +1,6 @@
 //! Checked projections of execution-owned per-node replay evidence.
 
-use super::*;
+use super::{handoff::handoff, *};
 use nebula_action::ActionOutput;
 use nebula_execution::NodeCheckpoint;
 use std::io::{self, Write};
@@ -135,9 +135,9 @@ pub(super) fn checkpoint_output(
     checkpoint: &NodeCheckpoint,
 ) -> Result<Option<serde_json::Value>, EngineError> {
     Ok(match checkpoint_routing(checkpoint)? {
-        CheckpointRouting::Action(result) => extract_primary_output(&result),
+        CheckpointRouting::Action(result) => handoff(&result).ok().flatten(),
         CheckpointRouting::Main => match checkpoint {
-            NodeCheckpoint::TimerCompleted { partial_output } => partial_output.clone(),
+            NodeCheckpoint::TimerCompleted { partial_output, .. } => partial_output.clone(),
             NodeCheckpoint::Recovered {} => Some(serde_json::Value::Null),
             _ => return Err(EngineError::InvalidRecordedCheckpoint),
         },
