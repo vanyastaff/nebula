@@ -4338,7 +4338,7 @@ fn mark_node_failed_as(
 /// provider chose to quote, reached `executions.state`, the journal, API
 /// bodies, and every log line that re-read them. A cause the engine *can* name
 /// survives as a typed code in `source_codes` instead of as prose. That is what
-/// a credential slot or a resource failed the action with ([`failure_cause`]),
+/// a credential slot or a resource failed the action with ([`failure_cause()`]),
 /// and its text joins the message only where no provider could have written it.
 ///
 /// Bounding and control-character escaping are [`ErrorEnvelope`]'s job, so a
