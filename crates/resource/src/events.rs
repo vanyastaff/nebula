@@ -74,7 +74,15 @@ pub enum ResourceEvent {
         /// How long the acquire operation took.
         duration: Duration,
     },
-    /// A resource acquisition failed.
+    /// A checkout failed: no free lease, a topology or provider hook failed,
+    /// or the row stopped serving meanwhile (credential suspension, revoke,
+    /// removal, shutdown). `kind` tells which.
+    ///
+    /// An acquire that found its row but was refused before the checkout
+    /// (credential suspension, phase, recovery gate, rate limit) publishes
+    /// nothing here and counts in the acquire-error metric only. One refused at
+    /// the lookup (not registered, manager already shutting down, row already
+    /// revoked) counts nowhere; its caller has the typed error.
     AcquireFailed {
         /// The key of the resource that failed to acquire.
         key: ResourceKey,
@@ -94,7 +102,11 @@ pub enum ResourceEvent {
         /// Whether the handle was tainted before release.
         tainted: bool,
     },
-    /// A resource's health status changed.
+    /// A shutdown gave up on its drain and marked the resource failed.
+    ///
+    /// Published only by [`DrainTimeoutPolicy::Abort`](crate::DrainTimeoutPolicy::Abort),
+    /// always with `healthy: false`. It is not a feed of backend health: no
+    /// failed create, check or revocation publishes it.
     HealthChanged {
         /// The key of the affected resource.
         key: ResourceKey,
@@ -106,23 +118,27 @@ pub enum ResourceEvent {
         /// The key of the reloaded resource.
         key: ResourceKey,
     },
-    /// A retry attempt is about to be made after a transient acquire failure.
+    /// An acquire goes ahead as the probe of a recovery gate that opened after
+    /// transient failures.
     RetryAttempt {
-        /// The key of the resource being retried.
+        /// The key of the resource being probed.
         key: ResourceKey,
         /// 1-based attempt number (the initial attempt is not counted).
         attempt: u32,
-        /// How long the retry will sleep before the next attempt.
+        /// How long the gate stays closed if this probe fails. The probe
+        /// itself does not wait.
         backoff: Duration,
-        /// Human-readable description of the error that triggered the retry.
+        /// Human-readable description of the previous failure.
         error: String,
     },
-    /// Pool backpressure was detected (semaphore full).
+    /// An acquire found no free lease or its hooks did not finish within its
+    /// deadline, or a managed-call unit waited for a lease until its deadline.
     BackpressureDetected {
         /// The key of the resource under pressure.
         key: ResourceKey,
     },
-    /// A recovery gate changed state.
+    /// A recovery gate changed state. A gate shared by several resources
+    /// reports under the key registered first.
     RecoveryGateChanged {
         /// The key of the resource whose gate transitioned.
         key: ResourceKey,
@@ -213,8 +229,8 @@ pub enum ResourceEvent {
         message: SecretFreeMessage,
     },
     /// A background pool-maintenance sweep evicted idle-timed-out,
-    /// max-lifetime-exceeded, stale-fingerprint, or revoked idle instances.
-    /// Emitted only when at least one instance was evicted.
+    /// max-lifetime-exceeded, stale-fingerprint, or revoked idle instances, or
+    /// ones that failed the background health check. Emitted only when at least one instance was evicted.
     MaintenanceEvicted {
         /// The key of the pool whose idle instances were evicted.
         key: ResourceKey,

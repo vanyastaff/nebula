@@ -269,6 +269,22 @@ async fn reload_publishes_a_successor_and_leaves_the_predecessor_open() {
     assert!(!held.is_closed(), "a reload is benign");
 }
 
+/// A row held back until its credentials are reread stays held back: a reload
+/// changes the configuration, not what the row waits for.
+#[tokio::test]
+async fn reload_does_not_admit_a_row_held_back_for_its_credentials() {
+    let manager = Manager::new();
+    let tenant = identity("a");
+    register(&manager, &tenant, 1);
+    let row = row(&manager, &tenant);
+    row.set_phase(crate::ResourcePhase::Initializing);
+    manager
+        .reload_config::<Tenant>(Config { version: 2 }, &ScopeLevel::Global)
+        .expect("reload");
+    assert_eq!(row.status().phase, crate::ResourcePhase::Initializing);
+    assert_eq!(row.status().generation, row.generation());
+}
+
 #[tokio::test]
 async fn reload_after_taint_publishes_nothing() {
     let manager = Manager::new();

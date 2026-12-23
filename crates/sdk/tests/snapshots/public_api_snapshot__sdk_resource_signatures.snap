@@ -1232,8 +1232,10 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     fn prepare(&self, _entry: &mut Self::Entry, _resource: &R, _ctx: &ResourceContext) -> impl Future<Output = Result<(), Error>> + Send { .. }
     fn on_release(&self, _entry: &mut Self::Entry, _resource: &R) -> impl Future<Output = Result<bool, Error>> + Send { .. }
     fn pools(&self) -> bool { .. }
+    fn single_instance(&self) -> bool { .. }
     fn handles_own_revoke(&self) -> bool { .. }
     fn store_capacity(&self) -> Option<usize> { .. }
+    fn lease_capacity(&self) -> Option<usize> { .. }
     fn queue_strategy(&self) -> PoolStrategy { .. }
     fn warmup_target(&self, _config: &R::Config) -> usize { .. }
     fn warmup_strategy(&self) -> crate::topology::pooled::config::WarmupStrategy { .. }
@@ -1263,7 +1265,6 @@ exported as nebula_sdk::integration::resource::ResidentProvider
 exported as nebula_sdk::prelude::ResidentProvider
 pub trait ResidentProvider: Provider {
     fn is_alive_sync(&self, _instance: &Self::Instance) -> bool { .. }
-    fn stale_after(&self) -> Option<Duration> { .. }
 }
 
 ## trait nebula_sdk::integration::resource::http::auth::BearerMaterial [cfg(feature = "resource-http")]

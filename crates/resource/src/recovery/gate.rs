@@ -393,13 +393,9 @@ impl RecoveryGate {
     /// no-op so a gate handed to multiple registries does not flip
     /// subscribers mid-flight.
     ///
-    /// **One gate per resource registration.** A `RecoveryGate` shared
-    /// across multiple `Manager::register` calls (e.g. a recovery group
-    /// reused for both `db` and `cache`) will report every transition
-    /// under the **first** registering resource's key — the second
-    /// `set_event_sink` is a no-op by design. Treat one
-    /// `Arc<RecoveryGate>` as belonging to one resource registration; if
-    /// recovery-group sharing matters, give each resource its own gate.
+    /// **A shared gate reports under one key.** Resources on one backend may
+    /// share a gate; every transition then carries the key of the resource
+    /// registered first.
     pub(crate) fn set_event_sink(&self, bus: Arc<EventBus<ResourceEvent>>, key: ResourceKey) {
         // OnceLock::set returns Err on second call — we treat that as
         // a no-op rather than a programming error, since the manager

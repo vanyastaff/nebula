@@ -727,7 +727,8 @@ pub mod webhook_provider_intercept_outcome {
 // Resource (resource crate)
 // ---------------------------------------------------------------------------
 
-/// Counter: resource instances created.
+/// Counter: resource rows registered, replacements included. Not the
+/// instances a row creates: a pool that opens ten connections counts once.
 pub const NEBULA_RESOURCE_CREATE_TOTAL: &str = "nebula_resource_create_total";
 /// Counter: resource acquisitions.
 pub const NEBULA_RESOURCE_ACQUIRE_TOTAL: &str = "nebula_resource_acquire_total";
@@ -771,9 +772,11 @@ pub const NEBULA_RESOURCE_RELEASE_ERROR_TOTAL: &str = "nebula_resource_release_e
 pub const NEBULA_RESOURCE_USAGE_DURATION_SECONDS: &str = "nebula_resource_usage_duration_seconds";
 /// Counter: resource cleanups.
 pub const NEBULA_RESOURCE_CLEANUP_TOTAL: &str = "nebula_resource_cleanup_total";
-/// Counter: resource instances destroyed (unregistered).
+/// Counter: resource rows retired by replacement, removal, shutdown or
+/// manager drop. Registered minus retired rows are the live ones.
 pub const NEBULA_RESOURCE_DESTROY_TOTAL: &str = "nebula_resource_destroy_total";
-/// Counter: resource acquire errors.
+/// Counter: resource acquires that found their row and then failed or were
+/// refused.
 pub const NEBULA_RESOURCE_ACQUIRE_ERROR_TOTAL: &str = "nebula_resource_acquire_error_total";
 /// Counter: resource errors.
 pub const NEBULA_RESOURCE_ERROR_TOTAL: &str = "nebula_resource_error_total";

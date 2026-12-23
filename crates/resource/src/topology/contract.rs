@@ -610,6 +610,30 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
         false
     }
 
+    /// Whether at most one instance may exist at a time: a serial port, a
+    /// device that accepts one session.
+    ///
+    /// When `true`, the framework creates an instance only after `destroy` of
+    /// the previous one ended, on every path that creates one: acquire, warmup
+    /// and refill, also after a config reload and for a same-identity
+    /// replacement. An acquire that passed
+    /// [`try_reserve`](Topology::try_reserve) in between waits for it, up to
+    /// its deadline. An instance whose `destroy` failed or ran out of time
+    /// counts as gone. When `false` (the default), a stale instance is closed in the
+    /// background while its successor already serves.
+    ///
+    /// The rule covers instances created while it is `true`: a row that was
+    /// registered with a topology returning `false` before is not waited for,
+    /// and neither is one that was removed before the identity was registered
+    /// again.
+    /// It does not limit leases; a topology with one instance to hand out
+    /// admits one lease in [`try_reserve`](Topology::try_reserve). Not for a
+    /// topology whose leases share an instance the
+    /// [`RetainedStore`] keeps.
+    fn single_instance(&self) -> bool {
+        false
+    }
+
     /// Whether this **non-pooling** topology tears down its own
     /// credential-bound instances on revoke (instead of relying on the
     /// framework store's revoke-epoch fence, which only reaches *pooled* idle
@@ -641,6 +665,18 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     /// `ManagedResource::store`. Default `None`.
     fn store_capacity(&self) -> Option<usize> {
         None
+    }
+
+    /// How many leases this topology admits at once, `None` for no limit.
+    ///
+    /// Managed attempts queue for this many places with nothing checked out,
+    /// so an attempt past the limit waits its turn instead of being refused by
+    /// [`try_reserve`](Topology::try_reserve). Default: the
+    /// [`store_capacity`](Topology::store_capacity), which is the same number
+    /// for a pool. Override it when the two differ: a topology that caps
+    /// leases but pools nothing.
+    fn lease_capacity(&self) -> Option<usize> {
+        self.store_capacity()
     }
 
     /// The idle-queue ordering the framework applies to this topology's store
@@ -737,8 +773,12 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
         async { Ok(()) }
     }
 
-    /// Update the config fingerprint so stale idle entries evict on the next
-    /// sweep / acquire. Default no-op (topologies that track no fingerprint).
+    /// Sets the live config fingerprint, so entries built from another config
+    /// evict on the next sweep / acquire.
+    ///
+    /// Called with the admitted config's fingerprint once at registration,
+    /// before any other hook can create an entry, and again at every config
+    /// reload. Default no-op (topologies that track no fingerprint).
     fn set_fingerprint(&self, _fingerprint: u64) {}
 
     /// Takes over the identity-scoped state of `previous`, the registration of
@@ -746,9 +786,9 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     ///
     /// Called once, before this registration is published and while no
     /// caller can reach it, so the successor never serves under state of its
-    /// own that the identity already spent. `Pooled` shares its checkout
-    /// budget this way: leases the displaced registration still holds keep
-    /// counting against `max_size`. Default no-op.
+    /// own that the identity already spent. `Pooled` and `Bounded` share their
+    /// lease budget this way: leases the displaced registration still holds
+    /// keep counting against `max_size` or the cap. Default no-op.
     fn inherit_from(&self, _previous: &Self) {}
 
     /// Leases holding this topology's checkout budget right now, across every

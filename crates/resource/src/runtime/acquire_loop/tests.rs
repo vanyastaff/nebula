@@ -234,6 +234,7 @@ async fn hook_receipt_settles_before_blocked_retained_cleanup() {
         maintenance_sweeps: AtomicU64::new(0),
         credential_reads: None,
         row_gate: std::sync::OnceLock::new(),
+        sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
         maintenance: Default::default(),
         rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
     });
@@ -322,13 +323,18 @@ struct Mock {
     /// "a create is in flight, entry not yet deposited" deterministically
     /// (mirrors `park_in_check`, but for `create` rather than `check`).
     park_create: Arc<AtomicBool>,
+    /// While `true`, the *next* `create` call panics (then resets to `false`).
+    panic_create: Arc<AtomicBool>,
     create_entered: Arc<Notify>,
     release_create: Arc<Notify>,
     batch_failures: Arc<AtomicBool>,
+    hang_destroy: Arc<AtomicBool>,
     dependent_release: Arc<Mutex<Option<ResourceGuard<Self>>>>,
     release_dependency_in_check: Arc<AtomicBool>,
     fail_probe_batch_then_park: Arc<AtomicBool>,
     destroy_finished: Arc<Notify>,
+    /// Instance ids in the order `check` was entered.
+    checked: Arc<Mutex<Vec<u64>>>,
 }
 
 impl Mock {
@@ -341,13 +347,16 @@ impl Mock {
             check_started: Arc::new(Notify::new()),
             release_check: Arc::new(Notify::new()),
             park_create: Arc::new(AtomicBool::new(false)),
+            panic_create: Arc::new(AtomicBool::new(false)),
             create_entered: Arc::new(Notify::new()),
             release_create: Arc::new(Notify::new()),
             batch_failures: Arc::new(AtomicBool::new(false)),
+            hang_destroy: Arc::new(AtomicBool::new(false)),
             dependent_release: Arc::default(),
             release_dependency_in_check: Arc::default(),
             fail_probe_batch_then_park: Arc::default(),
             destroy_finished: Arc::default(),
+            checked: Arc::default(),
         }
     }
 }
@@ -369,6 +378,10 @@ impl Provider for Mock {
     type Topology = Pooled<Self>;
 
     async fn create(&self, _config: &PoolCfg, _ctx: &ResourceContext) -> Result<u64, Error> {
+        assert!(
+            !self.panic_create.swap(false, Ordering::SeqCst),
+            "intentional create panic"
+        );
         let id = self.created.fetch_add(1, Ordering::SeqCst);
         if self.park_create.swap(false, Ordering::SeqCst) {
             self.create_entered.notify_one();
@@ -378,6 +391,7 @@ impl Provider for Mock {
     }
 
     async fn check(&self, runtime: &u64) -> Result<(), Error> {
+        self.checked.lock().unwrap().push(*runtime);
         if self.fail_probe_batch_then_park.load(Ordering::SeqCst) {
             if *runtime < PROBE_CONCURRENCY as u64 {
                 return Err(Error::permanent("intentional failed first probe batch"));
@@ -406,6 +420,9 @@ impl Provider for Mock {
 
     async fn destroy(&self, runtime: u64, _cx: TeardownCx) -> Result<(), Error> {
         self.destroyed.fetch_add(1, Ordering::SeqCst);
+        if self.hang_destroy.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.batch_failures.load(Ordering::SeqCst) {
             match runtime {
                 0 => std::future::pending::<()>().await,
@@ -425,7 +442,7 @@ impl Provider for Mock {
     }
 
     fn teardown_budget(&self) -> std::time::Duration {
-        if self.batch_failures.load(Ordering::SeqCst) {
+        if self.batch_failures.load(Ordering::SeqCst) || self.hang_destroy.load(Ordering::SeqCst) {
             std::time::Duration::from_hours(1)
         } else {
             std::time::Duration::from_secs(30)
@@ -512,10 +529,14 @@ fn managed(resource: Mock, config: PoolConfig) -> Arc<ManagedResource<Mock>> {
         maintenance_sweeps: AtomicU64::new(0),
         credential_reads: None,
         row_gate: std::sync::OnceLock::new(),
+        sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
         maintenance: Default::default(),
         rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
     })
 }
+
+#[path = "tests/author_faults.rs"]
+mod author_fault_tests;
 
 #[path = "tests/batch.rs"]
 mod batch_tests;
@@ -525,6 +546,9 @@ mod maintenance_tests;
 
 #[path = "tests/custom_fence.rs"]
 mod custom_fence_tests;
+
+#[path = "tests/refused_teardown.rs"]
+mod refused_teardown_tests;
 
 /// Cancel-safety regression (audit 2026-07-01 bug #1): an acquire future
 /// cancelled while suspended in `Topology::accept` (here: a hanging
@@ -566,6 +590,7 @@ async fn cancelled_acquire_during_accept_destroys_the_popped_entry() {
             maintenance_sweeps: AtomicU64::new(0),
             credential_reads: None,
             row_gate: std::sync::OnceLock::new(),
+            sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
             maintenance: Default::default(),
             rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
         })
@@ -657,6 +682,7 @@ async fn cancelled_warmup_between_create_and_deposit_destroys_the_entry() {
             maintenance_sweeps: AtomicU64::new(0),
             credential_reads: None,
             row_gate: std::sync::OnceLock::new(),
+            sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
             maintenance: Default::default(),
             rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
         })
@@ -727,6 +753,7 @@ async fn entry_create_guard_drop_destroys_via_release_queue() {
             maintenance_sweeps: AtomicU64::new(0),
             credential_reads: None,
             row_gate: std::sync::OnceLock::new(),
+            sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
             maintenance: Default::default(),
             rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
         })
@@ -739,7 +766,12 @@ async fn entry_create_guard_drop_destroys_via_release_queue() {
         .expect("create");
     let entry = entry.into_entry();
     assert!(mr.retained.drain_retired().is_empty());
-    let guard = EntryCreateGuard::new(entry, Arc::clone(&mr), Arc::clone(&rq));
+    let guard = EntryCreateGuard::new(
+        entry,
+        InstanceClaim::default(),
+        Arc::clone(&mr),
+        Arc::clone(&rq),
+    );
     // Simulate a cancelled acquire: dropped before `defuse`.
     drop(guard);
 
@@ -778,7 +810,12 @@ async fn entry_create_guard_defuse_skips_destroy() {
         .expect("create");
     let entry = entry.into_entry();
     assert!(mr.retained.drain_retired().is_empty());
-    let guard = EntryCreateGuard::new(entry, Arc::clone(&mr), Arc::clone(&rq));
+    let guard = EntryCreateGuard::new(
+        entry,
+        InstanceClaim::default(),
+        Arc::clone(&mr),
+        Arc::clone(&rq),
+    );
     let _entry = guard.defuse();
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1115,6 +1152,7 @@ async fn refill_min_idle_does_not_overshoot_when_pool_is_fully_leased() {
             maintenance_sweeps: AtomicU64::new(0),
             credential_reads: None,
             row_gate: std::sync::OnceLock::new(),
+            sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
             maintenance: Default::default(),
             rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
         })
@@ -1187,6 +1225,7 @@ async fn refill_min_idle_skips_when_gate_not_idle() {
             maintenance_sweeps: AtomicU64::new(0),
             credential_reads: None,
             row_gate: std::sync::OnceLock::new(),
+            sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
             maintenance: Default::default(),
             rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
         })
@@ -1248,6 +1287,7 @@ async fn refill_min_idle_shutdown_race_destroys_in_flight_entry() {
             maintenance_sweeps: AtomicU64::new(0),
             credential_reads: None,
             row_gate: std::sync::OnceLock::new(),
+            sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
             maintenance: Default::default(),
             rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
         })

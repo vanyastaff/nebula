@@ -531,6 +531,60 @@ async fn a_suspended_row_refuses_acquires_for_every_topology() {
     );
 }
 
+/// A lease admitted before the suspension may keep the row full for long. The
+/// credential is what the caller has to know about, not the pressure.
+#[tokio::test]
+async fn a_full_suspended_row_refuses_for_its_credential() {
+    let manager = Arc::new(Manager::new());
+    bounded(&manager);
+    let _held = [
+        acquire::<BoundedRow>(&manager).await.expect("acquire"),
+        acquire::<BoundedRow>(&manager).await.expect("acquire"),
+    ];
+    suspend::<BoundedRow>(&manager, REAUTH);
+    let mut events = manager.subscribe_events();
+
+    let error = Manager::acquire_any(
+        Arc::clone(&manager),
+        &crate::key_of::<BoundedRow>(),
+        &context(),
+        &AcquireOptions::default(),
+        &tenant(),
+    )
+    .await
+    .expect_err("refused");
+
+    assert_credential_unavailable(&error, REAUTH);
+    while let Some(event) = events.try_recv() {
+        assert!(
+            !matches!(event, ResourceEvent::BackpressureDetected { .. }),
+            "a suspended row is not under pressure"
+        );
+    }
+}
+
+/// The previous instance of an exclusive row may take its whole teardown
+/// budget to close. A caller waiting for it learns of the suspension at once.
+#[tokio::test(start_paused = true)]
+async fn suspension_refuses_an_acquire_that_waits_for_the_previous_instance() {
+    let manager = Manager::new();
+    register(&manager, BoundedRow::new(), Bounded::exclusive());
+    let _closing = row::<BoundedRow>(&manager)
+        .sole_instance
+        .try_claim()
+        .expect("nothing is open");
+    let mut waiting = std::pin::pin!(acquire::<BoundedRow>(&manager));
+    assert!(futures::poll!(&mut waiting).is_pending());
+
+    suspend::<BoundedRow>(&manager, REAUTH);
+
+    let error = tokio::time::timeout(Duration::from_millis(1), waiting)
+        .await
+        .expect("a suspension wakes the waiting acquire")
+        .expect_err("refused");
+    assert_credential_unavailable(&error, REAUTH);
+}
+
 #[tokio::test]
 async fn suspension_closes_the_held_lease_and_older_benign_generations() {
     let manager = Manager::new();

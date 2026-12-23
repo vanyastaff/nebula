@@ -232,6 +232,8 @@ struct ReloadPoolResource {
     destroy_started: Arc<tokio::sync::Notify>,
     destroy_finished: Arc<tokio::sync::Notify>,
     destroy_gate: Option<Arc<tokio::sync::Notify>>,
+    create_started: Arc<tokio::sync::Notify>,
+    create_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl ReloadPoolResource {
@@ -242,6 +244,21 @@ impl ReloadPoolResource {
             destroy_started: Arc::new(tokio::sync::Notify::new()),
             destroy_finished: Arc::new(tokio::sync::Notify::new()),
             destroy_gate: None,
+            create_started: Arc::new(tokio::sync::Notify::new()),
+            create_gate: None,
+        }
+    }
+
+    fn with_controlled_create() -> Self {
+        Self {
+            create_gate: Some(Arc::new(tokio::sync::Notify::new())),
+            ..Self::new()
+        }
+    }
+
+    fn release_one_create(&self) {
+        if let Some(gate) = &self.create_gate {
+            gate.notify_one();
         }
     }
 
@@ -281,6 +298,10 @@ impl Provider for ReloadPoolResource {
         _ctx: &ResourceContext,
     ) -> Result<Arc<AtomicU64>, Error> {
         let id = self.create_counter.fetch_add(1, Ordering::Relaxed);
+        self.create_started.notify_one();
+        if let Some(gate) = &self.create_gate {
+            gate.notified().await;
+        }
         Ok(Arc::new(AtomicU64::new(id)))
     }
 
@@ -615,6 +636,88 @@ async fn reload_config_evicts_stale_pool_instances() {
         .expect("graceful_shutdown must succeed");
 }
 
+/// A reload that lands while `create` is still running must not leave the pool
+/// reusing an instance built from the config it replaced.
+///
+/// `pool_fingerprint` is what the caller built the topology with; stored rows
+/// always pass 0, so the pool must not depend on the caller matching the
+/// config.
+async fn reload_during_pool_create_does_not_reuse_the_old_instance(pool_fingerprint: u64) {
+    let manager = Arc::new(Manager::new());
+    let resource = ReloadPoolResource::with_controlled_create();
+    let pool_config = nebula_resource::topology::pooled::config::Config {
+        max_size: 1,
+        ..Default::default()
+    };
+    manager
+        .register(RegistrationSpec {
+            resource: resource.clone(),
+            config: ReloadConfig::new(1),
+            scope: ScopeLevel::Global,
+            slot_identity: SlotIdentity::Unbound,
+            topology: Pooled::<ReloadPoolResource>::new(pool_config, pool_fingerprint),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+        .expect("register should succeed");
+
+    let acquire_manager = Arc::clone(&manager);
+    let acquiring = tokio::spawn(async move {
+        acquire_manager
+            .acquire::<ReloadPoolResource>(&test_ctx(), &AcquireOptions::default())
+            .await
+    });
+    resource.create_started.notified().await;
+    manager
+        .reload_config::<ReloadPoolResource>(ReloadConfig::new(2), &ScopeLevel::Global)
+        .expect("reload should succeed");
+    resource.release_one_create();
+    let first = acquiring
+        .await
+        .expect("acquire task must not panic")
+        .expect("an acquire admitted before the reload keeps its config");
+    assert_eq!(
+        first.release().await.expect("release should settle"),
+        nebula_resource::ReleaseOutcome::Completed
+    );
+
+    // One spare permit: `create` only waits for it if it runs.
+    resource.release_one_create();
+    let second = manager
+        .acquire::<ReloadPoolResource>(&test_ctx(), &AcquireOptions::default())
+        .await
+        .expect("acquire after the reload should succeed");
+    assert_eq!(
+        second.load(Ordering::Relaxed),
+        1,
+        "the pool reused an instance built from the config the reload replaced"
+    );
+
+    assert_eq!(
+        second.release().await.expect("release should settle"),
+        nebula_resource::ReleaseOutcome::Completed
+    );
+    let third = manager
+        .acquire::<ReloadPoolResource>(&test_ctx(), &AcquireOptions::default())
+        .await
+        .expect("acquire should reuse the current instance");
+    assert_eq!(
+        third.load(Ordering::Relaxed),
+        1,
+        "an instance built from the current config must be pooled"
+    );
+}
+
+#[tokio::test]
+async fn reload_during_pool_create_evicts_the_instance() {
+    reload_during_pool_create_does_not_reuse_the_old_instance(1).await;
+}
+
+#[tokio::test]
+async fn reload_during_pool_create_evicts_the_instance_of_an_unstamped_pool() {
+    reload_during_pool_create_does_not_reuse_the_old_instance(0).await;
+}
+
 #[tokio::test]
 async fn stale_pool_destroy_does_not_block_fresh_acquire_under_topology_permit() {
     let manager = Arc::new(Manager::new());
@@ -696,6 +799,48 @@ async fn reload_config_not_found_returns_error() {
         manager.reload_config::<ReloadPoolResource>(ReloadConfig::new(1), &ScopeLevel::Global);
     assert!(result.is_err());
     assert_eq!(*result.unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+/// A reload names the row it changes. Falling back to the Global row, as an
+/// acquire does, would hand one workspace's config to everyone.
+#[tokio::test]
+async fn reload_config_for_a_scope_without_a_row_leaves_the_global_row_alone() {
+    let manager = Manager::new();
+    manager
+        .register(RegistrationSpec {
+            resource: ReloadPoolResource::new(),
+            config: ReloadConfig::new(1),
+            scope: ScopeLevel::Global,
+            slot_identity: SlotIdentity::Unbound,
+            topology: Pooled::<ReloadPoolResource>::new(
+                nebula_resource::topology::pooled::config::Config::default(),
+                1,
+            ),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+        .expect("register should succeed");
+    let global = manager
+        .lookup::<ReloadPoolResource>(&ScopeLevel::Global)
+        .expect("the Global row");
+    let generation = global.generation();
+    let workspace = ScopeLevel::Workspace(nebula_core::WorkspaceId::new());
+
+    let error = manager
+        .reload_config::<ReloadPoolResource>(ReloadConfig::new(2), &workspace)
+        .expect_err("the workspace has no row of its own");
+    assert_eq!(*error.kind(), ErrorKind::NotFound);
+    assert_eq!(global.generation(), generation);
+    assert!(
+        manager
+            .get_row(
+                &nebula_resource::key_of::<ReloadPoolResource>(),
+                &workspace,
+                &SlotIdentity::Unbound
+            )
+            .is_none(),
+        "the row of a scope is not the Global row either"
+    );
 }
 
 #[tokio::test]

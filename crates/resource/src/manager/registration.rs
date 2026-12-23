@@ -371,8 +371,14 @@ impl Manager {
             maintenance_sweeps: AtomicU64::new(0),
             credential_reads,
             row_gate: std::sync::OnceLock::new(),
+            sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
             maintenance: crate::runtime::managed::Maintenance::new(self.cancel.child_token()),
         });
+
+        // The topology was built before its row had a config: give it the
+        // fingerprint its first instances are stamped with, or they would all
+        // read as stale. Nothing can reach the row yet.
+        managed.set_fingerprint(managed.config_fingerprint());
 
         // Author policy is evaluated outside the commit lock.
         let schedule = managed.maintenance_schedule();
@@ -393,25 +399,30 @@ impl Manager {
             )
             .with_resource_key(key));
         }
-        // New rows require no retirement capacity. For an exact-identity
-        // replacement, the registry invokes this admission callback before
-        // mutation so backpressure leaves the old owner installed and unfenced.
         let type_id = std::any::TypeId::of::<ManagedResource<R>>();
         let maintenance_scope = crate::context::minimal_scope_for_level(&scope);
         #[cfg(feature = "rotation")]
         let rotation_identity = (scope.clone(), slot_identity.clone());
         #[cfg(feature = "rotation")]
         let rotation_indexes = self.attached_rotation_indexes();
-        // A same-identity replacement inherits what the identity has already
-        // spent (a pool's checkout budget, a provider's "slow down") before
-        // the successor is published, so no caller sees it without them. The
-        // admission lock keeps the row found here the one being replaced.
-        if let crate::registry::PinnedHandleLookup::Found(previous) =
-            self.registry.get_handle_for(&key, &scope, &slot_identity)
+        // The row this registration replaces, if any: the exact scope and
+        // identity, never a wider-scoped row a lookup would fall back to. The
+        // admission lock keeps it the one `register_admitted` displaces.
+        let previous = self.registry.exact_handle(&key, &scope, &slot_identity);
+        // A new row needs no retirement capacity. A replacement reserves it
+        // before anything of the old row changes, so backpressure leaves the
+        // old owner installed, unfenced and with the budget it had.
+        let mut permit = match &previous {
+            Some(_) => Some(self.retirement_supervisor.try_reserve()?),
+            None => None,
+        };
+        // The successor inherits what the identity has already spent (its
+        // lease budget, a provider's "slow down") before it is published, so
+        // no caller sees it without them.
+        if let Some(previous) = previous
             && let Ok(previous) = previous.as_any_arc().downcast::<ManagedResource<R>>()
         {
-            managed.topology.inherit_from(&previous.topology);
-            managed.rate_limiter.inherit_pauses(&previous.rate_limiter);
+            managed.inherit_from(&previous);
         }
         let registration = self.registry.register_admitted(
             key.clone(),
@@ -419,7 +430,11 @@ impl Manager {
             scope,
             slot_identity,
             managed.clone(),
-            || self.retirement_supervisor.try_reserve(),
+            || {
+                permit
+                    .take()
+                    .map_or_else(|| self.retirement_supervisor.try_reserve(), Ok)
+            },
         )?;
         if let crate::registry::RegistrationOutcome::Replaced {
             displaced,
@@ -603,16 +618,15 @@ impl Manager {
                 }
                 // Min-idle refill: top the idle queue back up to `warmup_target` after
                 // eviction, gated on the recovery gate being `Idle` (or
-                // absent) inside `refill_min_idle` itself. Also skip if
-                // shutdown landed between the eviction sweep above and here —
-                // creating fresh instances while `graceful_shutdown` is
-                // draining the resource would race the drain with brand-new
-                // in-flight creates for no benefit (the reaper task is about
-                // to be cancelled anyway).
-                if cancel.is_cancelled() {
-                    break;
+                // absent) inside `refill_min_idle` itself. A row that closes
+                // needs no more instances, and its teardown waits for this
+                // task: drop the refill then, also in the middle of a create
+                // (it is cancel-safe).
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break,
+                    _refilled = managed.refill_min_idle(&refill_ctx).instrument(span) => {}
                 }
-                let _refilled = managed.refill_min_idle(&refill_ctx).instrument(span).await;
             }
         });
         managed.maintenance.set_task(task);
@@ -919,29 +933,6 @@ impl Manager {
         Ok(slot_identity)
     }
 
-    /// Runs the row's eager warmup (its topology's
-    /// [`warmup_strategy`](Topology::warmup_strategy) over its
-    /// [`warmup_target`](Topology::warmup_target)) in a background task.
-    ///
-    /// The task is counted in-flight like an acquire, so a revoke or a
-    /// graceful shutdown drains it, and it stops when the row's maintenance
-    /// token is cancelled (retirement, shutdown). Author `create` hooks are
-    /// bounded and isolated as in [`warmup_pool`](Self::warmup_pool), and
-    /// every create respects the pool's live-instance headroom.
-    ///
-    /// A row that does not accept acquires yet — a rotation-bound row still
-    /// `Initializing` until its credentials are reread — is not warmed with
-    /// material that may be stale; the maintenance refill fills its floor
-    /// once it is ready.
-    ///
-    /// The creates see the row's registration scope (`scope`, the bag for
-    /// its [`ScopeLevel`]) and the row's limits, as the maintenance refill
-    /// does; there is no execution behind a warmup, so execution-bound
-    /// context (its principal, resource and credential accessors) is absent.
-    /// A provider whose `create` needs that context declares
-    /// [`WarmupStrategy::None`] and creates on acquire.
-    ///
-    /// [`WarmupStrategy::None`]: crate::topology::pooled::config::WarmupStrategy::None
     /// The credential reads a new row of `R` admits through: the manager's
     /// when `R` declares credential slots and the manager is strict, `None`
     /// otherwise (a slot-less row, or an interim manager — warned once).
@@ -992,6 +983,29 @@ impl Manager {
         Ok(Some(Arc::clone(reads)))
     }
 
+    /// Runs the row's eager warmup (its topology's
+    /// [`warmup_strategy`](Topology::warmup_strategy) over its
+    /// [`warmup_target`](Topology::warmup_target)) in a background task.
+    ///
+    /// The task is counted in-flight like an acquire, so a revoke or a
+    /// graceful shutdown drains it, and it stops when the row's maintenance
+    /// token is cancelled (retirement, shutdown). Author `create` hooks are
+    /// bounded and isolated as in [`warmup_pool`](Self::warmup_pool), and
+    /// every create respects the pool's live-instance headroom.
+    ///
+    /// A row that does not accept acquires yet — a rotation-bound row still
+    /// `Initializing` until its credentials are reread — is not warmed with
+    /// material that may be stale; the maintenance refill fills its floor
+    /// once it is ready.
+    ///
+    /// The creates see the row's registration scope (`scope`, the bag for
+    /// its [`ScopeLevel`]) and the row's limits, as the maintenance refill
+    /// does; there is no execution behind a warmup, so execution-bound
+    /// context (its principal, resource and credential accessors) is absent.
+    /// A provider whose `create` needs that context declares
+    /// [`WarmupStrategy::None`] and creates on acquire.
+    ///
+    /// [`WarmupStrategy::None`]: crate::topology::pooled::config::WarmupStrategy::None
     pub(super) fn spawn_warmup<R>(
         &self,
         managed: &Arc<ManagedResource<R>>,
@@ -1079,7 +1093,10 @@ impl Manager {
     /// # Errors
     ///
     /// - [`ErrorKind::NotFound`](crate::error::ErrorKind::NotFound) if no resource of type `R` is
-    ///   registered for the given scope.
+    ///   registered at exactly `scope`. Unlike a lookup for an acquire, a
+    ///   reload never falls back to a shared ancestor or Global row.
+    /// - [`ErrorKind::Ambiguous`](crate::error::ErrorKind::Ambiguous) if several rows with
+    ///   different resolved credentials exist there.
     /// - [`ErrorKind::Permanent`](crate::error::ErrorKind::Permanent) if config validation fails.
     /// - [`ErrorKind::Cancelled`](crate::error::ErrorKind::Cancelled) if the manager is shut down.
     pub fn reload_config<R>(
@@ -1096,30 +1113,34 @@ impl Manager {
         tracing::info_span!("resource.config.validate", resource.key = %crate::key_of::<R>(), op = "reload")
             .in_scope(|| new_config.validate())?;
 
-        let managed = self.lookup::<R>(scope)?;
-
-        // Fingerprint comparison — bail early if nothing changed. The new
-        // fingerprint is computed once, here, and stored with the config;
-        // the old one was stored at its own admission.
+        // The new fingerprint is computed once, here, and stored with the
+        // config; the old one was stored at its own admission.
         let new_config = crate::runtime::managed::AdmittedConfig::new(new_config);
         let new_fp = new_config.fingerprint();
-        let old_fp = managed.config_fingerprint();
-        if new_fp == old_fp {
-            return Ok(ReloadOutcome::NoChange);
-        }
-
-        // #387: visible `Reloading` phase for operators polling health
-        // mid-swap.
-        managed.set_phase(crate::state::ResourcePhase::Reloading);
 
         {
-            // Serialized with acquire admission, credential admission and
-            // retirement: an acquire captures either the old config with the
-            // old admission generation or the new config with the new one.
+            // Serialized with acquire admission, credential admission,
+            // registration and retirement: an acquire captures either the old
+            // config with the old admission generation or the new config with
+            // the new one, and the row found here cannot be displaced or
+            // fenced before the swap is published.
             let _admission = self
                 .admission
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.shutdown_guard()?;
+            let managed = Self::resolve_typed::<R>(self.registry.typed_handle_at::<R>(scope))?;
+            if new_fp == managed.config_fingerprint() {
+                return Ok(ReloadOutcome::NoChange);
+            }
+
+            // #387: visible `Reloading` phase for operators polling health
+            // mid-swap. It accepts acquires, so a row that is held back never
+            // shows it: whoever waits for the row to accept would go on.
+            let previous_phase = managed.status().phase;
+            if previous_phase.is_accepting() {
+                managed.set_phase(crate::state::ResourcePhase::Reloading);
+            }
 
             // Atomically swap the config.
             managed.config.store(Arc::new(new_config));
@@ -1141,15 +1162,15 @@ impl Manager {
                 .admission
                 .publish()
                 .map(|generation| generation.seq());
+
+            // #387: leave `Reloading` after publishing the new generation, so
+            // `status()` snapshots stay self-consistent (`set_phase` refreshes
+            // the generation they carry). Back to the phase the row had: one
+            // held back for its credentials (`Initializing`) stays held back
+            // until the fan-out readmits it.
+            managed.set_phase(previous_phase);
             tracing::debug!(key = %crate::key_of::<R>(), ?admission, "admission generation after reload");
         }
-
-        // #387: return to `Ready` after publishing the new atomic
-        // generation so pollers see the phase transition alongside the
-        // config change. `health_check` reads the atomic directly, but
-        // `ResourceStatus.generation` is also refreshed by `set_phase`
-        // so `status()` snapshots stay self-consistent.
-        managed.set_phase(crate::state::ResourcePhase::Ready);
 
         self.emit(ResourceEvent::ConfigReloaded {
             key: crate::key_of::<R>(),
@@ -1220,9 +1241,6 @@ impl Manager {
             .collect();
         retirement_permit.commit_batch(retirements);
 
-        if let Some(m) = &self.metrics {
-            m.record_destroy();
-        }
         self.emit(ResourceEvent::Removed { key: key.clone() });
         tracing::debug!(%key, "resource removed");
         Ok(())
@@ -1277,9 +1295,6 @@ impl Manager {
         }
         self.retire_resource(removed, retirement_permit, RetirementOrigin::Removal);
 
-        if let Some(m) = &self.metrics {
-            m.record_destroy();
-        }
         self.emit(ResourceEvent::Removed { key: key.clone() });
         tracing::debug!(%key, ?scope, "resource removed (single resolved row)");
         Ok(())
@@ -1293,6 +1308,11 @@ impl Manager {
         origin: RetirementOrigin,
     ) -> super::retirement::PendingRetirement {
         managed.begin_close();
+        // The one funnel of replacement, removal, shutdown and manager drop,
+        // reached once per row: retired rows balance registered ones.
+        if let Some(metrics) = &self.metrics {
+            metrics.record_destroy();
+        }
         // Removal, shutdown and manager drop close every lease's admission
         // generation before returning. A same-identity replacement does not:
         // the displaced row's leases stay valid until released (canon §13.2).

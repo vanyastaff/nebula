@@ -34,8 +34,11 @@ use crate::{
     options::AcquireOptions,
     release_queue::{ReleaseQueue, ReleaseSubmission, SubmissionOutcome},
     resource::{Provider, TeardownReason},
-    runtime::{managed::ManagedResource, teardown::destroy_within},
-    topology::{Topology, store::ReturnOutcome},
+    runtime::{managed::ManagedResource, sole_instance::InstanceClaim, teardown::destroy_within},
+    topology::{
+        Topology,
+        store::{Checkout, ReturnOutcome},
+    },
 };
 
 use super::managed::{AdmittedConfig, EntryOf};
@@ -48,6 +51,10 @@ pub(crate) use credential_hook::{
 };
 #[cfg(test)]
 use credential_hook::{RetiredCleanupSettlement, SlotHookReceipt};
+
+/// An entry outside the idle store and, on a single-instance row, the claim
+/// that must live as long as it does.
+pub(crate) type OwnedEntry<R> = (EntryOf<R>, InstanceClaim);
 
 pub(crate) type RetiredCleanupObserver = Box<dyn FnOnce(RetiredCleanupObservation) + Send>;
 
@@ -204,8 +211,8 @@ where
             .prepare(cancel_guard.entry_mut(), &self.resource, ctx)
             .await
         {
-            let entry = cancel_guard.defuse();
-            Self::observe_cleanup_submission(self.queue_destroy(entry, TeardownReason::Released))
+            let owned = cancel_guard.defuse();
+            Self::observe_cleanup_submission(self.queue_destroy(owned, TeardownReason::Released))
                 .await;
             return Err(e);
         }
@@ -243,8 +250,15 @@ where
     /// `tokio::select!` branch or `tokio::time::timeout` dropping the acquire
     /// future — never discards a live instance through a plain `Drop`.
     /// Rejected and stale idle entries transfer to the [`ReleaseQueue`]
-    /// synchronously; the acquire loop never waits for their physical teardown
-    /// while it owns the topology permit.
+    /// synchronously; the acquire loop does not wait for their physical
+    /// teardown, except on a
+    /// [single-instance](Topology::single_instance) topology, where a create
+    /// waits until the previous instance is gone (see
+    /// [`sole_instance`](crate::runtime::sole_instance)).
+    ///
+    /// An acquire that spent [`IDLE_REJECTION_BUDGET`] on idle entries it
+    /// rejected creates instead of trying the next one: when one connection of
+    /// a pool does not answer, its idle siblings rarely do.
     ///
     /// Complexity: O(stale + 1) idle pops per call (average and worst case);
     /// bounded by the store's idle capacity.
@@ -253,11 +267,33 @@ where
         ctx: &ResourceContext,
         config: &R::Config,
     ) -> Result<(EntryCreateGuard<R>, u64, bool), Error> {
+        let mut spent_on_rejected = std::time::Duration::ZERO;
         loop {
-            if self.store.is_closed() {
-                return Err(Error::cancelled().with_resource_key(crate::key_of::<R>()));
+            // Taken before the row and its idle store are read, so a change
+            // that lands right after is not missed by the wait for the claim
+            // below.
+            let woken = self
+                .topology
+                .single_instance()
+                .then(|| self.sole_instance.woken());
+            if let Some(refusal) = self.serving_refusal() {
+                return Err(refusal);
             }
-            let checkout = self.store.checkout().await;
+            let checkout = if spent_on_rejected < IDLE_REJECTION_BUDGET || woken.is_some() {
+                self.store.checkout().await
+            } else {
+                tracing::warn!(
+                    resource.key = %crate::key_of::<R>(),
+                    spent = ?spent_on_rejected,
+                    "idle instances do not answer; creating a new one for this acquire"
+                );
+                Checkout::empty()
+            };
+            let mut claim = if checkout.fresh.is_some() || !checkout.stale.is_empty() {
+                self.unpark_claim()
+            } else {
+                InstanceClaim::default()
+            };
             // Cancel-safety: arm the fresh entry's guard NOW, before the stale
             // destroys and the `accept` hook below get a chance to park this
             // future — a drop while suspended there must schedule an async
@@ -265,30 +301,54 @@ where
             let fresh = checkout.fresh.map(|co| {
                 let (entry, epoch) = co.into_parts();
                 (
-                    EntryCreateGuard::new(entry, Arc::clone(self), Arc::clone(&self.release_queue)),
+                    EntryCreateGuard::new(
+                        entry,
+                        std::mem::take(&mut claim),
+                        Arc::clone(self),
+                        Arc::clone(&self.release_queue),
+                    ),
                     epoch,
                 )
             });
             // FRAMEWORK destroys since-revoked stale entries — the author can
             // never skip this fence.
             if let Some(submission) =
-                self.queue_destroy_batch(checkout.stale, TeardownReason::Revoked)
+                self.queue_destroy_batch(checkout.stale, claim, TeardownReason::Revoked)
             {
                 Self::detach_cleanup_submission(submission);
             }
             let Some((mut cancel_guard, epoch)) = fresh else {
+                // A single-instance row creates once the previous instance is
+                // gone, unless that one turns up in the idle store meanwhile
+                // (a health probe or a warmup had it).
+                let claim = match woken {
+                    None => InstanceClaim::default(),
+                    Some(woken) => tokio::select! {
+                        biased;
+                        claim = self.sole_instance.claim() => claim,
+                        () = woken => continue,
+                    },
+                };
                 // Idle-miss — create a fresh entry. Snapshot the revoke epoch
                 // BEFORE create so a revoke that lands *during* `create_entry` is
                 // detectable (HikariCP #1836): stamping after the await would
                 // read the post-revoke counter and silently admit a
                 // since-revoked instance.
                 let create_epoch = self.store.current_revoke_epoch();
+                // The admission may be long past: the claim or a rejected idle
+                // entry can take as long as a teardown or a hook. A credential
+                // revoked or suspended since then opens nothing new. Checked
+                // after the snapshot, so a revoke that lands in between is
+                // caught by one or the other.
+                if let Some(refusal) = self.serving_refusal() {
+                    return Err(refusal);
+                }
                 let _retirement = RetiredEntriesGuard(Arc::clone(self));
                 let created = self
                     .topology
                     .create_entry(&self.resource, config, ctx, &self.retained)
                     .await?;
-                let (cancel_guard, retirement) = self.arm_created(created);
+                let (cancel_guard, retirement) = self.arm_created(created, claim);
                 if let Some(retirement) = retirement {
                     Self::observe_cleanup_submission(retirement).await;
                 }
@@ -326,6 +386,7 @@ where
                 // suspension point.
                 return Ok((cancel_guard, create_epoch, true));
             };
+            let asked = tokio::time::Instant::now();
             if self
                 .topology
                 .accept(cancel_guard.entry_mut(), &self.resource, ctx)
@@ -333,35 +394,89 @@ where
             {
                 return Ok((cancel_guard, epoch, false));
             }
+            spent_on_rejected += asked.elapsed();
             // Rejected (stale fingerprint / max-lifetime / broken) — destroy and
             // loop to the next idle entry, then create. Queue admission, not
             // physical teardown, is the ownership-transfer boundary.
-            let entry = cancel_guard.defuse();
-            Self::detach_cleanup_submission(self.queue_destroy(entry, TeardownReason::Evicted));
+            Self::detach_cleanup_submission(
+                self.queue_destroy(cancel_guard.defuse(), TeardownReason::Evicted),
+            );
+        }
+    }
+
+    /// The claim of an entry that just left the idle store. Only the owner of
+    /// that entry may call this.
+    pub(crate) fn unpark_claim(&self) -> InstanceClaim {
+        if self.topology.single_instance() {
+            self.sole_instance.unpark()
+        } else {
+            InstanceClaim::default()
+        }
+    }
+
+    /// Offers an entry to the idle store under the idle lock the caller
+    /// holds; its claim stays with it if the store takes it, and comes back
+    /// with it otherwise. After the lock is released the caller tells
+    /// [`announce_idle`](Self::announce_idle).
+    fn offer_idle(
+        &self,
+        (entry, claim): OwnedEntry<R>,
+        offer: impl FnOnce(EntryOf<R>) -> ReturnOutcome<EntryOf<R>>,
+    ) -> Result<(), OwnedEntry<R>> {
+        if self.topology.single_instance() {
+            self.sole_instance.park(claim);
+        }
+        match offer(entry) {
+            ReturnOutcome::Recycled => Ok(()),
+            ReturnOutcome::Evict(entry) => Err((entry, self.unpark_claim())),
+        }
+    }
+
+    /// Wakes the acquires of a single-instance row that wait for its instance.
+    fn announce_idle(&self) {
+        if self.topology.single_instance() {
+            self.sole_instance.wake_waiting();
         }
     }
 
     /// Transfers one entry before an acquire's cancellation-sensitive await.
     fn queue_destroy(
         self: &Arc<Self>,
-        entry: EntryOf<R>,
+        owned: OwnedEntry<R>,
         reason: TeardownReason,
     ) -> Result<ReleaseSubmission, Error> {
         let managed = Arc::clone(self);
-        self.release_queue.submit_release(move || {
-            Box::pin(async move { managed.destroy_entry(entry, reason).await })
-        })
+        self.release_queue
+            .submit_release(move || Box::pin(managed.destroy_owned(owned, reason)))
+    }
+
+    /// Destroys an entry and lets go of its claim once that ended.
+    ///
+    /// Takes the two as one value: a job the queue refuses or abandons then
+    /// drops the instance before its claim. Captured one by one, they would be
+    /// dropped in no defined order.
+    async fn destroy_owned(
+        self: Arc<Self>,
+        owned: OwnedEntry<R>,
+        reason: TeardownReason,
+    ) -> Result<(), Error> {
+        let (entry, claim) = owned;
+        let outcome = self.destroy_entry(entry, reason).await;
+        drop(claim);
+        outcome
     }
 
     fn queue_destroy_batch(
         self: &Arc<Self>,
         entries: Vec<EntryOf<R>>,
+        claim: InstanceClaim,
         reason: TeardownReason,
     ) -> Option<Result<ReleaseSubmission, Error>> {
         if entries.is_empty() {
             return None;
         }
-        let batch = super::destroy_batch::DestroyBatch::new(Arc::clone(self), entries, reason);
+        let mut batch = super::destroy_batch::DestroyBatch::new(Arc::clone(self), entries, reason);
+        batch.hold(claim);
         Some(
             self.release_queue
                 .submit_coordinator(move || Box::pin(batch.run())),
@@ -384,13 +499,18 @@ where
     fn arm_created(
         self: &Arc<Self>,
         created: crate::topology::CreatedEntry<EntryOf<R>>,
+        claim: InstanceClaim,
     ) -> (
         EntryCreateGuard<R>,
         Option<Result<ReleaseSubmission, Error>>,
     ) {
         let entry = created.into_entry();
-        let active =
-            EntryCreateGuard::new(entry, Arc::clone(self), Arc::clone(&self.release_queue));
+        let active = EntryCreateGuard::new(
+            entry,
+            claim,
+            Arc::clone(self),
+            Arc::clone(&self.release_queue),
+        );
         let receipt = self.queue_retired_entries();
         (active, receipt)
     }
@@ -472,7 +592,8 @@ where
     /// Returns `Ok(true)` if the entry was admitted to the idle store,
     /// `Ok(false)` if the deposit-time epoch fence evicted it instead (a
     /// revoke raced this create — a legitimate, retry-worthy outcome, not a
-    /// failure), or `Err(_)` if `Provider::create` itself failed (the
+    /// failure) or the one instance of a single-instance row is still open,
+    /// or `Err(_)` if `Provider::create` itself failed (the
     /// caller should stop attempting further creates this pass rather than
     /// hammer a backend that just started failing).
     ///
@@ -494,6 +615,16 @@ where
         if self.store.is_closed() {
             return Ok(false);
         }
+        // Never waits: the instance in the way may be one this very sweep is
+        // about to close, or one in use for hours.
+        let claim = if self.topology.single_instance() {
+            let Some(claim) = self.sole_instance.try_claim() else {
+                return Ok(false);
+            };
+            claim
+        } else {
+            InstanceClaim::default()
+        };
         let created_epoch = self.store.stamp_epoch();
         let _retirement = RetiredEntriesGuard(Arc::clone(self));
         // Warmup and refill create through here: the instance gets the
@@ -507,24 +638,25 @@ where
         // Cancel-safety: arm the guard before the idle-lock await below — a
         // cancellation landing there must destroy the just-created instance,
         // not drop it silently.
-        let (cancel_guard, retirement) = self.arm_created(created);
+        let (cancel_guard, retirement) = self.arm_created(created, claim);
         // Maintenance must never await a job on its own cleanup queue:
         // terminal row cleanup may be waiting for this sweep to finish.
         if let Some(retirement) = retirement {
             Self::detach_cleanup_submission(retirement);
         }
         let mut idle = self.store.lock_idle().await;
-        let entry = cancel_guard.defuse();
-        let outcome = self
-            .store
-            .deposit_fresh_locked(&mut idle, entry, created_epoch);
+        let outcome = self.offer_idle(cancel_guard.defuse(), |entry| {
+            self.store
+                .deposit_fresh_locked(&mut idle, entry, created_epoch)
+        });
         // Release the idle lock before any teardown await — the evict
         // destroy must not block checkout/return.
         drop(idle);
+        self.announce_idle();
         match outcome {
-            ReturnOutcome::Recycled => Ok(true),
-            ReturnOutcome::Evict(entry) => {
-                Self::detach_cleanup_submission(self.queue_destroy(entry, TeardownReason::Evicted));
+            Ok(()) => Ok(true),
+            Err(owned) => {
+                Self::detach_cleanup_submission(self.queue_destroy(owned, TeardownReason::Evicted));
                 Ok(false)
             },
         }
@@ -849,10 +981,22 @@ where
             if !self.credentials_admit_creation().await {
                 break;
             }
-            match self.create_and_deposit_one(ctx, &admitted).await {
-                Ok(true) => created += 1,
-                Ok(false) => {}, // deposit-time eviction (revoke race) — this attempt is spent
-                Err(e) => {
+            // SAFETY (unwind): as in `warmup_admitted` — an entry being built
+            // is held by its `EntryCreateGuard`, so a caught panic leaves no
+            // torn state.
+            let outcome = crate::hook_guard::guard_author_hook(
+                REFILL_CREATE_CEILING,
+                self.create_and_deposit_one(ctx, &admitted),
+            )
+            .await;
+            match outcome {
+                Ok(Ok(true)) => created += 1,
+                Ok(Ok(false)) => {}, // deposit-time eviction (revoke race) — this attempt is spent
+                Err(fault) => {
+                    fault.observe(&crate::key_of::<R>(), "refill");
+                    break;
+                },
+                Ok(Err(e)) => {
                     tracing::warn!(
                         key = %crate::key_of::<R>(),
                         error.kind = ?e.kind(),
@@ -921,6 +1065,9 @@ where
             })
             .await;
         to_destroy.extend(nonrevoke);
+        if !to_destroy.is_empty() {
+            to_destroy.hold(self.unpark_claim());
+        }
 
         // Cost-aware health probe: only run `check` over idle entries on sweeps
         // where the resource's check cost says it is due (Cheap every sweep,
@@ -962,8 +1109,9 @@ where
     /// The idle lock is taken repeatedly, but only ever briefly, and never
     /// across a `check` await:
     ///
-    /// 1. **Drain a batch** — pop at most [`PROBE_CONCURRENCY`] idle entries
-    ///    under the lock, then release it. Bounding the drain to one batch
+    /// 1. **Drain a batch** — take at most [`PROBE_CONCURRENCY`] idle entries
+    ///    this sweep has not visited, coldest first, under the lock, then
+    ///    release it. Bounding the drain to one batch
     ///    (rather than the whole idle queue in one shot) bounds the transient
     ///    "outside the idle store" overshoot to [`PROBE_CONCURRENCY`]
     ///    entries: a concurrent acquire during this window may create a
@@ -977,9 +1125,9 @@ where
     ///    a single slow/expensive `check` blocking every concurrent
     ///    checkout/return for the sweep's duration.
     /// 2. **Check the batch outside the lock**, then **return** each entry
-    ///    whose check passed through
-    ///    [`InstanceStore::return_entry`](crate::topology::store::InstanceStore::return_entry),
-    ///    the framework's existing epoch-fenced return path: it re-reads the
+    ///    whose check passed to its place in the queue through
+    ///    [`InstanceStore::return_probed_locked`](crate::topology::store::InstanceStore::return_probed_locked),
+    ///    which shares the epoch fence of every other return: it re-reads the
     ///    live revoke epoch under the *re-taken* lock and evicts (never
     ///    re-queues) an entry whose checkout epoch has fallen behind — i.e. an
     ///    entry revoked *while the probe was running*. A plain
@@ -1034,6 +1182,9 @@ where
         // doc above for why this bounds the loop to a fixed number of
         // batches instead of chasing entries returned mid-sweep.
         let mut remaining = self.store.len().await;
+        // Survivors this sweep already put back; the store uses it to find
+        // the entries the sweep has not visited yet.
+        let mut probed = 0;
 
         while remaining > 0 {
             let batch_size = remaining.min(PROBE_CONCURRENCY);
@@ -1044,11 +1195,13 @@ where
             //    — never a plain local across the check awaits below.
             let batch: Vec<(EntryCreateGuard<R>, u64)> = {
                 let mut idle = self.store.lock_idle().await;
-                std::iter::from_fn(|| idle.pop_front())
-                    .take(batch_size)
+                self.store
+                    .take_unprobed_locked(&mut idle, batch_size, probed)
+                    .into_iter()
                     .map(|stored| {
                         let guard = EntryCreateGuard::new(
                             stored.entry,
+                            self.unpark_claim(),
                             Arc::clone(self),
                             Arc::clone(&self.release_queue),
                         );
@@ -1066,7 +1219,7 @@ where
             remaining -= drained;
 
             // 2. Run every check in this batch OUTSIDE the lock, bounded
-            //    concurrency.
+            //    concurrency. `buffered` keeps the queue order for the return.
             let checked = stream::iter(batch)
                 .map(|(mut guard, checkout_epoch)| async move {
                     // Route the author's `check` through the bound+isolate
@@ -1088,48 +1241,71 @@ where
                     .await;
                     (guard, checkout_epoch, outcome)
                 })
-                .buffer_unordered(PROBE_CONCURRENCY)
+                .buffered(PROBE_CONCURRENCY)
                 .collect::<Vec<_>>()
                 .await;
 
             // 3. Classify: a survivor goes back through the epoch-fenced
             //    return path (never a direct write-back); everything else is
             //    collected for the caller to destroy. `defuse` disarms the
-            //    cancel-safety guard now that the entry is about to be
-            //    handed to one of those two framework-owned paths instead of
-            //    sitting in a bare local.
+            //    cancel-safety guard only once the entry is handed to one of
+            //    those two framework-owned paths, so survivors stay armed
+            //    while this waits for the idle lock.
+            let mut survivors = Vec::with_capacity(checked.len());
             for (guard, checkout_epoch, outcome) in checked {
                 match outcome {
-                    // Healthy — return through the fence. `Evict` here means
-                    // a revoke landed while this entry was mid-probe (or the
-                    // store's capacity was reached by concurrent returns
-                    // while the batch sat drained): destroy it, never
-                    // re-admit.
-                    Ok(Ok(())) => {
-                        let mut idle = self.store.lock_idle().await;
-                        let entry = guard.defuse();
-                        if let ReturnOutcome::Evict(entry) =
-                            self.store
-                                .return_entry_locked(&mut idle, entry, checkout_epoch)
-                        {
-                            failed.push(entry);
-                        }
-                    },
+                    Ok(Ok(())) => survivors.push((guard, checkout_epoch)),
                     // The check ran and reported the instance unhealthy — evict.
-                    Ok(Err(_)) => failed.push(guard.defuse()),
+                    Ok(Err(_)) => failed.push_owned(guard.defuse()),
                     // The check hung past the ceiling or panicked —
                     // bounded/caught by the framework; treat as unhealthy
                     // and evict.
                     Err(fault) => {
                         fault.observe(&key, "probe");
-                        failed.push(guard.defuse());
+                        failed.push_owned(guard.defuse());
                     },
                 }
             }
+            if survivors.is_empty() {
+                continue;
+            }
+            let mut idle = self.store.lock_idle().await;
+            let mut returned = 0;
+            for (guard, checkout_epoch) in survivors {
+                // `Evict` here means a revoke landed while this entry was
+                // mid-probe (or the store's capacity was reached by concurrent
+                // returns while the batch sat drained): destroy it, never
+                // re-admit.
+                match self.offer_idle(guard.defuse(), |entry| {
+                    self.store
+                        .return_probed_locked(&mut idle, entry, checkout_epoch, probed)
+                }) {
+                    Ok(()) => returned += 1,
+                    Err(owned) => failed.push_owned(owned),
+                }
+            }
+            drop(idle);
+            self.announce_idle();
+            probed += returned;
         }
         failed
     }
 }
+
+/// Once an acquire spent this long on idle entries it rejected, it tries no
+/// further one and creates. The entry that crosses the line is still judged to
+/// its end, so the total can reach this plus one more health check, or plus a
+/// credential refresh hook, which has a longer limit of its own.
+const IDLE_REJECTION_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Backstop for one create of the maintenance refill.
+///
+/// The topology's own create timeout is the real bound, and refill is where a
+/// pool whose instances take longer to open than
+/// [`DEFAULT_AUTHOR_HOOK_CEILING`](crate::hook_guard::DEFAULT_AUTHOR_HOOK_CEILING)
+/// gets filled, since nobody waits for it. This only frees the sweep of a
+/// custom topology that has no timeout.
+const REFILL_CREATE_CEILING: std::time::Duration = std::time::Duration::from_mins(10);
 
 /// Upper bound on concurrently in-flight [`Provider::check`] calls during a
 /// single [`ManagedResource::probe_idle_entries`] sweep, and also the size of
@@ -1164,9 +1340,14 @@ pub(crate) const MAX_PARALLEL_WARMUP: usize = 16;
 /// under the idle lock before pushing. So a revoke landing during a parking
 /// `on_release` still evicts on return — the under-lock compare-then-push is the
 /// fence, identical to the historical pool recycle `Keep` arm.
+///
+/// Every arm that destroys holds the entry's claim until the destroy ended.
+/// While an `on_release` runs, entry and claim are armed in an
+/// [`EntryCreateGuard`]: a hook that panics or hangs past the queue's limit
+/// drops this future, and the instance is still destroyed.
 pub(crate) async fn release_entry<R>(
     managed: Arc<ManagedResource<R>>,
-    mut entry: EntryOf<R>,
+    (entry, claim): OwnedEntry<R>,
     checkout_epoch: u64,
     tainted: bool,
     metrics: Option<ResourceOpsMetrics>,
@@ -1200,9 +1381,15 @@ where
     }
 
     // Topology reset / recycle decision (runs before the store fence).
+    let mut armed = EntryCreateGuard::new(
+        entry,
+        claim,
+        Arc::clone(&managed),
+        Arc::clone(&managed.release_queue),
+    );
     let keep = match managed
         .topology
-        .on_release(&mut entry, &managed.resource)
+        .on_release(armed.entry_mut(), &managed.resource)
         .await
     {
         Ok(keep) => keep,
@@ -1210,19 +1397,28 @@ where
             // Reset failed — destroy. Surface the reset error (so an awaited
             // `release()` sees the failed teardown) once the entry is torn down.
             record(RecycleOutcome::Discarded);
+            let (entry, _claim) = armed.defuse();
             let destroy = managed.destroy_entry(entry, TeardownReason::Released).await;
             return destroy.and(Err(e));
         },
     };
 
     if keep && managed.topology.pools() {
-        // FENCE: `return_entry` re-reads the revoke epoch under the idle lock.
-        match managed.store.return_entry(entry, checkout_epoch).await {
-            ReturnOutcome::Recycled => {
+        // FENCE: the return re-reads the revoke epoch under the idle lock.
+        let mut idle = managed.store.lock_idle().await;
+        let outcome = managed.offer_idle(armed.defuse(), |entry| {
+            managed
+                .store
+                .return_entry_locked(&mut idle, entry, checkout_epoch)
+        });
+        drop(idle);
+        managed.announce_idle();
+        match outcome {
+            Ok(()) => {
                 record(RecycleOutcome::Recycled);
                 Ok(())
             },
-            ReturnOutcome::Evict(entry) => {
+            Err((entry, _claim)) => {
                 record(RecycleOutcome::Discarded);
                 managed.destroy_entry(entry, TeardownReason::Evicted).await
             },
@@ -1231,6 +1427,7 @@ where
         // Non-pooling topology (Resident / permit-only) or a `Drop` decision:
         // the released entry is destroyed, never pooled.
         record(RecycleOutcome::Discarded);
+        let (entry, _claim) = armed.defuse();
         managed.destroy_entry(entry, TeardownReason::Released).await
     }
 }
@@ -1257,6 +1454,8 @@ where
     /// `None` after [`defuse`](Self::defuse) took it out; `Some(_)` for any
     /// guard a caller can still observe. `Drop` short-circuits on `None`.
     entry: Option<EntryOf<R>>,
+    /// Goes wherever the entry goes.
+    claim: InstanceClaim,
     /// The managed resource (store + topology + resource) so `Drop` can
     /// `destroy(into_owned_instance(entry))` from the [`ReleaseQueue`].
     managed: Arc<ManagedResource<R>>,
@@ -1273,11 +1472,13 @@ where
     /// Creates a new guard wrapping the chosen entry.
     pub(super) fn new(
         entry: EntryOf<R>,
+        claim: InstanceClaim,
         managed: Arc<ManagedResource<R>>,
         release_queue: Arc<ReleaseQueue>,
     ) -> Self {
         Self {
             entry: Some(entry),
+            claim,
             managed,
             release_queue,
         }
@@ -1300,18 +1501,20 @@ where
             .unwrap_or_else(|| unreachable!("EntryCreateGuard::entry_mut after defuse"))
     }
 
-    /// Consumes the guard and returns the wrapped entry.
+    /// Consumes the guard and returns the wrapped entry with its claim.
     ///
     /// After this call the guard is gone; its `Drop` runs against `entry: None`
     /// and short-circuits without scheduling a destroy.
-    pub(super) fn defuse(mut self) -> EntryOf<R> {
+    pub(super) fn defuse(mut self) -> OwnedEntry<R> {
         // guard-justified: `defuse` consumes `self` by value, so the borrow
         // checker forbids calling it twice. `entry` is `Some(_)` for the guard's
         // whole observable lifetime (set in `new`, only taken here or in
         // `Drop`, both consuming), so `take()` cannot be `None` on this path.
-        self.entry
+        let entry = self
+            .entry
             .take()
-            .unwrap_or_else(|| unreachable!("EntryCreateGuard defused twice"))
+            .unwrap_or_else(|| unreachable!("EntryCreateGuard defused twice"));
+        (entry, std::mem::take(&mut self.claim))
     }
 }
 
@@ -1324,19 +1527,17 @@ where
         let Some(entry) = self.entry.take() else {
             return; // defused — nothing to clean up
         };
+        let owned = (entry, std::mem::take(&mut self.claim));
         let managed = Arc::clone(&self.managed);
         tracing::warn!(
             resource_type = std::any::type_name::<R>(),
-            "cancel-safety: acquire future cancelled mid-create — \
-             scheduling async destroy via ReleaseQueue"
+            "cancel-safety: the owner of an instance was cancelled or \
+             panicked — scheduling async destroy via ReleaseQueue"
         );
+        // Whatever its owner was doing with the entry did not end, so nobody can
+        // vouch for it; the only correct cleanup is destroy.
         let submission = self.release_queue.submit_release(move || {
-            Box::pin(async move {
-                // An entry cancelled before reaching the built guard was never
-                // admitted to the store or handed to a caller; the only correct
-                // cleanup is destroy.
-                managed.destroy_entry(entry, TeardownReason::Evicted).await
-            })
+            Box::pin(managed.destroy_owned(owned, TeardownReason::Evicted))
         });
         match submission {
             Ok(submission) => submission.detach(),

@@ -646,9 +646,7 @@ pub trait Provider:
     /// authenticated traffic on the revoked credential. The manager
     /// surfaces the error as
     /// [`SlotRevokeFailed`](crate::ResourceEvent::SlotRevokeFailed) on
-    /// the event channel and emits an inline
-    /// [`HealthChanged { healthy: false }`](crate::ResourceEvent::HealthChanged)
-    /// so subscribers see the failure even if they filter slot events.
+    /// the event channel.
     ///
     /// # Security
     ///

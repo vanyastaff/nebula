@@ -122,9 +122,10 @@ pub struct ManagerConfig {
     pub release_queue_workers: usize,
     /// Maximum number of retirement commands waiting for the bounded supervisor.
     ///
-    /// One whole-key removal is one `RetireBatch` command and can own multiple
-    /// rows; active row teardowns are bounded separately by the supervisor's
-    /// worker concurrency. Synchronous replacement and removal return typed
+    /// One whole-key removal is one command and can own multiple rows. The
+    /// supervisor closes up to 32 rows at once, whatever the number of
+    /// workers, so a few rows on a dead backend do not hold up the others.
+    /// Synchronous replacement and removal return typed
     /// backpressure before mutating the registry when command capacity is
     /// exhausted. Defaults to 256.
     pub retirement_queue_capacity: usize,
@@ -423,6 +424,10 @@ pub struct RegistrationSpec<R: Provider> {
     /// — and hand it here.
     pub topology: R::Topology,
     /// Optional recovery gate for thundering-herd prevention.
+    ///
+    /// Resources on one backend may share a gate; its
+    /// [`RecoveryGateChanged`](crate::ResourceEvent::RecoveryGateChanged)
+    /// events then carry the key registered first.
     pub recovery_gate: Option<Arc<RecoveryGate>>,
     /// Operator input for this row's rate limit: an override of the rate
     /// [`Provider::resilience`] declares (checked

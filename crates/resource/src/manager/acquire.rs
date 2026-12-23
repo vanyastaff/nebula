@@ -112,7 +112,7 @@ impl Manager {
     /// The single typed error both taint checks return — keeps the message
     /// and `Revoked` (→ `Unavailable`) classification identical at the
     /// pre-count gate and the post-count re-check.
-    pub(super) fn tainted_error<R: Provider>() -> Error {
+    pub(crate) fn tainted_error<R: Provider>() -> Error {
         Error::revoked(format!(
             "{}: resource tainted by credential revoke — new acquires rejected",
             crate::key_of::<R>()
@@ -197,12 +197,16 @@ impl Manager {
         {
             AcquireLookupOutcome::Found { managed } => {
                 // Sync capacity gate: rejects before the async acquire when the
-                // topology is saturated, warming, recovering, or tainted.
-                // Mapped to the typed `Error` kind the engine uses for
-                // park/reschedule decisions (`Backpressure`, `Transient`,
-                // `Revoked`). The taint-gate and shutdown-guard run first
-                // (above); this gate is the topology-level admission check.
-                if let Err(unavailable) = managed.try_reserve_gate() {
+                // topology is saturated, warming or recovering. Mapped to the
+                // typed `Error` kind the engine uses for park/reschedule
+                // decisions (`Backpressure`, `Transient`, `Revoked`). Only the
+                // shutdown guard ran above; a tainted or suspended row is
+                // refused by the acquire itself, with its own reason, however
+                // busy the leases it admitted before keep it.
+                if let Err(unavailable) = managed.try_reserve_gate()
+                    && !managed.is_tainted()
+                    && managed.credential_suspension().is_none()
+                {
                     tracing::debug!(
                         target: "nebula.resource",
                         %key,
@@ -210,7 +214,9 @@ impl Manager {
                         reason = ?unavailable,
                         "acquire_any: topology admission rejected"
                     );
-                    return Err(unavailable.into_error(key));
+                    let error = unavailable.into_error(key);
+                    manager.acquire.record_failure(key, &error);
+                    return Err(error);
                 }
                 managed
                     .acquire(
@@ -596,10 +602,11 @@ impl Manager {
         // graceful shutdown. The post-count checks below still reject it if
         // either began while it waited. Local state, so it runs before the
         // recovery gate and a denial never reads as backend ill health.
-        tokio::select! {
-            ready = managed.rate_limiter.ready_to_acquire(options.deadline) => ready?,
-            () = self.cancel.cancelled() => return Err(Error::cancelled()),
-        }
+        let ready = tokio::select! {
+            ready = managed.rate_limiter.ready_to_acquire(options.deadline) => ready,
+            () = self.cancel.cancelled() => Err(Error::cancelled()),
+        };
+        ready.inspect_err(|refusal| self.acquire.record_refusal::<R>(refusal))?;
         // Strict credential admission, phase 1: read every bound credential's
         // availability now, outside every lock (zero reads for a slot-less or
         // interim row). Phase 2 applies it under `Manager.admission` below.

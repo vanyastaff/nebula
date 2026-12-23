@@ -1,9 +1,10 @@
 //! Bounded topology — a runtime concurrency cap over a non-pooled resource.
 //!
 //! `Bounded<R>` is the built-in framework topology for resources that limit how
-//! many leases are live at once without keeping a warm idle pool. It backs the
-//! gate with a `tokio::Semaphore` whose size is read from a runtime value (not a
-//! const generic), so a config-driven seat count flows through the same code.
+//! many leases are live at once without keeping a warm idle pool. The gate is
+//! the row identity's [`LeaseBudget`], sized from a runtime value (not a const
+//! generic), so a config-driven seat count flows through the same code, and a
+//! same-identity replacement draws from the seats its predecessor still holds.
 //! See [`crate::topology::bounded`] for the per-mode table (cap gate / instance
 //! lifecycle / use case); this module is the framework-owned drive logic behind
 //! it, not a second copy of that contract.
@@ -20,19 +21,17 @@
 use std::{
     marker::PhantomData,
     num::NonZeroUsize,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
-use tokio::sync::{Semaphore, TryAcquireError};
+use tokio::sync::TryAcquireError;
 
 use crate::topology::store::StoreView;
 use crate::{
     context::ResourceContext,
     error::Error,
     resource::Provider,
+    runtime::lease_budget::LeaseBudget,
     topology::{AdmissionPhase, Load, Ticket, Topology, Unavailable, bounded::BoundedMode},
     topology_tag::TopologyTag,
 };
@@ -43,24 +42,15 @@ use crate::{
 /// [`Topology<R>`]: crate::topology::Topology
 pub struct Bounded<R: Provider> {
     mode: BoundedMode,
-    /// The concurrency gate. `None` for [`BoundedMode::Unbounded`] (no cap);
-    /// `Some(Semaphore(n))` for `Capped(n)` / `Exclusive` (`n == 1`).
-    sem: Option<Arc<Semaphore>>,
-    /// The current effective cap (permit total). `0` for `Unbounded`. Tracked
-    /// alongside the semaphore so [`load`](Topology::load) can report saturation
-    /// and [`set_cap`](Self::set_cap) can diff against it.
-    cap: AtomicUsize,
-    /// Serializes [`set_cap`](Self::set_cap): the resize is a compound
-    /// read-modify-write over both the semaphore (`add_permits` /
-    /// `forget_permits`) and `cap`, so two concurrent `&self` calls would
-    /// otherwise lose an update and leave `cap` inconsistent with the real
-    /// permit count. Uncontended in the common case (resize is a rare admin op).
-    resize_lock: std::sync::Mutex<()>,
+    /// The concurrency gate, shared with every registration of this row
+    /// identity once [`Topology::inherit_from`] ran. `None` for
+    /// [`BoundedMode::Unbounded`] (no cap).
+    seats: Option<arc_swap::ArcSwap<LeaseBudget>>,
     /// The live `R::Config` fingerprint, updated by
     /// [`set_fingerprint`](Topology::set_fingerprint) on `Manager::reload_config`.
-    /// Seeded on the first [`create_entry`](Topology::create_entry) from the
-    /// registered config (so it starts equal to the built instance's
-    /// fingerprint and `accept` does not spuriously evict before any reload).
+    /// The manager sets it at registration and at each reload;
+    /// [`create_entry`](Topology::create_entry) seeds it only for a topology
+    /// driven without a manager.
     /// Only consulted for [`BoundedMode::Exclusive`], the one mode that pools
     /// (reuses) its instance; `Capped`/`Unbounded` build fresh per acquire.
     current_fingerprint: AtomicU64,
@@ -77,8 +67,8 @@ impl<R: Provider> std::fmt::Debug for Bounded<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Bounded")
             .field("mode", &self.mode)
-            .field("cap", &self.cap.load(Ordering::Relaxed))
-            .finish()
+            .field("cap", &self.cap())
+            .finish_non_exhaustive()
     }
 }
 
@@ -93,45 +83,36 @@ impl<R: Provider> Bounded<R> {
     pub fn capped(n: usize) -> Result<Self, Error> {
         let n = NonZeroUsize::new(n)
             .ok_or_else(|| Error::permanent("Bounded::capped requires a cap of at least 1"))?;
-        Ok(Self {
-            mode: BoundedMode::Capped(n),
-            sem: Some(Arc::new(Semaphore::new(n.get()))),
-            cap: AtomicUsize::new(n.get()),
-            resize_lock: std::sync::Mutex::new(()),
-            current_fingerprint: AtomicU64::new(0),
-            built_fingerprint: AtomicU64::new(0),
-            _marker: PhantomData,
-        })
+        Ok(Self::build(BoundedMode::Capped(n), Some(n.get())))
     }
 
     /// Builds an `Exclusive` topology: exactly one lease at a time over a single
     /// reused instance, reset between leases.
     #[must_use]
     pub fn exclusive() -> Self {
-        Self {
-            mode: BoundedMode::Exclusive,
-            sem: Some(Arc::new(Semaphore::new(1))),
-            cap: AtomicUsize::new(1),
-            resize_lock: std::sync::Mutex::new(()),
-            current_fingerprint: AtomicU64::new(0),
-            built_fingerprint: AtomicU64::new(0),
-            _marker: PhantomData,
-        }
+        Self::build(BoundedMode::Exclusive, Some(1))
     }
 
     /// Builds an `Unbounded` topology: no concurrency limit, fresh instance per
     /// lease.
     #[must_use]
     pub fn unbounded() -> Self {
+        Self::build(BoundedMode::Unbounded, None)
+    }
+
+    fn build(mode: BoundedMode, cap: Option<usize>) -> Self {
         Self {
-            mode: BoundedMode::Unbounded,
-            sem: None,
-            cap: AtomicUsize::new(0),
-            resize_lock: std::sync::Mutex::new(()),
+            mode,
+            seats: cap.map(|cap| arc_swap::ArcSwap::from_pointee(LeaseBudget::new(cap))),
             current_fingerprint: AtomicU64::new(0),
             built_fingerprint: AtomicU64::new(0),
             _marker: PhantomData,
         }
+    }
+
+    /// The concurrency cap, `None` for `Unbounded`.
+    fn cap(&self) -> Option<usize> {
+        self.seats.as_ref().map(|seats| seats.load().target())
     }
 
     /// Returns the topology's mode.
@@ -142,12 +123,10 @@ impl<R: Provider> Bounded<R> {
 
     /// Resizes a `Capped` topology's concurrency limit at runtime.
     ///
-    /// Growing adds permits immediately. Shrinking forgets currently-available
-    /// permits immediately; if fewer permits are free than the requested
-    /// reduction (leases are in flight), only the free ones are forgotten and
-    /// the effective cap settles at `cur - forgotten` — call again once leases
-    /// return to complete the shrink. The effective cap reported by
-    /// [`load`](Topology::load) always reflects what actually took effect.
+    /// Growing admits more leases immediately. Shrinking takes the free seats
+    /// immediately and each seat a lease still holds as that lease ends, so
+    /// the cap converges to `n` by itself; until then no new lease is admitted
+    /// above it.
     ///
     /// # Errors
     ///
@@ -155,45 +134,24 @@ impl<R: Provider> Bounded<R> {
     /// `Exclusive` cap is fixed at one and `Unbounded` has no cap) or if `n ==
     /// 0`.
     pub fn set_cap(&self, n: usize) -> Result<(), Error> {
-        let sem = match (self.mode, &self.sem) {
-            (BoundedMode::Capped(_), Some(sem)) => sem,
-            _ => {
-                return Err(Error::permanent(
-                    "Bounded::set_cap applies only to a Capped topology",
-                ));
-            },
+        let (BoundedMode::Capped(_), Some(seats)) = (self.mode, &self.seats) else {
+            return Err(Error::permanent(
+                "Bounded::set_cap applies only to a Capped topology",
+            ));
         };
         if n == 0 {
             return Err(Error::permanent(
                 "Bounded::set_cap requires a cap of at least 1",
             ));
         }
-        // Serialize the compound semaphore+cap read-modify-write so two
-        // concurrent resizes cannot lose an update. Recover from a poisoned
-        // lock — the guarded `()` carries no state a prior panic could corrupt.
-        let _resize = self
-            .resize_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cur = self.cap.load(Ordering::Acquire);
-        match n.cmp(&cur) {
-            std::cmp::Ordering::Greater => {
-                sem.add_permits(n - cur);
-                self.cap.store(n, Ordering::Release);
-            },
-            std::cmp::Ordering::Less => {
-                let forgotten = sem.forget_permits(cur - n);
-                self.cap.fetch_sub(forgotten, Ordering::Release);
-            },
-            std::cmp::Ordering::Equal => {},
-        }
+        seats.load().resize(n);
         Ok(())
     }
 }
 
 // ─── Topology impl for Bounded ────────────────────────────────────────────────
 //
-// `Bounded<R>` gates concurrency with a semaphore. `Entry = R::Instance`,
+// `Bounded<R>` gates concurrency with its lease budget. `Entry = R::Instance`,
 // `entry_instance` / `into_owned_instance` are identity. Only `Exclusive` pools (one
 // reused instance, reset on release); `Capped` / `Unbounded` destroy every
 // instance on release.
@@ -209,18 +167,16 @@ where
     type Entry = R::Instance;
 
     fn try_reserve(&self, _store: StoreView<'_, R::Instance>) -> Result<Ticket, Unavailable> {
-        match &self.sem {
+        let Some(seats) = &self.seats else {
             // Unbounded: no gate.
-            None => Ok(Ticket::infallible()),
-            Some(sem) => match Arc::clone(sem).try_acquire_owned() {
-                Ok(permit) => Ok(Ticket::permit(permit)),
-                Err(TryAcquireError::NoPermits) => {
-                    Err(Unavailable::Saturated { retry_after: None })
-                },
-                // A closed semaphore means the topology is being torn down — no
-                // new leases. Surface it as tainted so the acquire fails closed.
-                Err(TryAcquireError::Closed) => Err(Unavailable::Tainted),
-            },
+            return Ok(Ticket::infallible());
+        };
+        match seats.load().try_acquire() {
+            Ok(permit) => Ok(Ticket::permit(permit)),
+            Err(TryAcquireError::NoPermits) => Err(Unavailable::Saturated { retry_after: None }),
+            // A closed semaphore means the topology is being torn down — no
+            // new leases. Surface it as tainted so the acquire fails closed.
+            Err(TryAcquireError::Closed) => Err(Unavailable::Tainted),
         }
     }
 
@@ -239,12 +195,11 @@ where
             .admitted_config_fingerprint()
             .unwrap_or_else(|| config.fingerprint());
         let instance = resource.create(config, ctx).await?;
-        // Stamp the config fingerprint this instance was built against, and
-        // seed the live fingerprint on the very first build. A reload updates
-        // `current_fingerprint` via `set_fingerprint`, so a later rebuild's
-        // `compare_exchange` is a no-op that does not clobber the reloaded
-        // value. Relevant only to `Exclusive` (the reused instance); harmless
-        // for `Capped`/`Unbounded`, which never reach `accept`.
+        // Stamp the config fingerprint this instance was built against. The
+        // live one was set at registration; the `compare_exchange` seeds it
+        // only for a topology driven without a manager. Relevant only to
+        // `Exclusive` (the reused instance); harmless for
+        // `Capped`/`Unbounded`, which never reach `accept`.
         self.built_fingerprint.store(fp, Ordering::Release);
         let _ =
             self.current_fingerprint
@@ -270,9 +225,9 @@ where
     /// `create_entry`. The check compares the built-against vs live config
     /// fingerprint; `Manager::reload_config` bumps the live one through
     /// [`set_fingerprint`](Self::set_fingerprint), so the stale instance is
-    /// rebuilt. Normal reuse (unchanged config) matches — the fingerprint is
-    /// seeded at first build. `Capped`/`Unbounded` never pool, so `accept` is
-    /// not reached for them. This mirrors the pool's stale-fingerprint eviction
+    /// rebuilt. Normal reuse (unchanged config) matches — the live
+    /// fingerprint is set at registration. `Capped`/`Unbounded` never pool, so
+    /// `accept` is not reached for them. This mirrors the pool's stale-fingerprint eviction
     /// and the resident's master rebuild.
     async fn accept(
         &self,
@@ -308,6 +263,10 @@ where
         matches!(self.mode, BoundedMode::Exclusive)
     }
 
+    fn single_instance(&self) -> bool {
+        matches!(self.mode, BoundedMode::Exclusive)
+    }
+
     fn handles_own_revoke(&self) -> bool {
         // Capped / Unbounded keep no idle credentialed instance to leak on
         // revoke (every lease is created fresh and destroyed on release), so
@@ -326,18 +285,37 @@ where
         }
     }
 
+    fn lease_capacity(&self) -> Option<usize> {
+        self.cap()
+    }
+
+    fn inherit_from(&self, previous: &Self) {
+        // Seats the displaced registration's leases hold stay spent. An
+        // unbounded row counts no leases and hands nothing on: its live leases,
+        // and those of a capped row before it, are not counted by a successor.
+        if let (Some(seats), Some(previous)) = (&self.seats, &previous.seats) {
+            let cap = seats.load().target();
+            let shared = previous.load_full();
+            shared.resize(cap);
+            seats.store(shared);
+        }
+    }
+
+    fn leases_out(&self) -> Option<usize> {
+        self.seats.as_ref().map(|seats| seats.load().in_use())
+    }
+
     fn phase(&self, _store: StoreView<'_, R::Instance>) -> AdmissionPhase {
-        match &self.sem {
-            Some(sem) if sem.available_permits() == 0 => AdmissionPhase::Saturated,
+        match &self.seats {
+            Some(seats) if seats.load().available() == 0 => AdmissionPhase::Saturated,
             _ => AdmissionPhase::Ready,
         }
     }
 
     fn load(&self, _store: StoreView<'_, R::Instance>) -> Option<Load> {
-        let sem = self.sem.as_ref()?;
-        let total = self.cap.load(Ordering::Acquire);
-        let used = total.saturating_sub(sem.available_permits());
-        Some(Load::permits(used, total))
+        let seats = self.seats.as_ref()?.load();
+        let target = seats.target();
+        Some(Load::permits(seats.in_use().min(target), target))
     }
 
     fn tag(&self) -> TopologyTag {

@@ -224,6 +224,7 @@ fn managed_with_workers(
         maintenance_sweeps: AtomicU64::new(0),
         credential_reads: None,
         row_gate: std::sync::OnceLock::new(),
+        sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
         maintenance: Default::default(),
         rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
     });

@@ -23,9 +23,12 @@
 //!    row's limit (a [`Cost::FREE`] attempt only waits out a pause), raced
 //!    against the unit's generation, the manager's shutdown and
 //!    [`Submission::cancel`](super::Submission::cancel).
-//! 4. **Row gate** — one permit per checkout, FIFO, sized to the topology's
-//!    capacity: attempts queue here instead of failing on a full pool.
-//!    Still full at the unit's deadline: `Backpressure`.
+//! 4. **Row gate** — one permit per checkout, FIFO, sized to the leases the
+//!    topology admits at once: attempts queue here instead of failing on a
+//!    full pool or a taken seat.
+//!    Still full at the unit's deadline: `Backpressure`. The row was replaced
+//!    during this wait or the one for the quota: `Backpressure` too, since a
+//!    retry finds the successor.
 //! 5. **Credential read R1**, outside every lock — on a strict manager and
 //!    a row with bound slots (zero reads otherwise).
 //! 6. **Pin** — a unit's slots are pinned on its first attempt, after R1.
@@ -58,7 +61,6 @@ use std::{fmt, sync::Arc};
 
 use nebula_core::ResourceKey;
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::Semaphore;
 
 use super::{
     Operation,
@@ -82,7 +84,9 @@ use crate::{
     options::AcquireOptions,
     registry::ManagedHandle as _,
     resource::Provider,
-    runtime::{admission::AdmissionGeneration, managed::ManagedResource},
+    runtime::{
+        admission::AdmissionGeneration, lease_budget::LeaseBudget, managed::ManagedResource,
+    },
     topology::{PoolProvider, Pooled},
 };
 
@@ -103,8 +107,9 @@ use crate::{
 /// }
 /// ```
 ///
-/// Bound to one registration: once that row is removed or replaced, its
-/// units fail `Cancelled`. Clones share the row.
+/// Bound to one registration: once that row is removed or replaced, a new
+/// attempt fails `Cancelled`, and one that was still waiting for the replaced
+/// row `Backpressure`. Clones share the row.
 ///
 /// Bound to the caller that built it too: its units inherit the caller
 /// context's cancellation (a unit whose first attempt was not granted yet
@@ -122,8 +127,8 @@ pub(super) struct RowShared<R: Provider> {
     pub(super) key: ResourceKey,
     /// The context each checkout's create and prepare hooks see.
     ctx: ResourceContext,
-    /// The row gate; `None` for a topology with no capacity.
-    gate: Option<Arc<Semaphore>>,
+    /// The row gate; `None` for a topology that admits any number of leases.
+    gate: Option<Arc<LeaseBudget>>,
 }
 
 impl<R: Provider> Clone for ResourceHandle<R> {
@@ -399,6 +404,7 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
         cost: &Cost,
         fit: Option<CheckoutFit<R>>,
     ) -> Result<(Checkout<R>, &UnitPin<R::Pinned>), OperationError> {
+        let started = std::time::Instant::now();
         // An owned effect's previous attempt is over: its call is explained
         // before this attempt waits for anything.
         if let Some(effect) = self.shared.effect() {
@@ -420,10 +426,11 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                 () = cancelled(cancel) => return Err(cancelled_before_grant()),
                 () = generation.token().cancelled() => return Err(closed_refusal(row, generation)),
                 () = shutdown.cancelled() => return Err(closed_refusal(row, generation)),
-                permit = Arc::clone(gate).acquire_owned() => permit.map_err(|_closed| {
+                permit = gate.acquire() => permit.map_err(|_closed| {
                     OperationError::new(ErrorKind::Cancelled, "row gate closed; attempt refused")
                 })?,
                 () = tokio::time::sleep_until(self.deadline) => {
+                    row.link.record_full_row::<R>();
                     return Err(OperationError::new(
                         ErrorKind::Backpressure,
                         "the row gate stayed full until the unit deadline",
@@ -431,6 +438,18 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                 },
             }),
         };
+
+        // A replacement closes the row without ending the waits above, and its
+        // units queue at the same gate: refuse now, not after a credential
+        // read that they would all wait for. Retryable, unlike an attempt that
+        // starts on a closed row: the node was only waiting, and its retry
+        // finds the successor.
+        if managed.store.is_closed() && !generation.is_closed() && !shutdown.is_cancelled() {
+            return Err(OperationError::new(
+                ErrorKind::Backpressure,
+                "resource replaced while the attempt waited for it",
+            ));
+        }
 
         // 5. R1, outside every lock (zero reads for a row that reads nothing).
         let first = read_credentials(managed, generation, self.deadline, cancel).await?;
@@ -490,7 +509,7 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                 ctx,
                 options_ref,
                 first.as_ref(),
-                std::time::Instant::now(),
+                started,
                 dispatch,
             ) => admitted.map_err(checkout_refusal),
         };

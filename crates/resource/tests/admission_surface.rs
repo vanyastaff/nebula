@@ -11,9 +11,11 @@
 use std::sync::Arc;
 
 use nebula_core::{ExecutionId, resource_key, scope::Scope};
+use nebula_metrics::MetricsRegistry;
 use nebula_resource::topology::{pooled::PoolProvider, resident::ResidentProvider};
 use nebula_resource::{
-    AcquireOptions, Manager, Metadata, RegistrationSpec, ResourceContext, ScopeLevel, SlotIdentity,
+    AcquireOptions, Manager, ManagerConfig, Metadata, RegistrationSpec, ResourceContext,
+    ResourceEvent, ScopeLevel, SlotIdentity,
     error::{Error, ErrorKind},
     resource::{Provider, ResourceConfig},
     topology::{AdmissionPhase, Load, Pooled, Resident, Unavailable},
@@ -231,7 +233,9 @@ async fn admission_status_reports_saturated_snapshot_and_none_for_unknown() {
 async fn acquire_any_saturated_returns_backpressure() {
     use nebula_resource::topology::pooled::config::Config as PoolConfig;
 
-    let manager = Arc::new(Manager::new());
+    let manager = Arc::new(Manager::with_config(
+        ManagerConfig::default().with_metrics_registry(Arc::new(MetricsRegistry::new())),
+    ));
     let pool_rt = Pooled::<TinyPool>::new(
         PoolConfig {
             max_size: 1,
@@ -258,6 +262,7 @@ async fn acquire_any_saturated_returns_backpressure() {
         .expect("first acquire succeeds");
 
     // A second acquire through `acquire_any` must hit the gate.
+    let mut events = manager.subscribe_events();
     let err = Manager::acquire_any(
         Arc::clone(&manager),
         &nebula_resource::key_of::<TinyPool>(),
@@ -275,6 +280,21 @@ async fn acquire_any_saturated_returns_backpressure() {
         err.kind()
     );
     assert!(err.is_retryable(), "Backpressure must be retryable");
+
+    // The early refusal is reported like one from the checkout itself.
+    let snapshot = manager.metrics().expect("metrics configured").snapshot();
+    assert_eq!(snapshot.acquire_errors, 1);
+    assert!(matches!(
+        events.try_recv(),
+        Some(ResourceEvent::BackpressureDetected { .. })
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Some(ResourceEvent::AcquireFailed {
+            kind: ErrorKind::Backpressure,
+            ..
+        })
+    ));
 }
 
 /// A resident resource always reports Ready phase and None load.

@@ -155,7 +155,6 @@ impl Provider for GoogleSheets {
 
 impl ResidentProvider for GoogleSheets {
     fn is_alive_sync(&self, _instance: &Self::Instance) -> bool { true }
-    fn stale_after(&self) -> Option<Duration> { None }
 }
 ```
 
@@ -204,8 +203,13 @@ topology-owned entry. See
   Resident handles its own revoke via `dispatch_credential_hook`
   (`handles_own_revoke() == true`).
 - **Token caching inside `Instance`.** OAuth-style integrations cache a token in
-  the handle. Reactive (detect 401 → refresh inline) or proactive
-  (`stale_after(Some(ttl - margin))` → the framework recreates before expiry).
+  the handle. Reactive: detect 401 and refresh inline. Proactive: keep the
+  expiry in the instance, answer `false` from `is_alive_sync` shortly before it,
+  and set `recreate_on_failure: true`; the next acquire builds a successor.
+- **A backend failure is shared.** When `create` fails with a transient or
+  exhausted error, the acquires that waited for it get that error instead of
+  each asking the same backend again. Any other error may be about one caller,
+  so the next one asks for itself. An acquire that arrives later always does.
 
 ### Runnable examples
 
@@ -288,8 +292,19 @@ manager.register(RegistrationSpec {
 - **Bounded is not a pool.** `Capped` / `Unbounded` pay a full `create` per
   lease (no idle reuse). If you want a cap *and* warm reuse, use Pool with
   `max_size = n`.
-- **`set_cap(n)`** resizes a `Capped` topology at runtime (grow immediately;
-  shrink as in-flight leases return).
+- **`set_cap(n)`** resizes a `Capped` topology before it is registered (grow
+  immediately; shrink as in-flight leases return). A registered row is resized
+  by registering a replacement with the same identity: it takes over the
+  budget, and leases of the displaced row still count against the new cap. An
+  `Unbounded` row counts no leases, so a cap registered over it starts empty.
+- **`Exclusive` never overlaps two instances.** After a config reload or a
+  replacement the next instance is created only once `destroy` of the previous
+  one ended. An acquire waits for an instance that is closing after it was
+  idle, up to its deadline. While a released lease is still being closed its
+  seat is taken: an acquire is refused `Backpressure`, and a `ResourceHandle`
+  unit queues. A row that was removed and registered again does not wait for
+  the instance of the removed one. A custom topology gets the same by returning
+  `true` from `Topology::single_instance`.
 
 ---
 

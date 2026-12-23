@@ -22,7 +22,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -309,6 +309,9 @@ impl ResourceConfig for PausablePoolConfig {
 #[derive(Clone)]
 struct PausableEvictResource {
     create_count: Arc<AtomicU64>,
+    /// While set, `create` announces itself and never ends.
+    hang_create: Arc<AtomicBool>,
+    create_entered: Arc<Notify>,
     check_entered: Arc<Notify>,
     release_check: Arc<Notify>,
 }
@@ -317,6 +320,8 @@ impl PausableEvictResource {
     fn new() -> Self {
         Self {
             create_count: Arc::new(AtomicU64::new(0)),
+            hang_create: Arc::default(),
+            create_entered: Arc::default(),
             check_entered: Arc::new(Notify::new()),
             release_check: Arc::new(Notify::new()),
         }
@@ -344,6 +349,10 @@ impl Provider for PausableEvictResource {
 
     async fn create(&self, _config: &Self::Config, _ctx: &ResourceContext) -> Result<(), Error> {
         self.create_count.fetch_add(1, Ordering::SeqCst);
+        if self.hang_create.load(Ordering::SeqCst) {
+            self.create_entered.notify_one();
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
 
@@ -437,5 +446,43 @@ async fn reaper_skips_refill_when_shutdown_lands_mid_sweep() {
         1,
         "refill must not run once shutdown has landed mid-sweep — no second \
          create() call should follow the eviction"
+    );
+}
+
+/// A pool may let a create take minutes. Its teardown does not wait for one
+/// that only the refill wanted.
+#[tokio::test(start_paused = true)]
+async fn a_closing_row_gives_up_a_refill_in_progress() {
+    let resource = PausableEvictResource::new();
+    resource.hang_create.store(true, Ordering::SeqCst);
+    let manager = Manager::new();
+    let config = nebula_resource::topology::pooled::config::Config {
+        min_size: 1,
+        create_timeout: Duration::from_mins(5),
+        maintenance_interval: Duration::from_secs(1),
+        ..Default::default()
+    };
+    manager
+        .register(RegistrationSpec {
+            resource: resource.clone(),
+            config: PausablePoolConfig,
+            scope: ScopeLevel::Global,
+            slot_identity: SlotIdentity::Unbound,
+            topology: Pooled::<PausableEvictResource>::new(config, 0),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+        .expect("register succeeds");
+    resource.create_entered.notified().await;
+
+    let started = tokio::time::Instant::now();
+    manager
+        .graceful_shutdown(ShutdownConfig::default())
+        .await
+        .expect("nothing is left to close");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the teardown waited {:?} for a create nobody needs",
+        started.elapsed()
     );
 }

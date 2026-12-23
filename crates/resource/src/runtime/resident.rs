@@ -10,14 +10,20 @@
 //! released. Such live generations are counted and bounded by
 //! [`MAX_LIVE_GENERATIONS`].
 
-use std::{marker::PhantomData, sync::Arc};
+use std::{
+    marker::PhantomData,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use tokio::sync::RwLock;
 
 use crate::topology::store::StoreView;
 use crate::{
     context::ResourceContext,
-    error::Error,
+    error::{Error, ErrorKind},
     resource::Provider,
     topology::{CreatedEntry, Ticket, Topology, Unavailable, resident::config::Config},
     topology_tag::TopologyTag,
@@ -39,6 +45,9 @@ pub struct Resident<R: Provider> {
     /// Every master this topology built that may still be alive: the current
     /// one and displaced ones guards still hold.
     generations: std::sync::Mutex<Vec<std::sync::Weak<R::Instance>>>,
+    /// Creates that failed so far; see [`FailedCreate`]. Outside the lock so
+    /// an acquire can note the count before it starts to wait.
+    failed_creates: AtomicU64,
     _resource: PhantomData<fn() -> R>,
 }
 
@@ -55,6 +64,31 @@ struct ResidentState {
     built_epoch: u64,
     built_fingerprint: u64,
     closed: bool,
+    last_failure: Option<FailedCreate>,
+}
+
+/// The outcome of a failed create, for the acquires that waited for it.
+///
+/// Without it each of them would ask the same backend again in turn, and the
+/// last one would wait for every create before it. An acquire that arrives
+/// after the failure makes its own attempt. Only a failure of the backend is
+/// kept: `create` sees the caller's context, so any other error may be about
+/// the caller alone.
+struct FailedCreate {
+    /// The value of `failed_creates` this failure brought it to.
+    seq: u64,
+    fingerprint: u64,
+    slot_epoch: u64,
+    error: Error,
+}
+
+impl FailedCreate {
+    /// This failure as the error of an acquire that arrived when `seen`
+    /// creates had failed, if it asked for the same instance.
+    fn shared_with(&self, seen: u64, fingerprint: u64, slot_epoch: u64) -> Option<Error> {
+        (self.seq > seen && self.fingerprint == fingerprint && self.slot_epoch == slot_epoch)
+            .then(|| self.error.duplicate())
+    }
 }
 
 impl<R: Provider> std::fmt::Debug for Resident<R> {
@@ -80,9 +114,11 @@ impl<R: Provider> Resident<R> {
                 built_epoch: 0,
                 built_fingerprint: 0,
                 closed: false,
+                last_failure: None,
             }),
             config,
             generations: std::sync::Mutex::new(Vec::new()),
+            failed_creates: AtomicU64::new(0),
             _resource: PhantomData,
         }
     }
@@ -296,6 +332,9 @@ where
         let config_fingerprint = ctx
             .admitted_config_fingerprint()
             .unwrap_or_else(|| resource_config.fingerprint());
+        // Before the first wait: a failure counted later happened while this
+        // acquire was waiting for it.
+        let failures_seen = self.failed_creates.load(Ordering::Acquire);
         // The steady state: the master is alive and built from this config.
         // Sharing it changes nothing in `state`, so a shared hold is enough,
         // and an exclusive one here would hand the lock from acquire to
@@ -341,15 +380,38 @@ where
                 .with_resource_key(crate::key_of::<R>()));
             }
         }
-        let instance = match tokio::time::timeout(
+        let slot_epoch = resource.credential_slot_epoch();
+        if let Some(shared) = state
+            .last_failure
+            .as_ref()
+            .and_then(|failure| failure.shared_with(failures_seen, config_fingerprint, slot_epoch))
+        {
+            return Err(shared);
+        }
+        let created = tokio::time::timeout(
             self.config.create_timeout,
             resource.create(resource_config, ctx),
         )
         .await
-        {
-            Ok(result) => result?,
-            Err(_) => return Err(Error::transient("resident: create timed out")),
+        .unwrap_or_else(|_elapsed| Err(Error::transient("resident: create timed out")));
+        let instance = match created {
+            Ok(instance) => instance,
+            Err(error) => {
+                if matches!(
+                    error.kind(),
+                    ErrorKind::Transient | ErrorKind::Exhausted { .. }
+                ) {
+                    state.last_failure = Some(FailedCreate {
+                        seq: self.failed_creates.fetch_add(1, Ordering::AcqRel) + 1,
+                        fingerprint: config_fingerprint,
+                        slot_epoch,
+                        error: error.duplicate(),
+                    });
+                }
+                return Err(error);
+            },
         };
+        state.last_failure = None;
         // No await after creation: the store absorbs all retained ownership,
         // including publication rejected by a concurrent terminal fence.
         let entry = Arc::new(instance);

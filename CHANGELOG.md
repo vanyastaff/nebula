@@ -11,6 +11,15 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **`ResidentProvider::stale_after` is removed.** Nothing ever read it, so a
+  resident instance was never replaced by age. Delete the override; report a
+  dead instance from `is_alive_sync` and set `recreate_on_failure`.
+- **`Manager::reload_config` and `Manager::get_row` take the row at exactly the
+  scope they are given.** They used to fall back to the global row, so a reload
+  addressed to one workspace could change the row everyone uses. For a scope
+  without a row of its own, `reload_config` now returns `NotFound` and `get_row`
+  returns `None`.
+
 - **A resource provider is a `Component`.** `Provider` now has
   `Component<Kind = kind::Resource, Config: ResourceConfig>` as its supertrait
   and keeps `Instance`, `Topology`, `create` and the lifecycle hooks. The key,
@@ -263,6 +272,10 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- `Topology::lease_capacity` and `Topology::single_instance`, both with
+  defaults. The first tells the framework how many leases a row hands out at
+  once; the second that it must never have two instances open.
+
 - **Forms for credentials, actions and resources.** `ValidSchema::form()`
   describes a configuration as ordered fields with labels, groups, widgets,
   constraints and visibility conditions
@@ -318,6 +331,44 @@ changes are expected between minor releases — call them out here.
   migration 0016 indexes terminal executions by `finished_at`.
 
 ### Fixed
+
+- **Resources keep their limits across a reload or a replacement.**
+  - Leases of a replaced `Bounded` row count against its successor, as a pool's
+    already did. A license with ten seats could be used twenty times. A custom
+    topology opts in through `Topology::inherit_from`; an unbounded row counts
+    no leases and passes none on.
+  - The queue of a `ResourceHandle` moves to the successor with them, so units
+    submitted to the successor wait for the displaced row's leases instead of
+    being refused. Units over the cap of a `Bounded::capped` row now queue too,
+    up to their deadline.
+  - An exclusive resource (`Bounded::exclusive`) never has two sessions open:
+    the next one is created after the previous one is destroyed, across a
+    reload and a replacement. A custom topology gets the same with
+    `Topology::single_instance`.
+  - An instance created while the config was being replaced is no longer
+    pooled as if it had the new config.
+- **A dead backend costs less.**
+  - Replaced and removed rows close independently (32 at once, eight instances
+    of each), where one hung `destroy` used to hold up every row behind it.
+  - A `check` on checkout gets five seconds, and an acquire that spent five
+    seconds on rejected idle instances creates a new one instead of trying the
+    rest of the pool.
+  - Acquires waiting for a resident `create` that fails with a transient or
+    exhausted error share that error instead of each repeating it in turn.
+  - The refill of a pool's minimum gives a create the pool's own
+    `create_timeout`. It used to cut every create after 30 seconds, so a pool
+    with slower instances never reached its minimum.
+  - An instance whose `reset` or `recycle` panics or hangs is destroyed. It used
+    to be dropped without `destroy`, which left the session open.
+  - Maintenance probes every idle instance of a LIFO pool. It used to probe the
+    most recently used one again and again.
+- **Resource metrics count refusals.** An acquire that found its row but was
+  refused before the checkout (suspension, phase, recovery gate, rate limit)
+  counts in `nebula_resource_acquire_error_total`, and `Manager::acquire_any`
+  reports a full topology like every other acquire. A unit that found its row
+  full until the deadline publishes `BackpressureDetected`, and the acquire
+  wait includes the time spent in the row's queue. A retired row counts once as
+  destroyed.
 
 - `GET /actions` and `GET /actions/{key}` answered 503 on `nebula-server`: the
   action catalog was never filled. It now lists the linked release's actions.

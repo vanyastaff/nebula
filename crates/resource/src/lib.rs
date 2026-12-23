@@ -3,12 +3,16 @@
 //! **Role:** Bulkhead Pool — engine-owned resource lifecycle (acquire / health /
 //! release). Bulkhead isolation (integration seam step 3). Pattern: Release It! "Bulkhead."
 //!
-//! The engine is the owner of the resource lifecycle: acquire, health-check,
-//! hot-reload via `ReloadOutcome`, and scope-bounded release. Action code
-//! receives a [`ResourceHandle<R>`](call::ResourceHandle) and submits units
+//! Lets many workflow runs share one connection to an outside system without
+//! any of them owning it. An action lives for one node of one run, so it cannot
+//! share a client, enforce a limit across runs, follow a credential rotation or
+//! close what a dead run left open; the engine does that here, per registered
+//! row: acquire, health-check, reload via `ReloadOutcome`, retirement. Action
+//! code receives a [`ResourceHandle<R>`](call::ResourceHandle) and submits units
 //! on it; each unit checks out an instance per attempt and its effects are
 //! journaled. A [`ResourceGuard`] that derefs to `R::Instance` is a
-//! host-only lease (manager, engine, tests) — never an action route. Three built-in topologies cover the integration space: `Pooled`
+//! host-only lease (manager, engine, tests) — never an action route. Three
+//! built-in topologies cover the integration space: `Pooled`
 //! (N interchangeable instances), `Resident` (one shared master at a time,
 //! cloned per acquire), and `Bounded` (a concurrency cap with no warm idle pool).
 //!

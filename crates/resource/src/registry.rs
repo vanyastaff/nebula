@@ -449,6 +449,9 @@ where
             crate::runtime::admission::SuspendTransition::Suspended { .. }
         ) {
             self.phase_changed.notify_waiters();
+            // As a taint does: an acquire that waits for the previous instance
+            // to close is refused now, not when that close ends.
+            self.sole_instance.wake_waiting();
         }
         transition
     }
@@ -1258,6 +1261,52 @@ impl Registry {
         slot_identity: &SlotIdentity,
     ) -> PinnedHandleLookup {
         self.get_for_inner(key, scope, slot_identity, None)
+    }
+
+    /// The row registered at exactly `scope` with `slot_identity`, whatever
+    /// its provider type — the one a registration with that identity
+    /// replaces. No ancestor or Global fallback.
+    pub(crate) fn exact_handle(
+        &self,
+        key: &ResourceKey,
+        scope: &ScopeLevel,
+        slot_identity: &SlotIdentity,
+    ) -> Option<Arc<dyn ManagedHandle>> {
+        let entries = self.entries.get(key)?;
+        match Self::find_pinned_at_exact_scope(&entries, scope, slot_identity, None) {
+            PinnedFind::Hit { managed } => Some(managed),
+            PinnedFind::NotFound => None,
+        }
+    }
+
+    /// The row registered at exactly `scope` with `slot_identity`, as a
+    /// read-only view. No ancestor or Global fallback.
+    pub(crate) fn exact_view(
+        &self,
+        key: &ResourceKey,
+        scope: &ScopeLevel,
+        slot_identity: &SlotIdentity,
+    ) -> Option<ManagedResourceView> {
+        self.exact_handle(key, scope, slot_identity)
+            .map(ManagedResourceView::new)
+    }
+
+    /// The one row of provider type `R` registered at exactly `scope`, for an
+    /// operation that changes the row: falling back to a shared ancestor or
+    /// Global row would apply the change to every other user of it.
+    pub(crate) fn typed_handle_at<R: Provider>(&self, scope: &ScopeLevel) -> HandleLookupOutcome {
+        let type_id = TypeId::of::<ManagedResource<R>>();
+        let Some(key) = self.type_index.get(&type_id).map(|key| key.clone()) else {
+            return HandleLookupOutcome::NotFound;
+        };
+        let Some(entries) = self.entries.get(&key) else {
+            return HandleLookupOutcome::NotFound;
+        };
+        match Self::find_at_exact_scope(&entries, scope, None, Some(type_id)) {
+            ScopeFind::Hit { managed } => HandleLookupOutcome::Found(managed),
+            ScopeFind::Ambiguous { rows } => HandleLookupOutcome::Ambiguous { rows },
+            ScopeFind::NotFound => HandleLookupOutcome::NotFound,
+        }
     }
 
     /// Shared pinned-by-`(scope, slot_identity)` lookup core.
