@@ -10,7 +10,10 @@
 //! free functions, and types through their own explicit `use` imports
 //! (resolved against this module and its `super` scope).
 
-use super::*;
+use super::{
+    handoff::{Withheld, withheld_outputs},
+    *,
+};
 
 mod complete;
 mod dispatch;
@@ -38,6 +41,9 @@ struct FrontierCtx<'a> {
     /// Per-node outputs, shared with in-flight node tasks behind `Arc` in
     /// the caller.
     outputs: &'a Arc<DashMap<NodeKey, serde_json::Value>>,
+    /// Nodes that finished with an output nobody after them can read; a node
+    /// that reads one fails.
+    withheld: Withheld,
     /// Optimistic-concurrency version threaded through every checkpoint CAS.
     repo_version: &'a mut u64,
     /// Live Resume channel; a fresh `recv()` is armed per select! iteration.
@@ -90,6 +96,7 @@ impl<'a> FrontierCtx<'a> {
         Self {
             exec_state,
             outputs,
+            withheld: Withheld::new(),
             repo_version,
             resume_rx,
             resume_rx_closed: false,
@@ -151,7 +158,9 @@ impl WorkflowEngine {
         initial_activated: HashMap<NodeKey, HashSet<NodeKey>>,
         initial_resolved: HashMap<NodeKey, usize>,
     ) -> Result<Option<(NodeKey, String)>, EngineError> {
+        let withheld = withheld_outputs(exec_state)?;
         let mut ctx = FrontierCtx::new(exec_state, outputs, repo_version, resume_rx);
+        ctx.withheld = withheld;
         // What is left of the wall-clock budget when this turn started; an
         // unrepresentable instant means no bound.
         ctx.execution_deadline = budget.max_duration.and_then(|max_duration| {

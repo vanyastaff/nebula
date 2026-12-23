@@ -29,7 +29,59 @@ expression: exported
   "properties": {
     "attachments": {
       "items": {
-        "type": "string"
+        "anyOf": [
+          {
+            "format": "uri",
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#:]",
+            "type": "string"
+          },
+          {
+            "oneOf": [
+              {
+                "required": [
+                  "data"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              }
+            ],
+            "properties": {
+              "$type": {
+                "const": "file"
+              },
+              "data": {
+                "contentEncoding": "base64",
+                "type": "string"
+              },
+              "mime_type": {
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 255,
+                "minLength": 1,
+                "pattern": "^[^/\\\\]*$",
+                "type": "string"
+              },
+              "size": {
+                "maximum": 524288,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "url": {
+                "format": "uri",
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#:]",
+                "type": "string"
+              }
+            },
+            "required": [
+              "$type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "type": "array",
       "x-nebula-expression-mode": "forbidden",
@@ -39,7 +91,59 @@ expression: exported
       "x-nebula-required-mode": "never",
       "x-nebula-resolved-value-schema": {
         "items": {
-          "type": "string"
+          "anyOf": [
+            {
+              "format": "uri",
+              "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#:]",
+              "type": "string"
+            },
+            {
+              "oneOf": [
+                {
+                  "required": [
+                    "data"
+                  ]
+                },
+                {
+                  "required": [
+                    "url"
+                  ]
+                }
+              ],
+              "properties": {
+                "$type": {
+                  "const": "file"
+                },
+                "data": {
+                  "contentEncoding": "base64",
+                  "type": "string"
+                },
+                "mime_type": {
+                  "type": "string"
+                },
+                "name": {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "pattern": "^[^/\\\\]*$",
+                  "type": "string"
+                },
+                "size": {
+                  "maximum": 524288,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "url": {
+                  "format": "uri",
+                  "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#:]",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "type": "array"
       },
@@ -161,14 +265,118 @@ expression: exported
       "x-nebula-visibility-mode": "always"
     },
     "avatar": {
-      "type": "string",
+      "anyOf": [
+        {
+          "format": "uri",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#:]",
+          "type": "string"
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "url"
+              ]
+            }
+          ],
+          "properties": {
+            "$type": {
+              "const": "file"
+            },
+            "data": {
+              "contentEncoding": "base64",
+              "type": "string"
+            },
+            "mime_type": {
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 255,
+              "minLength": 1,
+              "pattern": "^[^/\\\\]*$",
+              "type": "string"
+            },
+            "size": {
+              "maximum": 524288,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "url": {
+              "format": "uri",
+              "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#:]",
+              "type": "string"
+            }
+          },
+          "required": [
+            "$type"
+          ],
+          "type": "object"
+        }
+      ],
       "x-nebula-expression-mode": "forbidden",
       "x-nebula-field-kind": "file",
       "x-nebula-file-accept": "image/png",
       "x-nebula-file-max-size": 1048576,
       "x-nebula-required-mode": "never",
       "x-nebula-resolved-value-schema": {
-        "type": "string"
+        "anyOf": [
+          {
+            "format": "uri",
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#:]",
+            "type": "string"
+          },
+          {
+            "oneOf": [
+              {
+                "required": [
+                  "data"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              }
+            ],
+            "properties": {
+              "$type": {
+                "const": "file"
+              },
+              "data": {
+                "contentEncoding": "base64",
+                "type": "string"
+              },
+              "mime_type": {
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 255,
+                "minLength": 1,
+                "pattern": "^[^/\\\\]*$",
+                "type": "string"
+              },
+              "size": {
+                "maximum": 524288,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "url": {
+                "format": "uri",
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#:]",
+                "type": "string"
+              }
+            },
+            "required": [
+              "$type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "x-nebula-visibility-mode": "always"
     },

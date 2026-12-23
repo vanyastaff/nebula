@@ -267,20 +267,21 @@ impl Checks {
                 }
             },
             Property::File(file) => {
-                let correct = if file.multiple {
-                    matches!(value, ValueTree::List(items) if items.iter().all(|value| value.as_str().is_some()))
-                } else {
-                    value.as_str().is_some()
+                let correct = match value {
+                    ValueTree::List(items) if file.multiple => {
+                        let mut correct = true;
+                        for (index, item) in items.iter().enumerate() {
+                            correct &= self.file(item, &path.push(index.to_string()));
+                        }
+                        correct
+                    },
+                    _ if file.multiple => {
+                        self.type_error(path, "array of files");
+                        false
+                    },
+                    value => self.file(value, path),
                 };
                 if !correct {
-                    self.type_error(
-                        path,
-                        if file.multiple {
-                            "array of file paths"
-                        } else {
-                            "file path"
-                        },
-                    );
                     return;
                 }
             },
@@ -299,6 +300,16 @@ impl Checks {
             | Property::Unknown(_) => {},
         }
         self.rules(field.rules(), value, path, std::slice::from_ref(field));
+    }
+
+    /// Whether the value is a [`File`](crate::File).
+    fn file<E>(&mut self, value: &ValueTree<E>, path: &ValuePath) -> bool {
+        let file = RuleInput::new(value).and_then(|input| crate::File::check(&input.0));
+        if let Err(error) = file {
+            self.result.report.push(error.at(path.clone()));
+            return false;
+        }
+        true
     }
 
     fn list<E>(&mut self, list: &crate::ListField, value: &ValueTree<E>, path: &ValuePath) {

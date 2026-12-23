@@ -8,6 +8,9 @@ mod root_input;
 #[path = "integration/proof_input.rs"]
 mod proof_input;
 
+#[path = "integration/file_handoff.rs"]
+mod file_handoff;
+
 use std::{
     collections::HashMap,
     sync::{

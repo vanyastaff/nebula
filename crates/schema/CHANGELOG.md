@@ -65,6 +65,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any key of an item that is text, a number, a boolean, code or a file, is a
   `dangling_reference`.
 
+### Added: Files
+
+- `File` is the value of a `file` field: a name, a content type, and up to
+  `MAX_INLINE_FILE_BYTES` (512 KiB) of content or an `http(s)` URL. On the wire it
+  is `{"$type": "file", "name": .., "mime_type": .., "size": .., "data": <base64>}`,
+  or the same with `url` in place of `size` and `data`. A plain URL string is read
+  as a file too.
+- `#[derive(Schema)]` turns a `File` member into a `file` field, also inside
+  `Option` and `Vec` and as the payload of an enum variant.
+
+### Changed: File Fields
+
+- A `file` field refuses a string that is not an `http(s)` URL, such as a path,
+  with `type_mismatch` and the reason. Before, it took any string and nothing read
+  it. A list of files reports each wrong item at its own path.
+- The JSON Schema export describes the file object instead of a string.
+
 ### Added: JSON Fields
 
 - `Property::json` declares a field that takes any JSON value, and `form()`

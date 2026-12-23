@@ -633,6 +633,7 @@ impl Drop for RunningRegistration {
 mod checkpoint;
 pub use checkpoint::inspect_execution_outputs;
 mod frontier;
+mod handoff;
 mod input_ports;
 mod listing;
 mod outcome;
@@ -3474,7 +3475,7 @@ impl NodeTask {
         };
         drop(permit);
         if let Ok(action_result) = &result
-            && let Some(output) = extract_primary_output(action_result)
+            && let Ok(Some(output)) = handoff::handoff(action_result)
         {
             // The primary output feeds downstream node input resolution.
             outputs.insert(node_key.clone(), output);
@@ -4970,11 +4971,6 @@ fn map_termination_reason(
             ExecutionTerminationReason::SystemError
         },
     }
-}
-
-/// Extract the primary output value from an ActionResult for downstream input resolution.
-fn extract_primary_output(result: &ActionResult<serde_json::Value>) -> Option<serde_json::Value> {
-    primary_output(result).and_then(|output| output.as_value().cloned())
 }
 
 fn primary_output(

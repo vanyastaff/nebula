@@ -171,7 +171,7 @@ pub use nebula_resource::{
 // compatibility exports.
 pub use nebula_schema::{
     AuthoredValue, BooleanField, CodeField, ComputedField, DynamicField, EnumSelect, Expression,
-    ExpressionMode, FieldKey, FieldPath, FieldSource, FileField, HasSchema, HasSelectOptions,
+    ExpressionMode, FieldKey, FieldPath, FieldSource, File, FileField, HasSchema, HasSelectOptions,
     InputHint, JsonField, ListField, LoaderContext, LoaderRegistry, LoaderResult, ModeField,
     NoticeField, NumberField, ObjectField, OptionSource, Predicate, ProgramSyntax, Property,
     RecordShape, RequiredMode, RootShape, Rule, ScalarKind, ScalarSchema, ScalarValue,

@@ -297,7 +297,7 @@ every family already has complete derive support.
 | Collections | Property-level lists, item rules, uniqueness and nested objects. `#[property(validate(items(min = 1, max = 8), unique))]` constrains supplied lists without changing optional absence. Graph documents describe arrays and typed dictionaries; unsupported lowering rejects them. Root arrays never acquire synthetic wrapper fields. |
 | Secrets | Protected value storage, redacted diagnostics, explicit trusted decoding through `SecretInput`. A password widget alone provides no protection. |
 | Defaults and conditions | Existing defaults are annotations, not automatic input materialization; construction checks cover only supported field kinds and literal rules. Conditions use checked validator rules; `#[property]` declares them with `visible_when` and `required_when` on `Option<T>` fields of the same record. |
-| Files and blobs | Existing `FileField` checks an opaque string or string-list shape. `accept` and `max_size` are hints; no admitted blob metadata, storage handoff, MIME verification or content-size proof exists yet. Inline bytes are not implied. |
+| Files | A `FileField` holds a [`File`](src/file.rs): a name, a content type, and up to 512 KiB of content or an `http(s)` URL. `#[derive(Schema)]` makes one from a `File` member. A plain URL string is accepted; a path is not. `accept` and `max_size` are hints that the server does not check, and nothing verifies the content type. There is no storage for larger files yet. |
 | Domain references | Temporal, identity, resource and network contracts beyond the existing URL/email rules need explicit admitted types. Input hints and unknown kind names never substitute for them. |
 
 ## Non-goals

@@ -199,6 +199,8 @@ pub mod expression;
 pub mod field;
 /// Internal schema tree traversal helpers.
 pub(crate) mod field_tree;
+/// The value of a file field.
+pub mod file;
 /// Renderable form descriptions projected from admitted schemas.
 pub mod form;
 /// Traits linking Rust types to schema definitions.
@@ -314,6 +316,7 @@ pub use field::{
     ListField, ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField, Property,
     SecretField, SelectField, StringField, UnknownField,
 };
+pub use file::{File, FileError, FileSource, MAX_INLINE_FILE_BYTES};
 pub use form::{
     FORM_SCHEMA_VERSION, FormCondition, FormConstraints, FormExportError, FormField, FormFormat,
     FormInput, FormOptionSource, FormPolicy, FormRoot, FormSchema, FormVariant,

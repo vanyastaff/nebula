@@ -665,13 +665,31 @@ fn mode_schema(
     Ok(out)
 }
 
+/// A [`File`](crate::File): an object with its content or a link to it, or a
+/// bare link.
 fn file_schema(multiple: bool) -> Map<String, Value> {
+    let url = serde_json::json!({"type": "string", "format": "uri", "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#:]"});
+    let object = serde_json::json!({
+        "type": "object",
+        "required": ["$type"],
+        "properties": {
+            "$type": {"const": crate::file::FILE_TYPE},
+            "name": {"type": "string", "minLength": 1, "maxLength": 255, "pattern": r"^[^/\\]*$"},
+            "mime_type": {"type": "string"},
+            "size": {"type": "integer", "minimum": 0, "maximum": crate::MAX_INLINE_FILE_BYTES},
+            "data": {"type": "string", "contentEncoding": "base64"},
+            "url": url
+        },
+        "oneOf": [{"required": ["data"]}, {"required": ["url"]}]
+    });
+    let mut file = Map::new();
+    file.insert("anyOf".to_owned(), Value::Array(vec![url, object]));
     if multiple {
         let mut out = primitive_schema("array");
-        out.insert("items".to_owned(), Value::Object(string_like_schema()));
+        out.insert("items".to_owned(), Value::Object(file));
         out
     } else {
-        string_like_schema()
+        file
     }
 }
 
@@ -693,11 +711,7 @@ fn apply_required_value_constraints(field: &Property, schema: &mut Map<String, V
     let minimum = match field {
         Property::String(_) | Property::Secret(_) | Property::Code(_) => Some("minLength"),
         Property::List(_) => Some("minItems"),
-        Property::File(file) => Some(if file.multiple {
-            "minItems"
-        } else {
-            "minLength"
-        }),
+        Property::File(file) if file.multiple => Some("minItems"),
         Property::Select(select) if select.multiple => Some("minItems"),
         _ => None,
     };

@@ -273,7 +273,8 @@ fn validate_enforces_file_value_shape() {
     values
         .insert(
             ("many").to_string(),
-            AuthoredValue::from_template_json(json!(["a.txt", 42])).unwrap(),
+            AuthoredValue::from_template_json(json!(["https://example.com/a.txt", "a.txt", 42]))
+                .unwrap(),
         )
         .expect("test-only known-good key");
 
@@ -284,11 +285,15 @@ fn validate_enforces_file_value_shape() {
             .errors()
             .any(|e| e.path().to_string() == "/single" && e.code() == "type_mismatch")
     );
-    assert!(
-        report
-            .errors()
-            .any(|e| e.path().to_string() == "/many" && e.code() == "type_mismatch")
-    );
+    for path in ["/many/1", "/many/2"] {
+        assert!(
+            report
+                .errors()
+                .any(|e| e.path().to_string() == path && e.code() == "type_mismatch"),
+            "{path}"
+        );
+    }
+    assert!(!report.errors().any(|e| e.path().to_string() == "/many/0"));
 }
 
 #[test]

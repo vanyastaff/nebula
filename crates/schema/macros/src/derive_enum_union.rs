@@ -264,17 +264,23 @@ fn build_variant_call(
                     loaders.push(quote! {
                         <#payload_ty as #crate_path::HasSchema>::register_loaders(__registry);
                     });
-                    let payload = quote! {{
-                        let __nebula_payload_schema = <#payload_ty as #crate_path::HasSchema>::schema()?;
-                        __nebula_payload_schema.ensure_current_semantics()?;
-                        #crate_path::__private::union_newtype_payload(
-                            &__union_root,
-                            #crate_path::FieldKey::new(#wire_key)?,
-                            __nebula_payload_schema,
-                            #enum_name,
-                            #wire_key,
-                        )?
-                    }};
+                    let payload = quote! {
+                        if <#payload_ty as #crate_path::HasSchema>::IS_FILE {
+                            #crate_path::Property::file(#crate_path::FieldKey::new(#wire_key)?)
+                                .required()
+                                .into_property()
+                        } else {
+                            let __nebula_payload_schema = <#payload_ty as #crate_path::HasSchema>::schema()?;
+                            __nebula_payload_schema.ensure_current_semantics()?;
+                            #crate_path::__private::union_newtype_payload(
+                                &__union_root,
+                                #crate_path::FieldKey::new(#wire_key)?,
+                                __nebula_payload_schema,
+                                #enum_name,
+                                #wire_key,
+                            )?
+                        }
+                    };
                     Ok(quote! { .variant(#wire_key, #label, #payload) })
                 },
                 _ => Err(syn::Error::new_spanned(

@@ -26,8 +26,8 @@ pub use nebula_validator::{Predicate, Rule};
 pub use crate::{
     AuthoredValue, BooleanField, CodeField, CompiledProgram, CompiledValue, ComputedField,
     ComputedReturn, DynamicField, EvalFuture, Expression, ExpressionContext, ExpressionMode,
-    FieldKey, FieldPath, FileField, HasSchema, HasSelectOptions, InputHint, JsonField, ListField,
-    LoaderContext, LoaderRegistry, ModeField, ModeVariant, NoticeField, NoticeSeverity,
+    FieldKey, FieldPath, File, FileField, HasSchema, HasSelectOptions, InputHint, JsonField,
+    ListField, LoaderContext, LoaderRegistry, ModeField, ModeVariant, NoticeField, NoticeSeverity,
     NumberField, ObjectField, PendingValidation, ProgramSyntax, Property, PropertyRef,
     RedactedLoaderContext, RequiredMode, ResolvedValue, ResolvedValues, RootShape, ScalarKind,
     ScalarSchema, ScalarValue, Schema, SchemaBuilder, SecretField, SecretInput, SecretValue,
