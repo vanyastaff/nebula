@@ -3,7 +3,7 @@
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use super::ValidSchema;
+use super::{ValidSchema, scalar::exact_integer};
 use crate::{
     AuthoredValue, CompiledValue, ExpressionMode, Property, ResolvedValue, ScalarValue,
     SecretValue, ValidationError, ValidationReport, ValuePath, ValueTree,
@@ -276,6 +276,12 @@ fn prepare_scalar<E>(
             && let Value::String(text) = value
         {
             return Ok(ValueTree::Secret(SecretValue::string(text)));
+        }
+        // `10 / 2` is `5.0`, and an integer type does not read that spelling.
+        if matches!(field, Property::Number(number) if number.integer)
+            && let Some(integer) = value.as_number().and_then(exact_integer)
+        {
+            value = Value::Number(integer);
         }
     }
     ScalarValue::try_from(value)

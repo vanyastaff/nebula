@@ -21,12 +21,9 @@ use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::{
-    HasSchema, InputCodec, OutputCodec, PropertyType, SchemaTypeBuilder, SchemaTypeUse,
-    ValidSchema, ValidationError, ValidationReport,
-};
+use crate::{HasSchema, ValidSchema, ValidationError, ValidationReport};
 
 /// Key that marks a JSON object as a value with its own type.
 pub const FILE_TYPE_KEY: &str = "$type";
@@ -390,17 +387,6 @@ impl HasSchema for File {
         <Value as HasSchema>::schema()
     }
 }
-
-impl PropertyType for File {
-    fn define_schema_type(
-        builder: &mut SchemaTypeBuilder,
-    ) -> Result<SchemaTypeUse, ValidationReport> {
-        // The graph has no file kind, so it promises nothing about the value.
-        builder.define::<Self>(|_| Ok(json!({"kind": "any"})))
-    }
-}
-impl InputCodec for File {}
-impl OutputCodec for File {}
 
 impl From<FileError> for ValidationError {
     fn from(error: FileError) -> Self {

@@ -396,26 +396,30 @@ fn nullable_object_data_is_deferred_to_the_actions_existing_shape_check() {
     }
 }
 
+fn array_input(operation: Value) -> Result<array::ArrayInput, String> {
+    array::ArrayInput::schema()
+        .unwrap()
+        .validate(AuthoredValue::from_data(json!({"data": [], "operations": [operation]})).unwrap())
+        .unwrap()
+        .resolve_data()
+        .unwrap()
+        .into_typed()
+        .map_err(|error| error.code().to_owned())
+}
+
 #[test]
-fn integer_wire_representations_still_require_the_concrete_serde_decoder() {
-    for wire in [
-        json!({"data": [], "operations": [{"op": "take", "count": 1.0}]}),
-        json!({"data": [], "operations": [{"op": "take"}]}),
-    ] {
-        let resolved = array::ArrayInput::schema()
-            .unwrap()
-            .validate(AuthoredValue::from_data(wire).unwrap())
-            .unwrap()
-            .resolve_data()
-            .unwrap();
-        assert_eq!(
-            resolved
-                .into_typed::<array::ArrayInput>()
-                .unwrap_err()
-                .code(),
-            "type_mismatch"
-        );
-    }
+fn a_count_may_be_spelled_as_an_integral_float() {
+    let input = array_input(json!({"op": "take", "count": 1.0})).unwrap();
+    assert_eq!(
+        serde_json::to_value(input).unwrap()["operations"],
+        json!([{"op": "take", "count": 1}])
+    );
+}
+
+#[test]
+fn a_member_that_one_variant_needs_still_requires_the_concrete_serde_decoder() {
+    let error = array_input(json!({"op": "take"})).unwrap_err();
+    assert_eq!(error, "type_mismatch");
 }
 
 #[test]

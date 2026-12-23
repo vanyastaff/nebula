@@ -3,9 +3,8 @@
 
 use nebula_schema::{
     AuthoredValue, ExpressionMode, FieldPath, HasSchema, LoaderContext, LoaderRegistry,
-    LoaderResult, OptionSource, Property, PropertyTypeContract, ScalarKind, Schema,
-    SchemaDirection, SecretInput, SelectOption, SourceRequest, ValidSchema, ValidationError,
-    field_key,
+    LoaderResult, OptionSource, Property, ScalarKind, Schema, SecretInput, SelectOption,
+    SourceRequest, ValidSchema, ValidationError, field_key,
 };
 use pretty_assertions::assert_eq;
 use serde::Deserialize;
@@ -439,13 +438,6 @@ fn a_declared_option_stays_valid_beside_custom_values_of_another_type() {
         #[cfg(feature = "schemars")]
         assert_eq!(documented.is_valid(&data), mistake.is_none(), "{data}");
     }
-}
-
-#[test]
-fn the_definition_graph_keeps_the_plain_value_as_the_domain() {
-    let graph = <Target as PropertyTypeContract>::definition(SchemaDirection::Input).unwrap();
-    let graph = serde_json::to_value(graph.to_document()).unwrap();
-    assert!(!graph.to_string().contains("closed\":["), "{graph}");
 }
 
 #[test]

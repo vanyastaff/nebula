@@ -6,13 +6,13 @@ error[E0277]: the trait bound `ValueTree<CompiledProgram>: HasSchema` is not sat
   |
   = help: the following other types implement trait `HasSchema`:
             ()
-            Option<T>
-            Vec<T>
             bool
             chrono::datetime::DateTime<chrono::offset::fixed::FixedOffset>
             chrono::datetime::DateTime<chrono::offset::utc::Utc>
             chrono::naive::date::NaiveDate
             chrono::naive::time::NaiveTime
+            f32
+            f64
           and $N others
 note: required by a bound in `schema_of`
  --> src/has_schema.rs

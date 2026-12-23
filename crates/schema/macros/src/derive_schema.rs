@@ -17,6 +17,7 @@ use crate::{
         check_skipped_attributes, reject_field_attributes,
     },
     named_conditions::FieldConditionScope,
+    serde_default,
     type_infer::{FieldKind, classify, secret_leaf_type},
 };
 
@@ -66,6 +67,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         ));
     }
 
+    ensure_not_recursive(&input)?;
+
     let fields = match &input.data {
         Data::Struct(DataStruct {
             fields: Fields::Named(named),
@@ -75,11 +78,17 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             fields: Fields::Unit,
             ..
         }) => return expand_unit(&input),
-        Data::Struct(_) => {
-            return Err(syn::Error::new_spanned(
-                ty_name,
-                "#[derive(Schema)] only supports unit structs or structs with named fields",
-            ));
+        Data::Struct(DataStruct {
+            fields: Fields::Unnamed(unnamed),
+            ..
+        }) => match unnamed.unnamed.first() {
+            Some(payload) if unnamed.unnamed.len() == 1 => return expand_newtype(&input, payload),
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    ty_name,
+                    "#[derive(Schema)] supports structs with named fields, newtypes and unit structs",
+                ));
+            },
         },
         // `#[derive(Schema)]` on an enum means "this enum IS a schema" — a tagged
         // union (`SchemaKind::Union`), one variant per enum variant. (To embed an
@@ -98,11 +107,23 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
 
     let schema_attrs = SchemaStructAttrs::from_attrs(&input.attrs)?;
     let container_serde = SerdeAttrs::from_attrs(&input.attrs)?;
+    if container_serde.transparent {
+        return match fields.first() {
+            Some(payload) if fields.len() == 1 => expand_newtype(&input, payload),
+            _ => Err(syn::Error::new_spanned(
+                ty_name,
+                "#[serde(transparent)] needs exactly one field here",
+            )),
+        };
+    }
+    ensure_plain_container(&input, &container_serde)?;
 
     let mut condition_scope = FieldConditionScope::new(&schema_attrs);
     declare_condition_fields(&mut condition_scope, fields, container_serde.rename_all)?;
+    condition_scope.check_declarations()?;
 
     let mut field_exprs = Vec::with_capacity(fields.len());
+    let mut default_checks = Vec::new();
     let mut loaders = Vec::new();
     let mut field_keys: Vec<(String, Span)> = Vec::with_capacity(fields.len());
     // Read-aliases (from `#[serde(alias)]`) and emit-as output keys (from
@@ -126,11 +147,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                  fields directly, or build the schema manually until flatten splicing lands",
             ));
         }
+        serde.ensure_supported()?;
         // A field serde skips never reaches the wire, so it has no schema entry.
         if field_attr.skip || serde.skip {
             check_skipped_attributes(&f.attrs)?;
             continue;
         }
+        default_checks.extend(serde_default::agreement(f, &serde, &field_attr)?);
         let validate = ValidateAttrs::from_attrs(&f.attrs)?;
         let kind = classify(&f.ty);
         let key_str = resolve_field_key(field_name, &serde, container_serde.rename_all)?;
@@ -193,6 +216,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     Ok(cached_schema_impl(
         &input,
         quote! {
+            #( #default_checks )*
             #crate_path::Schema::builder()
                 #( .property(#field_exprs) )*
                 .build()
@@ -210,10 +234,10 @@ pub(crate) fn declare_condition_fields(
 ) -> syn::Result<()> {
     for field in fields {
         let Some(name) = &field.ident else { continue };
-        let serde = SerdeAttrs::from_attrs(&field.attrs)?;
-        if serde.skip || FieldAttrs::from_attrs(&field.attrs)?.skip {
+        if is_skipped(field)? {
             continue;
         }
+        let serde = SerdeAttrs::from_attrs(&field.attrs)?;
         scope.declare(name, &resolve_field_key(name, &serde, rename_all)?);
     }
     Ok(())
@@ -306,33 +330,9 @@ pub(crate) fn cached_schema_impl(
 fn expand_unit(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let crate_path = crate::crate_path();
     let schema_attrs = SchemaStructAttrs::from_attrs(&input.attrs)?;
-    let serde_attrs = SerdeAttrs::from_attrs(&input.attrs)?;
     enforce_reserved_keys(&schema_attrs.reserved, &[], &[], &[])?;
-    if serde_attrs.tag.is_some() || serde_attrs.content.is_some() || serde_attrs.untagged {
-        return Err(syn::Error::new_spanned(
-            input,
-            "unit struct schemas require serde's null wire shape",
-        ));
-    }
-    for attribute in input
-        .attrs
-        .iter()
-        .filter(|attr| attr.path().is_ident("serde"))
-    {
-        let entries =
-            attribute.parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)?;
-        for entry in entries {
-            if ["from", "try_from", "into", "remote", "transparent"]
-                .iter()
-                .any(|name| entry.path().is_ident(name))
-            {
-                return Err(syn::Error::new_spanned(
-                    entry,
-                    "unit struct schema derives cannot model custom serde wire conversions",
-                ));
-            }
-        }
-    }
+    ensure_no_conditions(&schema_attrs)?;
+    ensure_plain_container(input, &SerdeAttrs::from_attrs(&input.attrs)?)?;
     Ok(cached_schema_impl(
         input,
         quote! {
@@ -340,6 +340,135 @@ fn expand_unit(input: &DeriveInput) -> syn::Result<TokenStream2> {
         },
         &[],
     ))
+}
+
+/// A newtype is written by serde as its payload, so it has the payload's schema.
+fn expand_newtype(input: &DeriveInput, payload: &Field) -> syn::Result<TokenStream2> {
+    let crate_path = crate::crate_path();
+    reject_field_attributes(&payload.attrs, "newtype payloads")?;
+    if let Some(attribute) = payload
+        .attrs
+        .iter()
+        .find(|attribute| attribute.path().is_ident("serde"))
+    {
+        return Err(syn::Error::new_spanned(
+            attribute,
+            "the schema of a newtype is the one of its payload, so serde options do not apply here",
+        ));
+    }
+    let schema_attrs = SchemaStructAttrs::from_attrs(&input.attrs)?;
+    if let Some(reserved) = schema_attrs.reserved.first() {
+        return Err(syn::Error::new_spanned(
+            reserved,
+            "a newtype has no keys of its own to reserve",
+        ));
+    }
+    ensure_no_conditions(&schema_attrs)?;
+    ensure_plain_container(input, &SerdeAttrs::from_attrs(&input.attrs)?)?;
+    let ty = &payload.ty;
+    if matches!(classify(ty), FieldKind::Optional(_) | FieldKind::List(_)) {
+        return Err(syn::Error::new_spanned(
+            ty,
+            "a schema describes a record, an enum or one value, so a newtype over Option or Vec \
+             has none; put the member into a struct with named fields",
+        ));
+    }
+    let name = &input.ident;
+    let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
+    Ok(quote! {
+        #[automatically_derived]
+        impl #impl_generics #crate_path::HasSchema for #name #type_generics #where_clause {
+            const IS_FILE: bool = <#ty as #crate_path::HasSchema>::IS_FILE;
+
+            fn schema() -> ::core::result::Result<
+                #crate_path::ValidSchema,
+                #crate_path::ValidationReport,
+            > {
+                <#ty as #crate_path::HasSchema>::schema()
+            }
+
+            fn register_loaders(__registry: &mut #crate_path::LoaderRegistry) {
+                <#ty as #crate_path::HasSchema>::register_loaders(__registry);
+            }
+        }
+    })
+}
+
+/// Refuse a serde representation that a struct's schema does not have.
+fn ensure_plain_container(input: &DeriveInput, serde: &SerdeAttrs) -> syn::Result<()> {
+    if serde.tag.is_some() || serde.content.is_some() || serde.untagged {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "a tagged representation belongs to an enum; on a struct it adds a key that the \
+             schema does not have",
+        ));
+    }
+    if let Some(default) = &serde.default {
+        return Err(syn::Error::new(
+            default.span(),
+            "a serde default of the whole struct is not in the schema; make the fields \
+             Option<T> or give each one its default",
+        ));
+    }
+    serde.ensure_supported()
+}
+
+/// Named conditions speak about the fields of a record.
+fn ensure_no_conditions(attributes: &SchemaStructAttrs) -> syn::Result<()> {
+    match attributes.conditions.first() {
+        Some((name, _)) => Err(syn::Error::new_spanned(
+            name,
+            "a named condition needs a struct with named fields",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a type that contains itself: its schema would have no end.
+fn ensure_not_recursive(input: &DeriveInput) -> syn::Result<()> {
+    let members: Vec<&Field> = match &input.data {
+        Data::Struct(data) => data.fields.iter().collect(),
+        Data::Enum(data) => data
+            .variants
+            .iter()
+            .flat_map(|variant| &variant.fields)
+            .collect(),
+        Data::Union(_) => Vec::new(),
+    };
+    for member in members {
+        if refers_to(&member.ty, &input.ident) && !is_skipped(member)? {
+            return Err(syn::Error::new_spanned(
+                &member.ty,
+                "a schema cannot contain itself; use serde_json::Value for the nested part, or \
+                 implement HasSchema by hand",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the field is absent from the wire, and so from the schema.
+fn is_skipped(field: &Field) -> syn::Result<bool> {
+    Ok(SerdeAttrs::from_attrs(&field.attrs)?.skip || FieldAttrs::from_attrs(&field.attrs)?.skip)
+}
+
+/// Whether the type names its owner, directly or as a type argument.
+fn refers_to(ty: &Type, owner: &Ident) -> bool {
+    match ty {
+        Type::Path(path) => path.path.segments.iter().any(|segment| {
+            segment.ident == *owner && path.path.segments.len() == 1
+                || segment.ident == "Self"
+                || matches!(&segment.arguments, syn::PathArguments::AngleBracketed(arguments)
+                if arguments.args.iter().any(|argument| {
+                    matches!(argument, syn::GenericArgument::Type(ty) if refers_to(ty, owner))
+                }))
+        }),
+        Type::Array(array) => refers_to(&array.elem, owner),
+        Type::Tuple(tuple) => tuple.elems.iter().any(|ty| refers_to(ty, owner)),
+        Type::Paren(inner) => refers_to(&inner.elem, owner),
+        Type::Group(inner) => refers_to(&inner.elem, owner),
+        _ => false,
+    }
 }
 
 /// Where a nested record or union lands; its conditions follow it differently.
@@ -652,71 +781,6 @@ pub(crate) fn build_field_expr(
     conditions: &FieldConditionScope<'_>,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
-    build_field_expr_at(
-        field,
-        kind,
-        field_attr,
-        validate,
-        crate_path,
-        FieldExprSite::Declaration {
-            read_aliases,
-            conditions,
-        },
-    )
-}
-
-/// Graph use sites retain their real type target; the declaration here supplies
-/// only facets and must never recursively discover the child's legacy schema.
-pub(crate) fn build_graph_field_expr(
-    field: FieldContext<'_>,
-    kind: &FieldKind,
-    field_attr: &FieldAttrs,
-    validate: &ValidateAttrs,
-    crate_path: &TokenStream2,
-    validate_secret_input: bool,
-) -> syn::Result<TokenStream2> {
-    build_field_expr_at(
-        field,
-        kind,
-        field_attr,
-        validate,
-        crate_path,
-        FieldExprSite::GraphUse {
-            validate_secret_input,
-        },
-    )
-}
-
-/// Where a field expression is emitted: a legacy schema declaration, or a
-/// graph use site that contributes only facets to an authoritative graph.
-#[derive(Clone, Copy)]
-enum FieldExprSite<'a> {
-    Declaration {
-        read_aliases: &'a [String],
-        conditions: &'a FieldConditionScope<'a>,
-    },
-    GraphUse {
-        validate_secret_input: bool,
-    },
-}
-
-fn build_field_expr_at(
-    field: FieldContext<'_>,
-    kind: &FieldKind,
-    field_attr: &FieldAttrs,
-    validate: &ValidateAttrs,
-    crate_path: &TokenStream2,
-    site: FieldExprSite<'_>,
-) -> syn::Result<TokenStream2> {
-    let (read_aliases, conditions, graph_facets, validate_secret_input) = match site {
-        FieldExprSite::Declaration {
-            read_aliases,
-            conditions,
-        } => (read_aliases, Some(conditions), false, true),
-        FieldExprSite::GraphUse {
-            validate_secret_input,
-        } => (&[][..], None, true, validate_secret_input),
-    };
     let FieldContext {
         name: field_name,
         ty: field_type,
@@ -731,28 +795,15 @@ fn build_field_expr_at(
 
     ensure_field_attr_combinations(field_name, kind, field_attr, validate)?;
 
-    let graph_reference = graph_facets
-        && matches!(inner, FieldKind::UserDefined(_))
-        && !field_attr.secret
-        && !field_attr.enum_select
-        && field_attr.fields.is_none();
-    let mut property_builder = if graph_reference {
-        quote!(#crate_path::Property::json(#key))
-    } else if graph_facets && matches!(inner, FieldKind::List(_)) {
-        // The authoritative graph carries the element type. This declaration
-        // contributes only list facets and must not retrieve a legacy child tree.
-        quote!(#crate_path::Property::list(#key))
-    } else {
-        base_property_expr(
-            &key,
-            field,
-            inner,
-            field_attr,
-            validate,
-            &nested_binding,
-            crate_path,
-        )?
-    };
+    let mut property_builder = base_property_expr(
+        &key,
+        field,
+        inner,
+        field_attr,
+        validate,
+        &nested_binding,
+        crate_path,
+    )?;
 
     property_builder = apply_presentation_decorators(property_builder, field_attr);
 
@@ -774,21 +825,19 @@ fn build_field_expr_at(
         crate_path,
     );
 
-    if let Some(conditions) = conditions {
-        property_builder = apply_conditions(property_builder, field_attr, conditions)?;
-        property_builder = apply_dependencies(
-            property_builder,
-            field_name,
-            field_attr,
-            conditions,
-            crate_path,
-        )?;
-    }
+    property_builder = apply_conditions(property_builder, field_attr, conditions)?;
+    property_builder = apply_dependencies(
+        property_builder,
+        field_name,
+        field_attr,
+        conditions,
+        crate_path,
+    )?;
 
     property_builder = apply_alias_decorators(property_builder, field_attr, read_aliases);
 
     let field_property = quote! { #property_builder.into_property() };
-    if field_attr.secret && validate_secret_input {
+    if field_attr.secret {
         let secret_type = secret_leaf_type(field_type);
         return Ok(quote! {{
             fn __nebula_assert_secret_input<T: #crate_path::SecretInput>() {}
@@ -799,7 +848,6 @@ fn build_field_expr_at(
     if let FieldKind::UserDefined(ty) = inner
         && !field_attr.enum_select
         && field_attr.fields.is_none()
-        && !graph_facets
     {
         // Each branch finishes its concrete builder before joining as a Field.
         return Ok(nested_field_expr(
@@ -951,8 +999,7 @@ fn apply_validation_decorators(
 }
 
 /// Condition stage: lower `visible_when` and `required_when` against the
-/// record's own fields. A graph use site has no such stage: its definition is
-/// shared between locations, and `property_facets` refuses the inbound graph.
+/// record's own fields.
 fn apply_conditions(
     property_builder: TokenStream2,
     field_attr: &FieldAttrs,
@@ -1816,3 +1863,7 @@ fn input_hint_ident(hint: &str, span_source: &Ident) -> syn::Result<Ident> {
 #[cfg(test)]
 #[path = "derive_schema_property_contract_tests.rs"]
 mod property_contract_tests;
+
+#[cfg(test)]
+#[path = "derive_schema_refusal_tests.rs"]
+mod refusal_tests;

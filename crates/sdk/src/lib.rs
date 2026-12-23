@@ -165,14 +165,12 @@ pub mod __private {
     /// Schema contracts referenced by generated implementations.
     #[doc(hidden)]
     pub mod schema {
-        pub use nebula_schema::PropertyTypeContract as PropertyType;
         pub use nebula_schema::{
-            AdmittedSchemaGraph, AuthoredValue, BooleanWidget, ExpressionMode, FieldKey, FieldPath,
-            HasSchema, HasSelectOptions, InputCodec, InputHint, ListWidget, LoaderRegistry,
-            NumberWidget, ObjectWidget, OutputCodec, Property, RootShape, Rule, ScalarKind,
-            ScalarSchema, Schema, SchemaDirection, SchemaTypeBuilder, SchemaTypeUse, SecretInput,
-            SecretWidget, SelectOption, SelectWidget, SerdeTagging, StringWidget, TextFormat,
-            ValidSchema, ValidationError, ValidationReport, VisibilityMode,
+            AuthoredValue, BooleanWidget, ExpressionMode, FieldKey, FieldPath, HasSchema,
+            HasSelectOptions, InputHint, ListWidget, LoaderRegistry, NumberWidget, ObjectWidget,
+            Property, RootShape, Rule, ScalarKind, ScalarSchema, Schema, SecretInput, SecretWidget,
+            SelectOption, SelectWidget, SerdeTagging, StringWidget, TextFormat, ValidSchema,
+            ValidationError, ValidationReport, VisibilityMode,
         };
 
         pub mod error {
@@ -182,8 +180,8 @@ pub mod __private {
         pub mod __private {
             pub use nebula_schema::__private::{
                 LiteralFieldKey, embedded_record_fields, embedded_text, embedded_union,
-                field_key_from_validated_literal, list_item_fields, list_item_union, serde,
-                serde_json, tracing, union_newtype_payload, union_payload_fields, validator,
+                field_key_from_validated_literal, list_item_fields, list_item_union, serde_json,
+                tracing, union_newtype_payload, union_payload_fields, validator,
             };
         }
     }
