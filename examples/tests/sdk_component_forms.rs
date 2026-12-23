@@ -1,4 +1,5 @@
-//! Authored action, resource and credential types read back as forms.
+//! Authored action, resource and credential types read back as forms, and the
+//! stored settings a resource form edits.
 //!
 //! The types below are declared the way an integration author declares them and
 //! are served by the real API router, so this covers the whole path from a
@@ -20,21 +21,21 @@ use nebula_api::{
 };
 use nebula_core::{OrgId, WorkspaceId};
 use nebula_engine::{
-    ActionRegistry,
+    ActionRegistry, ResourceFactory,
     resource::{KindActivator, ResourceActivatorRegistry},
 };
 use nebula_resource::{prelude::*, topology::pooled::PoolProvider};
 use nebula_sdk::{
     prelude::{
         AuthoredValue, FieldSource, LoaderContext, LoaderResult, OptionSource, Property, Schema,
-        SelectOption, SourceField, ValidationError,
+        SecretString, SelectOption, SourceField, ValidationError,
     },
     simple_action,
 };
 use nebula_storage::inmem::{
     InMemoryControlQueue, InMemoryExecutionStore, InMemoryJournalReader, InMemoryNodeResultStore,
-    InMemoryStartAcceptanceStore, InMemoryTurnHandoff, InMemoryWorkflowStore,
-    InMemoryWorkflowVersionStore,
+    InMemoryResourceStore, InMemoryStartAcceptanceStore, InMemoryTurnHandoff,
+    InMemoryWorkflowStore, InMemoryWorkflowVersionStore,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -97,6 +98,9 @@ struct SearchConfig {
     variables: Option<serde_json::Map<String, Value>>,
     #[property(display(label = "Retry"))]
     retry: Retry,
+    /// Plain text in [`FirstSearchConfig`].
+    #[property(input(secret))]
+    legacy_token: Option<SecretString>,
 }
 
 impl ResourceConfig for SearchConfig {
@@ -106,6 +110,7 @@ impl ResourceConfig for SearchConfig {
             .field("index", &self.index)
             .field("variables", &json!(self.variables).to_string())
             .field("strategy", &self.retry.strategy)
+            .field("legacy_token", &self.legacy_token.is_some())
             .finish()
     }
 }
@@ -143,6 +148,56 @@ impl nebula_core::DeclaresDependencies for Search {
 }
 
 impl PoolProvider for Search {}
+
+/// The settings of [`Search`] before it had credentials.
+#[derive(Debug, Clone, Deserialize, Schema)]
+struct FirstSearchConfig {
+    endpoint: String,
+    legacy_token: String,
+    api_key: String,
+    retry: String,
+}
+
+impl ResourceConfig for FirstSearchConfig {
+    fn fingerprint(&self) -> u64 {
+        nebula_resource::ConfigFingerprint::new()
+            .field("endpoint", &self.endpoint)
+            .field("legacy_token", &self.legacy_token)
+            .field("api_key", &self.api_key)
+            .field("retry", &self.retry)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
+struct FirstSearch;
+
+impl Component for FirstSearch {
+    type Kind = kind::Resource;
+    type Config = FirstSearchConfig;
+
+    const KEY: &'static str = Search::KEY;
+
+    fn metadata() -> Metadata {
+        Search::metadata()
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for FirstSearch {
+    type Instance = ();
+    type Topology = Pooled<Self>;
+
+    async fn create(&self, _: &FirstSearchConfig, _: &ResourceContext) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+nebula_resource::no_credential_slots!(FirstSearch);
+
+impl nebula_core::DeclaresDependencies for FirstSearch {}
+
+impl PoolProvider for FirstSearch {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
 #[serde(tag = "mode", content = "value", rename_all = "snake_case")]
@@ -203,17 +258,36 @@ impl WorkspaceResolver for Tenant {
     }
 }
 
-fn router(config: &ApiConfig) -> Router {
+/// A server with one version of the resource kind and the rows it stored.
+struct Installed {
+    kind: Arc<dyn ResourceFactory>,
+    stored: InMemoryResourceStore,
+}
+
+impl Installed {
+    fn today(stored: &InMemoryResourceStore) -> Self {
+        Self {
+            kind: Arc::new(KindActivator::configurable(|| Search)),
+            stored: stored.clone(),
+        }
+    }
+
+    fn first_version(stored: &InMemoryResourceStore) -> Self {
+        Self {
+            kind: Arc::new(KindActivator::configurable(|| FirstSearch)),
+            stored: stored.clone(),
+        }
+    }
+}
+
+fn router(config: &ApiConfig, installed: &Installed) -> Router {
     let executions = InMemoryExecutionStore::new();
     let versions = InMemoryWorkflowVersionStore::new();
     let workflows = InMemoryWorkflowStore::new_with_versions(&versions, &executions);
 
     let mut resources = ResourceActivatorRegistry::new();
     resources
-        .insert(
-            Search::KEY,
-            Arc::new(KindActivator::configurable(|| Search)),
-        )
+        .insert(Search::KEY, Arc::clone(&installed.kind))
         .expect("resource definition is admitted");
     let actions = ActionRegistry::new();
     actions
@@ -236,6 +310,7 @@ fn router(config: &ApiConfig) -> Router {
     .with_workspace_resolver(Arc::new(Tenant))
     .with_insecure_tenant_rbac_bypass_for_tests()
     .with_resource_registrars(Arc::new(resources))
+    .with_resource_store(Arc::new(installed.stored.clone()))
     .with_action_registry(Arc::new(actions))
     .with_credential_schema(try_default_registry_port().expect("first-party credential catalog"));
     app::build_app(state, config)
@@ -258,6 +333,40 @@ async fn load(what: &str, component: &str, field: &str, values: Value) -> Value 
 }
 
 async fn call(request: axum::http::request::Builder, body: Body) -> Value {
+    let (status, answer) = send(
+        &Installed::today(&InMemoryResourceStore::new()),
+        request,
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    answer
+}
+
+/// Ask for a resource of the workspace, or change it, as an editor does.
+async fn resources(
+    installed: &Installed,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(format!(
+            "/api/v1/orgs/{ORG}/workspaces/{WORKSPACE}/resources{path}"
+        ))
+        .header("content-type", "application/json")
+        .header("x-csrf-token", "token")
+        .header("cookie", "__Host-nebula-csrf=token");
+    let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
+    send(installed, request, body).await
+}
+
+async fn send(
+    installed: &Installed,
+    request: axum::http::request::Builder,
+    body: Body,
+) -> (StatusCode, Value) {
     let config = ApiConfig::for_test();
     let now = chrono::Utc::now().timestamp().unsigned_abs();
     let token = jsonwebtoken::encode(
@@ -270,7 +379,7 @@ async fn call(request: axum::http::request::Builder, body: Body) -> Value {
         &jsonwebtoken::EncodingKey::from_secret(config.jwt_secret.as_bytes()).unwrap(),
     )
     .unwrap();
-    let response = router(&config)
+    let response = router(&config, installed)
         .oneshot(
             request
                 .header("authorization", format!("Bearer {token}"))
@@ -279,9 +388,9 @@ async fn call(request: axum::http::request::Builder, body: Body) -> Value {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
     let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
+    (status, serde_json::from_slice(&body).unwrap())
 }
 
 fn field<'a>(fields: &'a Value, key: &str) -> &'a Value {
@@ -424,4 +533,88 @@ async fn every_first_party_credential_serves_its_form() {
     // One of several grants: the editor offers a choice, then its fields.
     let oauth2 = get("/credentials/types/oauth2/form").await;
     assert_eq!(oauth2["form"]["root"]["kind"], "choice");
+}
+
+/// An update replaces every setting, so an editor that changes one sends back
+/// all the others as it read them.
+#[tokio::test]
+async fn one_setting_of_a_stored_resource_is_changed_and_the_others_stay() {
+    let installed = Installed::today(&InMemoryResourceStore::new());
+    let settings = json!({
+        "display_name": "Search",
+        "kind": "example.search",
+        "config": {
+            "endpoint": "https://search.example",
+            "index": "main",
+            "retry": {"strategy": "fixed", "delay_ms": 250},
+        },
+        "topology": {"max_size": 4},
+    });
+    let mut created = settings.clone();
+    created["slug"] = json!("search");
+    let (status, created) = resources(&installed, "POST", "", Some(created)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let path = format!("/{}", created["id"].as_str().unwrap());
+
+    let (status, mut read) = resources(&installed, "GET", &format!("{path}/config"), None).await;
+
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(read["id"], created["id"]);
+    for setting in ["display_name", "kind", "config", "topology"] {
+        assert_eq!(read[setting], settings[setting], "{setting}");
+    }
+    assert_eq!(read["withheld"], json!([]));
+    assert_eq!(read["credential_bindings"], json!({}));
+    assert_eq!(read["resilience_override"], Value::Null);
+
+    read["config"]["index"] = json!("archive");
+    read["expected_version"] = read["version"].take();
+    let (status, updated) = resources(&installed, "PUT", &path, Some(read.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+
+    let (_, again) = resources(&installed, "GET", &format!("{path}/config"), None).await;
+    assert_eq!(again["config"], read["config"]);
+    assert_eq!(again["topology"], settings["topology"]);
+    assert_eq!(again["version"], updated["version"]);
+}
+
+/// The first version of the kind took both tokens as plain settings. Since then
+/// the kind made one a secret and dropped the other.
+#[tokio::test]
+async fn settings_from_an_older_version_of_a_kind_are_read_without_their_secrets() {
+    let stored = InMemoryResourceStore::new();
+    let written = json!({
+        "slug": "search",
+        "display_name": "Search",
+        "kind": "example.search",
+        "config": {
+            "endpoint": "https://search.example",
+            "legacy_token": "s3cret",
+            "api_key": "s3cret",
+            "retry": "always",
+        },
+    });
+    let old = Installed::first_version(&stored);
+    let (status, created) = resources(&old, "POST", "", Some(written)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let path = format!("/{}/config", created["id"].as_str().unwrap());
+
+    let (status, read) = resources(&Installed::today(&stored), "GET", &path, None).await;
+
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(
+        read["config"],
+        json!({"endpoint": "https://search.example", "retry": "always"}),
+        "a setting that no longer fits is there to be repaired"
+    );
+    let mut withheld = read["withheld"].as_array().unwrap().clone();
+    withheld.sort_by_key(|value| value["path"].to_string());
+    assert_eq!(
+        withheld,
+        [
+            json!({"path": "/api_key", "reason": "undeclared"}),
+            json!({"path": "/legacy_token", "reason": "secret"}),
+        ]
+    );
+    assert!(!read.to_string().contains("s3cret"), "{read}");
 }

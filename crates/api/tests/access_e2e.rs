@@ -23,7 +23,7 @@ use nebula_api::{
         TenantMembershipSnapshot, WorkspaceMember,
     },
 };
-use nebula_core::{OrgId, OrgRole, Principal, UserId, WorkspaceId, WorkspaceRole};
+use nebula_core::{OrgId, OrgRole, Principal, ResourceId, UserId, WorkspaceId, WorkspaceRole};
 use tower::ServiceExt;
 
 use common::{
@@ -327,6 +327,37 @@ async fn form_sources_need_the_right_to_edit_workflows() {
 
             assert_eq!(response.status(), status, "{what}: {scope} as {role:?}");
         }
+    }
+}
+
+/// The settings are for the form that writes them back, so seeing that the
+/// resource exists is not enough.
+#[tokio::test]
+async fn resource_settings_need_the_right_to_edit_resources() {
+    for (scope, role, allowed) in [
+        ("resources:write", WorkspaceRole::WorkspaceEditor, true),
+        ("resources:write", WorkspaceRole::WorkspaceViewer, false),
+        ("resources:write", WorkspaceRole::WorkspaceRunner, false),
+        ("resources:read", WorkspaceRole::WorkspaceEditor, false),
+    ] {
+        let (state, pat) = state_with_pat_and_workspace_role(vec![scope], role).await;
+        let response = app::build_app(state, &ApiConfig::for_test())
+            .oneshot(
+                Request::get(ws_path(&format!("/resources/{}/config", ResourceId::new())))
+                    .header("authorization", format!("Bearer {pat}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // The fixture has no resource backend, which only the handler reports.
+        let expected = if allowed {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        assert_eq!(response.status(), expected, "{scope} as {role:?}");
     }
 }
 

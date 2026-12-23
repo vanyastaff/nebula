@@ -1,7 +1,8 @@
 //! Resource catalog endpoint handlers (workspace-scoped).
 //!
 //! `GET /api/v1/orgs/{org}/workspaces/{ws}/resources`,
-//! `GET .../resources/{res}` (reads), and
+//! `GET .../resources/{res}` (reads), `GET .../resources/{res}/config` (the
+//! settings, for a caller who may change them) and
 //! `POST .../resources` (create) are config-CRUD endpoints: they manage
 //! the persisted resource *definitions* for a workspace. Resource
 //! lifecycle (acquire/refresh/revoke) is owned by the engine and is
@@ -33,14 +34,16 @@ use axum::{
     http::StatusCode,
 };
 use nebula_core::{Principal, ResourceId, TenantContext};
-use nebula_engine::RegistrarError;
+use nebula_engine::{RegistrarError, WithheldReason};
 use nebula_storage_port::{Scope, dto::ResourceRow, store::ResourceStore};
 
 use crate::{
     domain::{
         resource::dto::{
-            CreateResourceRequest, CreateResourceResponse, ListResourcesResponse, ResourcePhase,
-            ResourceStatusDto, ResourceSummary, UpdateResourceRequest, UpdateResourceResponse,
+            CreateResourceRequest, CreateResourceResponse, ListResourcesResponse,
+            ResourceConfigResponse, ResourcePhase, ResourceStatusDto, ResourceSummary,
+            UpdateResourceRequest, UpdateResourceResponse, WithheldConfigReason,
+            WithheldConfigValue,
         },
         shared::PaginationParams,
     },
@@ -53,21 +56,14 @@ use crate::{
 /// [`ResourceSummary`] DTO.
 ///
 /// Centralised so every resource read path produces an identical
-/// projection: the raw `config` blob is never surfaced (no secret echo) and
+/// projection: `config` is not part of it (see [`get_resource_config`]) and
 /// the id is the prefixed `res_<ULID>` encoding. The `bytes_to_id` step is
 /// fallible (a stored id that is not exactly 16 bytes is a storage
 /// invariant violation), so the result is a `Result`.
 fn row_to_summary(row: ResourceRow) -> Result<ResourceSummary, ApiError> {
-    let id = ResourceId::parse(&row.id).map_err(|_| {
-        tracing::error!(target: "nebula_api::resource", "stored resource id is invalid");
-        ApiError::Internal("resource has an invalid stored id".to_string())
-    })?;
-    let version = i64::try_from(row.version).map_err(|_| {
-        tracing::error!(target: "nebula_api::resource", "stored resource version exceeds API range");
-        ApiError::Internal("resource has an invalid stored version".to_string())
-    })?;
+    let (id, version) = row_identity(&row)?;
     Ok(ResourceSummary {
-        id: id.to_string(),
+        id,
         slug: row.slug,
         name: row.display_name,
         kind: row.kind,
@@ -78,6 +74,19 @@ fn row_to_summary(row: ResourceRow) -> Result<ResourceSummary, ApiError> {
         // advertised honestly as empty rather than fabricated.
         attached_to_workflows: Vec::new(),
     })
+}
+
+/// The id and the version of a stored row as the API spells them.
+fn row_identity(row: &ResourceRow) -> Result<(String, i64), ApiError> {
+    let id = ResourceId::parse(&row.id).map_err(|_| {
+        tracing::error!(target: "nebula_api::resource", "stored resource id is invalid");
+        ApiError::Internal("resource has an invalid stored id".to_string())
+    })?;
+    let version = i64::try_from(row.version).map_err(|_| {
+        tracing::error!(target: "nebula_api::resource", "stored resource version exceeds API range");
+        ApiError::Internal("resource has an invalid stored version".to_string())
+    })?;
+    Ok((id.to_string(), version))
 }
 
 /// Fetch a resource by its `res_<ULID>` path id, enforcing tenant isolation.
@@ -242,6 +251,113 @@ pub async fn get_resource(
     let row = fetch_owned_resource(&**store, &scope, &res).await?;
 
     Ok(Json(row_to_summary(row)?))
+}
+
+/// `GET /api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/config` — the
+/// stored settings of one resource, to edit them.
+///
+/// An update replaces every setting, so a client needs all of them to change
+/// one. The response carries what [`update_resource`] takes, and it takes the
+/// same permission.
+///
+/// A secret is refused when a config is written, but the kind may have changed
+/// since. So the config goes through the kind's schema of today: a value that
+/// schema protects or no longer describes is left out and listed in `withheld`. A config that no longer fits is returned all the same, because
+/// this is how it gets repaired. A resource whose kind this instance does not
+/// know is refused as an update of it would be, since nothing tells which of
+/// its values are secret.
+///
+/// An unknown or unparsable id, a resource of another workspace and a deleted
+/// one are the same 404, decided before anything else is looked at.
+#[utoipa::path(
+    get,
+    path = "/orgs/{org}/workspaces/{ws}/resources/{res}/config",
+    tag = "workspaces.resources",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("res" = String, Path, description = "Resource identifier (`res_<ULID>`)."),
+    ),
+    responses(
+        (status = 200, description = "The stored settings, without values the kind declares secret or no longer describes.", body = ResourceConfigResponse),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller cannot edit resources in this workspace.", body = ProblemDetails),
+        (status = 404, description = "Resource does not exist (also returned for a resource in another workspace, a soft-deleted resource, or an unparsable id — no cross-tenant leak).", body = ProblemDetails),
+        (status = 409, description = "The resource's kind is not registered on this instance.", body = ProblemDetails),
+        (status = 500, description = "Resource store error.", body = ProblemDetails),
+        (status = 503, description = "Resource catalog backend or the resource registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+pub async fn get_resource_config(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, res)): Path<(String, String, String)>,
+) -> ApiResult<Json<ResourceConfigResponse>> {
+    let scope = crate::middleware::tenancy::request_scope(&tenant)?;
+    let store = state.resource_store.as_ref().ok_or_else(|| {
+        ApiError::ServiceUnavailable("Resource catalog backend not configured".into())
+    })?;
+    let row = fetch_owned_resource(&**store, &scope, &res).await?;
+    // After the ownership check, so that a 503 says nothing about a resource of
+    // another workspace.
+    let registrars = state
+        .resource_registrars
+        .as_ref()
+        .ok_or_else(|| ApiError::ServiceUnavailable("Resource registry not configured".into()))?;
+
+    let (id, version) = row_identity(&row)?;
+    let disclosed =
+        registrars
+            .disclose_config(&row.kind, row.config)
+            .map_err(|error| match error {
+                RegistrarError::UnknownKind(kind) => {
+                    ApiError::Conflict(format!("unknown resource kind `{kind}`"))
+                },
+                error => {
+                    tracing::error!(
+                        target: "nebula_api::resource",
+                        kind = %row.kind,
+                        %error,
+                        "stored resource config could not be read"
+                    );
+                    ApiError::Internal("resource config could not be read".to_string())
+                },
+            })?;
+    if !disclosed.withheld.is_empty() {
+        // An operator should know that a row holds a value that belongs in a
+        // credential. The key of an undeclared value is the writer's own text,
+        // so only the number of values is logged.
+        tracing::warn!(
+            target: "nebula_api::resource",
+            resource_id = %id,
+            kind = %row.kind,
+            withheld = disclosed.withheld.len(),
+            "stored resource config holds values its kind declares secret or no longer describes"
+        );
+    }
+
+    Ok(Json(ResourceConfigResponse {
+        id,
+        display_name: row.display_name,
+        kind: row.kind,
+        config: disclosed.data,
+        withheld: disclosed
+            .withheld
+            .into_iter()
+            .map(|withheld| WithheldConfigValue {
+                path: withheld.path.to_string(),
+                reason: match withheld.reason {
+                    WithheldReason::Secret => WithheldConfigReason::Secret,
+                    WithheldReason::Undeclared => WithheldConfigReason::Undeclared,
+                },
+            })
+            .collect(),
+        credential_bindings: row.credential_bindings,
+        topology: row.topology,
+        resilience_override: row.resilience_override,
+        version,
+    }))
 }
 
 /// Validate `config` against `kind` through the engine's closed

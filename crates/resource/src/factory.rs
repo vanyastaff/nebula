@@ -1375,6 +1375,41 @@ impl ResourceActivatorRegistry {
             })
     }
 
+    /// The part of a stored `config` of `kind` that may be shown to somebody
+    /// who edits the resource.
+    ///
+    /// [`validate`](Self::validate) refused a secret when the row was written,
+    /// but by the schema of that day. The kind may have made a field a secret or
+    /// moved it to a credential slot since, and the row still holds the value.
+    /// So the config goes through the schema of today, which leaves such values
+    /// out and lists them (see
+    /// [`ValidSchema::disclose`](nebula_schema::ValidSchema::disclose)). A config
+    /// that schema no longer accepts is not an error: that row is to be repaired.
+    ///
+    /// # Errors
+    ///
+    /// - [`RegistrarError::UnknownKind`] — not in allowlist, so nothing tells
+    ///   which of its values are secret.
+    /// - [`RegistrarError::Register`] — the kind's definition is invalid.
+    pub fn disclose_config(
+        &self,
+        kind: &str,
+        config: serde_json::Value,
+    ) -> Result<nebula_schema::DisclosedData, RegistrarError> {
+        let factory = self
+            .factories
+            .get(kind)
+            .ok_or_else(|| RegistrarError::UnknownKind(kind.to_owned()))?;
+        let definition = factory
+            .definition()
+            .map_err(|source| RegistrarError::Register {
+                kind: kind.to_owned(),
+                source: crate::Error::permanent("resource definition is invalid")
+                    .with_source(source),
+            })?;
+        Ok(definition.base().schema().disclose(config))
+    }
+
     /// Schema of the operator topology settings `kind` accepts (`None` when
     /// the kind publishes none).
     ///
