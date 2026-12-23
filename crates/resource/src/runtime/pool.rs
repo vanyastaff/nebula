@@ -383,11 +383,12 @@ impl<R: Provider> Pooled<R> {
 
     /// Creates a new pool topology with the given configuration.
     ///
-    /// The `fingerprint` is a config-change detection token. When
-    /// [`Manager::reload_config`](crate::Manager::reload_config) is called,
-    /// idle instances whose fingerprint differs from the current one are
-    /// evicted. Use `0` as the initial value; the manager updates it
-    /// automatically on reload. Implement
+    /// The `fingerprint` is a config-change detection token: an instance is
+    /// stamped with the fingerprint of the config it was created from, and one
+    /// whose stamp differs from the live fingerprint is evicted. The manager
+    /// sets the live value from the row's config at registration and at every
+    /// [`Manager::reload_config`](crate::Manager::reload_config), so pass `0`
+    /// here. Implement
     /// [`ResourceConfig::fingerprint()`](crate::ResourceConfig::fingerprint)
     /// on your config type to enable change detection.
     ///
@@ -608,6 +609,13 @@ where
         // entry stamped older than the material it may have used, so a
         // connection-bound session evicts it rather than trusting it.
         let built_slot_epoch = resource.credential_slot_epoch();
+        // The fingerprint of the config this create receives, never the live
+        // one: a reload landing while the create runs moves the live
+        // fingerprint past it, and the entry must read as stale. Only a
+        // hand-built context has no admitted config.
+        let fingerprint = ctx
+            .admitted_config_fingerprint()
+            .unwrap_or_else(|| self.current_fingerprint.load(Ordering::Acquire));
         // Use `timeout_at` with the same absolute deadline so the budget is
         // shared: a long permit wait shortens the time available to
         // `resource.create`.
@@ -624,7 +632,7 @@ where
                 checkout_count: 1,
                 created_at: Instant::now(),
             },
-            fingerprint: self.current_fingerprint.load(Ordering::Acquire),
+            fingerprint,
             returned_at: None,
             jittered_max_lifetime: self
                 .config

@@ -737,8 +737,12 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
         async { Ok(()) }
     }
 
-    /// Update the config fingerprint so stale idle entries evict on the next
-    /// sweep / acquire. Default no-op (topologies that track no fingerprint).
+    /// Sets the live config fingerprint, so entries built from another config
+    /// evict on the next sweep / acquire.
+    ///
+    /// Called with the admitted config's fingerprint once at registration,
+    /// before any other hook can create an entry, and again at every config
+    /// reload. Default no-op (topologies that track no fingerprint).
     fn set_fingerprint(&self, _fingerprint: u64) {}
 
     /// Takes over the identity-scoped state of `previous`, the registration of

@@ -374,6 +374,11 @@ impl Manager {
             maintenance: crate::runtime::managed::Maintenance::new(self.cancel.child_token()),
         });
 
+        // The topology was built before its row had a config: give it the
+        // fingerprint its first instances are stamped with, or they would all
+        // read as stale. Nothing can reach the row yet.
+        managed.set_fingerprint(managed.config_fingerprint());
+
         // Author policy is evaluated outside the commit lock.
         let schedule = managed.maintenance_schedule();
         let _admission = self
