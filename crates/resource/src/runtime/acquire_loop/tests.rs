@@ -325,6 +325,7 @@ struct Mock {
     create_entered: Arc<Notify>,
     release_create: Arc<Notify>,
     batch_failures: Arc<AtomicBool>,
+    hang_destroy: Arc<AtomicBool>,
     dependent_release: Arc<Mutex<Option<ResourceGuard<Self>>>>,
     release_dependency_in_check: Arc<AtomicBool>,
     fail_probe_batch_then_park: Arc<AtomicBool>,
@@ -346,6 +347,7 @@ impl Mock {
             create_entered: Arc::new(Notify::new()),
             release_create: Arc::new(Notify::new()),
             batch_failures: Arc::new(AtomicBool::new(false)),
+            hang_destroy: Arc::new(AtomicBool::new(false)),
             dependent_release: Arc::default(),
             release_dependency_in_check: Arc::default(),
             fail_probe_batch_then_park: Arc::default(),
@@ -410,6 +412,9 @@ impl Provider for Mock {
 
     async fn destroy(&self, runtime: u64, _cx: TeardownCx) -> Result<(), Error> {
         self.destroyed.fetch_add(1, Ordering::SeqCst);
+        if self.hang_destroy.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.batch_failures.load(Ordering::SeqCst) {
             match runtime {
                 0 => std::future::pending::<()>().await,
@@ -429,7 +434,7 @@ impl Provider for Mock {
     }
 
     fn teardown_budget(&self) -> std::time::Duration {
-        if self.batch_failures.load(Ordering::SeqCst) {
+        if self.batch_failures.load(Ordering::SeqCst) || self.hang_destroy.load(Ordering::SeqCst) {
             std::time::Duration::from_hours(1)
         } else {
             std::time::Duration::from_secs(30)

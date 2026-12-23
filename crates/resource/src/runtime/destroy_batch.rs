@@ -2,6 +2,8 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
+use futures::{StreamExt as _, stream::FuturesUnordered};
+
 use crate::{
     Error, Provider, TeardownReason,
     release_queue::{ReleaseQueue, TaskLoss},
@@ -10,13 +12,22 @@ use crate::{
 use super::managed::{EntryOf, ManagedResource};
 use super::retained_store::TrackedRetained;
 
+/// Entries of one batch torn down at once.
+///
+/// An instance whose backend does not answer holds its place for the whole
+/// teardown budget, so closing one at a time would multiply that budget by the
+/// size of the pool. Bounded so that retiring a large pool does not send the
+/// backend every close at once.
+pub(crate) const DESTROY_CONCURRENCY: usize = 8;
+
 enum BatchEntry<E> {
     Fresh(E),
     Retained(TrackedRetained<E>),
 }
 
 /// Untouched entries remain accounted for even when the coordinator is never
-/// polled or is aborted between members. Each running member gets its own budget.
+/// polled or is aborted between members. Each running member gets its own
+/// budget, and up to [`DESTROY_CONCURRENCY`] of them run at once.
 pub(crate) struct DestroyBatch<R: Provider> {
     managed: Arc<ManagedResource<R>>,
     entries: VecDeque<BatchEntry<EntryOf<R>>>,
@@ -72,13 +83,24 @@ impl<R: Provider> DestroyBatch<R> {
     pub(crate) async fn run(mut self) -> Result<(), Error> {
         let mut outcome = Ok(());
         let mut failed_entries = 0usize;
-        while let Some(entry) = self.entries.pop_front() {
-            let (entry, loss) = match entry {
-                BatchEntry::Fresh(entry) => (entry, self.losses.transfer_one()),
-                BatchEntry::Retained(tracked) => tracked.into_parts(),
+        let mut active = FuturesUnordered::new();
+        loop {
+            while active.len() < DESTROY_CONCURRENCY
+                && let Some(entry) = self.entries.pop_front()
+            {
+                let (entry, loss) = match entry {
+                    BatchEntry::Fresh(entry) => (entry, self.losses.transfer_one()),
+                    BatchEntry::Retained(tracked) => tracked.into_parts(),
+                };
+                let managed = Arc::clone(&self.managed);
+                let reason = self.reason;
+                active.push(async move {
+                    ReleaseQueue::run_entry(managed.destroy_entry(entry, reason), loss).await
+                });
+            }
+            let Some(result) = active.next().await else {
+                break;
             };
-            let result =
-                ReleaseQueue::run_entry(self.managed.destroy_entry(entry, self.reason), loss).await;
             if result.is_err() {
                 failed_entries += 1;
             }

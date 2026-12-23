@@ -1,5 +1,7 @@
 //! Batch ownership, per-entry fault boundaries, and cancellation regressions.
 
+use crate::runtime::destroy_batch::DESTROY_CONCURRENCY;
+
 use super::*;
 
 #[tokio::test(start_paused = true)]
@@ -94,14 +96,16 @@ async fn large_destroy_batch_uses_one_queue_message_and_completes_all_entries() 
 #[tokio::test(start_paused = true)]
 async fn cancelled_destroy_batch_accounts_running_and_untouched_entries() {
     let resource = Mock::new();
-    resource.batch_failures.store(true, Ordering::SeqCst);
+    resource.hang_destroy.store(true, Ordering::SeqCst);
     let mut managed = managed(resource, PoolConfig::default());
     let (queue, handle) = ReleaseQueue::new(1);
     let row = Arc::get_mut(&mut managed).unwrap();
     row.store = InstanceStore::with_abandonment_tracker(None, queue.abandonment_tracker());
     row.retained = crate::RetainedStore::new(queue.abandonment_tracker());
     row.release_queue = Arc::new(queue);
-    let entries = batch_entries(&managed, 10).await;
+    // Some members hang mid-teardown, the rest never start.
+    let total = DESTROY_CONCURRENCY + 2;
+    let entries = batch_entries(&managed, total).await;
     let receipt = managed
         .queue_destroy_batch(entries, TeardownReason::Evicted)
         .unwrap()
@@ -114,8 +118,11 @@ async fn cancelled_destroy_batch_accounts_running_and_untouched_entries() {
         receipt.wait().await.is_err(),
         "aborted coordinator cannot report completion"
     );
-    assert_eq!(managed.release_queue.dropped_count(), 10);
-    assert_eq!(managed.resource.destroyed.load(Ordering::SeqCst), 1);
+    assert_eq!(managed.release_queue.dropped_count(), total);
+    assert_eq!(
+        managed.resource.destroyed.load(Ordering::SeqCst),
+        DESTROY_CONCURRENCY as u64
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -720,7 +720,7 @@ impl Manager {
         );
         let retirement_supervisor = Arc::new(retirement::RetirementSupervisor::new(
             Arc::clone(&release_queue),
-            config.release_queue_workers,
+            retirement::RETIREMENT_CONCURRENCY,
             config.retirement_queue_capacity,
         ));
         Self {
