@@ -371,6 +371,7 @@ impl Manager {
             maintenance_sweeps: AtomicU64::new(0),
             credential_reads,
             row_gate: std::sync::OnceLock::new(),
+            teardown_seat: std::sync::Mutex::new(None),
             maintenance: crate::runtime::managed::Maintenance::new(self.cancel.child_token()),
         });
 

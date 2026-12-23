@@ -51,6 +51,23 @@ use credential_hook::{RetiredCleanupSettlement, SlotHookReceipt};
 
 pub(crate) type RetiredCleanupObserver = Box<dyn FnOnce(RetiredCleanupObservation) + Send>;
 
+/// A lease permit lent to the teardown an acquire waits for.
+///
+/// Goes back when the teardown ends for any reason. A caller that gave up has
+/// dropped the receiver, and the permit frees here, with the instance gone.
+struct SeatLoan {
+    seat: Option<OwnedSemaphorePermit>,
+    back: Option<tokio::sync::oneshot::Sender<Option<OwnedSemaphorePermit>>>,
+}
+
+impl Drop for SeatLoan {
+    fn drop(&mut self) {
+        if let Some(back) = self.back.take() {
+            let _abandoned = back.send(self.seat.take());
+        }
+    }
+}
+
 /// Publishes displaced retained owners after every author-held lease is dropped.
 ///
 /// The guard is created before each topology future that receives the retained
@@ -178,7 +195,7 @@ where
         // 1. Sync concurrency gate. The permit (if any) is held by the guard
         //    for the whole lease and returned to the topology's semaphore on
         //    guard drop.
-        let permit = self
+        let mut permit = self
             .topology
             .try_reserve(crate::topology::store::StoreView::new(&self.store))
             .map_err(|u| u.into_error(crate::key_of::<R>()))?
@@ -194,7 +211,7 @@ where
         //      `destroy(into_owned_instance(entry))` via the ReleaseQueue instead of
         //      leaking the instance through a plain `Drop`.
         let (mut cancel_guard, checkout_epoch, created) =
-            self.checkout_or_create(ctx, &config).await?;
+            self.checkout_or_create(ctx, &config, &mut permit).await?;
 
         // 6. Per-acquire session init. `prepare` borrows the entry mutably from
         //    the cancel guard (a distinct object from `self`), so the topology
@@ -243,8 +260,12 @@ where
     /// `tokio::select!` branch or `tokio::time::timeout` dropping the acquire
     /// future — never discards a live instance through a plain `Drop`.
     /// Rejected and stale idle entries transfer to the [`ReleaseQueue`]
-    /// synchronously; the acquire loop never waits for their physical teardown
-    /// while it owns the topology permit.
+    /// synchronously; the acquire loop does not wait for their physical
+    /// teardown, except on a
+    /// [single-instance](Topology::single_instance) topology, whose next
+    /// instance may exist only once the previous one is gone. There `permit`
+    /// travels with the teardown and comes back when it ends, so an acquire
+    /// cancelled meanwhile does not free the seat early.
     ///
     /// Complexity: O(stale + 1) idle pops per call (average and worst case);
     /// bounded by the store's idle capacity.
@@ -252,6 +273,7 @@ where
         self: &Arc<Self>,
         ctx: &ResourceContext,
         config: &R::Config,
+        permit: &mut Option<OwnedSemaphorePermit>,
     ) -> Result<(EntryCreateGuard<R>, u64, bool), Error> {
         loop {
             if self.store.is_closed() {
@@ -271,7 +293,12 @@ where
             });
             // FRAMEWORK destroys since-revoked stale entries — the author can
             // never skip this fence.
-            if let Some(submission) =
+            if self.topology.single_instance() {
+                for entry in checkout.stale {
+                    self.destroy_before_create(entry, TeardownReason::Revoked, permit)
+                        .await;
+                }
+            } else if let Some(submission) =
                 self.queue_destroy_batch(checkout.stale, TeardownReason::Revoked)
             {
                 Self::detach_cleanup_submission(submission);
@@ -337,8 +364,42 @@ where
             // loop to the next idle entry, then create. Queue admission, not
             // physical teardown, is the ownership-transfer boundary.
             let entry = cancel_guard.defuse();
-            Self::detach_cleanup_submission(self.queue_destroy(entry, TeardownReason::Evicted));
+            if self.topology.single_instance() {
+                self.destroy_before_create(entry, TeardownReason::Evicted, permit)
+                    .await;
+            } else {
+                Self::detach_cleanup_submission(self.queue_destroy(entry, TeardownReason::Evicted));
+            }
         }
+    }
+
+    /// Destroys the one instance of a single-instance topology and waits for
+    /// it, lending the teardown this acquire's `permit`.
+    ///
+    /// The instance is given up whether its `destroy` succeeded, failed,
+    /// panicked or ran out of time. The queue observes the outcome; the
+    /// acquire goes on and lets `create` report a backend that is still busy.
+    async fn destroy_before_create(
+        self: &Arc<Self>,
+        entry: EntryOf<R>,
+        reason: TeardownReason,
+        permit: &mut Option<OwnedSemaphorePermit>,
+    ) {
+        let managed = Arc::clone(self);
+        let (seat_back, seat_returned) = tokio::sync::oneshot::channel();
+        let loan = SeatLoan {
+            seat: permit.take(),
+            back: Some(seat_back),
+        };
+        Self::detach_cleanup_submission(self.release_queue.submit_release(move || {
+            Box::pin(async move {
+                let outcome = managed.destroy_entry(entry, reason).await;
+                drop(loan);
+                outcome
+            })
+        }));
+        // The loan answers on drop, so the channel never closes unanswered.
+        *permit = seat_returned.await.ok().flatten();
     }
 
     /// Transfers one entry before an acquire's cancellation-sensitive await.

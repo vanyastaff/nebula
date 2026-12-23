@@ -264,6 +264,10 @@ where
         matches!(self.mode, BoundedMode::Exclusive)
     }
 
+    fn single_instance(&self) -> bool {
+        matches!(self.mode, BoundedMode::Exclusive)
+    }
+
     fn handles_own_revoke(&self) -> bool {
         // Capped / Unbounded keep no idle credentialed instance to leak on
         // revoke (every lease is created fresh and destroyed on release), so

@@ -430,6 +430,258 @@ async fn a_replacement_counts_the_seats_the_displaced_row_still_holds() -> Resul
     Ok(())
 }
 
+// ─── One session at a time ──────────────────────────────────────────────────
+
+#[derive(Clone, nebula_schema::Schema, serde::Deserialize)]
+struct PortCfg {
+    baud: u64,
+}
+
+impl ResourceConfig for PortCfg {
+    fn fingerprint(&self) -> u64 {
+        self.baud
+    }
+}
+
+/// A serial port: opening it while another session is open fails.
+#[derive(Clone, Default)]
+struct Port {
+    open: Arc<AtomicBool>,
+    opened: Arc<AtomicU64>,
+    /// While set, closing a session frees the port and then panics.
+    panic_close: Arc<AtomicBool>,
+    /// While set, closing a session waits for `close_gate`.
+    slow_close: Arc<AtomicBool>,
+    closing: Arc<tokio::sync::Notify>,
+    close_gate: Arc<tokio::sync::Notify>,
+}
+
+impl nebula_resource::Component for Port {
+    type Kind = nebula_resource::kind::Resource;
+    type Config = PortCfg;
+
+    const KEY: &'static str = "bounded.port";
+
+    fn metadata() -> Metadata {
+        Metadata::new(nebula_resource::metadata_name!("bounded.port"), "")
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for Port {
+    type Instance = u64;
+    type Topology = Bounded<Self>;
+
+    async fn create(&self, config: &PortCfg, _ctx: &ResourceContext) -> Result<u64, Error> {
+        if self.open.swap(true, Ordering::SeqCst) {
+            return Err(Error::permanent("the port is already open"));
+        }
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        Ok(config.baud)
+    }
+
+    async fn destroy(&self, _instance: u64, _cx: nebula_resource::TeardownCx) -> Result<(), Error> {
+        self.closing.notify_one();
+        if self.slow_close.load(Ordering::SeqCst) {
+            self.close_gate.notified().await;
+        }
+        self.open.store(false, Ordering::SeqCst);
+        assert!(!self.panic_close.load(Ordering::SeqCst), "close panicked");
+        Ok(())
+    }
+}
+
+nebula_resource::no_credential_slots!(Port);
+impl BoundedProvider for Port {}
+
+fn register_port(manager: &Manager, port: &Port, baud: u64) {
+    manager
+        .register(RegistrationSpec {
+            resource: port.clone(),
+            config: PortCfg { baud },
+            scope: ScopeLevel::Global,
+            slot_identity: SlotIdentity::Unbound,
+            topology: Bounded::exclusive(),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+        .expect("register the port");
+}
+
+/// Leaves the port open and idle in the row.
+async fn open_port(manager: &Manager) {
+    let lease = manager
+        .acquire::<Port>(&ctx(), &AcquireOptions::default())
+        .await
+        .expect("open the port");
+    assert_eq!(
+        lease.release().await.expect("release"),
+        nebula_resource::ReleaseOutcome::Completed
+    );
+}
+
+fn within(limit: std::time::Duration) -> AcquireOptions {
+    AcquireOptions::default().with_deadline(std::time::Instant::now() + limit)
+}
+
+/// A reload retires the open session; the next one opens only once it is
+/// closed, and a caller that gives up meanwhile does not free the seat.
+#[tokio::test]
+async fn an_exclusive_reload_closes_the_old_session_before_opening_the_new_one() {
+    let manager = Arc::new(Manager::new());
+    let port = Port::default();
+    register_port(&manager, &port, 9600);
+    open_port(&manager).await;
+    port.slow_close.store(true, Ordering::SeqCst);
+    manager
+        .reload_config::<Port>(PortCfg { baud: 115_200 }, &ScopeLevel::Global)
+        .expect("reload");
+
+    let gave_up = manager
+        .acquire::<Port>(&ctx(), &within(std::time::Duration::from_millis(50)))
+        .await;
+    assert_eq!(
+        *gave_up
+            .map(drop)
+            .expect_err("the old session is still closing")
+            .kind(),
+        nebula_resource::ErrorKind::Backpressure
+    );
+    let refused = manager
+        .acquire::<Port>(&ctx(), &AcquireOptions::default())
+        .await;
+    assert_eq!(
+        *refused
+            .map(drop)
+            .expect_err("the seat belongs to the closing session")
+            .kind(),
+        nebula_resource::ErrorKind::Backpressure
+    );
+    assert_eq!(port.opened.load(Ordering::SeqCst), 1);
+
+    port.slow_close.store(false, Ordering::SeqCst);
+    port.close_gate.notify_one();
+    let mut reopened = None;
+    for _ in 0..400 {
+        match manager
+            .acquire::<Port>(&ctx(), &AcquireOptions::default())
+            .await
+        {
+            Ok(lease) => {
+                reopened = Some(lease);
+                break;
+            },
+            Err(error) => {
+                assert_eq!(*error.kind(), nebula_resource::ErrorKind::Backpressure);
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            },
+        }
+    }
+    let lease = reopened.expect("the port reopens once the old session closed");
+    assert_eq!(*lease, 115_200);
+}
+
+/// The acquire that finds the stale session waits for its close and then
+/// opens the new one itself.
+#[tokio::test]
+async fn an_exclusive_acquire_after_a_reload_waits_for_the_close() {
+    let manager = Arc::new(Manager::new());
+    let port = Port::default();
+    register_port(&manager, &port, 9600);
+    open_port(&manager).await;
+    port.slow_close.store(true, Ordering::SeqCst);
+    manager
+        .reload_config::<Port>(PortCfg { baud: 115_200 }, &ScopeLevel::Global)
+        .expect("reload");
+
+    let acquiring = {
+        let manager = Arc::clone(&manager);
+        tokio::spawn(async move {
+            manager
+                .acquire::<Port>(&ctx(), &AcquireOptions::default())
+                .await
+        })
+    };
+    port.closing.notified().await;
+    assert_eq!(port.opened.load(Ordering::SeqCst), 1);
+    port.close_gate.notify_one();
+    let lease = acquiring
+        .await
+        .expect("task")
+        .expect("the new session opens once the old one closed");
+    assert_eq!(*lease, 115_200);
+    port.slow_close.store(false, Ordering::SeqCst);
+}
+
+/// A close that panics gives the seat back to the acquire waiting for it.
+#[tokio::test]
+async fn an_exclusive_acquire_survives_a_panicking_close() {
+    let manager = Arc::new(Manager::new());
+    let port = Port::default();
+    register_port(&manager, &port, 9600);
+    open_port(&manager).await;
+    port.panic_close.store(true, Ordering::SeqCst);
+    manager
+        .reload_config::<Port>(PortCfg { baud: 115_200 }, &ScopeLevel::Global)
+        .expect("reload");
+
+    let lease = manager
+        .acquire::<Port>(&ctx(), &AcquireOptions::default())
+        .await
+        .expect("the new session opens");
+    assert_eq!(*lease, 115_200);
+    let refused = manager
+        .acquire::<Port>(&ctx(), &AcquireOptions::default())
+        .await;
+    assert_eq!(
+        *refused.map(drop).expect_err("the seat is taken").kind(),
+        nebula_resource::ErrorKind::Backpressure
+    );
+    port.panic_close.store(false, Ordering::SeqCst);
+}
+
+/// A replaced row's idle session belongs to its teardown, not to the
+/// successor: the successor's lease waits for the close.
+#[tokio::test]
+async fn an_exclusive_replacement_waits_for_the_displaced_idle_session() {
+    let manager = Arc::new(Manager::new());
+    let port = Port::default();
+    register_port(&manager, &port, 9600);
+    open_port(&manager).await;
+    port.slow_close.store(true, Ordering::SeqCst);
+
+    register_port(&manager, &port, 115_200);
+    let refused = manager
+        .acquire::<Port>(&ctx(), &AcquireOptions::default())
+        .await;
+    assert_eq!(
+        *refused
+            .map(drop)
+            .expect_err("the displaced session is still open")
+            .kind(),
+        nebula_resource::ErrorKind::Backpressure
+    );
+
+    port.closing.notified().await;
+    port.slow_close.store(false, Ordering::SeqCst);
+    port.close_gate.notify_one();
+    let mut reopened = None;
+    for _ in 0..400 {
+        if let Ok(lease) = manager
+            .acquire::<Port>(&ctx(), &AcquireOptions::default())
+            .await
+        {
+            reopened = Some(lease);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        *reopened.expect("the seat frees with the displaced session"),
+        115_200
+    );
+}
+
 #[test]
 fn bounded_settings_build_each_mode_and_reject_mismatched_caps() {
     use nebula_resource::topology::{BoundedModeSetting, BoundedSettings, ConfigurableTopology};

@@ -336,6 +336,11 @@ impl<S: Send + 'static> InstanceStore<S> {
         }
     }
 
+    /// Whether an entry was idle a moment ago, without taking the idle lock.
+    pub(crate) fn has_idle(&self) -> bool {
+        self.inner.idle_len.load(Ordering::Acquire) != 0
+    }
+
     /// Whether retirement has begun. This state never transitions back to open.
     pub(crate) fn is_closed(&self) -> bool {
         self.inner.closed.load(Ordering::Acquire)

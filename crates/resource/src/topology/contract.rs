@@ -610,6 +610,21 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
         false
     }
 
+    /// Whether at most one instance may exist at a time: a serial port, a
+    /// device that accepts one session.
+    ///
+    /// When `true`, the framework creates an instance only after the previous
+    /// one is destroyed, also across a config reload and a same-identity
+    /// replacement, and the lease seat stays taken until then. When `false`
+    /// (the default), a stale instance is closed in the background while its
+    /// successor already serves.
+    ///
+    /// Meaningful only for a topology that [`pools`](Topology::pools) its
+    /// instance and admits one lease.
+    fn single_instance(&self) -> bool {
+        false
+    }
+
     /// Whether this **non-pooling** topology tears down its own
     /// credential-bound instances on revoke (instead of relying on the
     /// framework store's revoke-epoch fence, which only reaches *pooled* idle

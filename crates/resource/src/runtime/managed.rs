@@ -285,6 +285,18 @@ pub struct ManagedResource<R: Provider> {
     /// same-identity replacement; `None` for a topology that admits any
     /// number of leases.
     pub(crate) row_gate: std::sync::OnceLock<Option<Arc<LeaseBudget>>>,
+    /// The lease seat of a [single-instance](Topology::single_instance)
+    /// topology while its idle instance waits for the terminal teardown; see
+    /// [`begin_close`](Self::begin_close).
+    pub(crate) teardown_seat: std::sync::Mutex<Option<TeardownSeat>>,
+}
+
+/// What a teardown holds so that no lease starts beside the instance it is
+/// destroying: the topology's permit and the attempt's place at the row gate.
+#[derive(Debug)]
+pub(crate) struct TeardownSeat {
+    _permit: crate::topology::Ticket,
+    _gate: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl<R: Provider> std::fmt::Debug for ManagedResource<R> {
@@ -319,7 +331,27 @@ impl<R: Provider> ManagedResource<R> {
     }
 
     /// Publishes the terminal admission fence before any cleanup suspension.
+    ///
+    /// The idle instance of a single-instance topology takes the lease seat
+    /// here, synchronously, so a same-identity successor (which shares the
+    /// budget and is already reachable) cannot open a second one before the
+    /// teardown ran. A leased instance keeps the seat through its own release.
     pub(crate) fn begin_close(&self) {
+        if self.topology.single_instance() && !self.store.is_closed() && self.store.has_idle() {
+            let mut seat = self
+                .teardown_seat
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Ok(permit) = self
+                .topology
+                .try_reserve(crate::topology::store::StoreView::new(&self.store))
+            {
+                *seat = Some(TeardownSeat {
+                    _permit: permit,
+                    _gate: self.row_gate().and_then(|gate| gate.try_acquire().ok()),
+                });
+            }
+        }
         self.store.begin_close();
         self.retained.begin_close();
         self.maintenance.cancellation.cancel();
@@ -344,6 +376,12 @@ impl<R: Provider> ManagedResource<R> {
     #[tracing::instrument(skip_all, fields(resource.key = %crate::key_of::<R>()))]
     pub(crate) async fn close_retained(self: &Arc<Self>) -> Result<(), crate::Error> {
         self.begin_close();
+        // Freed when this teardown ends, however it ends.
+        let _seat = self
+            .teardown_seat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let entries = self.store.close_and_drain().await;
         let mut batch = super::destroy_batch::DestroyBatch::new(
             Arc::clone(self),
@@ -605,11 +643,10 @@ where
         self.rate_limiter.inherit_pauses(&previous.rate_limiter);
         // An attempt that passed a gate of its own would find the shared
         // budget spent and be refused instead of waiting its turn.
-        if let (Some(Some(gate)), Some(capacity)) =
-            (previous.row_gate.get(), self.topology.lease_capacity())
+        if let (Some(gate), Some(capacity)) = (previous.row_gate(), self.topology.lease_capacity())
         {
             gate.resize(capacity);
-            let _already_set = self.row_gate.set(Some(Arc::clone(gate)));
+            let _already_set = self.row_gate.set(Some(gate));
         }
     }
 

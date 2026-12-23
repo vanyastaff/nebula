@@ -157,6 +157,7 @@ fn managed(resource: Mock, config: PoolConfig) -> Arc<ManagedResource<Mock>> {
         maintenance: Default::default(),
         credential_reads: None,
         row_gate: std::sync::OnceLock::new(),
+        teardown_seat: std::sync::Mutex::new(None),
         rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
     })
 }
