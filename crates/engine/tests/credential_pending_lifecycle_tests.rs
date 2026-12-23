@@ -74,7 +74,13 @@ impl PendingState for ShortTtl {
 }
 
 #[derive(
-    Debug, Clone, serde::Serialize, serde::Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop,
+    Debug,
+    Clone,
+    serde::Serialize,
+    serde::Deserialize,
+    zeroize::Zeroize,
+    zeroize::ZeroizeOnDrop,
+    nebula_credential::StateWireFingerprint,
 )]
 struct TestInteractiveState {
     token: String,

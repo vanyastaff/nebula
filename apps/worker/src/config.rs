@@ -4,6 +4,9 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use nebula_core::ArtifactSetDigest;
+use nebula_deployment::{
+    AddressPolicy, HTTP_PRIVATE_NETWORK_ENV, InvalidHttpPrivateNetwork, http_addresses,
+};
 
 /// Hex-encode a processor-id byte slice for structured log fields.
 fn hex_id(bytes: &[u8]) -> String {
@@ -95,6 +98,10 @@ pub struct WorkerConfig {
     /// Control-queue polling (`NEBULA_WORKER_CONTROL_*`).
     pub control_polling: ControlPollingConfig,
 
+    /// Where `http.api` resources may connect (`NEBULA_HTTP_PRIVATE_NETWORK`):
+    /// public addresses only unless it is `allow`.
+    pub http_addresses: AddressPolicy,
+
     /// 16-byte processor identity, hex-encoded (32 hex chars).
     ///
     /// Read from `NEBULA_WORKER_PROCESSOR_ID`. When absent, a fresh random
@@ -122,6 +129,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("db_path", &self.db_path)
             .field("db_max_connections", &self.db_max_connections)
             .field("control_polling", &self.control_polling)
+            .field("http_addresses", &self.http_addresses)
             .field("processor_id", &self.processor_id)
             .finish()
     }
@@ -184,6 +192,9 @@ pub enum WorkerConfigError {
     /// `NEBULA_WORKER_CONTROL_BATCH_SIZE` is not an integer in the accepted range.
     #[error("NEBULA_WORKER_CONTROL_BATCH_SIZE must be an integer from 1 to 1000")]
     ControlBatchSize,
+    /// `NEBULA_HTTP_PRIVATE_NETWORK` is neither `allow` nor `deny`.
+    #[error(transparent)]
+    HttpPrivateNetwork(#[from] InvalidHttpPrivateNetwork),
 }
 
 impl WorkerConfig {
@@ -211,6 +222,8 @@ impl WorkerConfig {
             std::env::var("NEBULA_WORKER_CONTROL_BATCH_SIZE"),
         )?;
 
+        let http_addresses = http_addresses(std::env::var(HTTP_PRIVATE_NETWORK_ENV))?;
+
         let processor_id = match std::env::var("NEBULA_WORKER_PROCESSOR_ID") {
             Ok(raw) => parse_processor_id(&raw)?,
             Err(_) => generate_ephemeral_processor_id(),
@@ -222,6 +235,7 @@ impl WorkerConfig {
             db_path,
             db_max_connections,
             control_polling,
+            http_addresses,
             processor_id,
         })
     }

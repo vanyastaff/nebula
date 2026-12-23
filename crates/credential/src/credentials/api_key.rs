@@ -54,10 +54,6 @@ pub struct ApiKeyProperties {
 /// ```
 pub struct ApiKeyCredential;
 
-// ADR-0088 D1: the whole credential surface is declared in one `impl` block.
-// `#[credential]` reads which methods are present — here only `project` +
-// `resolve`, with no capability methods — and emits the `Credential` impl and
-// the five all-`false` capability-report consts.
 #[nebula_credential::credential(key = "api_key")]
 impl ApiKeyCredential {
     type Config = ApiKeyProperties;

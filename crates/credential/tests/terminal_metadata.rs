@@ -8,7 +8,7 @@ use nebula_schema::schema_of;
 fn registry_admits_the_properties_schema_into_immutable_metadata() {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(ApiKeyCredential, "terminal-metadata-test")
+        .register(&ApiKeyCredential)
         .expect("the built-in definition is valid");
 
     let admitted = registry
@@ -31,7 +31,7 @@ fn registry_admits_the_properties_schema_into_immutable_metadata() {
 fn recorded_metadata_is_evidence_readmitted_against_a_fresh_definition() {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(ApiKeyCredential, "terminal-metadata-test")
+        .register(&ApiKeyCredential)
         .expect("the built-in definition is valid");
     let fresh = registry
         .definition(ApiKeyCredential::KEY)

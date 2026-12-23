@@ -24,6 +24,7 @@
 //! | `NEBULA_WORKER_CONTROL_IDLE_POLL_MAX_MS` | 10 × the poll interval | Ceiling an idle worker doubles its control-queue poll delay to, from the poll interval to 300000 ms. Claimed work resets it; on Postgres an enqueue wakes the worker at once through `LISTEN`/`NOTIFY` (one extra connection), and the poll still finds a command whose notification was lost |
 //! | `NEBULA_WORKER_CONTROL_BATCH_SIZE` | `32` | Control commands per claim, which is also the number of regular dispatch slots, 1 to 1000 |
 //! | `NEBULA_WORKER_PROCESSOR_ID` | random UUID v4 per boot | 32 hex chars (16 bytes); set explicitly for stable fence identity |
+//! | `NEBULA_HTTP_PRIVATE_NETWORK` | `deny` | `allow` lets an `http.api` resource connect to private, loopback and link-local addresses, so everyone who may create a resource reaches the network this process runs in |
 //! | `NEBULA_CRED_MASTER_KEY` | required | Base64-encoded 32-byte credential encryption key. |
 //! | `NEBULA_CRED_LEGACY_MASTER_KEYS` | unset | Up to eight comma-separated base64 AES-256 keys accepted only for decrypting historical credential envelopes. |
 //! | `NEBULA_CRED_LEGACY_EMPTY_ID_MASTER_KEY` | unset | One base64 AES-256 decrypt-only key for credential envelopes written by the historical empty-key-ID format. |
@@ -48,7 +49,7 @@ use compose_main::run;
     name = "nebula-worker",
     version,
     about = "Nebula core-flavor execution worker",
-    after_help = "Deployment configuration is read from NEBULA_WORKER_* and NEBULA_CRED_* environment variables."
+    after_help = "Deployment configuration is read from NEBULA_WORKER_*, NEBULA_CRED_* and NEBULA_HTTP_* environment variables."
 )]
 struct Cli;
 

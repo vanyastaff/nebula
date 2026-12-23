@@ -71,7 +71,14 @@ impl AuthScheme for LocalBearerScheme {
 impl AcceptsBearer for LocalBearerScheme {}
 
 /// State carrier (Stage 2 ZeroizeOnDrop bound).
-#[derive(Clone, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+#[derive(
+    Clone,
+    Serialize,
+    Deserialize,
+    zeroize::Zeroize,
+    zeroize::ZeroizeOnDrop,
+    nebula_credential::StateWireFingerprint,
+)]
 pub struct LocalState {
     token: String,
 }

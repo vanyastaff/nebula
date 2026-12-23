@@ -23,7 +23,7 @@ use nebula_metrics::{
     MetricsRegistry, NEBULA_CREDENTIAL_REFRESH_SCHEDULER_CANDIDATES_TOTAL,
     refresh_scheduler_candidate_outcome,
 };
-use nebula_storage::credential::{EnvKeyProvider, KeyProvider, SqliteCredentialPersistence};
+use nebula_storage::credential::SqliteCredentialPersistence;
 use nebula_storage_port::{
     CredentialOwner, CredentialPersistence, CredentialRefreshHorizon, CredentialRefreshPageSize,
     CredentialSelector, Scope,
@@ -37,8 +37,8 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use super::{
-    CredentialLifecyclePolicy, CredentialRuntime, compose_runtime_with_test_policy,
-    refresh_runtime_ports, sqlite_pending_store,
+    CredentialLifecyclePolicy, CredentialRuntime, CredentialRuntimeParts, compose_runtime_with,
+    encryption, linked_credential_types,
 };
 use crate::credential_adapters::transport_security_tests::TlsFixture;
 
@@ -206,13 +206,7 @@ async fn open_runtime(
         .await
         .expect("admitted file SQLite credential store");
     let claims = store.refresh_claim_repo();
-    let mut ports = refresh_runtime_ports(store.refresh_schedule(), claims.clone());
     let reclaim_gate = Arc::new(ReclaimGate::new(claims.clone(), !hold_reclaim));
-    ports.reclaimer = Arc::clone(&reclaim_gate) as Arc<dyn RefreshClaimReclaimer>;
-    let key: Arc<dyn KeyProvider> = Arc::new(
-        EnvKeyProvider::from_base64(super::DEVELOPMENT_KEY_BASE64).expect("fixed fixture key"),
-    );
-    let pending = sqlite_pending_store(&store, Arc::clone(&key), Vec::new());
     let transport = Arc::new(provider.transport(vec![IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))]));
     let scheduler = CredentialRefreshSchedulerConfig {
         cadence: Duration::from_hours(1),
@@ -222,12 +216,15 @@ async fn open_runtime(
         concurrency: NonZeroU16::MIN,
     };
     let metrics = Arc::new(MetricsRegistry::new());
-    let runtime = compose_runtime_with_test_policy(
+    let mut parts = CredentialRuntimeParts::sqlite(
+        linked_credential_types(),
         store.clone(),
-        ports,
-        pending,
-        key,
+        encryption(super::DEVELOPMENT_KEY_BASE64),
         Arc::clone(&metrics),
+    );
+    parts.refresh_ports.reclaimer = Arc::clone(&reclaim_gate) as Arc<dyn RefreshClaimReclaimer>;
+    let runtime = compose_runtime_with(
+        parts,
         transport,
         CredentialLifecyclePolicy {
             refresh: refresh_config,

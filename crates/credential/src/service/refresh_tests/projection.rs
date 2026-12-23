@@ -26,7 +26,7 @@ use crate::{
 
 fn oauth2_replica(store: &Arc<ScriptedStore>, provider: &Arc<ScriptedProvider>) -> Replica {
     Replica::new(
-        OAuth2Credential,
+        &OAuth2Credential,
         store,
         &Arc::new(ScriptedClaims::default()),
         provider,
@@ -248,7 +248,7 @@ async fn refused_state_envelopes_stop_projection_and_refresh() {
     )));
     drop(
         Replica::new(
-            DeferredCredential,
+            &DeferredCredential,
             &honest,
             &Arc::new(ScriptedClaims::default()),
             &Arc::new(ScriptedProvider::new(ProviderAnswer::Success)),
@@ -298,7 +298,7 @@ async fn refused_state_envelopes_stop_projection_and_refresh() {
         let store = Arc::new(ScriptedStore::new(refused));
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-        let replica = Replica::new(DeferredCredential, &store, &claims, &provider);
+        let replica = Replica::new(&DeferredCredential, &store, &claims, &provider);
 
         assert_eq!(
             replica

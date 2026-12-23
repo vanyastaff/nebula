@@ -73,9 +73,8 @@ use nebula_core::{CredentialId, UserId};
 use nebula_credential::error::CredentialError;
 use nebula_credential::resolve::StaticResolveResult;
 use nebula_credential::{
-    CredentialContext, CredentialRegistry, DispatchOps, ErasedPendingStore, Metadata,
-    RefreshAttempt, RefreshReport, SecretString, StateWireFingerprint, identity_state,
-    register_refreshable_ops, register_runtime_ops,
+    CredentialContext, CredentialRegistry, Metadata, RefreshAttempt, RefreshReport, SecretString,
+    StateWireFingerprint, identity_state,
 };
 use nebula_schema::Schema;
 use nebula_storage::credential::{EnvKeyProvider, InMemoryRefreshClaimRepo};
@@ -215,22 +214,14 @@ impl ProbeCredential {
     }
 }
 
-/// The registry + dispatch ops for the probe alone.
-///
-/// The registry's advertised capabilities must match the ops table or the
-/// service build refuses with `CapabilityWithoutOps`, which is why the two are
-/// built in one function.
-fn probe_registry_and_ops() -> (CredentialRegistry, DispatchOps<ErasedPendingStore>) {
+/// A registry of the probe alone.
+fn probe_registry() -> CredentialRegistry {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(ProbeCredential, "nebula-api-test")
+        .register(&ProbeCredential)
         .expect("reconcile_probe registers (unique key)");
 
-    let mut ops = DispatchOps::<ErasedPendingStore>::new();
-    register_runtime_ops::<ProbeCredential, ErasedPendingStore>(&mut ops).expect("runtime ops");
-    register_refreshable_ops::<ProbeCredential, ErasedPendingStore>(&mut ops)
-        .expect("refreshable ops");
-    (registry, ops)
+    registry
 }
 
 /// A clock the fixture moves by hand, so "expired" costs no sleeping.
@@ -283,14 +274,13 @@ impl ProbeFixture {
             Arc::clone(&clock) as Arc<dyn Clock>
         ));
 
-        let (registry, ops) = probe_registry_and_ops();
+        let registry = probe_registry();
         let key = Arc::new(EnvKeyProvider::from_base64(TEST_KEY_B64).expect("valid 32-byte key"));
         // The factory path composes the secure stack; this suite only supplies the
         // claim store it wants to observe and poison.
         let service = with_memory_store_and_claims(
             key,
             registry,
-            ops,
             Arc::clone(&claims) as Arc<dyn RefreshClaimStore>,
         )
         .await

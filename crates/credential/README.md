@@ -86,7 +86,11 @@ acquire a management service or refresh/lease collaborators.
 - `Credential` with `Properties`, `State`, and `Scheme` associated types.
 - `CredentialState`, `AuthScheme`, and the sensitive/public/external scheme classifications.
 - Capability sub-traits: `Interactive`, `Refreshable`, `Revocable`, `Testable`, and `Dynamic`.
-- `CredentialRegistry` and `DispatchOps`; duplicate keys and invalid metadata fail registration.
+- `CredentialRegistry`: the one table of credential types a process runs. An entry is the admitted
+  definition together with the operations of the type, so a listed type can always be acquired,
+  read, refreshed, tested and revoked as it declares. `nebula-plugin` fills it from the frozen
+  plugin set; `register` refuses invalid metadata, a duplicate key and a refresh the scheme
+  cannot have.
 - Built-in typed schemes and credentials used by first-party compositions.
 
 Capabilities originate in trait membership. Registry bitflags are a derived discovery projection,
@@ -144,9 +148,9 @@ runtime proof and must not be used as a properties declaration.
   (`REFRESH_JOIN_WAIT`, `REFRESH_JOIN_FIRST_PAUSE`, `REFRESH_JOIN_MAX_PAUSE`,
   `REFRESH_BUSY_RETRY_AFTER`) is public.
 - `CredentialProjectionRuntime` for worker-side read/project composition from an already-secured
-  persistence stack, registry, dispatch ops, and state source. Construction rejects missing base
-  projectors or advertised capabilities without matching ops; it owns no refresh coordinator,
-  lease lifecycle, reclaim sweep, pending acquisition state, or management authority.
+  persistence stack, registry, and state source. Construction refuses a registry with a leased
+  type; the runtime owns no refresh coordinator, lease lifecycle, reclaim sweep, pending
+  acquisition state, or management authority.
 
 ### Management
 

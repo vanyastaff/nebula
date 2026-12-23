@@ -1,16 +1,14 @@
 //! Pre-shared symmetric-key credential — static, non-interactive.
 //!
 //! Resolves a single secret key into [`SharedKey`]. `State = Scheme`
-//! (identity projection). Reference impl mirroring the contract crate's
-//! `BasicAuthCredential` shape.
+//! (identity projection).
 
 use nebula_schema::Schema;
 use serde::Deserialize;
 
-use crate::{Component, kind};
 use crate::{
-    Credential, CredentialContext, CredentialError, Metadata, SecretString,
-    contract::plugin_capability_report, contract::resolve::StaticResolveResult, scheme::SharedKey,
+    CredentialContext, CredentialError, Metadata, SecretString, resolve::StaticResolveResult,
+    scheme::SharedKey,
 };
 
 /// Setup-form shape for the `shared_key` credential.
@@ -25,11 +23,11 @@ pub struct SharedKeyProperties {
 /// directly as the auth scheme.
 pub struct SharedKeyCredential;
 
-impl Component for SharedKeyCredential {
-    type Kind = kind::Credential;
+#[nebula_credential::credential(key = "shared_key")]
+impl SharedKeyCredential {
     type Config = SharedKeyProperties;
-
-    const KEY: &'static str = "shared_key";
+    type Scheme = SharedKey;
+    type State = SharedKey;
 
     fn metadata() -> Metadata {
         Metadata::new(
@@ -38,11 +36,6 @@ impl Component for SharedKeyCredential {
         )
         .with_icon(nebula_metadata::Icon::inline("key"))
     }
-}
-
-impl Credential for SharedKeyCredential {
-    type Scheme = SharedKey;
-    type State = SharedKey;
 
     fn project(state: &SharedKey) -> SharedKey {
         state.clone()
@@ -58,26 +51,10 @@ impl Credential for SharedKeyCredential {
     }
 }
 
-impl plugin_capability_report::IsInteractive for SharedKeyCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRefreshable for SharedKeyCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRevocable for SharedKeyCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsTestable for SharedKeyCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsDynamic for SharedKeyCredential {
-    const VALUE: bool = false;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CredentialContext, credentials::resolve_properties};
+    use crate::{Component, Credential, CredentialContext, credentials::resolve_properties};
 
     #[test]
     fn key_is_shared_key() {

@@ -55,16 +55,12 @@ impl CredentialService {
         self.ensure_local_source()?;
         // The type must be registered (TypeUnknown closes the abuse where
         // an unregistered key reaches resolution).
-        if !self.registry.contains(credential_key) {
-            return Err(CredentialServiceError::TypeUnknown {
-                key: credential_key.to_owned(),
-            });
-        }
+        let registered = self.registered(credential_key)?;
 
         let id = CredentialId::new();
         let ctx = self.owner_context(scope);
 
-        let resolved = self.ops.resolve(credential_key, props, &ctx).await?;
+        let resolved = registered.resolve(props, &ctx).await?;
         let completion_evidence = resolved.completion_evidence;
 
         let head = self
@@ -278,8 +274,8 @@ impl CredentialService {
                 self.ensure_local_source()?;
                 let ctx = self.owner_context(scope);
                 Some(
-                    self.ops
-                        .resolve(existing.credential_key(), props, &ctx)
+                    self.registered(existing.credential_key())?
+                        .resolve(props, &ctx)
                         .await?,
                 )
             },

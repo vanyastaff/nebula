@@ -41,9 +41,10 @@
 //! status, sent state).
 //!
 //! Out of scope: following absolute or next-page URLs, query-parameter API
-//! keys, client certificates (mTLS), a generic `Http<C>` resource, streaming
-//! request bodies, turning `401` / `403` into a credential signal, and
-//! per-key throttles (`KeyThrottled`).
+//! keys, client certificates (mTLS), streaming request bodies, turning
+//! `401` / `403` into a credential signal, and per-key throttles
+//! (`KeyThrottled`). The ready resource for any API is `http.api` of
+//! `nebula-plugin-http`, written on this adapter.
 
 mod address;
 mod auth;

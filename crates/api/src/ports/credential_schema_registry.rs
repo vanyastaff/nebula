@@ -123,13 +123,13 @@ pub enum CredentialCatalogBuildError {
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) fn default_registry() -> Result<CredentialRegistry, nebula_credential::RegisterError> {
     let mut registry = CredentialRegistry::new();
-    registry.register(ApiKeyCredential, "nebula-credential")?;
-    registry.register(BasicAuthCredential, "nebula-credential")?;
-    registry.register(BearerTokenCredential, "nebula-credential")?;
-    registry.register(OAuth2Credential, "nebula-credential")?;
+    registry.register(&ApiKeyCredential)?;
+    registry.register(&BasicAuthCredential)?;
+    registry.register(&BearerTokenCredential)?;
+    registry.register(&OAuth2Credential)?;
     // signing_key: static non-interactive credential used for webhook HMAC
     // secrets (Standard Webhooks `whsec_` format).
-    registry.register(SigningKeyCredential, "nebula-credential")?;
+    registry.register(&SigningKeyCredential)?;
     Ok(registry)
 }
 
@@ -153,7 +153,7 @@ mod tests {
 
     fn port() -> RegistryCredentialSchema {
         let mut reg = CredentialRegistry::new();
-        reg.register(ApiKeyCredential, "nebula-credential")
+        reg.register(&ApiKeyCredential)
             .expect("api_key registers (statically unique key)");
         RegistryCredentialSchema::new(Arc::new(reg)).expect("registered catalog exports")
     }

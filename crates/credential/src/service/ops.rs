@@ -1,75 +1,318 @@
-//! Type-erased credential *operation* closures keyed by
-//! `Credential::KEY`, parameterised by the pending store `PS`.
+//! What a registered credential type can do, as a table of function pointers.
 //!
-//! Capability is read from the
-//! [`CredentialRegistry`](crate::CredentialRegistry) bitflag
-//! (ADR-0088 D3); this table holds only the operation closures, which cannot
-//! live on the generic-free registry: `resolve` threads the `PS` pending store
-//! through [`crate::runtime::execute_resolve`], which is generic
-//! over `PS`. A runtime string key selects a boxed closure that captures a
-//! concrete `C`, so `Credential::resolve` / `Credential::project` run without
-//! reflection. Registration is fail-closed on a duplicate `KEY`.
+//! `#[credential]` writes one [`DeclaresCredentialOperations`] impl per type.
+//! It lists the operations through [`CredentialOperations`], whose methods are
+//! bounded by the capability sub-traits, so a type cannot declare an operation
+//! it does not implement. [`CredentialRegistry`](crate::CredentialRegistry)
+//! keeps the erased table next to the admitted definition of the type: a key
+//! that is in the catalog can run, and a capability is reported exactly when
+//! its operation is there.
 
 use std::any::Any;
-use std::collections::HashMap;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::Arc;
 
+use nebula_core::auth::{AuthPattern, AuthScheme, RefreshStrategyKind, SchemeFamily};
 use nebula_schema::{ValidSchema, ValidationError, ValidationReport};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
+use crate::contract::registry::RegisteredCredential;
 use crate::pending_store::PendingStateStore;
-use crate::resolve::{InteractionRequest, TestResult, UserInput};
+use crate::resolve::{InteractionRequest, RefreshPolicy, TestResult, UserInput};
+use crate::runtime::executor::{execute_begin_with_intent, execute_continue_with_expectation};
 use crate::runtime::{ResolveResponse, dispatch_revoke, dispatch_test, execute_resolve};
 use crate::state_envelope::{StateEnvelopeError, decode_state_payload, encode_state_payload};
 use crate::{
-    Capabilities, Credential, CredentialContext, CredentialState, Interactive, PendingToken,
-    ReauthReason, RefreshAttempt, RefreshNotAppliedContext, Refreshable, Revocable,
-    StateWireFingerprint, Testable,
+    Capabilities, Credential, CredentialContext, CredentialState, Dynamic, ErasedPendingStore,
+    Interactive, PendingToken, ReauthReason, RefreshAttempt, RefreshNotAppliedContext, Refreshable,
+    Revocable, StateWireFingerprint, Testable,
     contract::{RefreshReauthPhase, RefreshReportKind},
 };
 
 use super::acquisition_intent::{AcquisitionExpectation, AcquisitionIntent, AcquisitionPending};
 use super::error::{CredentialServiceError, CredentialValidationIssue, CredentialValidationReport};
-use crate::runtime::executor::{execute_begin_with_intent, execute_continue_with_expectation};
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]
 mod tests;
 
-/// Registration-time failure for the operation-dispatch table
-/// ([`DispatchOps`]). Relocated here when the parallel `CredentialDispatch`
-/// capability-flag table was removed (ADR-0088 D3): the ops table owns its own
-/// registration errors, and capability is read from the
-/// [`CredentialRegistry`](crate::CredentialRegistry) bitflag.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum DispatchError {
-    /// The credential definition could not be admitted before dispatch setup.
-    #[error("credential dispatch catalog admission failed")]
-    Metadata(#[from] crate::CredentialAdmissionError),
-    /// Two registrations shared a `Credential::KEY`. First wins; second
-    /// rejected; table unchanged.
-    #[error("duplicate credential dispatch key '{key}'")]
-    DuplicateKey {
-        /// The colliding key.
-        key: &'static str,
-    },
+// ── What a type declares ───────────────────────────────────────────
 
-    /// A capability registrar (`register_testable_ops` /
-    /// `register_refreshable_ops` / `register_revocable_ops` /
-    /// `register_interactive_ops`) ran before the base ops for `key` were
-    /// registered. Capability closures attach onto an existing base entry, so
-    /// the base `register_runtime_ops` must run first.
-    #[error("base credential ops absent for key '{key}'; register the base ops first")]
-    BaseOpsMissing {
-        /// The key whose base entry was missing.
-        key: &'static str,
-    },
+/// Names the operations of a credential type. Written by `#[credential]`.
+///
+/// There is no default: an impl written by hand has to list its operations
+/// too. One it leaves out is reported as unsupported; one the type does not
+/// implement does not compile.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not declare its credential operations",
+    note = "write the `impl Credential` with `#[credential(key = \"...\")]`, which declares them"
+)]
+pub trait DeclaresCredentialOperations: Credential + Sized {
+    /// The operations this type supports.
+    fn operations() -> CredentialOperations<Self>;
 }
 
-/// Serialized credential state produced by a `resolve` closure, ready to
+/// The operations of one credential type, collected method by method.
+#[must_use]
+pub struct CredentialOperations<C> {
+    table: ErasedOperations,
+    credential: PhantomData<fn() -> C>,
+}
+
+impl<C: Credential> CredentialOperations<C> {
+    /// What every credential type can do: acquire state from its form, and
+    /// project the state into the scheme a consumer receives.
+    pub fn new() -> Self {
+        Self {
+            table: ErasedOperations {
+                resolve: resolve::<C>,
+                project: project::<C>,
+                interactive: None,
+                refresh: None,
+                revoke: None,
+                test: None,
+                dynamic: false,
+            },
+            credential: PhantomData,
+        }
+    }
+
+    /// Acquisition may need the user: a redirect, a code, a poll.
+    pub fn interactive(mut self) -> Self
+    where
+        C: Interactive,
+    {
+        self.table.interactive = Some(InteractiveOperations {
+            begin: begin::<C>,
+            resume: resume::<C>,
+            pending_intent: pending_intent::<C>,
+        });
+        self
+    }
+
+    /// Stored material can be renewed, under the timing policy of the type.
+    pub fn refreshable(mut self) -> Self
+    where
+        C: Refreshable,
+    {
+        self.table.refresh = Some(RefreshOperation {
+            run: refresh::<C>,
+            policy: C::REFRESH_POLICY,
+            family_can_refresh: <C::Scheme as AuthScheme>::Family::supports_active_refresh(),
+            family_pattern: <C::Scheme as AuthScheme>::Family::pattern(),
+            family_classes: <C::Scheme as AuthScheme>::Family::refresh_classes(),
+        });
+        self
+    }
+
+    /// Material can be revoked at the provider.
+    pub fn revocable(mut self) -> Self
+    where
+        C: Revocable,
+    {
+        self.table.revoke = Some(revoke::<C>);
+        self
+    }
+
+    /// Material can be probed at the provider.
+    pub fn testable(mut self) -> Self
+    where
+        C: Testable,
+    {
+        self.table.test = Some(test::<C>);
+        self
+    }
+
+    /// Material is leased for one execution. A marker only: no composition
+    /// releases a lease yet, and the projection runtime refuses such a type.
+    pub fn dynamic(mut self) -> Self
+    where
+        C: Dynamic,
+    {
+        self.table.dynamic = true;
+        self
+    }
+
+    pub(crate) fn erase(self) -> ErasedOperations {
+        self.table
+    }
+}
+
+impl<C: Credential> Default for CredentialOperations<C> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ── The erased table ───────────────────────────────────────────────
+
+type OperationFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+type ResolveFn = for<'a> fn(
+    &'a ValidSchema,
+    serde_json::Value,
+    &'a CredentialContext,
+) -> OperationFuture<'a, Result<AcquireOutcome, CredentialServiceError>>;
+
+type BeginFn = for<'a> fn(
+    &'a ValidSchema,
+    serde_json::Value,
+    &'a CredentialContext,
+    &'a ErasedPendingStore,
+    AcquisitionIntent,
+) -> OperationFuture<'a, Result<AcquireOutcome, CredentialServiceError>>;
+
+type ResumeFn = for<'a> fn(
+    &'a PendingToken,
+    &'a UserInput,
+    &'a CredentialContext,
+    &'a ErasedPendingStore,
+    AcquisitionExpectation,
+) -> OperationFuture<'a, Result<AcquireOutcome, CredentialServiceError>>;
+
+type PendingIntentFn =
+    for<'a> fn(
+        &'a PendingToken,
+        &'a CredentialContext,
+        &'a ErasedPendingStore,
+    ) -> OperationFuture<'a, Result<AcquisitionIntent, CredentialServiceError>>;
+
+/// The erased guard never leaves this crate as it is: every caller seals it in
+/// an opaque [`ErasedCredentialGuard`](crate::ErasedCredentialGuard).
+type ProjectFn = fn(StoredState<'_>) -> Result<Box<dyn Any + Send + Sync>, CredentialServiceError>;
+
+type StoredStateFn<T> =
+    for<'a> fn(StoredState<'a>, &'a CredentialContext) -> OperationFuture<'a, T>;
+
+/// Stored state with the row columns its envelope is checked against.
+#[derive(Clone, Copy)]
+pub(crate) struct StoredState<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) kind: &'a str,
+    pub(crate) version: u32,
+}
+
+impl<'a> From<&'a crate::StoredLiveCredential> for StoredState<'a> {
+    fn from(stored: &'a crate::StoredLiveCredential) -> Self {
+        Self {
+            data: stored.data(),
+            kind: stored.state_kind(),
+            version: stored.state_version(),
+        }
+    }
+}
+
+/// [`CredentialOperations`] without the type they came from.
+#[derive(Clone, Copy)]
+pub struct ErasedOperations {
+    resolve: ResolveFn,
+    pub(crate) project: ProjectFn,
+    interactive: Option<InteractiveOperations>,
+    pub(crate) refresh: Option<RefreshOperation>,
+    revoke: Option<StoredStateFn<Result<(), CredentialServiceError>>>,
+    test: Option<StoredStateFn<Result<TestResult, CredentialServiceError>>>,
+    dynamic: bool,
+}
+
+impl ErasedOperations {
+    pub(crate) fn capabilities(&self) -> Capabilities {
+        let mut capabilities = Capabilities::empty();
+        capabilities.set(Capabilities::INTERACTIVE, self.interactive.is_some());
+        capabilities.set(Capabilities::REFRESHABLE, self.refresh.is_some());
+        capabilities.set(Capabilities::REVOCABLE, self.revoke.is_some());
+        capabilities.set(Capabilities::TESTABLE, self.test.is_some());
+        capabilities.set(Capabilities::DYNAMIC, self.dynamic);
+        capabilities
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct InteractiveOperations {
+    begin: BeginFn,
+    pub(crate) resume: ResumeFn,
+    pub(crate) pending_intent: PendingIntentFn,
+}
+
+/// How to renew material, with the facts of the type that admission checks and
+/// the retry gate and the scheduler use.
+#[derive(Clone, Copy)]
+pub(crate) struct RefreshOperation {
+    pub(crate) run: StoredStateFn<RefreshExecutionResult>,
+    pub(crate) policy: RefreshPolicy,
+    pub(crate) family_can_refresh: bool,
+    pub(crate) family_pattern: AuthPattern,
+    pub(crate) family_classes: &'static [RefreshStrategyKind],
+}
+
+impl RegisteredCredential {
+    /// Acquire state in one step, the way create and update do. A type that
+    /// needs the user for it is refused.
+    pub(crate) async fn resolve(
+        &self,
+        props: serde_json::Value,
+        ctx: &CredentialContext,
+    ) -> Result<ResolvedState, CredentialServiceError> {
+        let schema = self.definition.base().schema();
+        match (self.operations.resolve)(schema, props, ctx).await? {
+            AcquireOutcome::Complete(state) => Ok(state),
+            AcquireOutcome::Pending { .. } | AcquireOutcome::Retry { .. } => Err(
+                CredentialServiceError::validation("", "credential.interactive_required"),
+            ),
+        }
+    }
+
+    /// Start an acquisition that may stop to wait for the user or a poll.
+    pub(crate) async fn acquire(
+        &self,
+        props: serde_json::Value,
+        ctx: &CredentialContext,
+        pending: &ErasedPendingStore,
+        intent: AcquisitionIntent,
+    ) -> Result<AcquireOutcome, CredentialServiceError> {
+        let schema = self.definition.base().schema();
+        match self.operations.interactive {
+            Some(interactive) => (interactive.begin)(schema, props, ctx, pending, intent).await,
+            None => (self.operations.resolve)(schema, props, ctx).await,
+        }
+    }
+
+    pub(crate) fn interactive(&self) -> Result<InteractiveOperations, CredentialServiceError> {
+        self.supported("interactive", self.operations.interactive)
+    }
+
+    pub(crate) fn refresh(&self) -> Result<RefreshOperation, CredentialServiceError> {
+        self.supported("refresh", self.operations.refresh)
+    }
+
+    pub(crate) fn revoke(
+        &self,
+    ) -> Result<StoredStateFn<Result<(), CredentialServiceError>>, CredentialServiceError> {
+        self.supported("revoke", self.operations.revoke)
+    }
+
+    pub(crate) fn test(
+        &self,
+    ) -> Result<StoredStateFn<Result<TestResult, CredentialServiceError>>, CredentialServiceError>
+    {
+        self.supported("test", self.operations.test)
+    }
+
+    fn supported<T>(
+        &self,
+        capability: &str,
+        operation: Option<T>,
+    ) -> Result<T, CredentialServiceError> {
+        operation.ok_or_else(|| CredentialServiceError::CapabilityUnsupported {
+            capability: capability.to_owned(),
+            key: self.definition.base().key().to_string(),
+        })
+    }
+}
+
+// ── What an operation returns ──────────────────────────────────────
+
+/// Serialized credential state produced by a credential type, ready to
 /// persist via the layered store (the `EncryptionLayer` ciphers `data`).
 pub(crate) struct ResolvedState {
     /// Serialized `C::State` bytes. Plaintext in-process (the store's
@@ -136,72 +379,6 @@ pub(crate) enum AcquireOutcome {
     },
 }
 
-/// Boxed future returned by the erased `resolve` closure.
-type ResolveFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<ResolvedState, CredentialServiceError>> + Send + 'a>>;
-
-/// Erased `resolve`: runs the canonical [`execute_resolve`] for the
-/// captured concrete `C`, then serializes `C::State`.
-type ResolveFn = Arc<
-    dyn for<'a> Fn(serde_json::Value, &'a CredentialContext) -> ResolveFuture<'a> + Send + Sync,
->;
-
-/// Boxed future returned by the erased acquisition closures.
-type AcquireFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<AcquireOutcome, CredentialServiceError>> + Send + 'a>>;
-
-/// Erased acquisition `resolve`: runs [`execute_resolve`] for the
-/// captured `C` and maps the full [`ResolveResponse`] (including
-/// `Pending`) into [`AcquireOutcome`] — the create path's `ResolveFn`
-/// rejects `Pending`, this one surfaces it.
-type AcquireFn<PS> = Arc<
-    dyn for<'a> Fn(
-            serde_json::Value,
-            &'a CredentialContext,
-            &'a PS,
-            AcquisitionIntent,
-        ) -> AcquireFuture<'a>
-        + Send
-        + Sync,
->;
-
-/// Erased interactive continuation: loads the typed pending state for
-/// `C: Interactive`, drives [`crate::runtime::execute_continue`], maps the result into
-/// [`AcquireOutcome`]. Only registered for `C: Interactive`.
-type ContinueFn<PS> = Arc<
-    dyn for<'a> Fn(
-            &'a PendingToken,
-            &'a UserInput,
-            &'a CredentialContext,
-            &'a PS,
-            AcquisitionExpectation,
-        ) -> AcquireFuture<'a>
-        + Send
-        + Sync,
->;
-
-type IntentFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<AcquisitionIntent, CredentialServiceError>> + Send + 'a>>;
-type IntentFn<PS> = Arc<
-    dyn for<'a> Fn(&'a PendingToken, &'a CredentialContext, &'a PS) -> IntentFuture<'a>
-        + Send
-        + Sync,
->;
-
-/// Boxed future for the erased `test` closure.
-type TestFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<TestResult, CredentialServiceError>> + Send + 'a>>;
-
-/// Erased `test`: deserializes stored state, projects the scheme, and
-/// invokes [`dispatch_test`] for the captured `C: Testable`.
-///
-/// `state_kind` / `state_version` are the stored row's queryable axes —
-/// required by the state-envelope decode choke point (kind tag and version
-/// agreement are checked against them).
-type TestFn = Arc<
-    dyn for<'a> Fn(&'a [u8], &'a str, u32, &'a CredentialContext) -> TestFuture<'a> + Send + Sync,
->;
-
 /// Result of one erased refresh implementation.
 ///
 /// Framework-only phases remain explicit here so the coordinator can release
@@ -221,7 +398,7 @@ pub(crate) enum RefreshExecutionResult {
         /// The version axis the service must stamp on the row's
         /// `state_version` column: `<C::State as CredentialState>::VERSION`,
         /// the same value the envelope's `interface_version` carries. The
-        /// service-side rewrite is type-erased, so the erased closure is the
+        /// service-side rewrite is type-erased, so the erased operation is the
         /// only place that knows it — stamping the stored (possibly legacy)
         /// axis there would leave the row disagreeing with its own envelope.
         state_version: u32,
@@ -251,485 +428,205 @@ pub(crate) enum RefreshExecutionResult {
     PreparationFailed(CredentialServiceError),
 }
 
-/// Boxed future for the erased `refresh` closure. Yields a
-/// [`RefreshExecutionResult`] so the service can distinguish every refresh phase.
-type RefreshFuture<'a> = Pin<
-    Box<dyn Future<Output = Result<RefreshExecutionResult, CredentialServiceError>> + Send + 'a>,
->;
+// ── One function per operation ─────────────────────────────────────
 
-/// Erased `refresh`: deserializes stored state, runs
-/// `<C as Refreshable>::refresh`, and returns an explicit phase disposition.
-/// Only registered for `C: Refreshable`.
-///
-/// `state_kind` / `state_version` are the stored row's queryable axes
-/// (see [`TestFn`]).
-type RefreshFn = Arc<
-    dyn for<'a> Fn(&'a [u8], &'a str, u32, &'a CredentialContext) -> RefreshFuture<'a>
-        + Send
-        + Sync,
->;
-
-/// Boxed future for the erased `revoke` closure.
-type RevokeFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), CredentialServiceError>> + Send + 'a>>;
-
-/// Erased `revoke`: deserializes stored state, runs
-/// `<C as Revocable>::revoke` for the captured `C: Revocable`. Only
-/// registered for `C: Revocable`.
-///
-/// `state_kind` / `state_version` are the stored row's queryable axes
-/// (see [`TestFn`]).
-type RevokeFn = Arc<
-    dyn for<'a> Fn(&'a [u8], &'a str, u32, &'a CredentialContext) -> RevokeFuture<'a> + Send + Sync,
->;
-
-/// Monomorphized stored-state projection for one credential type.
-///
-/// The erased value never leaves this crate: [`CredentialService`](super::CredentialService)
-/// immediately seals it inside an opaque
-/// [`ErasedCredentialGuard`](crate::ErasedCredentialGuard).
-type ProjectFn = Arc<
-    dyn Fn(&[u8], &str, u32) -> Result<Box<dyn Any + Send + Sync>, CredentialServiceError>
-        + Send
-        + Sync,
->;
-
-/// One credential type's erased operation closures.
-///
-/// `resolve` / `acquire` are always present (the base
-/// registration). The capability closures are `Option`: a
-/// `Some` is set **only** by the matching capability-bounded
-/// `register_*_ops` (callable only for `C: Testable` / `Refreshable` /
-/// `Revocable` / `Interactive`), so closure presence *is* the capability
-/// — structurally impossible to advertise one the type lacks (mirrors
-/// `plugin_capability_report`).
-struct OpsEntry<PS> {
-    schema: ValidSchema,
-    resolve: ResolveFn,
-    acquire: AcquireFn<PS>,
-    project: ProjectFn,
-    test_fn: Option<TestFn>,
-    refresh_fn: Option<RefreshFn>,
-    revoke_fn: Option<RevokeFn>,
-    continue_fn: Option<ContinueFn<PS>>,
-    intent_fn: Option<IntentFn<PS>>,
+fn resolve<'a, C: Credential>(
+    schema: &'a ValidSchema,
+    props: serde_json::Value,
+    ctx: &'a CredentialContext,
+) -> OperationFuture<'a, Result<AcquireOutcome, CredentialServiceError>> {
+    Box::pin(async move {
+        let properties = prepare_properties::<C>(schema, props)?;
+        let response = execute_resolve::<C>(&properties, ctx)
+            .await
+            .map_err(executor_error_to_service_error)?;
+        map_resolve_response::<C>(
+            response,
+            AcquisitionCompletionEvidence::ProviderBoundaryUnproven,
+        )
+    })
 }
 
-/// Key → erased operation closures. Built alongside the
-/// [`CredentialRegistry`](crate::CredentialRegistry) and
-/// `register_builtins` at the composition root.
-///
-/// The closures capture the concrete credential type `C` and thread `PS`;
-/// the table is otherwise backend-agnostic, so it carries no backend param.
-pub struct DispatchOps<PS: PendingStateStore> {
-    entries: HashMap<&'static str, OpsEntry<PS>>,
+fn begin<'a, C: Interactive>(
+    schema: &'a ValidSchema,
+    props: serde_json::Value,
+    ctx: &'a CredentialContext,
+    pending: &'a ErasedPendingStore,
+    intent: AcquisitionIntent,
+) -> OperationFuture<'a, Result<AcquireOutcome, CredentialServiceError>> {
+    Box::pin(async move {
+        let properties = prepare_properties::<C>(schema, props)?;
+        let response = execute_begin_with_intent::<C, _>(&properties, ctx, pending, intent)
+            .await
+            .map_err(executor_error_to_service_error)?;
+        map_resolve_response::<C>(
+            response,
+            AcquisitionCompletionEvidence::ProviderBoundaryUnproven,
+        )
+    })
 }
 
-impl<PS: PendingStateStore> Default for DispatchOps<PS> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<PS: PendingStateStore> std::fmt::Debug for DispatchOps<PS> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DispatchOps")
-            .field("registered_keys", &self.entries.keys().collect::<Vec<_>>())
-            .finish_non_exhaustive()
-    }
-}
-
-impl<PS: PendingStateStore> DispatchOps<PS> {
-    /// Empty table.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-        }
-    }
-
-    /// Number of registered types.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// True when no operation closures are registered.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// True when `key` has operation closures registered.
-    #[must_use]
-    pub fn contains(&self, key: &str) -> bool {
-        self.entries.contains_key(key)
-    }
-
-    /// The capabilities backed by a registered operation closure for `key`,
-    /// derived from which optional closures are present. Covers the four
-    /// ops-modeled capabilities (`REFRESHABLE` / `TESTABLE` / `REVOCABLE` /
-    /// `INTERACTIVE`); `DYNAMIC` is a lease-lifecycle concern with no ops
-    /// closure and is never reported here. Empty set when `key` is absent.
-    ///
-    /// Used by the api-layer credential builder's `build()`
-    /// to gate the registry's advertised capabilities against the closures
-    /// actually registered, so discovery cannot advertise a capability that
-    /// would fail at first call.
-    #[must_use]
-    pub fn capabilities_of(&self, key: &str) -> Capabilities {
-        let Some(entry) = self.entries.get(key) else {
-            return Capabilities::empty();
-        };
-        let mut caps = Capabilities::empty();
-        caps.set(Capabilities::REFRESHABLE, entry.refresh_fn.is_some());
-        caps.set(Capabilities::TESTABLE, entry.test_fn.is_some());
-        caps.set(Capabilities::REVOCABLE, entry.revoke_fn.is_some());
-        caps.set(Capabilities::INTERACTIVE, entry.continue_fn.is_some());
-        caps
-    }
-
-    /// Consume literal `props`, decode typed properties, and resolve state.
-    ///
-    /// # Errors
-    ///
-    /// [`CredentialServiceError::TypeUnknown`] when `key` has no
-    /// registered closure; any error the executor surfaces (timeout,
-    /// credential error, interactive kickoff) mapped to a
-    /// `CredentialServiceError`.
-    pub(crate) async fn resolve(
-        &self,
-        key: &str,
-        props: serde_json::Value,
-        ctx: &CredentialContext,
-    ) -> Result<ResolvedState, CredentialServiceError> {
-        let entry = self
-            .entries
-            .get(key)
-            .ok_or_else(|| CredentialServiceError::TypeUnknown {
-                key: key.to_owned(),
-            })?;
-        (entry.resolve)(props, ctx).await
-    }
-
-    /// Project persisted state into a concrete credential guard through the
-    /// monomorphized operation registered for `key`.
-    pub(crate) fn project_guard(
-        &self,
-        key: &str,
-        data: &[u8],
-        state_kind: &str,
-        state_version: u32,
-    ) -> Result<Box<dyn Any + Send + Sync>, CredentialServiceError> {
-        let entry = self
-            .entries
-            .get(key)
-            .ok_or_else(|| CredentialServiceError::TypeUnknown {
-                key: key.to_owned(),
-            })?;
-        (entry.project)(data, state_kind, state_version)
-    }
-
-    /// Drive an acquisition for the type at `key`: same canonical
-    /// executor as [`Self::resolve`] but the full [`ResolveResponse`] is
-    /// surfaced, so an interactive kickoff returns
-    /// [`AcquireOutcome::Pending`] instead of being rejected.
-    ///
-    /// # Errors
-    ///
-    /// [`CredentialServiceError::TypeUnknown`] when `key` is absent; any
-    /// executor error mapped to a [`CredentialServiceError`].
-    pub(crate) async fn acquire(
-        &self,
-        key: &str,
-        props: serde_json::Value,
-        ctx: &CredentialContext,
-        pending: &PS,
-    ) -> Result<AcquireOutcome, CredentialServiceError> {
-        let entry = self
-            .entries
-            .get(key)
-            .ok_or_else(|| CredentialServiceError::TypeUnknown {
-                key: key.to_owned(),
-            })?;
-        (entry.acquire)(props, ctx, pending, AcquisitionIntent::create_for_key(key)).await
-    }
-
-    pub(crate) async fn acquire_with_intent(
-        &self,
-        key: &str,
-        props: serde_json::Value,
-        ctx: &CredentialContext,
-        pending: &PS,
-        intent: AcquisitionIntent,
-    ) -> Result<AcquireOutcome, CredentialServiceError> {
-        let entry = self
-            .entries
-            .get(key)
-            .ok_or_else(|| CredentialServiceError::TypeUnknown {
-                key: key.to_owned(),
-            })?;
-        if entry.continue_fn.is_none() {
-            return Err(CredentialServiceError::CapabilityUnsupported {
-                capability: "interactive".to_owned(),
-                key: key.to_owned(),
-            });
-        }
-        (entry.acquire)(props, ctx, pending, intent).await
-    }
-
-    pub(crate) async fn pending_intent(
-        &self,
-        key: &str,
-        token: &PendingToken,
-        ctx: &CredentialContext,
-        pending: &PS,
-    ) -> Result<AcquisitionIntent, CredentialServiceError> {
-        let entry = self
-            .entries
-            .get(key)
-            .ok_or_else(|| CredentialServiceError::TypeUnknown {
-                key: key.to_owned(),
-            })?;
-        let inspect = entry.intent_fn.as_ref().ok_or_else(|| {
-            CredentialServiceError::CapabilityUnsupported {
-                capability: "interactive".to_owned(),
-                key: key.to_owned(),
-            }
-        })?;
-        inspect(token, ctx, pending).await
-    }
-
-    pub(crate) async fn continue_with_intent(
-        &self,
-        token: &PendingToken,
-        input: &UserInput,
-        ctx: &CredentialContext,
-        pending: &PS,
-        expected: AcquisitionExpectation,
-    ) -> Result<AcquireOutcome, CredentialServiceError> {
-        let key = expected.credential_key();
-        let entry = self
-            .entries
-            .get(key)
-            .ok_or_else(|| CredentialServiceError::TypeUnknown {
-                key: key.to_owned(),
-            })?;
-        let continuation = entry.continue_fn.as_ref().ok_or_else(|| {
-            CredentialServiceError::CapabilityUnsupported {
-                capability: "interactive".to_owned(),
-                key: key.to_owned(),
-            }
-        })?;
-        continuation(token, input, ctx, pending, expected).await
-    }
-
-    /// Run the provider health probe for the type at `key`.
-    ///
-    /// # Errors
-    ///
-    /// [`CredentialServiceError::TypeUnknown`] when `key` is absent;
-    /// [`CredentialServiceError::CapabilityUnsupported`] when the type is
-    /// not testable; otherwise the probe outcome.
-    pub(crate) async fn test(
-        &self,
-        key: &str,
-        data: &[u8],
-        state_kind: &str,
-        state_version: u32,
-        ctx: &CredentialContext,
-    ) -> Result<TestResult, CredentialServiceError> {
-        let entry = self
-            .entries
-            .get(key)
-            .ok_or_else(|| CredentialServiceError::TypeUnknown {
-                key: key.to_owned(),
-            })?;
-        let test_fn = entry.test_fn.as_ref().ok_or_else(|| {
-            CredentialServiceError::CapabilityUnsupported {
-                capability: "test".to_owned(),
-                key: key.to_owned(),
-            }
-        })?;
-        test_fn(data, state_kind, state_version, ctx).await
-    }
-
-    /// Refresh the stored state for the type at `key`. Returns a
-    /// [`RefreshExecutionResult`] so the caller can apply the matching durability
-    /// and L2-claim disposition.
-    ///
-    /// # Errors
-    ///
-    /// [`CredentialServiceError::TypeUnknown`] when `key` is absent;
-    /// [`CredentialServiceError::CapabilityUnsupported`] when the type is
-    /// not refreshable; otherwise the refresh failure.
-    pub(crate) async fn refresh(
-        &self,
-        key: &str,
-        data: &[u8],
-        state_kind: &str,
-        state_version: u32,
-        ctx: &CredentialContext,
-    ) -> Result<RefreshExecutionResult, CredentialServiceError> {
-        let entry = self
-            .entries
-            .get(key)
-            .ok_or_else(|| CredentialServiceError::TypeUnknown {
-                key: key.to_owned(),
-            })?;
-        let refresh_fn = entry.refresh_fn.as_ref().ok_or_else(|| {
-            CredentialServiceError::CapabilityUnsupported {
-                capability: "refresh".to_owned(),
-                key: key.to_owned(),
-            }
-        })?;
-        refresh_fn(data, state_kind, state_version, ctx).await
-    }
-
-    /// Revoke the credential at `key` (mutating provider-side state).
-    ///
-    /// # Errors
-    ///
-    /// [`CredentialServiceError::TypeUnknown`] when `key` is absent;
-    /// [`CredentialServiceError::CapabilityUnsupported`] when the type is
-    /// not revocable; otherwise the revoke failure.
-    pub(crate) async fn revoke(
-        &self,
-        key: &str,
-        data: &[u8],
-        state_kind: &str,
-        state_version: u32,
-        ctx: &CredentialContext,
-    ) -> Result<(), CredentialServiceError> {
-        let entry = self
-            .entries
-            .get(key)
-            .ok_or_else(|| CredentialServiceError::TypeUnknown {
-                key: key.to_owned(),
-            })?;
-        let revoke_fn = entry.revoke_fn.as_ref().ok_or_else(|| {
-            CredentialServiceError::CapabilityUnsupported {
-                capability: "revoke".to_owned(),
-                key: key.to_owned(),
-            }
-        })?;
-        revoke_fn(data, state_kind, state_version, ctx).await
-    }
-}
-
-/// Register the erased operation closures for one concrete credential
-/// type `C` into `ops`. Fail-closed on a duplicate `C::KEY`.
-///
-/// The composition root enumerates the first-party types explicitly
-/// (mirroring `nebula_credential::register_builtins`), so the
-/// monomorphised `execute_resolve::<C, PS>` / `C::project` calls are
-/// captured here once per type — there is no reflection at the call site.
-///
-/// `C::Scheme: Zeroize` is required because the projection is immediately
-/// wrapped in a [`CredentialGuard`](crate::CredentialGuard).
-///
-/// # Errors
-///
-/// [`DispatchError::DuplicateKey`] if `C::KEY` is already registered; the
-/// table is left unchanged for the rejected entry.
-#[tracing::instrument(name = "credential.dispatch.register", skip_all, err)]
-pub fn register_runtime_ops<C, PS>(ops: &mut DispatchOps<PS>) -> Result<(), DispatchError>
-where
-    C: Credential,
-    C::Scheme: Zeroize,
-    C::State: StateWireFingerprint,
-    PS: PendingStateStore,
-{
-    let key: &'static str = C::KEY;
-    if ops.entries.contains_key(key) {
-        return Err(DispatchError::DuplicateKey { key });
-    }
-
-    let metadata = crate::CredentialDefinition::admit_for::<C>()?;
-    let validation_schema = metadata.base().schema().clone();
-    let resolve_schema = Arc::new(validation_schema.clone());
-    let acquire_schema = Arc::new(validation_schema.clone());
-
-    let resolve: ResolveFn = Arc::new(move |props: serde_json::Value, ctx: &CredentialContext| {
-        let schema = Arc::clone(&resolve_schema);
-        Box::pin(async move {
-            let properties = prepare_properties::<C>(&schema, props)?;
-            let response = execute_resolve::<C>(&properties, ctx)
+fn resume<'a, C: Interactive>(
+    token: &'a PendingToken,
+    input: &'a UserInput,
+    ctx: &'a CredentialContext,
+    pending: &'a ErasedPendingStore,
+    expected: AcquisitionExpectation,
+) -> OperationFuture<'a, Result<AcquireOutcome, CredentialServiceError>> {
+    Box::pin(async move {
+        let response =
+            execute_continue_with_expectation::<C, _>(token, input, ctx, pending, expected)
                 .await
                 .map_err(executor_error_to_service_error)?;
-            match response {
-                ResolveResponse::Complete(state) => serialize_state(
-                    &state,
-                    AcquisitionCompletionEvidence::ProviderBoundaryUnproven,
-                ),
-                ResolveResponse::Pending { .. } | ResolveResponse::Retry { .. } => {
-                    // CRUD `create` is the non-interactive path; an
-                    // interactive kickoff or retry is not a stored
-                    // credential. Interactive acquisition is a
-                    // distinct operation.
-                    Err(CredentialServiceError::validation(
-                        "",
-                        "credential.interactive_required",
-                    ))
-                },
-            }
-        }) as ResolveFuture<'_>
-    });
+        map_resolve_response::<C>(
+            response,
+            AcquisitionCompletionEvidence::InteractiveContinuationComplete,
+        )
+    })
+}
 
-    let acquire: AcquireFn<PS> = Arc::new(
-        move |props: serde_json::Value,
-              ctx: &CredentialContext,
-              _pending: &PS,
-              _intent: AcquisitionIntent| {
-            let schema = Arc::clone(&acquire_schema);
-            Box::pin(async move {
-                let properties = prepare_properties::<C>(&schema, props)?;
-                let response = execute_resolve::<C>(&properties, ctx)
-                    .await
-                    .map_err(executor_error_to_service_error)?;
-                map_resolve_response::<C>(
-                    response,
-                    AcquisitionCompletionEvidence::ProviderBoundaryUnproven,
-                )
-            }) as AcquireFuture<'_>
-        },
-    );
+fn pending_intent<'a, C: Interactive>(
+    token: &'a PendingToken,
+    ctx: &'a CredentialContext,
+    pending: &'a ErasedPendingStore,
+) -> OperationFuture<'a, Result<AcquisitionIntent, CredentialServiceError>> {
+    Box::pin(async move {
+        let session = ctx
+            .session_id()
+            .ok_or(CredentialServiceError::SessionRequired {
+                capability: "continue",
+            })?;
+        let stored: AcquisitionPending<C::Pending> = pending
+            .get_bound(C::KEY, token, ctx.owner_id(), session)
+            .await
+            .map_err(|error| {
+                executor_error_to_service_error(crate::runtime::ExecutorError::PendingStore(error))
+            })?;
+        Ok(stored.service_intent(C::KEY))
+    })
+}
 
-    let project: ProjectFn = Arc::new(|data: &[u8], state_kind: &str, state_version: u32| {
-        if state_kind != <C::State as CredentialState>::KIND {
-            return Err(CredentialServiceError::InvalidSlotState);
-        }
-        // The row's `state_version` is deliberately NOT compared against
-        // `C::State::VERSION` here: the envelope choke point is the single
-        // place that version-checks, so an unsupported stored shape surfaces
-        // as the distinct `StateEnvelopeRefused` instead of collapsing to
-        // `InvalidSlotState` before the choke point can classify it.
-        let body = decode_state_payload::<C::State>(data, state_kind, state_version)
-            .map_err(map_state_envelope_error_invalid_slot)?;
-        let state: C::State = body
+fn project<C: Credential>(
+    stored: StoredState<'_>,
+) -> Result<Box<dyn Any + Send + Sync>, CredentialServiceError> {
+    if stored.kind != <C::State as CredentialState>::KIND {
+        return Err(CredentialServiceError::InvalidSlotState);
+    }
+    // The row's `state_version` is deliberately NOT compared against
+    // `C::State::VERSION` here: the envelope choke point is the single
+    // place that version-checks, so an unsupported stored shape surfaces
+    // as the distinct `StateEnvelopeRefused` instead of collapsing to
+    // `InvalidSlotState` before the choke point can classify it.
+    let state: C::State =
+        decode_state_payload::<C::State>(stored.data, stored.kind, stored.version)
+            .map_err(map_state_envelope_error_invalid_slot)?
             .into_state()
             .map_err(|_| CredentialServiceError::InvalidSlotState)?;
-        let guard = crate::CredentialGuard::new(C::project(&state));
-        Ok(Box::new(guard))
-    });
-
-    ops.entries.insert(
-        key,
-        OpsEntry {
-            schema: validation_schema,
-            resolve,
-            acquire,
-            project,
-            test_fn: None,
-            refresh_fn: None,
-            revoke_fn: None,
-            continue_fn: None,
-            intent_fn: None,
-        },
-    );
-    tracing::info!(credential.key = key, "credential runtime ops registered");
-    Ok(())
+    Ok(Box::new(crate::CredentialGuard::new(C::project(&state))))
 }
+
+fn test<'a, C: Testable>(
+    stored: StoredState<'a>,
+    ctx: &'a CredentialContext,
+) -> OperationFuture<'a, Result<TestResult, CredentialServiceError>> {
+    Box::pin(async move {
+        let state: C::State = deserialize_state(stored)?;
+        let scheme = C::project(&state);
+        dispatch_test::<C>(&scheme, ctx).await.map_err(|error| {
+            CredentialServiceError::Provider(format!("credential test failed: {error}"))
+        })
+    })
+}
+
+/// Bridges to the type's own refresh. The caller already owns the durable claim
+/// and re-persists the `Rewrote` bytes under compare-and-swap.
+fn refresh<'a, C: Refreshable>(
+    stored: StoredState<'a>,
+    ctx: &'a CredentialContext,
+) -> OperationFuture<'a, RefreshExecutionResult> {
+    Box::pin(async move {
+        let mut state: C::State = match deserialize_state(stored) {
+            Ok(state) => state,
+            Err(error) => return RefreshExecutionResult::PreparationFailed(error),
+        };
+        let report = <C as Refreshable>::refresh(
+            &mut state,
+            RefreshAttempt::new(ctx, C::REFRESH_EXECUTION_MODE),
+        )
+        .await
+        .into_kind();
+        match report {
+            RefreshReportKind::ProviderRefreshed => {
+                rewrite(&state, RefreshCommitPhase::ProviderConfirmed)
+            },
+            RefreshReportKind::LocallyRefreshed => rewrite(&state, RefreshCommitPhase::LocalOnly),
+            RefreshReportKind::ReauthRequired { reason, phase } => {
+                RefreshExecutionResult::ReauthRequired { reason, phase }
+            },
+            RefreshReportKind::NotApplied(context) => RefreshExecutionResult::NotApplied(context),
+            RefreshReportKind::OutcomeUnknown => RefreshExecutionResult::OutcomeUnknown,
+        }
+    })
+}
+
+/// Encode refreshed state for the write-back.
+///
+/// The expiry is read off the *refreshed* state: a token rotation typically
+/// sets a new one, and persisting the old would leave a fresh credential with
+/// an elapsed expiry.
+fn rewrite<S: CredentialState + StateWireFingerprint>(
+    state: &S,
+    phase: RefreshCommitPhase,
+) -> RefreshExecutionResult {
+    let expires_at = state.expires_at();
+    // Cleartext envelope serialization for the encrypted-at-rest store.
+    let Ok(data) = crate::serde_secret::expose_for_serialization(|| encode_state_payload(state))
+    else {
+        tracing::warn!(
+            refresh.commit_phase = ?phase,
+            "credential refresh succeeded but state serialization failed"
+        );
+        return match phase {
+            RefreshCommitPhase::ProviderConfirmed => {
+                RefreshExecutionResult::PostProviderPersistence
+            },
+            RefreshCommitPhase::LocalOnly => RefreshExecutionResult::LocalFinalizationFailed,
+        };
+    };
+    RefreshExecutionResult::Rewrote {
+        data,
+        state_version: S::VERSION,
+        expires_at,
+        phase,
+    }
+}
+
+/// `Revocable::revoke` may change the state it is given, for example clear a
+/// server-side handle. The change is dropped on purpose: the caller then writes
+/// a tombstone over the row, which holds no state, so there is nothing to keep.
+fn revoke<'a, C: Revocable>(
+    stored: StoredState<'a>,
+    ctx: &'a CredentialContext,
+) -> OperationFuture<'a, Result<(), CredentialServiceError>> {
+    Box::pin(async move {
+        let mut state: C::State = deserialize_state(stored)?;
+        dispatch_revoke::<C>(&mut state, ctx)
+            .await
+            .map_err(|error| match error {
+                // The integration may know that provider work completed
+                // and only local finalization failed.
+                crate::CredentialError::PostProviderPersistence => {
+                    CredentialServiceError::RevokePostProviderPersistence
+                },
+                // Once the erased revoke implementation is entered, any
+                // other error is phase-ambiguous: the trait has no proof
+                // that provider-side revocation did not occur.
+                _ => CredentialServiceError::OutcomeUnknown,
+            })
+    })
+}
+
+// ── Decoding and classification ────────────────────────────────────
 
 #[tracing::instrument(name = "credential.properties.prepare", skip_all)]
 fn prepare_properties<C>(
@@ -766,16 +663,14 @@ fn property_report(report: ValidationReport) -> CredentialServiceError {
 }
 
 /// Map a canonical [`ResolveResponse`] into the secret-free
-/// [`AcquireOutcome`]. Shared by the acquisition `resolve` and the
-/// interactive `continue` closures so both surface `Pending`/`Retry`
-/// identically.
+/// [`AcquireOutcome`]. Shared by `resolve`, `begin` and `continue_resolve`, so
+/// all three surface `Pending`/`Retry` identically.
 fn map_resolve_response<C>(
     response: ResolveResponse<C::State>,
     evidence: AcquisitionCompletionEvidence,
 ) -> Result<AcquireOutcome, CredentialServiceError>
 where
     C: Credential,
-    C::State: StateWireFingerprint,
 {
     match response {
         ResolveResponse::Complete(state) => {
@@ -849,56 +744,17 @@ fn serialize_state<S: CredentialState + StateWireFingerprint>(
 
 #[tracing::instrument(name = "credential.state.deserialize", skip_all, fields(state_kind = S::KIND))]
 fn deserialize_state<S: CredentialState + StateWireFingerprint>(
-    data: &[u8],
-    state_kind: &str,
-    state_version: u32,
+    stored: StoredState<'_>,
 ) -> Result<S, CredentialServiceError> {
     // The single fail-closed decode choke point: unsupported version, axis
     // disagreement, kind tag, and schema fingerprint all refuse here (as
     // `StateEnvelopeRefused`); pre-envelope legacy rows decode directly.
-    let body = decode_state_payload::<S>(data, state_kind, state_version)
+    let body = decode_state_payload::<S>(stored.data, stored.kind, stored.version)
         .map_err(map_state_envelope_error_internal)?;
     body.into_state().map_err(|_| {
         tracing::warn!("stored credential state is invalid");
         CredentialServiceError::Internal("stored credential state is invalid".to_owned())
     })
-}
-
-/// Attach the erased `test` closure for `C: Testable` onto the existing
-/// `OpsEntry` at `C::KEY`. The base [`register_runtime_ops`] must have
-/// run first; closure presence *is* the testable capability (mirrors
-/// `plugin_capability_report`).
-///
-/// # Errors
-///
-/// [`DispatchError::BaseOpsMissing`] when `C::KEY` has no base entry —
-/// the capability registration must follow the base registration.
-pub fn register_testable_ops<C, PS>(ops: &mut DispatchOps<PS>) -> Result<(), DispatchError>
-where
-    C: Testable,
-    C::Scheme: Clone,
-    C::State: StateWireFingerprint,
-    PS: PendingStateStore,
-{
-    let key: &'static str = C::KEY;
-    let entry = ops
-        .entries
-        .get_mut(key)
-        .ok_or(DispatchError::BaseOpsMissing { key })?;
-    let test_fn: TestFn = Arc::new(
-        |data: &[u8], state_kind: &str, state_version: u32, ctx: &CredentialContext| {
-            Box::pin(async move {
-                let state: C::State = deserialize_state(data, state_kind, state_version)?;
-                let scheme = C::project(&state);
-                dispatch_test::<C>(&scheme, ctx).await.map_err(|e| {
-                    CredentialServiceError::Provider(format!("credential test failed: {e}"))
-                })
-            }) as TestFuture<'_>
-        },
-    );
-    entry.test_fn = Some(test_fn);
-    tracing::info!(credential.key = key, "credential testable ops registered");
-    Ok(())
 }
 
 /// Map a framework [`ExecutorError`](crate::runtime::ExecutorError) from an
@@ -970,263 +826,4 @@ fn credential_error_to_service_error(e: crate::CredentialError) -> CredentialSer
         ErrorCategory::External => CredentialServiceError::Provider(e.to_string()),
         _ => CredentialServiceError::Internal(e.to_string()),
     }
-}
-
-/// Attach the erased `refresh` closure for `C: Refreshable`. The base
-/// [`register_runtime_ops`] must have run first.
-///
-/// # Errors
-///
-/// [`DispatchError::BaseOpsMissing`] when `C::KEY` has no base entry.
-pub fn register_refreshable_ops<C, PS>(ops: &mut DispatchOps<PS>) -> Result<(), DispatchError>
-where
-    C: Refreshable,
-    C::Scheme: Clone,
-    C::State: StateWireFingerprint,
-    PS: PendingStateStore,
-{
-    let key: &'static str = C::KEY;
-    let entry = ops
-        .entries
-        .get_mut(key)
-        .ok_or(DispatchError::BaseOpsMissing { key })?;
-    let refresh_fn: RefreshFn = Arc::new(
-        |data: &[u8], state_kind: &str, state_version: u32, ctx: &CredentialContext| {
-            Box::pin(async move {
-                // The caller already owns the durable claim and re-persists the
-                // `Rewrote` bytes under compare-and-swap; this closure only
-                // bridges to the capability method.
-                let mut state: C::State = match deserialize_state(data, state_kind, state_version) {
-                    Ok(state) => state,
-                    Err(error) => {
-                        return Ok(RefreshExecutionResult::PreparationFailed(error));
-                    },
-                };
-                let outcome = <C as Refreshable>::refresh(
-                    &mut state,
-                    RefreshAttempt::new(ctx, C::REFRESH_EXECUTION_MODE),
-                )
-                .await
-                .into_kind();
-                match outcome {
-                    outcome @ (RefreshReportKind::ProviderRefreshed
-                    | RefreshReportKind::LocallyRefreshed) => {
-                        let phase = match outcome {
-                            RefreshReportKind::ProviderRefreshed => {
-                                RefreshCommitPhase::ProviderConfirmed
-                            },
-                            RefreshReportKind::LocallyRefreshed => RefreshCommitPhase::LocalOnly,
-                            _ => return Ok(RefreshExecutionResult::OutcomeUnknown),
-                        };
-                        // Read the expiry off the *refreshed* state — a token
-                        // rotation typically sets a new TTL. Persisting the
-                        // pre-refresh `expires_at` would leave a freshly
-                        // refreshed credential carrying a stale (possibly
-                        // already-elapsed) expiry.
-                        let expires_at = state.expires_at();
-                        // Cleartext envelope serialization for the
-                        // encrypted-at-rest store.
-                        let Ok(data) = crate::serde_secret::expose_for_serialization(|| {
-                            encode_state_payload(&state)
-                        }) else {
-                            tracing::warn!(
-                                refresh.commit_phase = ?phase,
-                                "credential refresh succeeded but state serialization failed"
-                            );
-                            return Ok(match phase {
-                                RefreshCommitPhase::ProviderConfirmed => {
-                                    RefreshExecutionResult::PostProviderPersistence
-                                },
-                                RefreshCommitPhase::LocalOnly => {
-                                    RefreshExecutionResult::LocalFinalizationFailed
-                                },
-                            });
-                        };
-                        Ok(RefreshExecutionResult::Rewrote {
-                            data,
-                            state_version: <C::State as CredentialState>::VERSION,
-                            expires_at,
-                            phase,
-                        })
-                    },
-                    RefreshReportKind::ReauthRequired { reason, phase } => {
-                        Ok(RefreshExecutionResult::ReauthRequired { reason, phase })
-                    },
-                    RefreshReportKind::NotApplied(context) => {
-                        Ok(RefreshExecutionResult::NotApplied(context))
-                    },
-                    RefreshReportKind::OutcomeUnknown => Ok(RefreshExecutionResult::OutcomeUnknown),
-                }
-            }) as RefreshFuture<'_>
-        },
-    );
-    entry.refresh_fn = Some(refresh_fn);
-    tracing::info!(
-        credential.key = key,
-        "credential refreshable ops registered"
-    );
-    Ok(())
-}
-
-/// Attach the erased `revoke` closure for `C: Revocable`. The base
-/// [`register_runtime_ops`] must have run first.
-///
-/// `Revocable::revoke` takes `&mut state` and may mutate it (e.g. clear a
-/// server-side handle). Those mutations are intentionally **not**
-/// re-persisted: after this closure returns,
-/// the [`CredentialCommand::Revoke`](crate::CredentialCommand::Revoke) handler writes a
-/// **tombstone** over the row (zeroing the secret bytes), not a delete — so
-/// the id is non-resurrectable and slot bindings still pointing at it surface
-/// a typed `CredentialTombstoned` rather than a bare `NotFound`. This is
-/// correct-by-design, not a lost write — unlike `refresh`, which keeps the
-/// row alive and CAS-persists its mutated state.
-///
-/// # Errors
-///
-/// [`DispatchError::BaseOpsMissing`] when `C::KEY` has no base entry.
-pub fn register_revocable_ops<C, PS>(ops: &mut DispatchOps<PS>) -> Result<(), DispatchError>
-where
-    C: Revocable,
-    C::Scheme: Clone,
-    C::State: StateWireFingerprint,
-    PS: PendingStateStore,
-{
-    let key: &'static str = C::KEY;
-    let entry = ops
-        .entries
-        .get_mut(key)
-        .ok_or(DispatchError::BaseOpsMissing { key })?;
-    let revoke_fn: RevokeFn = Arc::new(
-        |data: &[u8], state_kind: &str, state_version: u32, ctx: &CredentialContext| {
-            Box::pin(async move {
-                let mut state: C::State = deserialize_state(data, state_kind, state_version)?;
-                // `revoke` may mutate `state`; the mutation is deliberately
-                // dropped here. After this closure returns, the service writes a
-                // tombstone over the row (zeroing the secret bytes) rather than
-                // deleting it — so the id is non-resurrectable and slot bindings
-                // still pointing at it surface a typed `CredentialTombstoned`
-                // error. See this fn's doc comment and `CredentialService::revoke`.
-                dispatch_revoke::<C>(&mut state, ctx)
-                    .await
-                    .map_err(|error| match error {
-                        // The integration may know that provider work completed
-                        // and only local finalization failed.
-                        crate::CredentialError::PostProviderPersistence => {
-                            CredentialServiceError::RevokePostProviderPersistence
-                        },
-                        // Once the erased revoke implementation is entered, any
-                        // other error is phase-ambiguous: the trait has no proof
-                        // that provider-side revocation did not occur.
-                        _ => CredentialServiceError::OutcomeUnknown,
-                    })
-            }) as RevokeFuture<'_>
-        },
-    );
-    entry.revoke_fn = Some(revoke_fn);
-    tracing::info!(credential.key = key, "credential revocable ops registered");
-    Ok(())
-}
-
-/// Attach the erased interactive `continue` closure for
-/// `C: Interactive`. The base [`register_runtime_ops`] must have run
-/// first.
-///
-/// # Errors
-///
-/// [`DispatchError::BaseOpsMissing`] when `C::KEY` has no base entry.
-pub fn register_interactive_ops<C, PS>(ops: &mut DispatchOps<PS>) -> Result<(), DispatchError>
-where
-    C: Interactive,
-    C::Scheme: Clone,
-    C::State: StateWireFingerprint,
-    PS: PendingStateStore,
-{
-    let key: &'static str = C::KEY;
-    let entry = ops
-        .entries
-        .get_mut(key)
-        .ok_or(DispatchError::BaseOpsMissing { key })?;
-    let schema = Arc::new(entry.schema.clone());
-    let acquire: AcquireFn<PS> = Arc::new(
-        move |props: serde_json::Value,
-              ctx: &CredentialContext,
-              pending: &PS,
-              intent: AcquisitionIntent| {
-            let schema = Arc::clone(&schema);
-            Box::pin(async move {
-                let properties = prepare_properties::<C>(&schema, props)?;
-                let response =
-                    execute_begin_with_intent::<C, PS>(&properties, ctx, pending, intent)
-                        .await
-                        .map_err(executor_error_to_service_error)?;
-                map_resolve_response::<C>(
-                    response,
-                    AcquisitionCompletionEvidence::ProviderBoundaryUnproven,
-                )
-            }) as AcquireFuture<'_>
-        },
-    );
-    let continue_fn: ContinueFn<PS> = Arc::new(
-        |token: &PendingToken,
-         input: &UserInput,
-         ctx: &CredentialContext,
-         pending: &PS,
-         expected: AcquisitionExpectation| {
-            Box::pin(async move {
-                let response = execute_continue_with_expectation::<C, PS>(
-                    token, input, ctx, pending, expected,
-                )
-                .await
-                .map_err(executor_error_to_service_error)?;
-                map_resolve_response::<C>(
-                    response,
-                    AcquisitionCompletionEvidence::InteractiveContinuationComplete,
-                )
-            }) as AcquireFuture<'_>
-        },
-    );
-    entry.intent_fn = Some(Arc::new(|token, ctx, pending| {
-        Box::pin(async move {
-            let session = ctx
-                .session_id()
-                .ok_or(CredentialServiceError::SessionRequired {
-                    capability: "continue",
-                })?;
-            let stored: AcquisitionPending<C::Pending> = pending
-                .get_bound(C::KEY, token, ctx.owner_id(), session)
-                .await
-                .map_err(|error| {
-                    executor_error_to_service_error(crate::runtime::ExecutorError::PendingStore(
-                        error,
-                    ))
-                })?;
-            Ok(stored.service_intent(C::KEY))
-        })
-    }));
-    entry.acquire = acquire;
-    entry.continue_fn = Some(continue_fn);
-    tracing::info!(
-        credential.key = key,
-        "credential interactive ops registered"
-    );
-    Ok(())
-}
-
-/// Register the base runtime ops for the three first-party builtins
-/// (`bearer_token`, `shared_key`, `signing_key`). All three are static
-/// (no capability impls), so no capability-bounded `register_*_ops` is
-/// called for them — that is correct: closure absence is "capability not
-/// supported". Mirrors [`nebula_credential::register_builtins`].
-///
-/// # Errors
-///
-/// [`DispatchError::DuplicateKey`] if any builtin key is already present.
-pub fn register_all_builtin_ops<PS>(ops: &mut DispatchOps<PS>) -> Result<(), DispatchError>
-where
-    PS: PendingStateStore,
-{
-    register_runtime_ops::<crate::BearerTokenCredential, PS>(ops)?;
-    register_runtime_ops::<crate::SharedKeyCredential, PS>(ops)?;
-    register_runtime_ops::<crate::SigningKeyCredential, PS>(ops)?;
-    Ok(())
 }

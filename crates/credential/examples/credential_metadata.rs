@@ -11,7 +11,7 @@ use nebula_credential::{
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut registry = CredentialRegistry::new();
-    registry.register(ApiKeyCredential, "credential-metadata-example")?;
+    registry.register(&ApiKeyCredential)?;
     let admitted = registry
         .definition(ApiKeyCredential::KEY)
         .expect("the successfully registered credential must have metadata");

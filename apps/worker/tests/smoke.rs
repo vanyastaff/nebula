@@ -16,31 +16,41 @@
 
 #[cfg(feature = "runtime-repair-red")]
 use std::time::Instant;
-use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use chrono::Utc;
 #[cfg(feature = "runtime-repair-red")]
 use nebula_core::accessor::Clock;
 use nebula_core::{WorkflowId, id::ExecutionId, node_key, port_key};
-use nebula_execution::ExecutionStatus;
+use nebula_execution::{
+    BindingContractVersion, ExecutionBindingEntryV2, ExecutionBindingManifestV2,
+    ExecutionBindingSiteV2, ExecutionBindingTargetV2, ExecutionStatus, ResourceBindingContractV2,
+};
 use nebula_storage::{
     InMemoryControlQueue, InMemoryExecutionStore, InMemoryWorkflowStore,
     InMemoryWorkflowVersionStore,
 };
 use nebula_storage_port::{
     Scope,
-    store::{ExecutionStore, NodeResultStore, StartAcceptanceStore, WorkflowStore},
+    store::{ExecutionStore, NodeResultStore, ResourceStore, StartAcceptanceStore, WorkflowStore},
 };
 use nebula_workflow::{
     CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, TriggerBinding, Version, WorkflowConfig,
     WorkflowDefinition,
 };
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
-use nebula_deployment::worker::build_core_flavor_runtime;
 #[cfg(feature = "runtime-repair-red")]
 use nebula_deployment::worker::build_core_flavor_runtime_for_runtime_repair_red;
+use nebula_deployment::{AddressPolicy, worker::build_core_flavor_runtime};
 
 #[derive(Debug)]
 struct UnavailableCredentialResolver {
@@ -124,6 +134,9 @@ impl Clock for FixedEvidenceClock {
 
 // ── Scope used across these tests ─────────────────────────────────────────────
 
+const ARTIFACT_SET: nebula_core::ArtifactSetDigest =
+    nebula_core::ArtifactSetDigest::from_bytes([0x71; 32]);
+
 fn scope() -> Scope {
     Scope::new(
         nebula_core::WorkspaceId::from_bytes([0x22; 16]).to_string(),
@@ -143,6 +156,7 @@ struct TestStores {
     versions: Arc<InMemoryWorkflowVersionStore>,
     workflows: Arc<InMemoryWorkflowStore>,
     resource_runtime: Arc<nebula_storage::inmem::InMemoryResourceRuntime>,
+    resources: Arc<nebula_storage::inmem::InMemoryResourceStore>,
     credential_resolver: Arc<UnavailableCredentialResolver>,
 }
 
@@ -150,7 +164,7 @@ impl TestStores {
     fn revision_inputs(&self) -> nebula_deployment::worker::CoreFlavorRevisionInputs {
         nebula_deployment::worker::CoreFlavorRevisionInputs {
             metrics: nebula_metrics::MetricsRegistry::new(),
-            artifact_set_digest: nebula_core::ArtifactSetDigest::from_bytes([0x71; 32]),
+            artifact_set_digest: ARTIFACT_SET,
             catalog: Arc::new(nebula_storage::InMemoryPlanFlavorCatalog::new(
                 &self.execution,
             )),
@@ -175,6 +189,7 @@ impl TestStores {
             versions: Arc::new(versions),
             workflows: Arc::new(workflows),
             resource_runtime: Arc::new(nebula_storage::inmem::InMemoryResourceRuntime::new()),
+            resources: Arc::new(nebula_storage::inmem::InMemoryResourceStore::new()),
             credential_resolver: Arc::new(UnavailableCredentialResolver {
                 observes_availability: true,
             }),
@@ -206,7 +221,7 @@ impl TestStores {
         nebula_deployment::worker::ResourceFanoutInputs::from_runtime(
             self.workflow_stores(),
             Arc::clone(&self.resource_runtime),
-            Arc::new(nebula_storage::inmem::InMemoryResourceStore::new()),
+            Arc::clone(&self.resources) as _,
             Arc::new(nebula_storage::inmem::InMemoryResourceStatusStore::new()),
         )
     }
@@ -252,7 +267,7 @@ async fn activate_workflow(
     // This fixture submits Start directly; it declares no trigger adapter.
     let def = WorkflowDefinition {
         id: workflow_id,
-        name: "smoke-set-fields".into(),
+        name: "smoke".into(),
         description: None,
         version: Version::new(0, 1, 0),
         nodes,
@@ -275,16 +290,15 @@ async fn activate_workflow(
                 id: workflow_id.to_string(),
                 scope: scope(),
                 version: 0,
-                slug: "smoke-set-fields".into(),
+                slug: "smoke".into(),
             },
         )
         .await
         .expect("create workflow must succeed");
-    let frozen = Arc::new(core_frozen_registry());
     nebula_engine::WorkflowActivationService::new(
         stores.workflows.clone(),
         stores.versions.clone(),
-        frozen,
+        release_registry(),
         nebula_engine::PlanFlavorRevisionInstaller::new(Arc::new(
             stores.execution.plan_flavor_catalog(),
         )),
@@ -294,6 +308,43 @@ async fn activate_workflow(
     .await
     .expect("activation must compile, install and publish the exact core contract");
     workflow_id
+}
+
+/// Binds each resource slot to the id its node names, as the server does once
+/// it has found the row.
+struct ResourceIdResolver;
+
+impl nebula_engine::ExecutionBindingResolver for ResourceIdResolver {
+    fn resolve<'a>(
+        &'a self,
+        _scope: &'a Scope,
+        requirements: &'a [nebula_plugin::PlanBindingRequirement],
+    ) -> nebula_engine::BindingResolutionFuture<'a> {
+        let entries = requirements.iter().map(|requirement| {
+            let nebula_plugin::PlanBindingSite::Node(node) = requirement.site() else {
+                panic!("only nodes bind here");
+            };
+            let nebula_plugin::PlanBindingContract::Resource { key, version, .. } =
+                requirement.contract()
+            else {
+                panic!("only resources are bound here");
+            };
+            ExecutionBindingEntryV2::new(
+                ExecutionBindingSiteV2::Node(node.clone()),
+                requirement.slot_key(),
+                ExecutionBindingTargetV2::Resource {
+                    resource_id: requirement.selector().parse().expect("resource id"),
+                    contract: ResourceBindingContractV2::new(
+                        key.clone(),
+                        BindingContractVersion::parse(&version.to_string()).expect("version"),
+                    ),
+                },
+            )
+            .expect("binding entry")
+        });
+        let manifest = ExecutionBindingManifestV2::new(entries).expect("manifest");
+        Box::pin(std::future::ready(Ok(manifest)))
+    }
 }
 
 async fn materialize_start(stores: &TestStores, workflow_id: WorkflowId) -> ExecutionId {
@@ -307,11 +358,12 @@ async fn materialize_start(stores: &TestStores, workflow_id: WorkflowId) -> Exec
         nebula_engine::PlanFlavorRevisionLoader::new(Arc::new(
             stores.execution.plan_flavor_catalog(),
         )),
-        Arc::new(core_frozen_registry()),
+        release_registry(),
         Arc::new(nebula_core::accessor::SystemClock),
         nebula_execution::ExecutionBudget::default(),
     )
-    .expect("start owner must accept the deployment budget");
+    .expect("start owner must accept the deployment budget")
+    .with_binding_resolver(Arc::new(ResourceIdResolver));
     let receipt = service
         .start(
             &scope(),
@@ -356,19 +408,12 @@ async fn read_status(stores: &TestStores, execution_id: ExecutionId) -> Option<E
         })
 }
 
-fn core_frozen_registry() -> nebula_plugin::FrozenPluginRegistry {
-    let plugin = nebula_plugin::ResolvedPlugin::from(
-        nebula_plugin_core::CorePlugin::try_new().expect("core manifest"),
-    )
-    .expect("resolve core");
-    let mut registry = nebula_plugin::PluginRegistry::new();
-    registry.register(Arc::new(plugin)).expect("register core");
-    registry
-        .freeze(
-            nebula_core::ArtifactSetDigest::from_bytes([0x71; 32]),
-            "1.0.0".parse().expect("runtime contract"),
-        )
-        .expect("freeze core")
+/// The registry the API validates workflows with: the same release, built
+/// without the worker's own settings.
+fn release_registry() -> Arc<nebula_plugin::FrozenPluginRegistry> {
+    nebula_deployment::CoreRelease::new(ARTIFACT_SET)
+        .expect("release admits")
+        .into_registry()
 }
 
 /// Start `workflow_id` through its owner and let a core-flavor worker drive the
@@ -385,10 +430,9 @@ async fn run_until(
     expected: ExecutionStatus,
 ) -> ExecutionId {
     // Build the core-flavor runtime builder. `build_core_flavor_runtime` wires
-    // CorePlugin via `engine.with_plugin` and returns a pre-configured
-    // `WorkerRuntimeBuilder`, the shared `MetricsRegistry`, and the advertised
-    // `PluginKey`.
-    let (builder, _metrics, _plugin_key) = build_core_flavor_runtime(
+    // every plugin of the release via `engine.with_plugin` and returns a
+    // pre-configured `WorkerRuntimeBuilder` and the shared `MetricsRegistry`.
+    let (builder, _metrics) = build_core_flavor_runtime(
         stores.execution_stores(),
         stores.turn_handoff(),
         stores.turn_handoff(),
@@ -709,24 +753,140 @@ async fn core_flavor_refuses_a_resolver_without_availability_observation() {
     );
 }
 
+/// A stored `http.api` resource and a workflow that sends a request to it,
+/// through everything a deployed worker runs: plan, start, activation of the
+/// row, the action and its persisted answer. Whether the request may go to
+/// this machine is the worker's own setting.
 #[tokio::test]
-async fn core_flavor_runtime_advertises_core_plugin_key() {
+async fn a_workflow_sends_a_request_to_a_stored_api() {
+    let api = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let base_url = format!("http://{}/v1", api.local_addr().expect("address"));
+    let provider = tokio::spawn(answer_once(api, r#"{"id":42}"#));
+
+    let (status, answer) = send_request(&base_url, AddressPolicy::Any).await;
+
+    assert_eq!(status, ExecutionStatus::Completed, "{answer:?}");
+    let answer = answer.expect("the node has a result");
+    let answer = &answer["output"]["data"];
+    assert_eq!(answer["status"], 201);
+    assert_eq!(answer["body"], json!({"id": 42}));
+    let request = provider.await.expect("provider");
+    assert!(
+        request.starts_with("POST /v1/orders?dry=1 HTTP/1.1\r\n"),
+        "{request}"
+    );
+    assert!(request.ends_with(r#"{"name":"tea"}"#), "{request}");
+
+    let unreached = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let base_url = format!("http://{}", unreached.local_addr().expect("address"));
+    let (status, _) = send_request(&base_url, AddressPolicy::PublicOnly).await;
+    assert_eq!(status, ExecutionStatus::Failed);
+    tokio::time::timeout(Duration::from_millis(50), unreached.accept())
+        .await
+        .expect_err("nothing connected");
+}
+
+/// Reads one request and answers it with `201` and `body`.
+async fn answer_once(listener: tokio::net::TcpListener, body: &str) -> String {
+    let (mut stream, _) = listener.accept().await.expect("accepts");
+    let mut request = Vec::new();
+    while !request.ends_with(b"}") {
+        let read = stream.read_buf(&mut request).await.expect("reads");
+        assert_ne!(read, 0, "the request is complete");
+    }
+    let answer = format!(
+        "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(answer.as_bytes()).await.expect("answers");
+    String::from_utf8(request).expect("text")
+}
+
+/// Runs a workflow of one `http.request` node on an `http.api` row at
+/// `base_url`, by a worker with this address policy.
+async fn send_request(
+    base_url: &str,
+    addresses: AddressPolicy,
+) -> (ExecutionStatus, Option<serde_json::Value>) {
     let stores = TestStores::new();
-    let (_builder, _metrics, key) = build_core_flavor_runtime(
+    let resource_id = nebula_core::ResourceId::new().to_string();
+    stores
+        .resources
+        .create(
+            &scope(),
+            nebula_storage_port::dto::ResourceRow {
+                id: resource_id.clone(),
+                workspace_id: scope().workspace_id,
+                slug: "orders".to_owned(),
+                display_name: "Orders".to_owned(),
+                kind: "http.api".to_owned(),
+                config: json!({"base_url": base_url}),
+                credential_bindings: BTreeMap::new(),
+                topology: None,
+                resilience_override: None,
+                created_at: "2026-09-23T00:00:00Z".to_owned(),
+                created_by: "test".to_owned(),
+                version: 0,
+                deleted_at: None,
+            },
+        )
+        .await
+        .expect("row stored");
+    let node = NodeDefinition::new(node_key!("step"), "Send", "http", "http.request")
+        .expect("node")
+        .with_resource_binding("api", resource_id)
+        .with_parameter("method", "POST")
+        .with_parameter("path", "/orders")
+        .with_parameter("query", json!([{"name": "dry", "value": "1"}]))
+        .with_parameter(
+            "body",
+            json!({"mode": "json", "value": {"json": {"name": "tea"}}}),
+        );
+    let (builder, _) = build_core_flavor_runtime(
         stores.execution_stores(),
         stores.turn_handoff(),
         stores.turn_handoff(),
-        [0x01u8; 16],
+        [0x03; 16],
         stores.revision_inputs(),
-        stores.resource_fanout_inputs(),
+        stores
+            .resource_fanout_inputs()
+            .with_http_addresses(addresses),
     )
-    .expect("build_core_flavor_runtime must succeed with the CorePlugin installed");
+    .expect("worker composes");
+    let runtime = builder
+        .with_control_queue(Arc::new(InMemoryControlQueue::new(&stores.execution)))
+        .build()
+        .expect("worker builds");
+    let workflow_id = activate_workflow(&stores, vec![node], Vec::new()).await;
+    let execution_id = materialize_start(&stores, workflow_id).await;
+    let cancel = CancellationToken::new();
+    let worker = runtime.spawn(cancel.clone());
 
-    assert_eq!(
-        key.as_str(),
-        "core",
-        "the core-flavor plugin key must be `core`; got `{key}`"
-    );
+    let finished = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match read_status(&stores, execution_id).await {
+                Some(status) if status.is_terminal() => break status,
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await;
+    cancel.cancel();
+    worker
+        .await
+        .expect("worker task must not panic")
+        .expect("every supervised worker component must stop cleanly");
+    let result = stores
+        .node_results
+        .load_node_result(&scope(), &execution_id.to_string(), "step")
+        .await
+        .expect("node result loads")
+        .map(|record| record.json);
+    (finished.expect("the execution finishes"), result)
 }
 
 /// The evidence-only builder must retain the exact supplied clock and event
@@ -744,7 +904,7 @@ async fn runtime_repair_builder_seals_exact_clock_and_event_bus() {
     let event_bus = nebula_eventbus::EventBus::<nebula_engine::ExecutionEvent>::new(8);
     let event_subscriber = event_bus.subscribe();
 
-    let (builder, _, _) = build_core_flavor_runtime_for_runtime_repair_red(
+    let (builder, _) = build_core_flavor_runtime_for_runtime_repair_red(
         stores.execution_stores(),
         stores.turn_handoff(),
         stores.turn_handoff(),
@@ -783,7 +943,7 @@ async fn core_flavor_builder_owns_resource_runtime_and_credential_resolver() {
     let stores = TestStores::new();
     let resource_runtime = Arc::downgrade(&stores.resource_runtime);
     let credential_resolver = Arc::downgrade(&stores.credential_resolver);
-    let (builder, _, _) = build_core_flavor_runtime(
+    let (builder, _) = build_core_flavor_runtime(
         stores.execution_stores(),
         stores.turn_handoff(),
         stores.turn_handoff(),

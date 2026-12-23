@@ -152,22 +152,6 @@ pub enum CredentialServiceError {
         key: String,
     },
 
-    /// A credential type advertises a capability in the registry but the
-    /// matching operation closure was never registered in `DispatchOps`
-    /// (a `register_*_ops` call was skipped at the composition root). Caught
-    /// at the api-layer credential builder's `build()` so a misconfigured
-    /// service fails loud at startup instead of returning
-    /// [`CapabilityUnsupported`](Self::CapabilityUnsupported) at first use.
-    #[error(
-        "credential type '{key}' advertises capability '{capability}' but no matching operation closure is registered"
-    )]
-    CapabilityWithoutOps {
-        /// Capability name (`refresh` / `test` / `revoke` / `interactive`).
-        capability: String,
-        /// `Credential::KEY` of the misconfigured type.
-        key: String,
-    },
-
     /// No credential type registered under this key.
     #[error("unknown credential type: {key}")]
     TypeUnknown {
@@ -423,8 +407,7 @@ impl nebula_error::Classify for CredentialServiceError {
             | Self::TransientProvider(_)
             | Self::RefreshNotApplied(_)
             | Self::PersistenceUnavailable => ErrorCategory::External,
-            Self::CapabilityWithoutOps { .. }
-            | Self::Store
+            Self::Store
             | Self::OutcomeUnknown
             | Self::AcquisitionFinalizationRequired
             | Self::RefreshReconciliationRequired
@@ -448,7 +431,6 @@ impl nebula_error::Classify for CredentialServiceError {
             Self::VersionExhausted => "CREDENTIAL_SERVICE:VERSION_EXHAUSTED",
             Self::ValidationFailed { .. } => "CREDENTIAL_SERVICE:VALIDATION_FAILED",
             Self::CapabilityUnsupported { .. } => "CREDENTIAL_SERVICE:CAPABILITY_UNSUPPORTED",
-            Self::CapabilityWithoutOps { .. } => "CREDENTIAL_SERVICE:CAPABILITY_WITHOUT_OPS",
             Self::TypeUnknown { .. } => "CREDENTIAL_SERVICE:TYPE_UNKNOWN",
             Self::PendingExpired => "CREDENTIAL_SERVICE:PENDING_EXPIRED",
             Self::SessionRequired { .. } => "CREDENTIAL_SERVICE:SESSION_REQUIRED",

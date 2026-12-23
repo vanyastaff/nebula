@@ -40,6 +40,9 @@ pub(crate) enum ServerRunError {
     Config(#[from] ApiConfigError),
     #[error("separate workers require PostgreSQL deployment storage")]
     SeparateWorkersRequirePostgres,
+    /// The network policy of `http.api` resources is not one of its two values.
+    #[error(transparent)]
+    HttpPrivateNetwork(#[from] nebula_deployment::InvalidHttpPrivateNetwork),
     #[error("in-process worker assembly failed")]
     WorkerComposition(#[source] Box<nebula_deployment::worker::ComposeError>),
     #[error("in-process worker construction failed")]
@@ -403,6 +406,9 @@ impl ServerRuntime {
         let registry =
             crate::transport::worker_registry(std::env::var("NEBULA_WORKER_ARTIFACT_SET_DIGEST"))
                 .map_err(TransportInitError::from)?;
+        let http_addresses = nebula_deployment::http_addresses(std::env::var(
+            nebula_deployment::HTTP_PRIVATE_NETWORK_ENV,
+        ))?;
         let keyring = resolve_first_party_keyring()
             .map_err(|error| TransportInitError::CredentialServiceInit(error.to_string()))?;
         let email_port = build_email_port(&api_config)?;
@@ -458,6 +464,7 @@ impl ServerRuntime {
             .map_err(TransportInitError::from)?;
             let mut credential_runtime = compose_first_party_runtime(
                 &execution_bundle.deployment_database,
+                Arc::clone(registry.credential_registry()),
                 keyring.current(),
                 keyring.credential_legacy(),
                 Arc::clone(&metrics_registry),
@@ -554,7 +561,10 @@ impl ServerRuntime {
                 let app = transport.build_router(state, &api_config)?;
                 let worker_runtime = match execution {
                     crate::execution_runtime::ExecutionTopology::InProcess => {
-                        let (builder, _, _) = nebula_deployment::worker::build_core_flavor_runtime(
+                        let resource_fanout = projection
+                            .resource_fanout
+                            .with_http_addresses(http_addresses);
+                        let (builder, _) = nebula_deployment::worker::build_core_flavor_runtime(
                             projection.execution_stores,
                             projection.turn_handoff,
                             projection.turn_recovery,
@@ -566,7 +576,7 @@ impl ServerRuntime {
                                 bundles: projection.bundles,
                                 credential_resolver: credential_service.clone(),
                             },
-                            projection.resource_fanout,
+                            resource_fanout,
                         )
                         .map_err(|error| ServerRunError::WorkerComposition(Box::new(error)))?;
                         Some(

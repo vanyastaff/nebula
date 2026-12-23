@@ -8,9 +8,8 @@ use super::facade::{CredentialService, CredentialTypeInfo, TypeCapabilities};
 
 impl CredentialService {
     /// List every registered credential type as a secret-free
-    /// descriptor. Capability flags come from the [`CredentialRegistry`]
-    /// bitflag (computed from sub-trait membership at registration), not
-    /// self-attested metadata.
+    /// descriptor. Capability flags come from the operations each type
+    /// registered with the [`CredentialRegistry`], not from metadata.
     ///
     /// [`CredentialRegistry`]: crate::CredentialRegistry
     #[must_use]
@@ -31,8 +30,7 @@ impl CredentialService {
         ))
     }
 
-    /// Build a [`CredentialTypeInfo`] from the registry metadata +
-    /// capability bitflag.
+    /// Build a [`CredentialTypeInfo`] from what the registry holds.
     fn type_info(
         metadata: &crate::CredentialDefinition,
         capabilities: crate::Capabilities,
@@ -62,7 +60,7 @@ mod tests {
     fn discovery_preserves_all_five_registry_capabilities() {
         let mut registry = CredentialRegistry::new();
         registry
-            .register(ApiKeyCredential, "discovery-projection-test")
+            .register(&ApiKeyCredential)
             .expect("valid credential");
         let metadata = registry
             .definition(ApiKeyCredential::KEY)

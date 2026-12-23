@@ -489,15 +489,11 @@ async fn the_projection_runtime_observes_through_its_resolver_upcast() {
     let store = std::sync::Arc::new(store);
     let mut registry = crate::CredentialRegistry::new();
     registry
-        .register(BearerTokenCredential, "observe-test")
+        .register(&BearerTokenCredential)
         .expect("fixture registration is unique");
-    let mut ops = crate::DispatchOps::new();
-    crate::register_runtime_ops::<BearerTokenCredential, crate::ErasedPendingStore>(&mut ops)
-        .expect("fixture ops registration is unique");
     let runtime = crate::CredentialProjectionRuntime::from_secure_parts(
         std::sync::Arc::clone(&store) as std::sync::Arc<dyn CredentialPersistence>,
         std::sync::Arc::new(registry),
-        std::sync::Arc::new(ops),
         StateSource::LocalEncrypted,
     )
     .expect("projection runtime");
@@ -522,15 +518,11 @@ async fn the_projection_runtime_hands_out_an_owned_observer() {
     let store = std::sync::Arc::new(store);
     let mut registry = crate::CredentialRegistry::new();
     registry
-        .register(BearerTokenCredential, "observe-test")
+        .register(&BearerTokenCredential)
         .expect("fixture registration is unique");
-    let mut ops = crate::DispatchOps::new();
-    crate::register_runtime_ops::<BearerTokenCredential, crate::ErasedPendingStore>(&mut ops)
-        .expect("fixture ops registration is unique");
     let runtime = crate::CredentialProjectionRuntime::from_secure_parts(
         std::sync::Arc::clone(&store) as std::sync::Arc<dyn CredentialPersistence>,
         std::sync::Arc::new(registry),
-        std::sync::Arc::new(ops),
         StateSource::LocalEncrypted,
     )
     .expect("projection runtime");

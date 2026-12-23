@@ -322,7 +322,7 @@ impl RuntimeRepairHarness {
         let execution_event_bus = EventBus::<ExecutionEvent>::new(EXECUTION_EVENT_BUFFER);
         let execution_event_subscriber = execution_event_bus.subscribe();
         let engine_clock: Arc<dyn Clock> = self.evidence_controls.clock();
-        let (worker_builder, _worker_metrics, _) =
+        let (worker_builder, _worker_metrics) =
             nebula_deployment::worker::build_core_flavor_runtime_for_runtime_repair_red(
                 worker_projection.execution_stores,
                 worker_projection.turn_handoff,

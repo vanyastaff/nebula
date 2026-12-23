@@ -25,6 +25,31 @@ changes are expected between minor releases — call them out here.
   | `CredentialService::from_secure_parts(store, resolver, ..)` | pass the `RefreshCoordinator` and the `RefreshTransport` in its place |
   | metrics `nebula_credential_refresh_coord_circuit_total` and `nebula_credential_resolver_reauth_persist_cas_exhausted_total` | none; only the removed path counted them |
 
+- **A credential type is registered once, by the plugin that contributes it.**
+  It used to need three registrations that nothing connected: the plugin, a
+  `CredentialRegistry` and a `DispatchOps` table, the last two repeated by hand
+  in the server and in the worker. A type a third-party plugin contributed was
+  accepted in a workflow and could not run. `PluginRegistry::freeze` now fills
+  one `CredentialRegistry` with the definition and the operations of every
+  contributed type, and refuses a type that cannot run
+  (`PLUGIN_FREEZE:CREDENTIAL_ADMISSION`).
+
+  | Before | After |
+  |---|---|
+  | `DispatchOps`, `register_runtime_ops`, `register_interactive_ops`, `register_refreshable_ops`, `register_revocable_ops`, `register_testable_ops`, `DispatchError` | delete; the type brings its operations |
+  | `registry.register(MyCredential, "my-crate")` | `registry.register(&MyCredential)`, or contribute it from a plugin and take `FrozenPluginRegistry::credential_registry` |
+  | `register_builtins(&mut registry)` | the `core` plugin contributes the built-in types |
+  | `CredentialService::from_secure_parts(.., registry, ops, ..)`, `CredentialProjectionRuntime::from_secure_parts(store, registry, ops, source)` | the same without `ops` |
+  | `registry.is_refreshable(key)` and the like, `CredentialRegistry::resolve*` | `registry.capabilities_of(key)`, `registry.definition(key)` |
+  | `contract::plugin_capability_report::Is*` written by hand | write the type with `#[credential]` |
+  | `CredentialServiceError::CapabilityWithoutOps` | none; it cannot happen |
+
+  `Credential::State` must now implement `StateWireFingerprint` and
+  `Credential::Scheme` must implement `Zeroize`; both were required before by
+  the registration of the operations, so a type that could run has them. A
+  stored credential whose type is not registered answers `TypeUnknown` to
+  refresh, test and revoke, where it answered `CapabilityUnsupported`.
+
 - **`Provider::on_credential_refresh` says what it did with the instance.** It
   returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
   `Applied` when the instance works with the new credential, `Replace` when it
@@ -352,6 +377,15 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **The first ready resource: an HTTP API.** The new `http` plugin
+  (`nebula-plugin-http`) is linked into the server and the worker.
+  - `http.api` is the resource: a base URL, limits of a request and at most one
+    credential of the types `bearer_token`, `api_key`, `basic_auth` and `oauth2`.
+    Every run that uses it shares its connections.
+  - `http.request` is the action: a method, a path, a query, headers and a body
+    in; the status, the headers and the body out.
+  - It connects to public addresses only. `NEBULA_HTTP_PRIVATE_NETWORK=allow` on
+    the server and on `nebula-worker` opens the network they run in.
 - **A resource or an action can take a built-in credential type.** The `core`
   plugin contributes `api_key`, `basic_auth`, `bearer_token`, `oauth2` and
   `signing_key`, and a plugin that uses one of them declares a dependency on

@@ -29,8 +29,9 @@
 use std::future::Future;
 
 use nebula_component::{Component, kind};
+use zeroize::Zeroize;
 
-use super::CredentialState;
+use super::{CredentialState, StateWireFingerprint};
 use crate::{AuthScheme, CredentialContext, error::CredentialError, resolve::StaticResolveResult};
 
 /// Unified trait for all credential types.
@@ -127,12 +128,16 @@ use crate::{AuthScheme, CredentialContext, error::CredentialError, resolve::Stat
 /// ```
 pub trait Credential: Component<Kind = kind::Credential> {
     /// What this credential produces — the consumer-facing auth material.
-    type Scheme: AuthScheme;
+    /// Consumers hold it in a [`CredentialGuard`](crate::CredentialGuard),
+    /// which wipes it on drop.
+    type Scheme: AuthScheme + Zeroize;
 
     /// What gets stored — may include refresh internals not exposed to
     /// resources. For static credentials: same type as `Scheme`
-    /// (use [`identity_state!`](crate::identity_state) macro).
-    type State: CredentialState;
+    /// (use [`identity_state!`](crate::identity_state) macro). The fingerprint
+    /// (`#[derive(StateWireFingerprint)]`) lets a later build refuse a stored
+    /// shape it does not know.
+    type State: CredentialState + StateWireFingerprint;
 
     /// Project the runtime [`Scheme`] from stored [`State`]. Synchronous,
     /// pure.

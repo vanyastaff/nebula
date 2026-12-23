@@ -201,7 +201,6 @@ impl crate::CredentialPersistence for SlotStore {
 fn fixture() -> (
     SlotStore,
     crate::CredentialRegistry,
-    crate::DispatchOps<ErasedPendingStore>,
     TenantScope,
     CredentialId,
     CredentialKey,
@@ -225,7 +224,6 @@ fn fixture_with_payload(
 ) -> (
     SlotStore,
     crate::CredentialRegistry,
-    crate::DispatchOps<ErasedPendingStore>,
     TenantScope,
     CredentialId,
     CredentialKey,
@@ -262,13 +260,10 @@ fn fixture_with_payload(
     };
     let mut registry = crate::CredentialRegistry::new();
     registry
-        .register(BearerTokenCredential, "slot-test")
+        .register(&BearerTokenCredential)
         .expect("fixture registration is unique");
-    let mut ops = crate::DispatchOps::new();
-    crate::register_runtime_ops::<BearerTokenCredential, ErasedPendingStore>(&mut ops)
-        .expect("fixture ops registration is unique");
     let key = CredentialKey::new(BearerTokenCredential::KEY).expect("fixture key is valid");
-    (store, registry, ops, scope, id, key)
+    (store, registry, scope, id, key)
 }
 
 /// Envelope bytes for the slot surface with caller-supplied overrides for
@@ -294,14 +289,9 @@ fn envelope_payload(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the test helper keeps each security-relevant resolver input explicit"
-)]
 async fn resolve_fixture(
     store: &SlotStore,
     registry: &crate::CredentialRegistry,
-    ops: &crate::DispatchOps<ErasedPendingStore>,
     scope: &TenantScope,
     id: CredentialId,
     key: CredentialKey,
@@ -311,7 +301,6 @@ async fn resolve_fixture(
     resolve_slot_with(
         store,
         registry,
-        ops,
         &StateSource::LocalEncrypted,
         SlotResolutionRequest {
             scope,
@@ -326,11 +315,10 @@ async fn resolve_fixture(
 
 #[tokio::test]
 async fn resolves_opaque_guard_with_authoritative_ordering_metadata() {
-    let (store, registry, ops, scope, id, key) = fixture();
+    let (store, registry, scope, id, key) = fixture();
     let erased = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key.clone(),
@@ -356,7 +344,7 @@ async fn resolves_opaque_guard_with_authoritative_ordering_metadata() {
 /// must not be carried under the stale revision.
 #[tokio::test]
 async fn metadata_carries_the_admission_epoch_of_the_final_status_read() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     let head = CredentialAdmissionEpoch::try_from(3_i64).expect("valid epoch");
     let final_read = CredentialAdmissionEpoch::try_from(5_i64).expect("valid epoch");
     store.head_admission_epoch = head;
@@ -365,7 +353,6 @@ async fn metadata_carries_the_admission_epoch_of_the_final_status_read() {
     let erased = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -389,7 +376,7 @@ fn adapter_metadata_defaults_to_the_first_admission_epoch() {
 
 #[tokio::test]
 async fn owner_qualified_tombstone_is_distinct_from_absence() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     let now = Utc::now();
     store.row = StoredTombstonedCredential::new(
         id,
@@ -405,7 +392,6 @@ async fn owner_qualified_tombstone_is_distinct_from_absence() {
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -419,7 +405,7 @@ async fn owner_qualified_tombstone_is_distinct_from_absence() {
 
 #[tokio::test]
 async fn tombstone_with_wrong_contract_does_not_revoke_the_requested_slot() {
-    let (mut store, registry, ops, scope, id, _) = fixture();
+    let (mut store, registry, scope, id, _) = fixture();
     let now = Utc::now();
     store.row = StoredTombstonedCredential::new(
         id,
@@ -437,7 +423,6 @@ async fn tombstone_with_wrong_contract_does_not_revoke_the_requested_slot() {
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         wrong,
@@ -452,7 +437,7 @@ async fn tombstone_with_wrong_contract_does_not_revoke_the_requested_slot() {
 
 #[tokio::test]
 async fn tombstone_committed_between_head_and_material_read_is_revoked() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     let now = Utc::now();
     store.row_after_head = Some(
         StoredTombstonedCredential::new(
@@ -470,7 +455,6 @@ async fn tombstone_committed_between_head_and_material_read_is_revoked() {
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -484,7 +468,7 @@ async fn tombstone_committed_between_head_and_material_read_is_revoked() {
 
 #[tokio::test]
 async fn wrong_contract_tombstone_committed_after_head_is_not_revoked() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     let now = Utc::now();
     store.row_after_head = Some(
         StoredTombstonedCredential::new(
@@ -503,7 +487,6 @@ async fn wrong_contract_tombstone_committed_after_head_is_not_revoked() {
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -545,14 +528,13 @@ fn renamed(row: &StoredCredential) -> StoredCredential {
 
 #[tokio::test]
 async fn a_rename_between_head_and_material_read_is_read_again() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     store.row_after_head = Some(renamed(&store.row));
     store.stale_heads = AtomicUsize::new(1);
 
     let guard = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -568,13 +550,12 @@ async fn a_rename_between_head_and_material_read_is_read_again() {
 
 #[tokio::test]
 async fn a_row_that_keeps_moving_is_unavailable_not_invalid() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     store.row_after_head = Some(renamed(&store.row));
 
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -594,12 +575,11 @@ async fn a_row_that_keeps_moving_is_unavailable_not_invalid() {
 
 #[tokio::test]
 async fn rejects_wrong_key_before_projection() {
-    let (store, registry, ops, scope, id, _) = fixture();
+    let (store, registry, scope, id, _) = fixture();
     let wrong = CredentialKey::new("shared_key").expect("test key is valid");
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         wrong,
@@ -614,11 +594,10 @@ async fn rejects_wrong_key_before_projection() {
 
 #[tokio::test]
 async fn rejects_missing_capability_before_projection() {
-    let (store, registry, ops, scope, id, key) = fixture();
+    let (store, registry, scope, id, key) = fixture();
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -633,12 +612,11 @@ async fn rejects_missing_capability_before_projection() {
 
 #[tokio::test]
 async fn missing_and_cross_tenant_are_indistinguishable() {
-    let (store, registry, ops, scope, id, key) = fixture();
+    let (store, registry, scope, id, key) = fixture();
     let other_scope = TenantScope::new("other-org", "other-workspace");
     let cross_tenant = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &other_scope,
         id,
         key.clone(),
@@ -650,7 +628,6 @@ async fn missing_and_cross_tenant_are_indistinguishable() {
     let missing = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         CredentialId::new(),
         key,
@@ -667,13 +644,12 @@ async fn missing_and_cross_tenant_are_indistinguishable() {
 
 #[tokio::test]
 async fn cancellation_prevents_guard_publication() {
-    let (store, registry, ops, scope, id, key) = fixture();
+    let (store, registry, scope, id, key) = fixture();
     let cancel = CancellationToken::new();
     cancel.cancel();
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -687,11 +663,10 @@ async fn cancellation_prevents_guard_publication() {
 
 #[tokio::test]
 async fn typed_extraction_rejects_a_different_scheme() {
-    let (store, registry, ops, scope, id, key) = fixture();
+    let (store, registry, scope, id, key) = fixture();
     let erased = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -708,11 +683,10 @@ async fn typed_extraction_rejects_a_different_scheme() {
 
 #[tokio::test]
 async fn debug_and_errors_do_not_expose_projected_secret() {
-    let (store, registry, ops, scope, id, key) = fixture();
+    let (store, registry, scope, id, key) = fixture();
     let erased = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -750,7 +724,7 @@ async fn envelope_wrapped_row_resolves_on_the_slot_surface() {
         crate::state_envelope::encode_state_payload(&token)
     })
     .expect("fixture envelope encodes");
-    let (store, registry, ops, scope, id, key) = fixture_with_payload(
+    let (store, registry, scope, id, key) = fixture_with_payload(
         SecretBytes::from(data),
         <SecretToken as CredentialState>::KIND,
         <SecretToken as CredentialState>::VERSION,
@@ -759,7 +733,6 @@ async fn envelope_wrapped_row_resolves_on_the_slot_surface() {
     let erased = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key.clone(),
@@ -777,7 +750,7 @@ async fn envelope_wrapped_row_resolves_on_the_slot_surface() {
 #[tokio::test]
 async fn envelope_schema_fingerprint_mismatch_refuses_as_stored_state_refused() {
     let honest = <SecretToken as StateWireFingerprint>::SCHEMA_FINGERPRINT;
-    let (store, registry, ops, scope, id, key) = fixture_with_payload(
+    let (store, registry, scope, id, key) = fixture_with_payload(
         SecretBytes::new(envelope_payload(
             Some(honest ^ 0x0000_0000_0000_0001),
             None,
@@ -790,7 +763,6 @@ async fn envelope_schema_fingerprint_mismatch_refuses_as_stored_state_refused() 
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -813,7 +785,7 @@ async fn envelope_schema_fingerprint_mismatch_refuses_as_stored_state_refused() 
 
 #[tokio::test]
 async fn envelope_kind_tag_mismatch_refuses_as_stored_state_refused() {
-    let (store, registry, ops, scope, id, key) = fixture_with_payload(
+    let (store, registry, scope, id, key) = fixture_with_payload(
         SecretBytes::new(envelope_payload(None, Some("intruder_kind"), None)),
         <SecretToken as CredentialState>::KIND,
         <SecretToken as CredentialState>::VERSION,
@@ -822,7 +794,6 @@ async fn envelope_kind_tag_mismatch_refuses_as_stored_state_refused() {
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -843,7 +814,7 @@ async fn envelope_kind_tag_mismatch_refuses_as_stored_state_refused() {
 #[tokio::test]
 async fn envelope_unsupported_version_refuses_as_stored_state_refused() {
     let future = <SecretToken as CredentialState>::VERSION + 1;
-    let (store, registry, ops, scope, id, key) = fixture_with_payload(
+    let (store, registry, scope, id, key) = fixture_with_payload(
         SecretBytes::new(envelope_payload(None, None, Some(future))),
         <SecretToken as CredentialState>::KIND,
         future,
@@ -852,7 +823,6 @@ async fn envelope_unsupported_version_refuses_as_stored_state_refused() {
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -885,7 +855,7 @@ async fn legacy_payload_with_future_row_version_refuses_as_stored_state_refused(
     let token = SecretToken::new(SecretString::new(SECRET_CANARY));
     let data = crate::serde_secret::expose_for_serialization(|| serde_json::to_vec(&token))
         .expect("test token serializes");
-    let (store, registry, ops, scope, id, key) = fixture_with_payload(
+    let (store, registry, scope, id, key) = fixture_with_payload(
         SecretBytes::new(data),
         <SecretToken as CredentialState>::KIND,
         future,
@@ -894,7 +864,6 @@ async fn legacy_payload_with_future_row_version_refuses_as_stored_state_refused(
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -917,14 +886,13 @@ async fn legacy_payload_with_future_row_version_refuses_as_stored_state_refused(
 
 #[tokio::test]
 async fn projection_metadata_uses_durable_owner_without_interactive_binding() {
-    let (store, registry, ops, scope, id, key) = fixture();
+    let (store, registry, scope, id, key) = fixture();
     let bound = scope.clone().with_authentication_binding(
         crate::CredentialAuthenticationBinding::parse("A".repeat(43)).expect("binding"),
     );
     let guard = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &bound,
         id,
         key.clone(),
@@ -943,7 +911,7 @@ async fn projection_metadata_uses_durable_owner_without_interactive_binding() {
 /// provider call.
 #[tokio::test(start_paused = true)]
 async fn a_projection_joins_a_refresh_in_flight() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     store.in_flight = Some((
         nebula_storage_port::store::CredentialOperationKind::Refresh,
         AtomicUsize::new(3),
@@ -952,7 +920,6 @@ async fn a_projection_joins_a_refresh_in_flight() {
     let _guard = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -973,7 +940,7 @@ async fn a_projection_joins_a_refresh_in_flight() {
 /// hint, never as a blocked credential.
 #[tokio::test(start_paused = true)]
 async fn a_refresh_outstanding_at_the_bound_is_busy_not_blocked() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     store.in_flight = Some((
         nebula_storage_port::store::CredentialOperationKind::Refresh,
         AtomicUsize::new(usize::MAX),
@@ -982,7 +949,6 @@ async fn a_refresh_outstanding_at_the_bound_is_busy_not_blocked() {
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -1002,7 +968,7 @@ async fn a_refresh_outstanding_at_the_bound_is_busy_not_blocked() {
 /// A revoke in flight is never joined: the projection is refused at once.
 #[tokio::test(start_paused = true)]
 async fn a_revoke_in_flight_is_refused_without_waiting() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     store.in_flight = Some((
         nebula_storage_port::store::CredentialOperationKind::Revoke,
         AtomicUsize::new(usize::MAX),
@@ -1011,7 +977,6 @@ async fn a_revoke_in_flight_is_refused_without_waiting() {
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,
@@ -1032,7 +997,7 @@ async fn a_revoke_in_flight_is_refused_without_waiting() {
 /// Cancelling a projection while it waits for a refresh ends the wait.
 #[tokio::test(start_paused = true)]
 async fn cancelling_a_joined_projection_ends_the_wait() {
-    let (mut store, registry, ops, scope, id, key) = fixture();
+    let (mut store, registry, scope, id, key) = fixture();
     store.in_flight = Some((
         nebula_storage_port::store::CredentialOperationKind::Refresh,
         AtomicUsize::new(usize::MAX),
@@ -1047,7 +1012,6 @@ async fn cancelling_a_joined_projection_ends_the_wait() {
     let error = resolve_fixture(
         &store,
         &registry,
-        &ops,
         &scope,
         id,
         key,

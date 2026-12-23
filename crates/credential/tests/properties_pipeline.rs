@@ -35,9 +35,7 @@ fn assert_issue(report: &ValidationReport, code: &str, path: &str) {
 #[test]
 fn metadata_schema_is_schema_of_properties() {
     let mut registry = CredentialRegistry::new();
-    registry
-        .register(ApiKeyCredential, "properties-pipeline-test")
-        .unwrap();
+    registry.register(&ApiKeyCredential).unwrap();
     let metadata = registry.definition(ApiKeyCredential::KEY).unwrap();
     let schema = schema_of::<<ApiKeyCredential as Component>::Config>().unwrap();
     assert_eq!(metadata.base().schema(), &schema);
@@ -292,7 +290,7 @@ fn a_setup_form_cannot_take_options_from_a_source() {
     let mut registry = CredentialRegistry::new();
 
     let error = registry
-        .register(LoadedOptionsCredential, "properties-pipeline-test")
+        .register(&LoadedOptionsCredential)
         .expect_err("no request loads the options of a setup form");
 
     assert_matches!(

@@ -17,8 +17,7 @@ use std::{num::NonZeroU32, str::FromStr, time::Duration};
 
 use nebula_credential::{
     BearerTokenCredential, Component, CredentialProjectionRuntime, CredentialRegistry,
-    CredentialState, DispatchOps, ErasedPendingStore, SecretString, StateSource,
-    register_runtime_ops, scheme::SecretToken,
+    CredentialState, SecretString, StateSource, scheme::SecretToken,
 };
 use nebula_resource::call::{
     Cost, Effect, Operation, OperationCx, OperationError, PinSlots, ResourceHandle, SentState,
@@ -553,23 +552,15 @@ impl SqliteFixture {
 
         let mut registry = CredentialRegistry::new();
         registry
-            .register(BearerTokenCredential, "nebula-engine-test")
+            .register(&BearerTokenCredential)
             .expect("bearer registration");
         registry
-            .register(nebula_credential::BasicAuthCredential, "nebula-engine-test")
+            .register(&nebula_credential::BasicAuthCredential)
             .expect("basic auth registration");
-        let mut ops = DispatchOps::<ErasedPendingStore>::new();
-        register_runtime_ops::<BearerTokenCredential, ErasedPendingStore>(&mut ops)
-            .expect("runtime ops");
-        register_runtime_ops::<nebula_credential::BasicAuthCredential, ErasedPendingStore>(
-            &mut ops,
-        )
-        .expect("basic auth runtime ops");
         let runtime = Arc::new(
             CredentialProjectionRuntime::from_secure_parts(
                 Arc::clone(&store),
                 Arc::new(registry),
-                Arc::new(ops),
                 StateSource::LocalEncrypted,
             )
             .expect("projection runtime"),

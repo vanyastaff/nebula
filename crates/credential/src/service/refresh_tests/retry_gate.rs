@@ -68,7 +68,7 @@ async fn a_misdeclared_local_completion_is_refused_and_gated() {
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
 
-    let error = Replica::new(MisdeclaredCredential, &store, &claims, &provider)
+    let error = Replica::new(&MisdeclaredCredential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("a provider credential must not complete without its provider");
@@ -97,7 +97,7 @@ async fn a_misdeclared_local_completion_is_refused_and_gated() {
     assert_eq!(state.token, "live", "the changed state must not be stored");
 
     let other_claims = Arc::new(ScriptedClaims::default());
-    let error = Replica::new(MisdeclaredCredential, &store, &other_claims, &provider)
+    let error = Replica::new(&MisdeclaredCredential, &store, &other_claims, &provider)
         .refresh()
         .await
         .expect_err("the stored gate binds the other replica");
@@ -124,7 +124,7 @@ async fn a_failure_before_dispatch_is_gated_before_the_claim_is_released() {
     )));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -147,7 +147,7 @@ async fn a_failure_before_dispatch_is_gated_before_the_claim_is_released() {
     claims.assert_released().await;
 
     let other_claims = Arc::new(ScriptedClaims::default());
-    let error = Replica::new(OAuth2Credential, &store, &other_claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &other_claims, &provider)
         .refresh()
         .await
         .expect_err("a restarted process must honour the stored gate");
@@ -164,7 +164,7 @@ async fn a_gated_refresh_is_not_counted_as_a_coordinated_result() {
     let store = Arc::new(ScriptedStore::new(oauth2_row()));
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidClient));
     Replica::new(
-        OAuth2Credential,
+        &OAuth2Credential,
         &store,
         &Arc::new(ScriptedClaims::default()),
         &provider,
@@ -174,7 +174,7 @@ async fn a_gated_refresh_is_not_counted_as_a_coordinated_result() {
     .expect_err("the first refusal stores the gate");
 
     let claims = Arc::new(ScriptedClaims::default());
-    let restarted = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let restarted = Replica::new(&OAuth2Credential, &store, &claims, &provider);
     let error = restarted
         .refresh()
         .await
@@ -198,7 +198,7 @@ async fn a_rename_racing_the_gate_does_not_repeat_the_provider_call() {
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::InvalidClient));
 
-    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("the provider refused the client");
@@ -217,7 +217,7 @@ async fn a_rename_racing_the_gate_does_not_repeat_the_provider_call() {
     ));
     claims.assert_released().await;
 
-    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("the merged gate binds the other replica");
@@ -236,7 +236,7 @@ async fn a_gate_that_cannot_be_stored_keeps_the_claim() {
     ));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::ServerError));
-    let replica = Replica::new(DeferredCredential, &store, &claims, &provider);
+    let replica = Replica::new(&DeferredCredential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -264,7 +264,7 @@ async fn a_timed_gate_blocks_every_replica_until_the_store_clock_passes_it() {
     )));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::ServerError));
-    let replica = || Replica::new(DeferredCredential, &store, &claims, &provider);
+    let replica = || Replica::new(&DeferredCredential, &store, &claims, &provider);
 
     let error = replica()
         .refresh()
@@ -402,7 +402,7 @@ async fn a_gate_on_newer_material_is_reported_to_a_superseded_refresh() {
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
 
-    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("the newer material cannot be refreshed");
@@ -424,7 +424,7 @@ async fn a_permanent_gate_is_not_replaced_by_a_timed_one() {
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::ServerError));
 
-    let error = Replica::new(DeferredCredential, &store, &claims, &provider)
+    let error = Replica::new(&DeferredCredential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("the provider asked for a later retry");

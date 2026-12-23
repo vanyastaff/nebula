@@ -10,18 +10,16 @@
 //! - one capability sub-trait impl per capability **method** supplied
 //!   (`refresh` ⇒ `Refreshable`, `revoke` ⇒ `Revocable`, `test` ⇒ `Testable`,
 //!   `continue_resolve` ⇒ `Interactive`, `release` ⇒ `Dynamic`),
-//! - the five `plugin_capability_report::IsX` consts (`true` exactly for the
-//!   capabilities whose method is present).
+//! - one `DeclaresCredentialOperations` impl that lists the operations of the
+//!   type, from which the registry builds the entry that runs it.
 //!
 //! # Why an attribute macro and not a richer `#[derive]`
 //!
 //! Capability is **inferred from method presence**, never declared. There is
 //! no `capabilities(refreshable)` flag that could disagree with the impl — a
-//! credential is `Refreshable` *iff* it has a `refresh` method, so the
-//! capability-report consts can never lie about what the type implements. This preserves the `E0046` compile-gate that the
-//! capability sub-trait split bought (declaring a capability you did not
-//! implement is unrepresentable) while collapsing the separate declaration
-//! sites (trait impl + sub-trait impl + `IsX` const) into one.
+//! credential is `Refreshable` *iff* it has a `refresh` method. The declared
+//! operations come from the same methods, and each is bounded by its sub-trait,
+//! so they can neither miss a capability the type has nor name one it lacks.
 //!
 //! # Container arguments (`#[credential(...)]`)
 //!
@@ -341,46 +339,25 @@ fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStre
         }
     });
 
-    // ── capability report consts ──────────────────────────────────────────
-    let is_interactive = items.begin.is_some();
-    let is_refreshable = items.refresh.is_some();
-    let refresh_policy_report = if is_refreshable {
-        quote! { Some(<Self as ::nebula_credential::Refreshable>::REFRESH_POLICY) }
-    } else {
-        quote! { None }
-    };
-    let is_revocable = items.revoke.is_some();
-    let is_testable = items.test.is_some();
-    let is_dynamic = items.release.is_some();
-    let capability_impls = quote! {
+    // ── declared operations ───────────────────────────────────────────────
+    let operations = [
+        (items.begin.is_some(), quote!(.interactive())),
+        (items.refresh.is_some(), quote!(.refreshable())),
+        (items.revoke.is_some(), quote!(.revocable())),
+        (items.test.is_some(), quote!(.testable())),
+        (items.release.is_some(), quote!(.dynamic())),
+    ]
+    .into_iter()
+    .filter_map(|(implemented, operation)| implemented.then_some(operation));
+    let operations_impl = quote! {
         #fwd
-        impl #impl_generics
-            ::nebula_credential::contract::plugin_capability_report::IsInteractive
-            for #self_ty #where_clause
-        { const VALUE: bool = #is_interactive; }
-        #fwd
-        impl #impl_generics
-            ::nebula_credential::contract::plugin_capability_report::IsRefreshable
+        impl #impl_generics ::nebula_credential::contract::DeclaresCredentialOperations
             for #self_ty #where_clause
         {
-            const VALUE: bool = #is_refreshable;
-            const POLICY: Option<::nebula_credential::RefreshPolicy> = #refresh_policy_report;
+            fn operations() -> ::nebula_credential::contract::CredentialOperations<Self> {
+                ::nebula_credential::contract::CredentialOperations::new() #(#operations)*
+            }
         }
-        #fwd
-        impl #impl_generics
-            ::nebula_credential::contract::plugin_capability_report::IsRevocable
-            for #self_ty #where_clause
-        { const VALUE: bool = #is_revocable; }
-        #fwd
-        impl #impl_generics
-            ::nebula_credential::contract::plugin_capability_report::IsTestable
-            for #self_ty #where_clause
-        { const VALUE: bool = #is_testable; }
-        #fwd
-        impl #impl_generics
-            ::nebula_credential::contract::plugin_capability_report::IsDynamic
-            for #self_ty #where_clause
-        { const VALUE: bool = #is_dynamic; }
     };
 
     Ok(quote! {
@@ -390,7 +367,7 @@ fn expand_inner(args: TokenStream2, input: TokenStream) -> syn::Result<TokenStre
         #testable_impl
         #interactive_impl
         #dynamic_impl
-        #capability_impls
+        #operations_impl
     })
 }
 

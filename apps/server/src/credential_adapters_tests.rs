@@ -45,8 +45,8 @@ fn catalog_snapshot_preserves_every_registered_definition() {
     use nebula_credential::{ApiKeyCredential, BasicAuthCredential, CredentialRegistry};
 
     let mut registry = CredentialRegistry::new();
-    registry.register(ApiKeyCredential, "test").unwrap();
-    registry.register(BasicAuthCredential, "test").unwrap();
+    registry.register(&ApiKeyCredential).unwrap();
+    registry.register(&BasicAuthCredential).unwrap();
     let registry = Arc::new(registry);
     let port = RegistryCredentialSchema::new(Arc::clone(&registry))
         .expect("all registered schemas export");

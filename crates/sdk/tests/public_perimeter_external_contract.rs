@@ -499,11 +499,9 @@ fn macro_private_surface_matches_the_explicit_allowlist() {
                     key_of, kind, metadata_name, schema_of,
                 };
                 pub mod contract {
-                    pub mod plugin_capability_report {
-                        pub use nebula_credential::contract::plugin_capability_report::{
-                            IsDynamic, IsInteractive, IsRefreshable, IsRevocable, IsTestable,
-                        };
-                    }
+                    pub use nebula_credential::contract::{
+                        CredentialOperations, DeclaresCredentialOperations,
+                    };
                 }
             }
             pub mod plugin {

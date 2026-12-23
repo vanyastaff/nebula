@@ -328,7 +328,7 @@ async fn an_operation_the_credential_type_lacks_takes_no_claim() {
     let local = Arc::new(ScriptedStore::new(test_state_row::<LocalCredential>(
         "live",
     )));
-    let revoke = Replica::new(LocalCredential, &local, &claims, &provider)
+    let revoke = Replica::new(&LocalCredential, &local, &claims, &provider)
         .revoke()
         .await
         .expect_err("this credential cannot be revoked");

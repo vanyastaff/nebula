@@ -274,8 +274,8 @@ Execution-time slot resolution crosses one object-safe `CredentialSlotResolver` 
 resolver first performs an owner-qualified `get_head`, so missing and cross-tenant identifiers are
 indistinguishable and key/capability rejection occurs before the encryption layer decrypts state.
 Only after those checks pass does it load material, re-check the id, key, revision, material epoch,
-state kind/version, and reauthentication bit against the validated head, then dispatch the
-monomorphized projection registered in `DispatchOps`. Callers receive an opaque
+state kind/version, and reauthentication bit against the validated head, then run the projection
+the credential type was registered with. Callers receive an opaque
 `ErasedCredentialGuard`, never `CredentialSnapshot` or raw `Any`; checked typed extraction is the
 only way to recover `CredentialGuard<S>`. Its secret-free metadata carries both material epoch and
 aggregate revision so resource slots can reject stale replacement attempts.
@@ -320,11 +320,26 @@ refresh join (`REFRESH_JOIN_*`, `REFRESH_BUSY_RETRY_AFTER`) is public so the res
 per-acquire read joins a refresh in flight for the same time as slot projection.
 
 `CredentialProjectionRuntime::from_secure_parts` is the worker composition surface for that
-boundary. It accepts only an already-secured `CredentialPersistence`, `CredentialRegistry`,
-`DispatchOps`, and `StateSource`. Construction proves every registered key has a base projector and
-that every advertised capability has a matching operation closure. It deliberately cannot own or
-construct refresh coordination, lease lifecycle, reclaim tasks, pending acquisition state, or
-management command authority; those remain in the server management runtime.
+boundary. It accepts only an already-secured `CredentialPersistence`, `CredentialRegistry`, and
+`StateSource`, and refuses a registry with a leased (`Dynamic`) type, because a worker owns no lease
+lifecycle. It deliberately cannot own or construct refresh coordination, lease lifecycle, reclaim
+tasks, pending acquisition state, or management command authority; those remain in the server
+management runtime.
+
+### One table of types
+
+`CredentialRegistry` holds, per key, the admitted `CredentialDefinition` and the operations of the
+type: a `Copy` set of function pointers taken from the type's `Credential` and capability
+implementations. `#[credential]` writes the one declaration they come from
+(`DeclaresCredentialOperations`), and the capability bits are read off the same declaration. A type
+therefore cannot be listed without being able to run, or advertise a capability it has no operation
+for, and there is nothing for a composition root to keep in step by hand.
+
+The registry is filled in one place, `PluginRegistry::freeze` in `nebula-plugin`, from what the
+plugins contribute; the built-in types come from the `core` plugin like any other. Server and
+worker take it from the same frozen plugin set their plans are compiled against. Types are admitted
+in the order of their keys, so the first refusal is the same on every start, and a refused type
+stops the freeze.
 
 `nebula-sdk` is the sole supported Rust surface. Its credential authoring contract exposes
 `Credential` on `Component`, the shared `Metadata`, typed `Config`, the `#[credential]` impl
@@ -389,8 +404,8 @@ Each item carries the ADR's own state as of 2026-06-12, then what the tree shows
   `ResourceFactory::register_and_bind` while the worker's reconciliation driver is live;
   bindings are installed before registration is published and removed during retirement.
   The worker enables rotation and supervises durable credential scans without requiring
-  an event bus. This serves linked plugins with resource factories; CorePlugin still
-  supplies no resource kinds.
+  an event bus. This serves linked plugins with resource factories, such as the
+  `http` plugin and its `http.api` kind.
 
 ADR-0088 lives in the maintainers' private design vault rather than this repository, so its own
 2026-06-12 status table cannot be amended here. What this section does instead is put the residue
