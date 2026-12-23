@@ -296,6 +296,25 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A resource or an action can take a built-in credential type.** The `core`
+  plugin contributes `api_key`, `basic_auth`, `bearer_token`, `oauth2` and
+  `signing_key`, and a plugin that uses one of them declares a dependency on
+  `core`. A workflow plan with such a slot was always refused before, because no
+  plugin was allowed to contribute a type outside its own namespace.
+- `bearer_token` credentials can be stored: the server and the worker register
+  the type.
+- `#[credential(optional)]` on a `CredentialSlot` field: a stored resource may
+  leave the slot unbound. A slot that was bound and lost its credential is still
+  refused.
+- The HTTP adapter of `nebula-sdk`:
+  - `AddressPolicy::PublicOnly` with `HttpTransport::with_address_policy`: a call
+    never connects to a private, loopback or link-local address, also when a
+    public name resolves to one.
+  - `HttpTransport::with_api_key_header` names the header of an API key.
+  - `Request::accept_rejections` gives the action the answer of a refused call
+    (404, 422 and other permanent 4xx) instead of an error.
+  - `Request::header` takes a name known only at run time.
+
 - `Manager::install_credential_row` puts new credential material into a running
   row, and `ManagedResourceView::installed_credential` says which one it holds.
 

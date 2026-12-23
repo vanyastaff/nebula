@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use nebula_api::ports::credential_schema::CredentialSchemaPort;
 use nebula_credential::{
-    ApiKeyCredential, BasicAuthCredential, Capabilities, CredentialObserver, CredentialRegistry,
-    CredentialService, CredentialServiceError, DispatchError, DispatchOps, ErasedPendingStore,
-    EventMetricObserver, OAuth2Credential, SigningKeyCredential, StateSource,
+    ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, Capabilities, CredentialObserver,
+    CredentialRegistry, CredentialService, CredentialServiceError, DispatchError, DispatchOps,
+    ErasedPendingStore, EventMetricObserver, OAuth2Credential, SigningKeyCredential, StateSource,
     register_interactive_ops, register_refreshable_ops, register_runtime_ops,
     runtime::{
         CredentialLifecycleRuntime, CredentialRefreshSchedulerConfig,
@@ -512,6 +512,7 @@ fn first_party_registry() -> Result<CredentialRegistry, nebula_credential::Regis
     let mut registry = CredentialRegistry::new();
     registry.register(ApiKeyCredential, "nebula-credential")?;
     registry.register(BasicAuthCredential, "nebula-credential")?;
+    registry.register(BearerTokenCredential, "nebula-credential")?;
     registry.register(OAuth2Credential, "nebula-credential")?;
     registry.register(SigningKeyCredential, "nebula-credential")?;
     Ok(registry)
@@ -521,6 +522,7 @@ fn first_party_ops() -> Result<DispatchOps<ErasedPendingStore>, DispatchError> {
     let mut ops = DispatchOps::new();
     register_runtime_ops::<ApiKeyCredential, ErasedPendingStore>(&mut ops)?;
     register_runtime_ops::<BasicAuthCredential, ErasedPendingStore>(&mut ops)?;
+    register_runtime_ops::<BearerTokenCredential, ErasedPendingStore>(&mut ops)?;
     register_runtime_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
     register_interactive_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
     register_refreshable_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
@@ -676,6 +678,26 @@ mod tests {
         assert_ne!(first, second);
         assert!(first.as_str().starts_with("nebula-server:"));
         assert!(second.as_str().starts_with("nebula-server:"));
+    }
+
+    /// A plan may name any credential type the linked plugins contribute, so
+    /// this process has to know every one of them.
+    #[test]
+    fn the_plugin_set_contributes_exactly_the_registered_credential_types() {
+        let registry = first_party_registry().expect("first-party registry composes");
+        let release = nebula_deployment::CoreRelease::new(
+            nebula_core::ArtifactSetDigest::from_bytes([0; 32]),
+        )
+        .expect("the linked plugins are admitted")
+        .into_registry();
+        let contributed: std::collections::BTreeSet<String> = release
+            .all_credentials()
+            .map(|(_, credential)| credential.key().to_string())
+            .collect();
+        assert_eq!(
+            contributed,
+            registry.iter_keys().map(str::to_owned).collect()
+        );
     }
 
     #[test]

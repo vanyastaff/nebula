@@ -4,6 +4,9 @@ The first-party **`core`** plugin: a set of pure, in-process actions that cover
 the everyday building blocks of a workflow — filtering, sorting, aggregation,
 reshaping, branching, batching, time arithmetic, and a durable timer wait.
 
+It also contributes the built-in credential types, see
+[Credential types](#credential-types).
+
 Every action is **pure**: no I/O, no credentials, no resources. Inputs and
 outputs are plain JSON (`serde_json::Value`), and errors are typed
 (`ActionError::Fatal`) — there are no `unwrap`/`panic` on reachable paths.
@@ -28,6 +31,26 @@ outputs are plain JSON (`serde_json::Value`), and errors are typed
 Numeric comparisons (`sort`, `if`/`switch` ordered ops, `aggregate` min/max)
 compare integers **exactly** — large 64-bit IDs are not collapsed through `f64`.
 
+## Credential types
+
+`core` contributes the types `nebula-credential` ships and a deployment can
+store: `api_key`, `basic_auth`, `bearer_token`, `oauth2` and `signing_key`. The
+server and the worker register the same set, and a test in each of them compares
+the two.
+
+A workflow plan finds a credential type through the plugin that contributes it.
+A plugin whose action or resource declares a slot of one of these types depends
+on `core` in its manifest:
+
+```rust,ignore
+PluginManifest::builder("mail", metadata_name!("Mail"))
+    .description("Sends mail.")
+    .dependency(PluginDependency::new(plugin_key!("core"), VersionReq::parse("^2.1")?))
+    .build()?
+```
+
+Without the dependency the compiler refuses a plan that uses the slot.
+
 ## Input schemas
 
 Each input advertises a checked, cached record schema through `HasSchema`.
@@ -37,7 +60,7 @@ advertise `Any`.
 
 These input contracts use catalog interface version `2.0.0`; `core.delay`
 retains `1.0.0` because its schema is unchanged. The core plugin bundle is
-`2.0.0`. These entity versions are independent of the Rust package version.
+`2.1.0`. These entity versions are independent of the Rust package version.
 Recorded plans keep their exact catalog revision and are not rebound to the
 new schemas implicitly.
 

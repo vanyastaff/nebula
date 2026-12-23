@@ -13,7 +13,8 @@ use crate::ports::credential_schema::{
 };
 #[cfg(any(test, feature = "test-util"))]
 use nebula_credential::{
-    ApiKeyCredential, BasicAuthCredential, OAuth2Credential, SigningKeyCredential,
+    ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, OAuth2Credential,
+    SigningKeyCredential,
 };
 use nebula_credential::{Capabilities, CredentialDefinition, CredentialRegistry};
 use nebula_schema::{JsonSchemaExportError, ValidSchema};
@@ -124,6 +125,7 @@ pub(crate) fn default_registry() -> Result<CredentialRegistry, nebula_credential
     let mut registry = CredentialRegistry::new();
     registry.register(ApiKeyCredential, "nebula-credential")?;
     registry.register(BasicAuthCredential, "nebula-credential")?;
+    registry.register(BearerTokenCredential, "nebula-credential")?;
     registry.register(OAuth2Credential, "nebula-credential")?;
     // signing_key: static non-interactive credential used for webhook HMAC
     // secrets (Standard Webhooks `whsec_` format).
@@ -171,7 +173,13 @@ mod tests {
         // The composition default mirrors the curated first-party set.
         let default = try_default_registry_port().expect("first-party set registers (unique KEYs)");
         let listed = default.list_types();
-        for k in ["api_key", "basic_auth", "oauth2", "signing_key"] {
+        for k in [
+            "api_key",
+            "basic_auth",
+            "bearer_token",
+            "oauth2",
+            "signing_key",
+        ] {
             assert!(
                 listed.iter().any(|t| t.key == k),
                 "default port must register {k}; got {:?}",
