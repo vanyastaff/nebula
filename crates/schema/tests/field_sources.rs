@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use nebula_schema::{
     AuthoredValue, FieldKey, FieldSource, FormField, HasSchema, LoaderContext, LoaderRegistry,
-    OptionSource, Property, PropertyTypeContract, Schema, SchemaDirection, SelectOption,
-    SourceField, SourceRequest, ValidSchema, ValidationError, field_key, loaders_of,
+    LoaderResult, OptionSource, Property, PropertyTypeContract, Schema, SchemaDirection,
+    SelectOption, SourceField, SourceRequest, ValidSchema, ValidationError, field_key, loaders_of,
 };
 use pretty_assertions::assert_eq;
 use rstest::rstest;
@@ -162,9 +162,7 @@ struct SameKey;
 impl OptionSource for SameKey {
     const KEY: &'static str = Columns::KEY;
 
-    async fn load(
-        _: LoaderContext,
-    ) -> Result<nebula_schema::LoaderResult<SelectOption>, ValidationError> {
+    async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
         Ok(vec![].into())
     }
 }
@@ -234,6 +232,37 @@ async fn fields_a_form_cannot_offer_fail_without_naming_them(#[case] fields: Vec
 
     assert_eq!(error.code(), "loader.failed");
     assert!(!format!("{error} {error:?}").contains("private-column"));
+}
+
+#[tokio::test]
+async fn a_page_of_fields_is_not_taken_for_the_whole_record() {
+    let schema = Insert::schema().unwrap();
+    let registry = LoaderRegistry::new().register_record(Columns::KEY, |_| async {
+        Ok(LoaderResult::page(column(Property::string), "more"))
+    });
+    let error = fields_of(&schema, &registry, SourceRequest::new("/row", json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "loader.failed");
+}
+
+#[test]
+fn forbidding_expressions_on_the_record_covers_every_value_in_it() {
+    let schema = Schema::builder()
+        .property(
+            Property::dynamic(field_key!("row"))
+                .source::<Columns>()
+                .no_expression(),
+        )
+        .build()
+        .unwrap();
+    let input = json!({"row": {"any": [{"name": "{{ $json.x }}"}]}});
+    let error = schema
+        .validate(AuthoredValue::from_template_json(input).unwrap())
+        .unwrap_err();
+    let error = error.errors().next().unwrap();
+    assert_eq!(error.code(), "expression.forbidden");
+    assert_eq!(error.path().to_string(), "/row/any/0/name");
 }
 
 #[tokio::test]

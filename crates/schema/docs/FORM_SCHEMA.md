@@ -151,7 +151,8 @@ struct Insert {
 - The source describes the form and does not decide what is valid. The server
   checks that the value is an object and lets any of its values be an
   expression; the component checks the rest, because the table may have changed
-  since the form was filled in.
+  since the form was filled in. To forbid expressions, do it on the map itself:
+  that covers every value in it.
 - For a value of any shape, use `serde_json::Value`, which becomes `json`.
 
 ## Document
