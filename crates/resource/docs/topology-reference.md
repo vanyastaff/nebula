@@ -299,9 +299,12 @@ manager.register(RegistrationSpec {
   `Unbounded` row counts no leases, so a cap registered over it starts empty.
 - **`Exclusive` never overlaps two instances.** After a config reload or a
   replacement the next instance is created only once `destroy` of the previous
-  one ended; an acquire that comes in between waits for it, up to its deadline.
-  A custom topology gets the same by returning `true` from
-  `Topology::single_instance`.
+  one ended. An acquire waits for an instance that is closing after it was
+  idle, up to its deadline. While a released lease is still being closed its
+  seat is taken: an acquire is refused `Backpressure`, and a `ResourceHandle`
+  unit queues. A row that was removed and registered again does not wait for
+  the instance of the removed one. A custom topology gets the same by returning
+  `true` from `Topology::single_instance`.
 
 ---
 

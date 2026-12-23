@@ -616,13 +616,16 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     /// When `true`, the framework creates an instance only after `destroy` of
     /// the previous one ended, on every path that creates one: acquire, warmup
     /// and refill, also after a config reload and for a same-identity
-    /// replacement. An acquire that comes in between waits for it, up to its
-    /// deadline. An instance whose `destroy` failed or ran out of time counts
-    /// as gone. When `false` (the default), a stale instance is closed in the
+    /// replacement. An acquire that passed
+    /// [`try_reserve`](Topology::try_reserve) in between waits for it, up to
+    /// its deadline. An instance whose `destroy` failed or ran out of time
+    /// counts as gone. When `false` (the default), a stale instance is closed in the
     /// background while its successor already serves.
     ///
     /// The rule covers instances created while it is `true`: a row that was
-    /// registered with a topology returning `false` before is not waited for.
+    /// registered with a topology returning `false` before is not waited for,
+    /// and neither is one that was removed before the identity was registered
+    /// again.
     /// It does not limit leases; a topology with one instance to hand out
     /// admits one lease in [`try_reserve`](Topology::try_reserve). Not for a
     /// topology whose leases share an instance the

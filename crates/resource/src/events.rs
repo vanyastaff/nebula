@@ -74,14 +74,15 @@ pub enum ResourceEvent {
         /// How long the acquire operation took.
         duration: Duration,
     },
-    /// A checkout failed: no free lease, or a topology or provider hook
-    /// failed.
+    /// A checkout failed: no free lease, a topology or provider hook failed,
+    /// or the row stopped serving meanwhile (credential suspension, revoke,
+    /// removal, shutdown). `kind` tells which.
     ///
     /// An acquire that found its row but was refused before the checkout
     /// (credential suspension, phase, recovery gate, rate limit) publishes
-    /// nothing here and counts in the acquire-error metric only. One that found
-    /// no usable row (not registered, revoked, manager shutting down) counts
-    /// nowhere; its caller has the typed error.
+    /// nothing here and counts in the acquire-error metric only. One refused at
+    /// the lookup (not registered, manager already shutting down, row already
+    /// revoked) counts nowhere; its caller has the typed error.
     AcquireFailed {
         /// The key of the resource that failed to acquire.
         key: ResourceKey,
@@ -117,15 +118,17 @@ pub enum ResourceEvent {
         /// The key of the reloaded resource.
         key: ResourceKey,
     },
-    /// A retry attempt is about to be made after a transient acquire failure.
+    /// An acquire goes ahead as the probe of a recovery gate that opened after
+    /// transient failures.
     RetryAttempt {
-        /// The key of the resource being retried.
+        /// The key of the resource being probed.
         key: ResourceKey,
         /// 1-based attempt number (the initial attempt is not counted).
         attempt: u32,
-        /// How long the retry will sleep before the next attempt.
+        /// How long the gate stays closed if this probe fails. The probe
+        /// itself does not wait.
         backoff: Duration,
-        /// Human-readable description of the error that triggered the retry.
+        /// Human-readable description of the previous failure.
         error: String,
     },
     /// An acquire found no free lease or its hooks did not finish within its

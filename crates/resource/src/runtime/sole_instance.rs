@@ -11,8 +11,9 @@
 //! before `create_entry`, moves with the entry from owner to owner (acquire,
 //! lease, idle store, teardown job) and is dropped with it, once `destroy`
 //! ended, whether it succeeded, failed, panicked or ran out of time. There is
-//! one token per row identity, handed on to a replacement, and a create waits
-//! for it.
+//! one token per row identity, handed on from a registration to the one that
+//! replaces it, and a create waits for it. Nobody keeps it for an identity that
+//! has no registered row: after a removal the next registration starts anew.
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 

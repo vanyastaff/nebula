@@ -762,7 +762,10 @@ refusal, the owner of commit-unknown recovery, sessions on shared
 instances. A strict cap holds across a reload and a same-identity
 replacement for a topology that declares `Topology::single_instance`
 (`Bounded::exclusive`): the next instance is created only after the previous
-one is destroyed, and an acquire that comes in between waits for that. `Pooled` and `Bounded::capped` bound leases, not instances:
+one is destroyed. An acquire waits for an instance that is closing after it
+was idle; while a released lease is still being closed its seat is taken, and
+the acquire is refused `Backpressure`. A row that was removed and registered
+again is a new one and does not wait for the old one's instance. `Pooled` and `Bounded::capped` bound leases, not instances:
 while a displaced instance is still closing, its successor may already be open.
 
 ### Resource handles in actions

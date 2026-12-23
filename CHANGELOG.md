@@ -333,11 +333,14 @@ changes are expected between minor releases — call them out here.
     already did. A license with ten seats could be used twenty times. A custom
     topology opts in through `Topology::inherit_from`; an unbounded row counts
     no leases and passes none on.
-  - The queue of a `ResourceHandle` moves to the successor with them, so its
-    units wait for the displaced row's leases instead of being refused.
+  - The queue of a `ResourceHandle` moves to the successor with them, so units
+    submitted to the successor wait for the displaced row's leases instead of
+    being refused. Units over the cap of a `Bounded::capped` row now queue too,
+    up to their deadline.
   - An exclusive resource (`Bounded::exclusive`) never has two sessions open:
-    an acquire that finds the previous one still closing waits for it, up to its
-    deadline. A custom topology gets the same with `Topology::single_instance`.
+    the next one is created after the previous one is destroyed, across a
+    reload and a replacement. A custom topology gets the same with
+    `Topology::single_instance`.
   - An instance created while the config was being replaced is no longer
     pooled as if it had the new config.
 - **A dead backend costs less.**
@@ -351,6 +354,8 @@ changes are expected between minor releases — call them out here.
   - The refill of a pool's minimum gives a create the pool's own
     `create_timeout`. It used to cut every create after 30 seconds, so a pool
     with slower instances never reached its minimum.
+  - An instance whose `reset` or `recycle` panics or hangs is destroyed. It used
+    to be dropped without `destroy`, which left the session open.
   - Maintenance probes every idle instance of a LIFO pool. It used to probe the
     most recently used one again and again.
 - **Resource metrics count refusals.** An acquire that found its row but was

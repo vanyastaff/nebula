@@ -1283,7 +1283,8 @@ where
 
 /// Once an acquire spent this long on idle entries it rejected, it tries no
 /// further one and creates. The entry that crosses the line is still judged to
-/// its end, so the total can reach this plus one more check.
+/// its end, so the total can reach this plus one more health check, or plus a
+/// credential refresh hook, which has a longer limit of its own.
 const IDLE_REJECTION_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Backstop for one create of the maintenance refill.
