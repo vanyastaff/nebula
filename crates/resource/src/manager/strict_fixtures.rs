@@ -27,7 +27,7 @@ use crate::{
     SlotInstallError, SlotUpdate,
     call::{OperationError, SessionBinding, SessionClosed, SessionEnd, SessionProvider},
     kind,
-    resource::HasCredentialSlots,
+    resource::{CredentialRefresh, HasCredentialSlots},
     runtime::managed::ManagedResource,
     topology::{
         BoundedProvider, PoolProvider, ResidentProvider,
@@ -184,9 +184,13 @@ pub(crate) fn owned_epochs(pinned: &[(&'static str, Option<u64>)]) -> OwnedEpoch
 /// A provider per topology with declared credential slots (`db`, and
 /// optionally `cache`) that implement the projection port. `PinSlots` pins
 /// each slot's material epoch ([`PinnedEpochs`]); `pin_rotations` makes a
-/// pin race a rotation.
+/// pin race a rotation. An instance is replaced after a refresh unless the
+/// fixture says its hook `Applied` it.
 macro_rules! strict_provider {
     ($ty:ident, $key:literal, $topology:ty, [$($slot:literal),+]) => {
+        strict_provider!($ty, $key, $topology, [$($slot),+], Replace);
+    };
+    ($ty:ident, $key:literal, $topology:ty, [$($slot:literal),+], $refreshed:ident) => {
         #[derive(Clone)]
         pub(crate) struct $ty {
             pub(crate) probe: Arc<Probe>,
@@ -241,6 +245,14 @@ macro_rules! strict_provider {
 
             async fn create(&self, _: &Config, _: &ResourceContext) -> Result<u64, Error> {
                 Ok(self.probe.create().await)
+            }
+
+            async fn on_credential_refresh(
+                &self,
+                _: &str,
+                _: &u64,
+            ) -> Result<CredentialRefresh, Error> {
+                Ok(CredentialRefresh::$refreshed)
             }
         }
 
@@ -364,7 +376,8 @@ strict_provider!(
     StrictPooledSession,
     "strict-pooled-session",
     Pooled<Self>,
-    ["db"]
+    ["db"],
+    Applied
 );
 
 impl PoolProvider for StrictPooled {

@@ -142,6 +142,7 @@ nebula_sdk::integration::resource::ConsumerGone => nebula_resource::call::Consum
 nebula_sdk::integration::resource::Cost => nebula_resource::call::Cost [use]
 nebula_sdk::integration::resource::CreatedEntry => nebula_resource::topology::CreatedEntry [use]
 nebula_sdk::integration::resource::CredentialGuard => nebula_credential::CredentialGuard [use]
+nebula_sdk::integration::resource::CredentialRefresh => nebula_resource::CredentialRefresh [use]
 nebula_sdk::integration::resource::CredentialSlot => nebula_resource::CredentialSlot [use]
 nebula_sdk::integration::resource::CredentialUnavailableReason => nebula_resource::CredentialUnavailableReason [use]
 nebula_sdk::integration::resource::DEFAULT_MAX_PENALTY => nebula_resource::rate_limit::DEFAULT_MAX_PENALTY [use]

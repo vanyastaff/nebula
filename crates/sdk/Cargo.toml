@@ -76,6 +76,11 @@ resource-http = ["dep:reqwest", "dep:http", "dep:bytes", "dep:base64", "dep:zero
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[package.metadata.nebula.ci]
+# Without them the HTTP client and the HTTP resource adapter, tests included,
+# are never built by the test job.
+test-features = ["http", "resource-http"]
+
 [lints]
 workspace = true
 

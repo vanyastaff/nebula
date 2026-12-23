@@ -267,6 +267,10 @@ pub(crate) struct CredentialReads {
     /// a managed attempt applies its reading under its lock.
     link: AdmissionLink,
     metrics: Option<CredentialAdmissionMetrics>,
+    /// The manager's rotation indexes: whose driver installs material a read
+    /// found newer than the row's.
+    #[cfg(feature = "rotation")]
+    fanouts: Arc<crate::credential_fanout::AttachedIndexes>,
     /// Tests: refresh-join pauses at their upper bound, for exact timing.
     #[cfg(test)]
     fixed_join_pauses: std::sync::atomic::AtomicBool,
@@ -299,9 +303,26 @@ impl CredentialReads {
             lanes: Mutex::new(HashMap::new()),
             link,
             metrics,
+            #[cfg(feature = "rotation")]
+            fanouts: Arc::default(),
             #[cfg(test)]
             fixed_join_pauses: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Lets these reads ask the drivers of `fanouts` for new material.
+    #[cfg(feature = "rotation")]
+    pub(crate) fn with_fanouts(
+        mut self,
+        fanouts: Arc<crate::credential_fanout::AttachedIndexes>,
+    ) -> Self {
+        self.fanouts = fanouts;
+        self
+    }
+
+    #[cfg(feature = "rotation")]
+    pub(crate) fn fanouts(&self) -> &crate::credential_fanout::AttachedIndexes {
+        &self.fanouts
     }
 
     /// The manager's admission state these reads belong to: a managed

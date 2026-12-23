@@ -6,7 +6,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -47,6 +47,7 @@ struct Bound {
     slot: Arc<SlotCell<CredentialGuard<u64>>>,
     creates: Arc<AtomicUsize>,
     refreshes: Arc<AtomicUsize>,
+    refresh_fails: Arc<AtomicBool>,
 }
 
 impl Bound {
@@ -55,6 +56,7 @@ impl Bound {
             slot: Arc::new(SlotCell::empty()),
             creates: Arc::default(),
             refreshes: Arc::default(),
+            refresh_fails: Arc::default(),
         }
     }
 }
@@ -80,9 +82,16 @@ impl Provider for Bound {
         Ok(())
     }
 
-    async fn on_credential_refresh(&self, _: &str, (): &()) -> Result<(), Error> {
+    async fn on_credential_refresh(
+        &self,
+        _: &str,
+        (): &(),
+    ) -> Result<crate::CredentialRefresh, Error> {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        if self.refresh_fails.load(Ordering::SeqCst) {
+            return Err(Error::transient("the backend did not answer"));
+        }
+        Ok(crate::CredentialRefresh::Applied)
     }
 }
 
@@ -186,6 +195,8 @@ struct ScriptedCredential {
     observations: AtomicUsize,
     projections: AtomicUsize,
     observed: Notify,
+    /// Runs once while the next projection is being resolved.
+    during_projection: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
 }
 
 impl ScriptedCredential {
@@ -262,7 +273,17 @@ impl CredentialSlotResolver for ScriptedCredential {
             Script::Tombstoned => Err(CredentialSlotResolveError::Revoked),
             Script::Unavailable => Err(CredentialSlotResolveError::Unavailable),
         };
-        Box::pin(async move { result })
+        let interlude = self
+            .during_projection
+            .lock()
+            .expect("interlude lock")
+            .take();
+        Box::pin(async move {
+            if let Some(interlude) = interlude {
+                interlude.await;
+            }
+            result
+        })
     }
 
     fn as_availability_observer(&self) -> Option<&dyn CredentialAvailabilityObserver> {
@@ -361,6 +382,7 @@ impl Fixture {
             observations: AtomicUsize::new(0),
             projections: AtomicUsize::new(0),
             observed: Notify::new(),
+            during_projection: Mutex::new(None),
         });
         let fixture = Self {
             manager,
@@ -919,4 +941,102 @@ async fn without_an_observer_a_projection_at_a_newer_revision_readmits() {
     assert!(!held.is_closing());
     fixture.scan().await;
     assert_eq!(fixture.admission_seq(), seq + 1);
+}
+
+/// A hook that failed is the end of a replacement, not a reason to hold the
+/// row back: it holds the new material, and its master is replaced.
+#[tokio::test]
+async fn a_failed_refresh_hook_settles_the_replacement() {
+    let fixture = Fixture::new(true).await;
+    let (credential_id, credential) = (
+        fixture.credential.credential_id,
+        Arc::clone(&fixture.credential),
+    );
+    let creates = fixture.resource.creates.load(Ordering::SeqCst);
+    let hooks = fixture.resource.refreshes.load(Ordering::SeqCst);
+    fixture.resource.refresh_fails.store(true, Ordering::SeqCst);
+
+    credential.set(Script::Available(2));
+    credential.set_admission(2);
+    let _sequence = fixture.manager.remember_material_replacement(
+        &fixture.index,
+        credential_id,
+        credential.owner.clone(),
+        credential.key.clone(),
+    );
+    let refused = fixture.acquire().await.expect_err("held back meanwhile");
+    assert_eq!(refused.kind(), &ErrorKind::Backpressure);
+
+    fixture.scan().await;
+    assert!(
+        !fixture.index.has_material_context(&credential_id),
+        "nothing is left to deliver"
+    );
+    assert_eq!(fixture.installed(), (2, 2));
+    assert_eq!(fixture.resource.refreshes.load(Ordering::SeqCst), hooks + 1);
+
+    // The checkout asks the hook once more, then builds a new master.
+    drop(fixture.acquire().await.expect("the row serves"));
+    assert_eq!(fixture.resource.creates.load(Ordering::SeqCst), creates + 1);
+
+    let hooks = fixture.resource.refreshes.load(Ordering::SeqCst);
+    fixture.scan().await;
+    assert_eq!(
+        fixture.resource.refreshes.load(Ordering::SeqCst),
+        hooks,
+        "the same material is not delivered twice"
+    );
+}
+
+/// The activation of a stored row may install the new material while the
+/// fan-out is still resolving it. The fan-out has nothing left to install then:
+/// it only waits for the hook, if that has not ended yet.
+#[tokio::test]
+async fn losing_the_install_to_an_activation_is_not_a_failure() {
+    for hook_ended in [false, true] {
+        let fixture = Fixture::new(true).await;
+        let credential = Arc::clone(&fixture.credential);
+        credential.set(Script::Available(2));
+        credential.set_admission(2);
+        let (manager, ticket) = (Arc::clone(&fixture.manager), fixture.gate_epoch());
+        let refreshes = Arc::clone(&fixture.resource.refreshes);
+        let (guard, hooks) = (credential.guard(2), refreshes.load(Ordering::SeqCst));
+        *credential.during_projection.lock().expect("interlude lock") =
+            Some(Box::pin(async move {
+                let update = manager
+                    .install_credential_row(
+                        &crate::key_of::<Bound>(),
+                        &ScopeLevel::Global,
+                        &identity(),
+                        "db",
+                        ticket,
+                        guard,
+                    )
+                    .expect("the activation installs");
+                assert_eq!(update, SlotUpdate::Installed);
+                if hook_ended {
+                    while refreshes.load(Ordering::SeqCst) == hooks {
+                        tokio::task::yield_now().await;
+                    }
+                    // The queue settles the slot right after the hook.
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }));
+
+        let outcome = fixture
+            .index
+            .reconcile_material(
+                &fixture.manager,
+                credential.as_ref(),
+                None,
+                ScanHint::Availability,
+            )
+            .await;
+        assert_eq!(
+            (outcome.success, outcome.deferred, outcome.failed),
+            if hook_ended { (1, 0, 0) } else { (0, 1, 0) },
+            "hook ended: {hook_ended}"
+        );
+        assert_eq!(fixture.installed(), (2, 2));
+    }
 }

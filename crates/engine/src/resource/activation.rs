@@ -24,8 +24,10 @@
 //! and the row serves.
 //!
 //! Every activation of an already registered row re-checks its credentials.
-//! Only a material advance registers the row again; a change of the
-//! credential's aggregate revision alone (a display rename) does not. A
+//! New material (a refresh or rotation the row did not get yet) is installed
+//! into the registration in place, so the handles and calls other turns have
+//! open go on; only a new stored version registers the row again. A change of
+//! the credential's aggregate revision alone (a display rename) does nothing. A
 //! credential that denies use at its current material (reauthentication
 //! required, an operation blocking use) **suspends** the kept registration
 //! (`Manager::suspend_credential_row`, with the use revision the denial was
@@ -42,8 +44,8 @@
 //! as the worker's is) the safety of new work no longer rests on this
 //! re-check: every acquire reads the bound credentials' availability itself
 //! and refuses, suspends or reopens accordingly. Activation keeps its own
-//! roles — installing a material advance, retiring a credential that is
-//! gone, and failing a turn on a blocked credential before it runs.
+//! roles: installing new material no fan-out delivered, retiring a credential
+//! that is gone, and failing a turn on a blocked credential before it runs.
 
 use std::{sync::Arc, time::Duration};
 
@@ -248,10 +250,11 @@ struct BoundCredential {
     credential_id: CredentialId,
     slot: String,
     credential_key: nebula_core::CredentialKey,
-    /// `(material_epoch, admission_epoch)`: the material of the guard
-    /// installed, and the highest use revision this activator has seen the
-    /// row admit it at. The aggregate revision is deliberately absent: a
-    /// display rename moves it without changing what the row may use.
+    /// `(material_epoch, admission_epoch)`: the newest material this activator
+    /// installed, and the highest use revision it has seen the row admit the
+    /// credential at. What the row holds now is asked of the row itself: the
+    /// rotation fan-out installs too. The aggregate revision is deliberately
+    /// absent: a display rename moves it without changing what the row may use.
     at: (u64, u64),
 }
 
@@ -736,7 +739,7 @@ impl StoredResourceActivator {
             });
         }
         tracked.reading = Some(row.version);
-        if let Some((activated, bindings)) = tracked
+        if let Some((activated, mut bindings)) = tracked
             .active
             .as_ref()
             .filter(|current| current.version == row.version)
@@ -752,25 +755,49 @@ impl StoredResourceActivator {
                     &activated.slot_identity,
                 )
                 .ok();
-            let serving = match credentials_current(context, scope, &bindings, cancel).await {
-                CredentialCheck::Current { observed } => {
-                    let mut bindings = bindings;
-                    let readmitted =
-                        readmit_bound(context, &activated, &mut bindings, &observed, ticket);
-                    // The use revisions seen are kept even when the row is
-                    // still suspended: they are what it admitted.
+            let check = credentials_current(context, scope, &activated, &bindings, cancel).await;
+            let serving = match check {
+                CredentialCheck::Usable { observed, changed } => {
+                    let installed = install_changed(
+                        context,
+                        scope,
+                        &activated,
+                        &mut bindings,
+                        changed,
+                        ticket,
+                        cancel,
+                    )
+                    .await;
+                    let readmitted = match &installed {
+                        Ok(true) => {
+                            readmit_bound(context, &activated, &mut bindings, &observed, ticket)
+                        },
+                        Ok(false) | Err(_) => Ok(()),
+                    };
+                    // What was installed and the use revisions seen are kept
+                    // even when the turn fails: the row holds them.
                     if let Some(active) = tracked.active.as_mut() {
                         active.bindings = bindings;
                     }
+                    let installed = match installed {
+                        Ok(installed) => installed,
+                        Err(error) => {
+                            tracked.failed_version = Some(row.version);
+                            self.settle_credential_failure(
+                                context,
+                                &(scope.clone(), resource_id),
+                                tracked,
+                                &error,
+                            );
+                            return Err(error);
+                        },
+                    };
                     if let Err(error) = readmitted {
                         tracked.failed_version = Some(row.version);
                         return Err(error);
                     }
-                    serves(context, &activated).await
+                    installed && serves(context, &activated).await
                 },
-                // Refreshed or rotated since: registered again below, with
-                // the credentials as they are now.
-                CredentialCheck::Changed => false,
                 // Denied at the material the row holds: the row is kept for
                 // reuse but suspended, and this turn cannot use it.
                 CredentialCheck::Blocked(blocked) => {
@@ -812,27 +839,12 @@ impl StoredResourceActivator {
             Ok(registered) => registered,
             Err(error) => {
                 tracked.failed_version = Some(row.version);
-                if let StoredResourceActivationError::Credential { slot, source } = &error {
-                    match classify(source) {
-                        // A credential that can no longer be resolved
-                        // (revoked, deleted, refused) must not keep serving
-                        // through the previous registration, whichever
-                        // slot's change led here.
-                        CredentialClass::Terminal => {
-                            if let Some(stale) = tracked.active.take() {
-                                self.retire(context, &(scope.clone(), resource_id), stale);
-                            }
-                        },
-                        // Denied at its current material: the previous
-                        // registration is kept for reuse, suspended.
-                        CredentialClass::Blocked(reason) => {
-                            if let Some(active) = tracked.active.as_ref() {
-                                suspend_slot(context, &active.activated, slot, reason, None);
-                            }
-                        },
-                        CredentialClass::Transient => {},
-                    }
-                }
+                self.settle_credential_failure(
+                    context,
+                    &(scope.clone(), resource_id),
+                    tracked,
+                    &error,
+                );
                 return Err(error);
             },
         };
@@ -857,6 +869,38 @@ impl StoredResourceActivator {
             "stored resource activated"
         );
         Ok(activated)
+    }
+
+    /// Decides what a credential that could not be resolved means for the
+    /// registration `row` had so far. Any other `error` changes nothing.
+    fn settle_credential_failure(
+        &self,
+        context: &ActivationContext<'_>,
+        row: &(Scope, ResourceId),
+        tracked: &mut TrackedRow,
+        error: &StoredResourceActivationError,
+    ) {
+        let StoredResourceActivationError::Credential { slot, source } = error else {
+            return;
+        };
+        match classify(source) {
+            // A credential that can no longer be resolved (revoked, deleted,
+            // refused) must not keep serving through the previous
+            // registration, whichever slot's change led here.
+            CredentialClass::Terminal => {
+                if let Some(stale) = tracked.active.take() {
+                    self.retire(context, row, stale);
+                }
+            },
+            // Denied at its current material: the previous registration is
+            // kept for reuse, suspended.
+            CredentialClass::Blocked(reason) => {
+                if let Some(active) = tracked.active.as_ref() {
+                    suspend_slot(context, &active.activated, slot, reason, None);
+                }
+            },
+            CredentialClass::Transient => {},
+        }
     }
 }
 
@@ -1130,17 +1174,18 @@ async fn serves(context: &ActivationContext<'_>, activated: &ActivatedResource) 
     accepting
 }
 
-/// Whether the credentials a registration was built with are still the
-/// current ones.
+/// Whether the credentials of a registration are usable, and which of them
+/// have newer material than the row holds.
 ///
-/// Each is resolved again, as a node's action resolves its credentials on
-/// every turn; the credential store's own material epoch says whether it was
-/// refreshed or rotated since. The aggregate revision is not compared: a
-/// display rename moves it without changing what the row may use, so it
-/// does not re-register the row. This holds without the
-/// rotation fan-out and across processes: a refresh, rotation or revoke
-/// made anywhere reaches this row on its next activation, not only when
-/// its definition changes.
+/// Each is checked again, as a node's action resolves its credentials on every
+/// turn; the credential store's own material epoch, compared with what the
+/// registered row holds, says whether it was refreshed or rotated since. The
+/// row is asked rather than the last activation, because the rotation fan-out
+/// installs new material too, and then nothing is left to do. The aggregate
+/// revision is not compared: a display rename moves it without changing what
+/// the row may use. This holds without the rotation fan-out and across
+/// processes: a refresh, rotation or revoke made anywhere reaches this row on
+/// its next activation, not only when its definition changes.
 ///
 /// Whether a credential is usable is checked **before** its material is
 /// compared: a credential that needs reauthentication, or that a revoke or
@@ -1158,33 +1203,33 @@ async fn serves(context: &ActivationContext<'_>, activated: &ActivatedResource) 
 ///
 /// With a resolver that exposes an availability observer, each binding is
 /// checked from the credential's operational head only, without decrypting;
-/// only a changed credential is projected, by the registration that follows.
-/// An absent head is re-checked through projection, which tells a tombstone
-/// apart.
+/// only a changed credential is projected, by [`install_changed`]. An absent
+/// head is re-checked through projection, which tells a tombstone apart.
 ///
-/// A current check also returns the use revision (admission epoch) each
+/// The check also returns the use revision (admission epoch) each unchanged
 /// credential was found usable at; the caller hands it to the row's gate
 /// (see [`readmit_bound`]), which reopens a suspension or readmits a row
 /// whose use revision advanced without this activator observing the denial.
-///
-/// The check runs the same with a rotation fan-out attached: fan-out events
-/// can be lost and nothing else installs a replacement then, so a changed
-/// credential re-registers the row here too. When the fan-out did deliver,
-/// that re-registration is redundant but harmless; serving a rotated-out or
-/// revoked credential is not.
 async fn credentials_current(
     context: &ActivationContext<'_>,
     scope: &Scope,
+    activated: &ActivatedResource,
     bindings: &[BoundCredential],
     cancel: &CancellationToken,
 ) -> CredentialCheck {
     let Some(resolver) = context.credentials.filter(|_| !bindings.is_empty()) else {
-        return CredentialCheck::Current {
+        return CredentialCheck::Usable {
             observed: Vec::new(),
+            changed: Vec::new(),
         };
     };
+    let row = context.manager.get_row(
+        &activated.resource_key,
+        &activated.scope,
+        &activated.slot_identity,
+    );
     let tenant = TenantScope::from_scope(scope);
-    let mut changed = false;
+    let mut changed = Vec::new();
     let mut blocked = Vec::new();
     let mut usable = Vec::new();
     for (position, bound) in bindings.iter().enumerate() {
@@ -1207,6 +1252,7 @@ async fn credentials_current(
             match resolved {
                 Ok(guard) => BindingStatus::Usable {
                     at: CredentialObservedAt::from(guard.metadata()),
+                    guard: Some(guard),
                 },
                 Err(source) => BindingStatus::Failed {
                     source,
@@ -1215,8 +1261,20 @@ async fn credentials_current(
             }
         };
         match status {
-            BindingStatus::Usable { at } if at.material_epoch() != bound.at.0 => changed = true,
-            BindingStatus::Usable { at } => usable.push((position, at)),
+            BindingStatus::Usable { at, guard } => {
+                let held = row
+                    .as_ref()
+                    .and_then(|row| row.installed_credential(&bound.slot))
+                    .map_or(bound.at.0, CredentialObservedAt::material_epoch);
+                match at.material_epoch().cmp(&held) {
+                    std::cmp::Ordering::Greater => {
+                        changed.push(ChangedCredential { position, guard });
+                    },
+                    std::cmp::Ordering::Equal => usable.push((position, at)),
+                    // The fan-out installed newer material after this was read.
+                    std::cmp::Ordering::Less => {},
+                }
+            },
             BindingStatus::Failed { source, observed } => match classify(&source) {
                 CredentialClass::Transient => {
                     tracing::debug!(
@@ -1240,29 +1298,118 @@ async fn credentials_current(
             },
         }
     }
-    if !blocked.is_empty() {
-        CredentialCheck::Blocked(blocked)
-    } else if changed {
-        CredentialCheck::Changed
+    if blocked.is_empty() {
+        CredentialCheck::Usable {
+            observed: usable,
+            changed,
+        }
     } else {
-        CredentialCheck::Current { observed: usable }
+        CredentialCheck::Blocked(blocked)
     }
+}
+
+/// Installs the `changed` credentials into the registered row, in place.
+///
+/// The registration stays, so handles and calls other turns have open are not
+/// cut off; the row brings its instances up to date before it hands them out
+/// again. `false` when the row does not take the material (it was revoked, or
+/// is being torn down): the caller registers the row again.
+///
+/// # Errors
+///
+/// A credential that cannot be resolved now. Those installed before it stay
+/// installed: each slot stands on its own, as in the rotation fan-out.
+async fn install_changed(
+    context: &ActivationContext<'_>,
+    scope: &Scope,
+    activated: &ActivatedResource,
+    bindings: &mut [BoundCredential],
+    changed: Vec<ChangedCredential>,
+    ticket: Option<nebula_resource::CredentialGateTicket>,
+    cancel: &CancellationToken,
+) -> Result<bool, StoredResourceActivationError> {
+    let tenant = TenantScope::from_scope(scope);
+    for ChangedCredential { position, guard } in changed {
+        let (Some(bound), Some(resolver), Some(ticket)) =
+            (bindings.get_mut(position), context.credentials, ticket)
+        else {
+            return Ok(false);
+        };
+        let guard = match guard {
+            Some(guard) => guard,
+            None => resolver
+                .resolve_slot(
+                    &tenant,
+                    bound.credential_id,
+                    bound.credential_key.clone(),
+                    Capabilities::empty(),
+                    cancel.clone(),
+                )
+                .await
+                .map_err(|source| StoredResourceActivationError::Credential {
+                    slot: bound.slot.clone(),
+                    source,
+                })?,
+        };
+        let metadata = guard.metadata();
+        let at = (metadata.material_epoch(), metadata.admission_epoch());
+        let installed = context.manager.install_credential_row(
+            &activated.resource_key,
+            &activated.scope,
+            &activated.slot_identity,
+            &bound.slot,
+            ticket,
+            guard,
+        );
+        match installed {
+            Ok(update) => {
+                tracing::debug!(
+                    target: "nebula_engine::resource_activation",
+                    resource_key = %activated.resource_key,
+                    slot = %bound.slot,
+                    ?update,
+                    "refreshed credential installed; the registration is kept"
+                );
+                bound.at = (bound.at.0.max(at.0), bound.at.1.max(at.1));
+            },
+            Err(error) => {
+                tracing::debug!(
+                    target: "nebula_engine::resource_activation",
+                    resource_key = %activated.resource_key,
+                    slot = %bound.slot,
+                    error = %error,
+                    "refreshed credential not installed in place; the row registers again"
+                );
+                return Ok(false);
+            },
+        }
+    }
+    Ok(true)
 }
 
 /// The outcome of re-checking a registration's credentials.
 enum CredentialCheck {
-    /// Every credential is usable at the material the row holds; `observed`
-    /// pairs a binding's position with where it was found usable. A binding
-    /// that could not be re-checked now (a transient failure) is absent.
-    Current {
+    /// No credential denies use. A binding that could not be re-checked now (a
+    /// transient failure) is in neither list.
+    Usable {
+        /// Usable at the material the row holds: a binding's position with
+        /// where it was found usable.
         observed: Vec<(usize, CredentialObservedAt)>,
+        /// Refreshed or rotated: the row holds older material.
+        changed: Vec<ChangedCredential>,
     },
-    /// A credential was refreshed or rotated: register the row again.
-    Changed,
     /// These credentials deny use at their current material.
     Blocked(Vec<BlockedSlot>),
     /// A credential can no longer be resolved: retire the row.
     Terminal(StoredResourceActivationError),
+}
+
+/// A bound credential with newer material than its row holds.
+struct ChangedCredential {
+    /// Position in the row's bindings.
+    position: usize,
+    /// The new material, when checking the credential already resolved it.
+    guard: Option<nebula_credential::ErasedCredentialGuard>,
 }
 
 /// A bound credential that denies use.
@@ -1277,7 +1424,11 @@ struct BlockedSlot {
 /// One binding's state, from an observation or a projection.
 enum BindingStatus {
     /// Usable at material and (when known) use revision `at`.
-    Usable { at: CredentialObservedAt },
+    Usable {
+        at: CredentialObservedAt,
+        /// The material itself, when a projection had to tell.
+        guard: Option<nebula_credential::ErasedCredentialGuard>,
+    },
     Failed {
         source: CredentialSlotResolveError,
         observed: Option<CredentialObservedAt>,
@@ -1324,7 +1475,7 @@ async fn observe_binding(
     let at = CredentialObservedAt::from(&observation);
     let source = match observation.availability() {
         CredentialAvailability::Available => {
-            return Some(BindingStatus::Usable { at });
+            return Some(BindingStatus::Usable { at, guard: None });
         },
         CredentialAvailability::RefreshInFlight => CredentialSlotResolveError::RefreshInFlight {
             retry_after: Duration::from_secs(1),

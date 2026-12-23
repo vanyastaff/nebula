@@ -93,5 +93,9 @@ harness = false
 # Render feature-gated items on docs.rs (build with every feature).
 all-features = true
 
+[package.metadata.nebula.ci]
+# Without it the credential fan-out and its tests are never built by the test job.
+test-features = ["rotation"]
+
 [lints]
 workspace = true

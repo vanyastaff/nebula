@@ -140,7 +140,7 @@ mod counting {
             &self,
             _slot_name: &str,
             runtime: &CountingRuntime,
-        ) -> Result<(), Error> {
+        ) -> Result<nebula_resource::CredentialRefresh, Error> {
             // Proves the live `&Runtime` reached the `&self` hook: we read
             // the tag off the runtime we were handed.
             self.ledger
@@ -151,7 +151,7 @@ mod counting {
                 !runtime.ledger.refresh_should_panic.load(Ordering::SeqCst),
                 "careless on_credential_refresh hook unwinds"
             );
-            Ok(())
+            Ok(nebula_resource::CredentialRefresh::Applied)
         }
 
         async fn on_credential_revoke(
@@ -1494,9 +1494,9 @@ mod u9_gate {
             &self,
             _slot: &str,
             _runtime: &GateRuntime,
-        ) -> Result<(), Error> {
+        ) -> Result<nebula_resource::CredentialRefresh, Error> {
             self.refresh_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(())
+            Ok(nebula_resource::CredentialRefresh::Applied)
         }
     }
 

@@ -19,6 +19,7 @@
 pub(crate) mod acquire_loop;
 pub(crate) mod admission;
 pub(crate) mod bounded;
+pub(crate) mod credential_sync;
 mod destroy_batch;
 pub(crate) mod lease_budget;
 pub(crate) mod managed;

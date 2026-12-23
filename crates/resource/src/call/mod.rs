@@ -103,8 +103,9 @@
 //! availability after every wait of the attempt, outside every lock, and is
 //! registered under the manager's admission lock: a blocked credential
 //! suspends the row and closes its generation, a store outage refuses without
-//! changing the row, newer material refuses `Rebinding` until it is
-//! installed (CONTRACT.md:40-41, :64, :77; QUOTA-DX.md:33). Attempts share
+//! changing the row, newer material than the row holds is waited for (at most
+//! 2 s, and only with a live rotation fan-out to install it) and then refuses
+//! `Rebinding` (CONTRACT.md:40-41, :64, :77; QUOTA-DX.md:33). Attempts share
 //! reads join-next with each other and with acquires; an attempt only takes
 //! a read issued after it arrived. A slot-less row and an interim manager
 //! read nothing. A row serving a facade reports

@@ -411,9 +411,9 @@ pub use registry::{LookupOutcome, ManagedResourceView, Registry};
 pub use release_queue::ReleaseQueue;
 pub use reload::ReloadOutcome;
 pub use resource::{
-    CheckCost, HasCredentialSlots, Provider, RecordedResourceDefinition, ResourceAdmissionError,
-    ResourceCompatibilityError, ResourceConfig, ResourceDefinition, ResourceReadmissionError,
-    TeardownCx, TeardownReason,
+    CheckCost, CredentialRefresh, HasCredentialSlots, Provider, RecordedResourceDefinition,
+    ResourceAdmissionError, ResourceCompatibilityError, ResourceConfig, ResourceDefinition,
+    ResourceReadmissionError, TeardownCx, TeardownReason,
 };
 pub use slot::{CredentialSlot, SlotCell, SlotInstallError, SlotUpdate};
 // Runtime types — the framework topologies needed for `Manager::register()`.

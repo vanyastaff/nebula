@@ -4,7 +4,8 @@
 
 use nebula_sdk::integration::credential::BearerTokenCredential;
 use nebula_sdk::integration::resource::{
-    Component, CredentialSlot, Effect, Error, Metadata, Operation, OperationError, Provider,
+    Component, CredentialRefresh, CredentialSlot, Effect, Error, Metadata, Operation,
+    OperationError, Provider,
     Resident, ResidentProvider, Resource, ResourceContext, ResourceHandle,
     http::{
         AsWrite, Authorize, Delete, Get, HttpApi, HttpConfig, HttpTransport, Keyed, Patch, Post,
@@ -42,6 +43,15 @@ impl Provider for GitHub {
         _: &ResourceContext,
     ) -> Result<HttpTransport, Error> {
         HttpTransport::new(config)
+    }
+
+    // The token goes into each request, never into the transport.
+    async fn on_credential_refresh(
+        &self,
+        _slot: &str,
+        _transport: &HttpTransport,
+    ) -> Result<CredentialRefresh, Error> {
+        Ok(CredentialRefresh::Applied)
     }
 }
 

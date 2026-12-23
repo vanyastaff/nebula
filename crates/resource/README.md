@@ -17,7 +17,7 @@ An action cannot do that by itself. It lives for one node of one run, so a clien
 
 1. **Share.** One registered row holds one pool or client, whatever number of runs use it. Creating, checking, replacing and closing the instances is the row's work.
 2. **Limit.** A row admits a fixed number of leases and requests per second. What is over the limit waits its turn or is refused with a typed error, and the time a dead backend costs is paid by its own row.
-3. **Keep credentials current.** A rotated secret is pushed to the live instances, and a revoked one stops new acquires before the revoke call returns.
+3. **Keep credentials current.** A refreshed secret goes into the running row without closing it: work in progress goes on, and an instance that still uses the old secret is brought up to date or replaced before anyone gets it. A revoked one stops new acquires before the revoke call returns.
 4. **Account for every call.** Each call knows whether it was sent. An interrupted write is reported as unknown instead of being repeated.
 
 The crate defines how a resource lives, not which resources exist. A provider crate implements `Provider` for its client; an operator stores a row with its config and credentials; the engine activates that row for an execution; the action asks for it by type. **No provider ships with the workspace yet**, and a plugin written against `nebula-sdk` alone cannot add one to the shipped binaries. Until that changes, resources serve hosts that embed the engine and register their own factories. Lease caps hold per process: two workers with a pool of ten open up to twenty connections. Rate limits hold across workers when the host gives the manager a shared limit store, and per process otherwise.
@@ -64,11 +64,13 @@ pub trait Provider:
     async fn create(&self, config: &Self::Config, ctx: &ResourceContext)
         -> Result<Self::Instance, Error>;
 
-    /// Per-slot rotation: the engine swaps the rotated guard into the slot
-    /// cell, then calls this with the slot name + live `Instance`. `&self` —
-    /// re-auth acts on `instance`'s interior mutability. Default no-op.
+    /// Per-slot refresh: the framework has put the new guard into the slot,
+    /// and asks whether this live `Instance` works with it. `Applied`: yes,
+    /// it keeps serving. `Replace` (the default): no, it is not handed out
+    /// again and the next acquire builds another one. `&self` — re-auth acts
+    /// on `instance`'s interior mutability.
     async fn on_credential_refresh(&self, slot_name: &str, instance: &Self::Instance)
-        -> Result<(), Error> { Ok(()) }
+        -> Result<CredentialRefresh, Error> { Ok(CredentialRefresh::Replace) }
 
     /// Per-slot revocation: post-invocation the resource emits no further
     /// authenticated traffic on the revoked credential. Default no-op.
@@ -603,8 +605,8 @@ developer part when there is one.
   and is registered under the manager's admission lock: a blocked credential
   suspends the row and closes its generation (`ReauthRequired` /
   `OperationBlocked`), an outage refuses `CheckUnavailable` and changes
-  nothing, material the row has not installed refuses `Rebinding` — all
-  unsent. `PinSlots::pin_slots` runs once per unit, at its first grant,
+  nothing, newer material than the row holds is waited for (at most 2 s, with
+  a live fan-out) and then refuses `Rebinding` — all unsent. `PinSlots::pin_slots` runs once per unit, at its first grant,
   after that attempt's read (so the first attempt runs on the binding its
   read validated); every attempt reads that snapshot through
   `Attempt::credentials()`, the only way the facade discloses material. The pin is
@@ -981,7 +983,7 @@ The slot-binding break is hard. To migrate an existing `Resource` impl:
 
 1. **Drop `type Credential`.** Move the credential dependency to a `#[credential(key = "…")]` slot field of type `SlotCell<CredentialGuard<C>>` on the struct, constructed with `SlotCell::empty()`. Change `Provider::Credential` references to read through the derive-emitted `self.<field>_slot()` accessor.
 2. **Drop the `scheme: &<R::Credential as Credential>::Scheme` parameter** from `create`. The framework populates the slot cells before `create` runs; read the resolved guard via `self.<field>_slot()` (`Option<Arc<CredentialGuard<C>>>`) and handle the `None` (unbound) case explicitly.
-3. **Replace `on_credential_refresh(scheme, ctx)` with `on_credential_refresh(&self, slot_name, instance)`** and add an `on_credential_revoke(&self, slot_name, instance)` override where the resource held revoke logic. The engine swaps the rotated guard into the slot cell before the call; `&self` is an immutable descriptor, so blue-green / re-auth acts on `instance`'s interior mutability. Multi-credential resources can branch on `slot_name` to refresh only the affected sub-system.
+3. **Replace `on_credential_refresh(scheme, ctx)` with `on_credential_refresh(&self, slot_name, instance)`** and add an `on_credential_revoke(&self, slot_name, instance)` override where the resource held revoke logic. The engine swaps the rotated guard into the slot cell before the call; `&self` is an immutable descriptor, so re-auth acts on `instance`'s interior mutability. Return `CredentialRefresh::Applied` when the instance works with the new credential, `Replace` when it cannot (the default, right for a connection that logs in once). Multi-credential resources can branch on `slot_name` to refresh only the affected sub-system.
 4. **Drop `nebula_credential::NoCredential`.** Resources without credentials simply have no `#[credential]` fields. The `NoCredential` opt-out is no longer needed.
 5. **Use the two-derive pattern**: annotate the struct with `#[derive(Resource)]` (emits slot plumbing only); write a hand-written `impl Provider` with real `create` / `check` / `destroy` bodies. No `#[resource(...)]` container attribute. The per-topology hook trait (`PoolProvider` / `ResidentProvider` / `BoundedProvider`) is still hand-written.
 6. **Update test code** — register through `Manager::register::<R>(RegistrationSpec { resource, config, scope, slot_identity, topology, recovery_gate, rate_limit })`. Acquire through `acquire::<R>` / `acquire_for_identity::<R>` for built-in and custom topologies, or `acquire_any` when the concrete provider type is erased.

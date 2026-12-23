@@ -343,12 +343,13 @@ where
                 if let Some(refusal) = self.serving_refusal() {
                     return Err(refusal);
                 }
+                let slot_epoch = self.resource.credential_slot_epoch();
                 let _retirement = RetiredEntriesGuard(Arc::clone(self));
                 let created = self
                     .topology
                     .create_entry(&self.resource, config, ctx, &self.retained)
                     .await?;
-                let (cancel_guard, retirement) = self.arm_created(created, claim);
+                let (mut cancel_guard, retirement) = self.arm_created(created, claim);
                 if let Some(retirement) = retirement {
                     Self::observe_cleanup_submission(retirement).await;
                 }
@@ -381,9 +382,21 @@ where
                         crate::key_of::<R>()
                     )));
                 }
-                // No await between `create_entry` returning and this wrap, so
-                // the created instance is guarded before the caller's next
-                // suspension point.
+                // A refresh landed while the instance was being created, which
+                // may have read the credential before it: the entry passes the
+                // check of a reused one, or the next instance is created with
+                // the new credential.
+                if self.resource.credential_slot_epoch() != slot_epoch
+                    && !self
+                        .topology
+                        .accept(cancel_guard.entry_mut(), &self.resource, ctx)
+                        .await
+                {
+                    Self::detach_cleanup_submission(
+                        self.queue_destroy(cancel_guard.defuse(), TeardownReason::Evicted),
+                    );
+                    continue;
+                }
                 return Ok((cancel_guard, create_epoch, true));
             };
             let asked = tokio::time::Instant::now();

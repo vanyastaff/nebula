@@ -215,6 +215,7 @@ slot/tenant authority; semantic decoupling требует будущей version
   с `row_id` в идентичности строки реестра. Одна активация на версию строки (single-flight),
   удалённая строка снимается из `Manager`, ошибка строки логируется и не валит ход. Узел получает
   идентичность своей строки поверх scope-снимка; два ряда одного вида на одном узле — отказ.
+  Обновлённый секрет ставится в работающую строку без перерегистрации.
   Operator topology and resilience settings reach typed registration; row/account identities
   scope rate limits. Credential material is reconciled from durable projection while a live
   driver is attached. No resource-definition outbox subscription is claimed here.

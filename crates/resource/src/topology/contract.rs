@@ -555,6 +555,18 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     /// ([`into_owned_instance`](Topology::into_owned_instance) → [`Provider::destroy`]) and
     /// loops to the next idle entry, then `create_entry`. Default `true` (no
     /// post-checkout policy).
+    ///
+    /// For a resource with credential slots this is also where a topology that
+    /// reuses instances refuses one built with an older credential: the refresh
+    /// dispatch reaches only the instances idle at that moment, so compare the
+    /// entry's own
+    /// [`credential_slot_epoch`](crate::HasCredentialSlots::credential_slot_epoch)
+    /// with the live one, and bring it up to date with
+    /// [`Provider::on_credential_refresh`] or return `false`. The built-in
+    /// topologies do this. For the same reason the framework asks about an
+    /// entry it has just created when a slot changed during
+    /// [`create_entry`](Topology::create_entry), which may have used either
+    /// credential; also on a topology that does not [pool](Topology::pools).
     fn accept(
         &self,
         _entry: &mut Self::Entry,
@@ -741,6 +753,11 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     /// `refresh = true` selects `Provider::on_credential_refresh`, `false`
     /// `Provider::on_credential_revoke`. Default no-op: a topology with no
     /// pooled instances has nothing to rotate over the store.
+    ///
+    /// Honour the refresh hook's answer: an instance it answered
+    /// [`CredentialRefresh::Replace`](crate::CredentialRefresh::Replace) for,
+    /// or failed on, must not be handed out as it is
+    /// ([`accept`](Topology::accept) is the place to refuse it).
     ///
     /// A multiplexed / shared topology (`pools() == false` holding a
     /// credential-bearing singleton — a gRPC channel, a WebSocket) that is

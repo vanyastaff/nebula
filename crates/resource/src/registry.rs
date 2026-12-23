@@ -176,7 +176,8 @@ pub(crate) trait ManagedHandle: Send + Sync + 'static {
     /// How new work on the row is admitted against its bound credentials.
     fn credential_admission_profile(&self) -> crate::CredentialAdmissionProfile;
 
-    /// Woken on every phase or taint change of this row.
+    /// Woken on every phase, taint, suspension or credential change of this
+    /// row.
     fn phase_changed(&self) -> &tokio::sync::Notify;
 
     /// Credential-revoke epoch bump.
@@ -662,6 +663,17 @@ impl ManagedResourceView {
     /// while its [`phase`](Self::phase) accepts them.
     pub fn credential_suspension(&self) -> Option<crate::state::CredentialSuspension> {
         self.managed.credential_suspension()
+    }
+
+    /// Returns where the credential installed in `slot` was read: its
+    /// material epoch and use revision. `None` when the slot holds none (never
+    /// bound, or revoked) or the resource does not declare it.
+    ///
+    /// This is what the row works with. A caller that observed the credential
+    /// elsewhere compares with it to tell whether the row is behind.
+    pub fn installed_credential(&self, slot: &str) -> Option<crate::CredentialObservedAt> {
+        let (_generation, metadata) = self.managed.credential_slot_projection(slot)?;
+        metadata.as_ref().map(crate::CredentialObservedAt::from)
     }
 
     /// Returns how the row's rate limit is enforced right now. A row whose

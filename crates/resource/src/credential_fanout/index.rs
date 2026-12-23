@@ -106,6 +106,9 @@ pub struct RotationOutcome {
     /// Rows whose accepted hook had not started when the caller's
     /// post-admission observation budget elapsed.
     pub(super) observation_timed_out: usize,
+    /// Rows counted as `failed`, `timed_out` or `abandoned` that hold the new
+    /// material all the same: only their hook ended badly.
+    pub(super) installed_without_hook: usize,
 }
 
 impl RotationOutcome {
@@ -117,10 +120,15 @@ impl RotationOutcome {
         self.abandoned += other.abandoned;
         self.drain_timed_out += other.drain_timed_out;
         self.observation_timed_out += other.observation_timed_out;
+        self.installed_without_hook += other.installed_without_hook;
     }
 
-    pub(super) fn all_hooks_settled_successfully(&self) -> bool {
-        self.failed + self.timed_out + self.deferred + self.abandoned == 0
+    /// Whether every row holds the material this dispatch delivered and has
+    /// seen its hook end, well or badly. A row whose hook failed is done too:
+    /// its instances are caught up or replaced when they are next checked out,
+    /// and dispatching the same material again would not run the hook again.
+    pub(super) fn is_settled(&self) -> bool {
+        self.failed + self.timed_out + self.deferred + self.abandoned == self.installed_without_hook
     }
 
     /// Rows whose resource hook completed successfully.
@@ -265,9 +273,20 @@ pub(super) const MAX_CONCURRENT_PROJECTIONS: usize = 32;
 const MAX_RETAINED_TERMINAL_REVOCATIONS: usize = 4_096;
 const MAX_RETAINED_MATERIAL_REPLACEMENTS: usize = 4_096;
 
+/// New material announced for a credential that some row may not hold yet.
+#[derive(Debug)]
+struct MaterialContext {
+    scope: TenantScope,
+    credential_key: CredentialKey,
+    sequence: u64,
+    /// Rows that already hold it and saw their hook end. They serve again
+    /// while a slower row of the same credential is still at work.
+    settled: Vec<Bind>,
+}
+
 #[derive(Debug, Default)]
 struct MaterialReplacementFence {
-    contexts: std::collections::HashMap<CredentialId, (TenantScope, CredentialKey, u64)>,
+    contexts: std::collections::HashMap<CredentialId, MaterialContext>,
     /// Once exact retention capacity is exhausted, new rotation-bound rows
     /// remain unavailable until this runtime shuts down.
     saturated: bool,
@@ -335,6 +354,8 @@ pub struct ResourceFanoutIndex {
     material_replacement_fence: std::sync::Mutex<MaterialReplacementFence>,
     material_context_sequence: std::sync::atomic::AtomicU64,
     material_retry_notify: std::sync::Arc<tokio::sync::Notify>,
+    /// Credentials an admission read found newer than a row holds.
+    rescans: super::rescan::RescanRequests,
     pending_revoke_admissions: std::sync::Mutex<Vec<PendingRevokeAdmission>>,
     /// Bounded terminal observations retained so a registration that stages
     /// after event delivery cannot publish revoked material.
@@ -353,6 +374,7 @@ impl Default for ResourceFanoutIndex {
             material_replacement_fence: std::sync::Mutex::new(MaterialReplacementFence::default()),
             material_context_sequence: std::sync::atomic::AtomicU64::new(1),
             material_retry_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            rescans: super::rescan::RescanRequests::default(),
             pending_revoke_admissions: std::sync::Mutex::new(Vec::new()),
             terminal_revocation_fence: std::sync::Mutex::new(TerminalRevocationFence::default()),
             authoritative_reconciliation: std::sync::Mutex::new(
@@ -540,8 +562,25 @@ impl ResourceFanoutIndex {
             .is_some_and(|live| proof.live_epochs.iter().any(|epoch| live.contains(epoch)))
     }
 
-    #[cfg(test)]
-    pub(crate) fn authoritative_reconciliation_available(&self) -> bool {
+    /// Asks the driver to reread `credential_id` before its periodic scan;
+    /// `false` when no driver would, or no published row is bound to it in a
+    /// way the driver can project.
+    pub(super) fn request_rescan(&self, credential_id: CredentialId) -> bool {
+        self.has_live_reconciliation()
+            && self.by_credential.get(&credential_id).is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.published != 0 && row.published_context.is_some())
+            })
+            && self.rescans.request(credential_id)
+    }
+
+    /// The credentials to reread now, once there are any.
+    pub(super) async fn rescans_requested(&self) -> Vec<CredentialId> {
+        self.rescans.take().await
+    }
+
+    /// Whether a driver that projects credentials runs on this index.
+    pub(crate) fn has_live_reconciliation(&self) -> bool {
         self.authoritative_reconciliation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -704,9 +743,15 @@ impl ResourceFanoutIndex {
         if fence.contexts.contains_key(&cid)
             || fence.contexts.len() < MAX_RETAINED_MATERIAL_REPLACEMENTS
         {
-            fence
-                .contexts
-                .insert(cid, (scope, credential_key, sequence));
+            fence.contexts.insert(
+                cid,
+                MaterialContext {
+                    scope,
+                    credential_key,
+                    sequence,
+                    settled: Vec::new(),
+                },
+            );
         } else if !fence.saturated {
             fence.saturated = true;
             tracing::error!(
@@ -726,8 +771,13 @@ impl ResourceFanoutIndex {
             .contexts
             .iter()
             .filter(|entry| self.by_credential.contains_key(entry.0))
-            .map(|(credential_id, (scope, key, sequence))| {
-                (*credential_id, scope.clone(), key.clone(), *sequence)
+            .map(|(credential_id, context)| {
+                (
+                    *credential_id,
+                    context.scope.clone(),
+                    context.credential_key.clone(),
+                    context.sequence,
+                )
             })
             .collect()
     }
@@ -740,7 +790,7 @@ impl ResourceFanoutIndex {
         if fence
             .contexts
             .get(cid)
-            .is_some_and(|context| context.2 == sequence)
+            .is_some_and(|context| context.sequence == sequence)
         {
             fence.contexts.remove(cid);
             true
@@ -782,6 +832,33 @@ impl ResourceFanoutIndex {
             .contains(cid)
     }
 
+    /// Marks one row done with the replacement announced under `sequence`.
+    /// `false` when that announcement was superseded: a later replacement, or
+    /// a new registration of the credential, carries another sequence and has
+    /// to settle the row itself.
+    pub(crate) fn mark_material_settled(
+        &self,
+        cid: &CredentialId,
+        sequence: u64,
+        binding: &Bind,
+    ) -> bool {
+        let mut fence = self
+            .material_replacement_fence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(context) = fence
+            .contexts
+            .get_mut(cid)
+            .filter(|context| context.sequence == sequence)
+        else {
+            return false;
+        };
+        if !context.settled.contains(binding) {
+            context.settled.push(binding.clone());
+        }
+        true
+    }
+
     pub(super) fn complete_material_context(
         &self,
         cid: &CredentialId,
@@ -808,13 +885,14 @@ impl ResourceFanoutIndex {
         if material.saturated || terminal.saturated || terminal.credentials.contains(cid) {
             return true;
         }
-        material.contexts.keys().any(|credential_id| {
+        material.contexts.iter().any(|(credential_id, context)| {
             self.by_credential.get(credential_id).is_some_and(|rows| {
                 rows.iter().any(|row| {
                     row.published != 0
                         && row.bind.resource_key == binding.resource_key
                         && row.bind.scope == binding.scope
                         && row.bind.slot_identity == binding.slot_identity
+                        && !context.settled.contains(&row.bind)
                 })
             })
         })
@@ -824,7 +902,7 @@ impl ResourceFanoutIndex {
         self.material_retry_notify.notified().await;
     }
 
-    pub(super) fn material_hook_completion_wake(&self) -> std::sync::Arc<tokio::sync::Notify> {
+    pub(crate) fn material_hook_completion_wake(&self) -> std::sync::Arc<tokio::sync::Notify> {
         std::sync::Arc::clone(&self.material_retry_notify)
     }
 
@@ -1156,6 +1234,12 @@ impl ResourceFanoutIndex {
         });
         self.prune_orphan_material_context(cid);
         self.prune_orphan_contexts();
+        // A replay that ran while this entry was staged could not settle the
+        // credential's context. Rows still waiting for it are replayed now
+        // instead of at the next periodic scan.
+        if self.material_publication_requires_reconciliation(cid) {
+            self.material_retry_notify.notify_one();
+        }
     }
 
     pub(crate) fn publish_staged_entry(&self, cid: &CredentialId, bind: &Bind) -> bool {

@@ -101,12 +101,16 @@ impl Provider for MockPool {
         Ok(())
     }
 
-    async fn on_credential_refresh(&self, _slot: &str, _runtime: &u64) -> Result<(), Error> {
+    async fn on_credential_refresh(
+        &self,
+        _slot: &str,
+        _runtime: &u64,
+    ) -> Result<crate::CredentialRefresh, Error> {
         self.refresh_calls.fetch_add(1, Ordering::SeqCst);
         if self.fail_refresh.load(Ordering::SeqCst) {
             Err(Error::transient("refresh failed"))
         } else {
-            Ok(())
+            Ok(crate::CredentialRefresh::Applied)
         }
     }
 }

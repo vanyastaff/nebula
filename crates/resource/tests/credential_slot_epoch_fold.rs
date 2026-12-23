@@ -300,12 +300,12 @@ impl Provider for TwoSlotResident {
         &self,
         _slot_name: &str,
         runtime: &TwoSlotRuntime,
-    ) -> Result<(), Error> {
+    ) -> Result<nebula_resource::CredentialRefresh, Error> {
         if let Some(g) = self.slot_b.load() {
             runtime.bound_b.store(g.0, Ordering::SeqCst);
         }
         runtime.refresh_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(nebula_resource::CredentialRefresh::Applied)
     }
 }
 

@@ -28,9 +28,9 @@ use nebula_resource::{
 };
 use nebula_sdk::integration::resource::{Component, kind};
 use nebula_sdk::integration::resource::{
-    CredentialGuard, CredentialUnavailableReason, Effect, Error, ErrorKind, HasCredentialSlots,
-    Metadata, OperationError, PinSlots, Provider, Rate, Resident, ResidentProvider, ResourceConfig,
-    ResourceContext, ResourceHandle, SentState, SlotCell,
+    CredentialGuard, CredentialRefresh, CredentialUnavailableReason, Effect, Error, ErrorKind,
+    HasCredentialSlots, Metadata, OperationError, PinSlots, Provider, Rate, Resident,
+    ResidentProvider, ResourceConfig, ResourceContext, ResourceHandle, SentState, SlotCell,
     http::{
         Authorize, HttpApi, HttpConfig, HttpTransport, Request, open_stream, open_stream_until,
     },
@@ -116,6 +116,15 @@ impl Provider for Api {
     ) -> Result<HttpTransport, Error> {
         self.creates.fetch_add(1, Ordering::SeqCst);
         HttpTransport::new(config)
+    }
+
+    /// The transport holds no secret: every request reads the slot.
+    async fn on_credential_refresh(
+        &self,
+        _: &str,
+        _: &HttpTransport,
+    ) -> Result<CredentialRefresh, Error> {
+        Ok(CredentialRefresh::Applied)
     }
 }
 

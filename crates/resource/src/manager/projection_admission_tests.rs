@@ -54,7 +54,11 @@ impl Provider for ProjectionResource {
     async fn create(&self, _: &Config, _: &ResourceContext) -> Result<(), Error> {
         Ok(())
     }
-    async fn on_credential_refresh(&self, _: &str, (): &()) -> Result<(), Error> {
+    async fn on_credential_refresh(
+        &self,
+        _: &str,
+        (): &(),
+    ) -> Result<crate::CredentialRefresh, Error> {
         if self.snapshot_gate.is_none() {
             assert_eq!(**self.slot.load().expect("installed guard"), 99);
         }
@@ -62,7 +66,7 @@ impl Provider for ProjectionResource {
         if self.fail {
             Err(Error::permanent("injected hook failure"))
         } else {
-            Ok(())
+            Ok(crate::CredentialRefresh::Applied)
         }
     }
 }
@@ -314,11 +318,10 @@ async fn rejected_projection_hook_retries_once_but_accepted_failure_does_not() {
                 guard(),
             )
             .await;
-        if fail {
-            assert!(matches!(later, Ok(EpochRefreshOutcome::Pending { .. })));
-        } else {
-            assert!(matches!(later, Ok(EpochRefreshOutcome::Stale { .. })));
-        }
+        assert!(
+            matches!(later, Ok(EpochRefreshOutcome::Stale { .. })),
+            "a hook that ended, well or badly, leaves nothing pending: {later:?}"
+        );
         assert_eq!(resource.calls.load(Ordering::SeqCst), 1);
     }
 }
