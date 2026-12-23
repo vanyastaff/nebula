@@ -32,6 +32,12 @@ changes are expected between minor releases — call them out here.
   without a row of its own, `reload_config` now returns `NotFound` and `get_row`
   returns `None`.
 
+- **The `computed` form field is removed.** Nothing evaluated it and nothing used
+  it. `Property::computed`, `ComputedField`, `ComputedReturn` and
+  `FormInput::Computed` are gone, also from `nebula_sdk`. A field that must hold
+  an expression says so with `.expression_mode(ExpressionMode::Required)`, and
+  its value is checked.
+
 - **A resource provider is a `Component`.** `Provider` now has
   `Component<Kind = kind::Resource, Config: ResourceConfig>` as its supertrait
   and keeps `Instance`, `Topology`, `create` and the lifecycle hooks. The key,
