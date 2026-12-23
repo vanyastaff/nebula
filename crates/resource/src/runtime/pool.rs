@@ -54,6 +54,11 @@ const ERR_MAINTENANCE_INTERVAL_TOO_LONG: &str = "Pooled: config.maintenance_inte
      most MAX_MAINTENANCE_INTERVAL (one day — a longer period cannot be armed on the \
      maintenance timer)";
 
+/// Longest a `test_on_checkout` check may take before the instance counts as
+/// dead. A half-open connection never answers, and without a bound of its own
+/// one check would use up the caller's whole deadline.
+const CHECKOUT_CHECK_BUDGET: Duration = Duration::from_secs(5);
+
 /// The create-semaphore was closed (pool is shutting down).
 const ERR_CREATE_SEMAPHORE_CLOSED: &str = "pool: create semaphore closed";
 
@@ -467,6 +472,28 @@ where
         entry.hook_failed.store(false, Ordering::Release);
         true
     }
+
+    /// Whether `entry` passes its health check within
+    /// [`CHECKOUT_CHECK_BUDGET`], or within `create_timeout` when that is
+    /// shorter: past it a new instance is the faster way to serve the acquire.
+    async fn answers_check(&self, entry: &PoolEntry<R>, resource: &R) -> bool {
+        // SAFETY (unwind): the check borrows the instance only; the entry
+        // stays in the acquire's `EntryCreateGuard`, and a rejected one is
+        // destroyed.
+        match crate::hook_guard::guard_author_hook(
+            CHECKOUT_CHECK_BUDGET.min(self.config.create_timeout),
+            resource.check(&entry.instance),
+        )
+        .await
+        {
+            Ok(checked) => checked.is_ok(),
+            Err(fault) => {
+                fault.observe(&crate::key_of::<R>(), "checkout_check");
+                false
+            },
+        }
+    }
+
     /// Creates a new pool entry via `resource.create()`.
     ///
     /// All creation goes through this funnel and is gated on `create_semaphore`
@@ -611,7 +638,7 @@ where
         if resource.is_broken(&entry.instance).is_broken() {
             return false;
         }
-        if self.config.test_on_checkout && resource.check(&entry.instance).await.is_err() {
+        if self.config.test_on_checkout && !self.answers_check(entry, resource).await {
             return false;
         }
         entry.metrics.checkout_count += 1;

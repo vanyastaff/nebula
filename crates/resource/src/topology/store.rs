@@ -407,10 +407,7 @@ impl<S: Send + 'static> InstanceStore<S> {
         // now has not released it, so this checkout orders before it — the
         // same outcome as winning the lock first.
         if self.inner.idle_len.load(Ordering::Acquire) == 0 {
-            return Checkout {
-                fresh: None,
-                stale: Vec::new(),
-            };
+            return Checkout::empty();
         }
         let mut idle = self.lock_idle().await;
         // Revoke-epoch fence: read under the idle lock (same lock the
@@ -795,6 +792,16 @@ pub struct Checkout<S> {
     ///
     /// The framework destroys them and never returns them to a caller.
     pub stale: Vec<S>,
+}
+
+impl<S> Checkout<S> {
+    /// An idle miss.
+    pub(crate) const fn empty() -> Self {
+        Self {
+            fresh: None,
+            stale: Vec::new(),
+        }
+    }
 }
 
 impl<S> std::fmt::Debug for Checkout<S> {

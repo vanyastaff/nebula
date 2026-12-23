@@ -35,7 +35,10 @@ use crate::{
     release_queue::{ReleaseQueue, ReleaseSubmission, SubmissionOutcome},
     resource::{Provider, TeardownReason},
     runtime::{managed::ManagedResource, teardown::destroy_within},
-    topology::{Topology, store::ReturnOutcome},
+    topology::{
+        Topology,
+        store::{Checkout, ReturnOutcome},
+    },
 };
 
 use super::managed::{AdmittedConfig, EntryOf};
@@ -267,6 +270,10 @@ where
     /// travels with the teardown and comes back when it ends, so an acquire
     /// cancelled meanwhile does not free the seat early.
     ///
+    /// Rejected idle entries may cost the acquire [`IDLE_REJECTION_BUDGET`] in
+    /// total. After that it creates: when one connection of a pool does not
+    /// answer, its idle siblings rarely do.
+    ///
     /// Complexity: O(stale + 1) idle pops per call (average and worst case);
     /// bounded by the store's idle capacity.
     async fn checkout_or_create(
@@ -275,11 +282,21 @@ where
         config: &R::Config,
         permit: &mut Option<OwnedSemaphorePermit>,
     ) -> Result<(EntryCreateGuard<R>, u64, bool), Error> {
+        let mut spent_on_rejected = std::time::Duration::ZERO;
         loop {
             if self.store.is_closed() {
                 return Err(Error::cancelled().with_resource_key(crate::key_of::<R>()));
             }
-            let checkout = self.store.checkout().await;
+            let checkout = if spent_on_rejected < IDLE_REJECTION_BUDGET {
+                self.store.checkout().await
+            } else {
+                tracing::warn!(
+                    resource.key = %crate::key_of::<R>(),
+                    spent = ?spent_on_rejected,
+                    "idle instances do not answer; creating a new one for this acquire"
+                );
+                Checkout::empty()
+            };
             // Cancel-safety: arm the fresh entry's guard NOW, before the stale
             // destroys and the `accept` hook below get a chance to park this
             // future — a drop while suspended there must schedule an async
@@ -353,6 +370,7 @@ where
                 // suspension point.
                 return Ok((cancel_guard, create_epoch, true));
             };
+            let asked = tokio::time::Instant::now();
             if self
                 .topology
                 .accept(cancel_guard.entry_mut(), &self.resource, ctx)
@@ -360,6 +378,7 @@ where
             {
                 return Ok((cancel_guard, epoch, false));
             }
+            spent_on_rejected += asked.elapsed();
             // Rejected (stale fingerprint / max-lifetime / broken) — destroy and
             // loop to the next idle entry, then create. Queue admission, not
             // physical teardown, is the ownership-transfer boundary.
@@ -910,10 +929,22 @@ where
             if !self.credentials_admit_creation().await {
                 break;
             }
-            match self.create_and_deposit_one(ctx, &admitted).await {
-                Ok(true) => created += 1,
-                Ok(false) => {}, // deposit-time eviction (revoke race) — this attempt is spent
-                Err(e) => {
+            // SAFETY (unwind): as in `warmup_admitted` — an entry being built
+            // is held by its `EntryCreateGuard`, so a caught panic leaves no
+            // torn state.
+            let outcome = crate::hook_guard::guard_author_hook(
+                crate::hook_guard::DEFAULT_AUTHOR_HOOK_CEILING,
+                self.create_and_deposit_one(ctx, &admitted),
+            )
+            .await;
+            match outcome {
+                Ok(Ok(true)) => created += 1,
+                Ok(Ok(false)) => {}, // deposit-time eviction (revoke race) — this attempt is spent
+                Err(fault) => {
+                    fault.observe(&crate::key_of::<R>(), "refill");
+                    break;
+                },
+                Ok(Err(e)) => {
                     tracing::warn!(
                         key = %crate::key_of::<R>(),
                         error.kind = ?e.kind(),
@@ -1204,6 +1235,10 @@ where
         failed
     }
 }
+
+/// Most time one acquire spends on idle entries it then rejects before it
+/// stops looking at the idle queue and creates.
+const IDLE_REJECTION_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Upper bound on concurrently in-flight [`Provider::check`] calls during a
 /// single [`ManagedResource::probe_idle_entries`] sweep, and also the size of

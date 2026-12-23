@@ -155,7 +155,6 @@ impl Provider for GoogleSheets {
 
 impl ResidentProvider for GoogleSheets {
     fn is_alive_sync(&self, _instance: &Self::Instance) -> bool { true }
-    fn stale_after(&self) -> Option<Duration> { None }
 }
 ```
 
@@ -204,8 +203,12 @@ topology-owned entry. See
   Resident handles its own revoke via `dispatch_credential_hook`
   (`handles_own_revoke() == true`).
 - **Token caching inside `Instance`.** OAuth-style integrations cache a token in
-  the handle. Reactive (detect 401 → refresh inline) or proactive
-  (`stale_after(Some(ttl - margin))` → the framework recreates before expiry).
+  the handle. Reactive: detect 401 and refresh inline. Proactive: keep the
+  expiry in the instance, answer `false` from `is_alive_sync` shortly before it,
+  and set `recreate_on_failure: true`; the next acquire builds a successor.
+- **A failed create is shared.** Acquires that waited for the create get its
+  error instead of each asking the same backend again. An acquire that arrives
+  later makes its own attempt.
 
 ### Runnable examples
 

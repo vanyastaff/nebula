@@ -645,3 +645,122 @@ async fn a_rotation_hook_in_progress_holds_back_an_acquire() {
         .expect("the acquire proceeds once the hook returns");
     assert!(Arc::ptr_eq(shared.entry(), master.entry()));
 }
+
+// ── A failed create and the acquires waiting for it ─────────────────────────
+
+/// A backend that refuses after `REFUSES_AFTER` until `is_up`.
+#[derive(Clone, Default)]
+struct RefusingResident {
+    is_up: Arc<AtomicBool>,
+    create_count: Arc<AtomicU32>,
+}
+
+const REFUSES_AFTER: Duration = Duration::from_secs(2);
+
+impl crate::Component for RefusingResident {
+    type Kind = crate::kind::Resource;
+    type Config = bool;
+
+    const KEY: &'static str = "refusing-resident";
+
+    fn metadata() -> Metadata {
+        Metadata::new(crate::metadata_name!("refusing-resident"), "")
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for RefusingResident {
+    type Instance = u32;
+    type Topology = Resident<Self>;
+
+    async fn create(&self, _config: &bool, _ctx: &ResourceContext) -> Result<u32, Error> {
+        let count = self.create_count.fetch_add(1, Ordering::SeqCst);
+        if self.is_up.load(Ordering::SeqCst) {
+            return Ok(count);
+        }
+        tokio::time::sleep(REFUSES_AFTER).await;
+        Err(Error::exhausted("no route to host", Some(REFUSES_AFTER)))
+    }
+
+    async fn destroy(&self, _runtime: u32, _cx: crate::TeardownCx) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+crate::no_credential_slots!(RefusingResident);
+
+impl ResidentProvider for RefusingResident {}
+
+/// Every acquire that waited for a create gets its outcome. Letting each of
+/// them ask the same dead backend again makes the last one wait for all of
+/// the others.
+#[tokio::test(start_paused = true)]
+async fn acquires_waiting_for_a_failed_create_share_its_error() {
+    let resource = RefusingResident::default();
+    let runtime = Arc::new(Resident::<RefusingResident>::new(Config::default()));
+    let retained = Arc::new(crate::RetainedStore::for_test());
+    let started = tokio::time::Instant::now();
+
+    let waiting: Vec<_> = (0..5)
+        .map(|_| {
+            let (resource, runtime) = (resource.clone(), Arc::clone(&runtime));
+            let retained = Arc::clone(&retained);
+            tokio::spawn(async move {
+                runtime
+                    .clone_or_create(&resource, &true, &test_ctx(), &retained)
+                    .await
+                    .map(drop)
+            })
+        })
+        .collect();
+    for task in waiting {
+        let error = task.await.unwrap().expect_err("the backend refuses");
+        assert_eq!(
+            *error.kind(),
+            ErrorKind::Exhausted {
+                retry_after: Some(REFUSES_AFTER)
+            }
+        );
+        assert_eq!(error.to_string(), "no route to host");
+    }
+    assert_eq!(started.elapsed(), REFUSES_AFTER);
+    assert_eq!(resource.create_count.load(Ordering::SeqCst), 1);
+
+    // A later acquire asks the backend again.
+    resource.is_up.store(true, Ordering::SeqCst);
+    let entry = runtime
+        .clone_or_create(&resource, &true, &test_ctx(), &retained)
+        .await
+        .expect("the backend is back");
+    assert_eq!(**entry.entry(), 1);
+}
+
+/// The failure belongs to the config it was built from.
+#[tokio::test(start_paused = true)]
+async fn an_acquire_under_another_config_does_not_share_the_failure() {
+    let resource = RefusingResident::default();
+    let runtime = Arc::new(Resident::<RefusingResident>::new(Config::default()));
+    let retained = Arc::new(crate::RetainedStore::for_test());
+    let spawn = |config: bool| {
+        let (resource, runtime) = (resource.clone(), Arc::clone(&runtime));
+        let retained = Arc::clone(&retained);
+        tokio::spawn(async move {
+            runtime
+                .clone_or_create(&resource, &config, &test_ctx(), &retained)
+                .await
+                .map(drop)
+        })
+    };
+    let first = spawn(false);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let second = spawn(true);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    resource.is_up.store(true, Ordering::SeqCst);
+
+    first
+        .await
+        .unwrap()
+        .expect_err("asked while the backend was down");
+    second.await.unwrap().expect("its own create succeeds");
+    assert_eq!(resource.create_count.load(Ordering::SeqCst), 2);
+}

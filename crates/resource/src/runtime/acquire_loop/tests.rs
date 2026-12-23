@@ -323,6 +323,8 @@ struct Mock {
     /// "a create is in flight, entry not yet deposited" deterministically
     /// (mirrors `park_in_check`, but for `create` rather than `check`).
     park_create: Arc<AtomicBool>,
+    /// While `true`, the *next* `create` call panics (then resets to `false`).
+    panic_create: Arc<AtomicBool>,
     create_entered: Arc<Notify>,
     release_create: Arc<Notify>,
     batch_failures: Arc<AtomicBool>,
@@ -345,6 +347,7 @@ impl Mock {
             check_started: Arc::new(Notify::new()),
             release_check: Arc::new(Notify::new()),
             park_create: Arc::new(AtomicBool::new(false)),
+            panic_create: Arc::new(AtomicBool::new(false)),
             create_entered: Arc::new(Notify::new()),
             release_create: Arc::new(Notify::new()),
             batch_failures: Arc::new(AtomicBool::new(false)),
@@ -375,6 +378,10 @@ impl Provider for Mock {
     type Topology = Pooled<Self>;
 
     async fn create(&self, _config: &PoolCfg, _ctx: &ResourceContext) -> Result<u64, Error> {
+        assert!(
+            !self.panic_create.swap(false, Ordering::SeqCst),
+            "intentional create panic"
+        );
         let id = self.created.fetch_add(1, Ordering::SeqCst);
         if self.park_create.swap(false, Ordering::SeqCst) {
             self.create_entered.notify_one();
@@ -527,6 +534,9 @@ fn managed(resource: Mock, config: PoolConfig) -> Arc<ManagedResource<Mock>> {
         rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
     })
 }
+
+#[path = "tests/author_faults.rs"]
+mod author_fault_tests;
 
 #[path = "tests/batch.rs"]
 mod batch_tests;
