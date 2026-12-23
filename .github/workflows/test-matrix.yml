@@ -117,7 +117,8 @@ jobs:
               ((keys | sort) == ["packages", "shard"]) and
               ((.shard | type) == "number") and
               ((.packages | type) == "array") and
-              (.packages | length) > 0
+              (.packages | length) > 0 and
+              ([.packages[].package] == ([.packages[].package] | sort | unique))
             ) and
             ([.include[].packages[]] as $entries |
               (.count == ($entries | length)) and
@@ -167,7 +168,7 @@ jobs:
       # A package never changes shard between a full and a diff plan, so the
       # cache a shard saves on main holds what the same shard needs on a PR.
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: test-shard-${{ matrix.shard }}
@@ -300,7 +301,7 @@ jobs:
           toolchain: 1.100.0
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: postgres-conformance

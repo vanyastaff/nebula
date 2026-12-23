@@ -69,11 +69,13 @@ of work. The pre-push hook uses the plain plan. `count` still counts packages:
 
 The planner always distributes the whole workspace, heaviest package first onto
 the lightest shard, and only then drops the packages a diff did not select. For
-a given `N` and set of weights a package therefore has the same shard number in
-every plan, and a pull request restores the cache that `main` saved for the
-packages it is about to test. A shard runs nextest once per package: naming
-several packages in one command would unify their features and hide a crate that
-builds only with a feature its neighbour enables.
+a given `N`, set of packages, and set of weights a package therefore has the
+same shard number in every plan, and a pull request restores the cache that
+`main` saved for the packages it is about to test. Adding a crate or changing a
+weight can move packages; until `main` has run once, their shards rebuild the
+dependencies the old mix did not need. A shard runs nextest once per package:
+naming several packages in one command would unify their features and hide a
+crate that builds only with a feature its neighbour enables.
 
 Per-package test features and test cost are declared only here:
 
@@ -259,7 +261,7 @@ What is enforced today, observable in the repo (the `Cargo.toml`
 | Pedantic / nursery / cargo lint families | `[workspace.lints.clippy]` at **warn**; CI `cargo clippy … -- -D warnings` turns every warn into a hard failure (`.github/workflows/ci.yml`). |
 | `std::mem::forget` misuse | `mem_forget = "deny"` (`Cargo.toml`). |
 | `Rc<Mutex>` / non-`Send`/`Sync` `Arc` footguns | `rc_mutex` / `arc_with_non_send_sync` = **warn** — cites [C-SEND-SYNC](https://rust-lang.github.io/api-guidelines/interoperability.html#c-send-sync). |
-| Broken relative links in Markdown | `cargo xtask doc-links` in the CI Documentation job (`task docs:links` locally): every relative link in a tracked `.md` file must resolve. Paths in inline code are not checked. |
+| Broken relative links in Markdown | `cargo xtask doc-links` in the CI `lint` job (`task docs:links` locally): every relative link in a tracked `.md` file must resolve. Paths in inline code are not checked. |
 | `dbg!` shipped in non-test code | `dbg_macro = "warn"` (tests exempt via `clippy.toml`). |
 | `unwrap()` / `expect()` / `panic!()` in library code | **Review-only.** `.claude/hooks/edit-guard.sh` implements the check (D10) but is not registered (see above); `clippy::unwrap_used` would need a workspace-wide burn-down first. |
 | `unsafe` without local reasoning | `undocumented_unsafe_blocks` + `clippy.toml` (`accept-comment-above-statement/attributes`); convention `// SAFETY:` above the block. |

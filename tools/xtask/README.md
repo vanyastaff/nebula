@@ -54,8 +54,9 @@ jobs, balanced by `package.metadata.nebula.ci.test-weight` (default 1):
 {"schema_version":1,"scope":"full","reason":"full-request","count":2,"shard_count":2,"include":[{"shard":0,"packages":[{"package":"example-heavy","test_features":[]}]},{"shard":1,"packages":[{"package":"example-light","test_features":[]}]}]}
 ```
 
-For a given `N` a package keeps its shard number in every plan, so `include` skips the shards
-that a diff leaves empty. See [Quality gates](../../docs/QUALITY_GATES.md#metadata-driven-package-selection)
+For a given `N`, set of packages, and set of weights, a package has the same
+shard number in every plan, so `include` skips the shards that a diff leaves
+empty. See [Quality gates](../../docs/QUALITY_GATES.md#metadata-driven-package-selection)
 for why, and for how to choose a weight.
 
 `semver` emits a separate schema-v1 plan. Sorted exact Cargo package names are
@@ -159,15 +160,17 @@ workspace locks.
 ## Package metadata
 
 A package that needs additional features only while running its tests declares
-them in its own manifest:
+them in its own manifest, next to its share of a sharded test job:
 
 ```toml
 [package.metadata.nebula.ci]
 test-features = ["rotation"]
+test-weight = 13
 ```
 
-The `metadata.nebula.ci` table is strict: a scalar policy or an unknown key is
-an error, while metadata outside that table is unaffected. Every test feature
+The `metadata.nebula.ci` table is strict: an unknown key, a value of the wrong
+type, and a zero weight are errors, while metadata outside that table is
+unaffected. Every test feature
 must exist in that package's `[features]`. The planner loads Cargo metadata with
 all features so optional dependency edges participate in reverse closure, but
 resolved features never become test features implicitly.

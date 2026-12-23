@@ -127,7 +127,7 @@ jobs:
           toolchain: 1.100.0
           components: clippy
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: ci-check
@@ -174,7 +174,7 @@ jobs:
         with:
           tool: cargo-hack
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: ci-feature-hygiene
@@ -214,7 +214,7 @@ jobs:
         with:
           toolchain: 1.100.0
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: ci-doc
@@ -244,7 +244,7 @@ jobs:
         with:
           toolchain: 1.100.0
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: ci-bench
@@ -301,7 +301,7 @@ jobs:
         # the MSRV. Local to this job's checkout, never committed.
         run: sed -i 's/^rust-version = ".*"$/rust-version = "1.97"/' Cargo.toml
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: ci-external-types
@@ -347,7 +347,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.143
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
           shared-key: ci-openapi-runtime

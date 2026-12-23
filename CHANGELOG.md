@@ -631,9 +631,9 @@ changes are expected between minor releases — call them out here.
 
 - **CI uses about half as many jobs.** The test matrix runs three balanced
   shards instead of one job per crate (`cargo xtask ci-plan --shards`), each
-  still testing every crate on its own; quick checks share one job, no job waits
-  for another one, and dependency builds are cached again under Cargo 1.100. The
-  required checks stay `CI` and `Tests`.
+  still testing every crate on its own; quick checks share one job, no check in
+  `ci.yml` waits for another one, and dependency builds are cached again under
+  Cargo 1.100. The required checks stay `CI` and `Tests`.
 
 - **SQLite execution reads no longer wait for writes.** A file-backed SQLite
   deployment in WAL mode now opens four read-only connections beside its one
