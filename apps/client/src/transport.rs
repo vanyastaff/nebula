@@ -628,8 +628,7 @@ mod tests {
         let created: WorkflowResponse = connection.write("POST", connection.url(&["orgs", "personal", "workspaces", "default", "workflows"]).unwrap(),
             &CreateWorkflowRequest { name:name.clone(), description:None, definition:serde_json::json!({
                 "nodes":[{"id":"transform","name":"Transform","plugin_key":"core","action_key":"json_transform","parameters":{
-                    "data":{"type":"literal","value":{"value":1}},
-                    "operations":{"type":"literal","value":[]}
+                    "data":{"data":{"value":1},"operations":[]}
                 }}],"connections":[]
             }) }, None, &[201]).await.unwrap();
         let listed = connection.list("personal", "default", 1).await.unwrap();
@@ -646,7 +645,7 @@ mod tests {
         let mut draft = Draft::new(loaded).unwrap();
         draft.edit("transform", "data", r#"{"value":2}"#).unwrap();
         let mut competing = draft.save_request();
-        competing.update.definition.as_mut().unwrap()["nodes"][0]["parameters"]["data"]["value"] =
+        competing.update.definition.as_mut().unwrap()["nodes"][0]["parameters"]["data"]["data"] =
             serde_json::json!({"value":3});
         connection
             .save("personal", "default", &created.id, &competing)
@@ -677,7 +676,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            published.definition["nodes"][0]["parameters"]["data"]["value"],
+            published.definition["nodes"][0]["parameters"]["data"]["data"],
             serde_json::json!({"value":2})
         );
         let key = uuid::Uuid::new_v4().to_string();

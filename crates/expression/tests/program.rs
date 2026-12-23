@@ -929,3 +929,41 @@ fn a_template_reads_what_its_blocks_read() {
     let text = CompiledProgram::compile_template("$node.source and $input").unwrap();
     assert!(!text.may_read_node("source") && !text.may_read_input());
 }
+
+#[test]
+fn a_settled_source_means_what_auto_made_of_it() {
+    use ProgramSyntax::{Expression, Template};
+
+    let block = "{% if $input.id > 1 %}a{% else %}b{% endif %}";
+    let engine = ExpressionEngine::new();
+    let context = EvaluationContext::builder().input(json!({"id": 7})).build();
+    let evaluate = |program| engine.evaluate_compiled(&program, &context).unwrap();
+    for (source, syntax, text) in [
+        ("$input.id", Expression, "$input.id"),
+        ("  {{ $input.id }} ", Expression, "$input.id"),
+        ("{{- $input.id -}}", Expression, "$input.id"),
+        ("{# note #}{{ $input.id }}", Expression, "$input.id"),
+        ("{{ {\"a\": 1} }}", Expression, "{\"a\": 1}"),
+        ("'{{ x }}'", Expression, "'{{ x }}'"),
+        ("id: {{ $input.id }}", Template, "id: {{ $input.id }}"),
+        ("{{ 1 }}{{ 2 }}", Template, "{{ 1 }}{{ 2 }}"),
+        (block, Template, block),
+    ] {
+        assert_eq!(
+            CompiledProgram::settle_auto(source).unwrap(),
+            (syntax, text.to_owned()),
+            "{source}"
+        );
+        assert_eq!(
+            evaluate(CompiledProgram::compile_with_syntax(text, syntax).unwrap()),
+            evaluate(CompiledProgram::compile(source).unwrap()),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_source_that_does_not_compile_is_not_settled() {
+    assert!(CompiledProgram::settle_auto("plain words").is_err());
+    assert!(CompiledProgram::settle_auto("{{ 1 + }}").is_err());
+}

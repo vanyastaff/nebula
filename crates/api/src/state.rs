@@ -726,7 +726,10 @@ impl AppState {
             .map(|version| version.definition))
     }
 
-    /// Read the published workflow-version row for the caller's tenant.
+    /// Read the published workflow-version row for the caller's tenant, its
+    /// definition in the current document format. A definition that cannot be
+    /// moved to that format is returned as it is stored, so that its author can
+    /// see and repair it.
     pub(crate) async fn workflow_published_version_scoped(
         &self,
         scope: &Scope,
@@ -745,10 +748,16 @@ impl AppState {
         else {
             return Ok(None);
         };
-        versions
+        let mut published = versions
             .get_published(scope, &id_str)
             .await
-            .map_err(classify_workflow_read_error)
+            .map_err(classify_workflow_read_error)?;
+        if let Some(version) = &mut published
+            && let Err(error) = nebula_workflow::upgrade_document(&mut version.definition)
+        {
+            tracing::warn!(workflow_id = %id, %error, "stored workflow keeps its old format");
+        }
+        Ok(published)
     }
 
     /// Read a workflow's `(version, definition)`, or `None` if absent,

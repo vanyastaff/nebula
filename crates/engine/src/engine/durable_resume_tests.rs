@@ -59,17 +59,21 @@ fn union_echo_fixture() -> (WorkflowEngine, Arc<AtomicU32>, NodeDefinition) {
 }
 
 #[rstest::rstest]
-#[case::literal(nebula_workflow::ParamValue::literal(serde_json::json!({
-    "mode": "Count", "value": {"number": 7}
-})))]
-#[case::expression(nebula_workflow::ParamValue::expression("{{ $input }}"))]
+#[case::literal(false)]
+#[case::expression(true)]
 #[tokio::test]
-async fn recorded_union_internal_parameters_reach_typed_action(
-    #[case] parameter: nebula_workflow::ParamValue,
-) {
+async fn recorded_union_internal_parameters_reach_typed_action(#[case] computed: bool) {
     let (engine, calls, node) = union_echo_fixture();
     let schema = nebula_schema::schema_of::<RecordedUnionInput>().unwrap();
-    let node = node.with_parameter(schema.properties()[0].key().as_str(), parameter);
+    let key = schema.properties()[0].key().as_str();
+    let node = if computed {
+        node.with_expression(key, "$input")
+    } else {
+        node.with_parameter(
+            key,
+            serde_json::json!({"mode": "Count", "value": {"number": 7}}),
+        )
+    };
     let workflow = make_workflow(vec![node], vec![]);
     let stores = TestStores::new();
     let result = stores

@@ -128,6 +128,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `accept` list is written as in an HTML file input, and a malformed one fails
   construction with `file.invalid_accept`.
 
+### Added: Expressions at Any Depth
+
+- An expression may stand at any place inside a `json` or `dynamic` field or an
+  object without declared fields that allows expressions, and inside an input of
+  any shape. Before, it was refused
+  with `expression.forbidden`, because such a place has no declaration of its own.
+- `ValidSchema::validate_partial` checks values of which some arrive later, and
+  returns the checks that have to wait for them. A bad value is still an error.
+- `ValidSchema::declaration_at` tells which property, if any, describes a place in
+  the given values. `ValueTree::get_path_mut` is the mutable `get_path`.
+- Preparation reports every value it refuses, not only the first.
+
 ### Removed: Computed Fields
 
 - `Property::computed`, `ComputedField`, `ComputedReturn` and the `computed` field

@@ -3,15 +3,15 @@
 use std::collections::HashSet;
 
 use nebula_schema::{
-    Assignability, FieldKey, PathWalk, explain_assignable, explain_field_assignable,
-    explain_root_field_assignable, is_opaque_field_node,
+    Assignability, PathWalk, explain_assignable, explain_field_assignable,
+    explain_root_field_assignable,
 };
 
 use crate::{
     definition::{CURRENT_SCHEMA_VERSION, RetryConfig, WorkflowDefinition},
     error::WorkflowError,
     graph::DependencyGraph,
-    node::ParamValue,
+    parameters::ValueSource,
     resolver::NodeSchemaResolver,
 };
 
@@ -134,18 +134,25 @@ pub fn validate_workflow(definition: &WorkflowDefinition) -> Vec<WorkflowError> 
         .map(|conn| (&conn.from_node, &conn.to_node))
         .collect();
     for node in &definition.nodes {
-        for param in node.parameters.values() {
-            let ParamValue::Reference { node_key, .. } = param else {
+        for source in node.parameters.sources() {
+            let ValueSource::Reference {
+                node: node_key,
+                path,
+                ..
+            } = source
+            else {
                 continue;
             };
             if !seen_ids.contains(node_key) {
                 errors.push(WorkflowError::InvalidParameterReference {
                     node_key: node.id.clone(),
+                    parameter: path.clone(),
                     source_node_key: node_key.clone(),
                 });
             } else if !connected_pairs.contains(&(node_key, &node.id)) {
                 errors.push(WorkflowError::ReferenceWithoutConnection {
                     node_key: node.id.clone(),
+                    parameter: path.clone(),
                     source_node_key: node_key.clone(),
                 });
             }
@@ -261,7 +268,7 @@ pub fn validate_workflow_with_resolver(
 ///   `output_schema` / `base.schema` describe. Named ports carry different
 ///   payloads and must not be validated against the success-output schema.
 /// - the consumer node has parameters: they are its input, and the payload is
-///   only `$input` for their expressions. [`ParamValue::Reference`] parameters
+///   only `$input` for their expressions. [`ValueSource::Reference`] places
 ///   are checked on their own.
 /// - either endpoint's `action_key` is missing from the catalog
 ///   (`resolver.io_schemas` returns `None`), or
@@ -406,7 +413,7 @@ pub fn validate_workflow_with_resolver_mode(
     errors
 }
 
-/// Type-check each node's per-field `ParamValue::Reference` edges against the
+/// Type-check each node's `ValueSource::Reference` edges against the
 /// producer's output schema (ADR-0100 TypeDAG, W0 U5 — **correctness only**,
 /// see the crate's W0 U5 plan; this does *not* close any secret-exfiltration
 /// surface — `Expression`/`Template` parameters already read every prior
@@ -425,10 +432,10 @@ pub fn validate_workflow_with_resolver_mode(
 ///   opaque node, a missing `Object` key, or an untyped `List` item anywhere
 ///   along the walk (never provably wrong, see the schema crate's opacity
 ///   classification);
-/// - the consumer's expected field is undeterminable — `param_key` is not a
-///   valid [`FieldKey`], no such field is declared on the consumer's input
-///   schema, or the declared field is itself opaque. Only the *type* check is
-///   skipped in this case; a hard error from the walk above still stands.
+/// - the consumer's expected field is undeterminable — walking its input schema
+///   to the place of the reference does not end at a declared, closed field.
+///   Only the *type* check is skipped in this case; a hard error from the walk
+///   above still stands.
 ///
 /// Hard errors (both [`SchemaCheckMode`]s) when the walk returns
 /// [`PathWalk::Unresolved`] — a non-numeric `List` index, or a segment past a
@@ -451,11 +458,12 @@ fn check_reference_edges(
     }
 
     for consumer_node in &definition.nodes {
-        for (param_key, param_value) in &consumer_node.parameters {
-            let ParamValue::Reference {
-                node_key: producer_key,
-                output_path,
-            } = param_value
+        for source in consumer_node.parameters.sources() {
+            let ValueSource::Reference {
+                path: place,
+                node: producer_key,
+                output: output_path,
+            } = source
             else {
                 continue;
             };
@@ -492,7 +500,7 @@ fn check_reference_edges(
                     errors.push(WorkflowError::ReferencePathUnresolved(Box::new(
                         crate::error::ReferencePathUnresolvedDetails {
                             consumer_node: consumer_node.id.clone(),
-                            param_key: param_key.clone(),
+                            parameter: place.clone(),
                             producer_node: producer_key.clone(),
                             output_path: output_path.clone(),
                             reason: reason.to_string(),
@@ -510,7 +518,7 @@ fn check_reference_edges(
                     errors.push(WorkflowError::ReferencePathUnresolved(Box::new(
                         crate::error::ReferencePathUnresolvedDetails {
                             consumer_node: consumer_node.id.clone(),
-                            param_key: param_key.clone(),
+                            parameter: place.clone(),
                             producer_node: producer_key.clone(),
                             output_path: output_path.clone(),
                             reason: "unsupported schema reference-path outcome".to_owned(),
@@ -520,27 +528,17 @@ fn check_reference_edges(
                 },
             };
 
-            // Resolve the consumer's expected field for this parameter. The
-            // parameter key equals the consumer `InputSchema` field key by
-            // construction (schema keys mirror serde wire keys, including
-            // `#[serde(rename)]`ed fields — see the derive macro's own test
-            // suite). Undeterminable (invalid key, no such field, or the field
-            // is itself opaque per the same classification the walk above
-            // uses) → fail-open, skip only the type check; the walk's
-            // successful verdict above already stands on its own.
-            let Ok(consumer_key) = FieldKey::new(param_key.as_str()) else {
-                continue;
-            };
-            let Some(consumer_field) = consumer_schemas
+            // The field the consumer expects at this place. Undeterminable
+            // (undeclared, inside a union or an opaque field) → fail-open, skip
+            // only the type check; the walk's successful verdict above already
+            // stands on its own.
+            let PathWalk::Resolved(consumer_field) = consumer_schemas
                 .input
                 .as_schema()
-                .find_property(&consumer_key)
+                .walk_reference_path(place)
             else {
                 continue;
             };
-            if is_opaque_field_node(consumer_field) {
-                continue;
-            }
 
             let assignability = match producer_reference {
                 ProducerReference::Root => {
@@ -557,7 +555,7 @@ fn check_reference_edges(
                     errors.push(WorkflowError::ReferenceTypeIncompatible(Box::new(
                         crate::error::ReferenceTypeIncompatDetails {
                             consumer_node: consumer_node.id.clone(),
-                            param_key: param_key.clone(),
+                            parameter: place.clone(),
                             producer_node: producer_key.clone(),
                             output_path: output_path.clone(),
                             incompatibilities,
@@ -568,7 +566,7 @@ fn check_reference_edges(
                     errors.push(WorkflowError::ReferenceTypeUndecidable(Box::new(
                         crate::error::ReferenceTypeUndecidableDetails {
                             consumer_node: consumer_node.id.clone(),
-                            param_key: param_key.clone(),
+                            parameter: place.clone(),
                             producer_node: producer_key.clone(),
                             output_path: output_path.clone(),
                             reasons,
@@ -586,7 +584,7 @@ fn check_reference_edges(
                         errors.push(WorkflowError::ReferenceTypeUndecidable(Box::new(
                             crate::error::ReferenceTypeUndecidableDetails {
                                 consumer_node: consumer_node.id.clone(),
-                                param_key: param_key.clone(),
+                                parameter: place.clone(),
                                 producer_node: producer_key.clone(),
                                 output_path: output_path.clone(),
                                 reasons: Vec::new(),

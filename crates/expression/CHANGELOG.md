@@ -45,6 +45,9 @@ from yet.
 
 ### Added
 
+- **`CompiledProgram::settle_auto`.** It names the grammar that `compile` picks
+  for a text, with the text to compile in it, so that a stored `Auto` program can
+  be written down as an expression or a template.
 - **`CompiledProgram::may_read_input` and `may_read_node`.** They tell from the
   syntax, without evaluating anything, whether a program may read the flow input
   or the output of a node. `$node` as a whole and a key known only at run time

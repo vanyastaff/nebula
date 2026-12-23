@@ -4,13 +4,13 @@ use std::{collections::HashMap, fmt, str::FromStr, time::Duration};
 
 use nebula_core::{ExecutablePlanRevisionId, PortKey, WorkerFlavorRevisionId};
 use nebula_workflow::{
-    CheckpointingConfig, Connection, ErrorStrategy, NodeDefinition, ParamValue, RateLimit,
-    RetryConfig, WorkflowConfig,
+    CheckpointingConfig, Connection, ErrorStrategy, NodeDefinition, RateLimit, RetryConfig,
+    WorkflowConfig,
 };
 
 use crate::plan::{
     RecordedCheckpointPolicyV1, RecordedDurationV1, RecordedErrorStrategyV1, RecordedNodeV1,
-    RecordedParameterValueV1, RecordedRetryV1, RecordedWorkflowConfigV1,
+    RecordedRetryV1, RecordedWorkflowConfigV1,
 };
 use crate::{ExecutablePlanRevision, PlanBindingRequirement};
 
@@ -184,22 +184,9 @@ fn project_node(
     );
     node.parameters = recorded
         .parameters
-        .iter()
-        .map(|parameter| {
-            let value = match &parameter.value {
-                RecordedParameterValueV1::Literal { value } => ParamValue::literal(value.clone()),
-                RecordedParameterValueV1::Expression { expression } => {
-                    ParamValue::expression(expression)
-                },
-                RecordedParameterValueV1::Template { template } => ParamValue::template(template),
-                RecordedParameterValueV1::Reference {
-                    node_key,
-                    output_path,
-                } => ParamValue::reference(parse_key(node_key)?, output_path.clone()),
-            };
-            Ok((parameter.key.clone(), value))
-        })
-        .collect::<Result<_, ExecutionGraphProjectionError>>()?;
+        .node_parameters()
+        .map_err(|_| ExecutionGraphProjectionError::InvalidKey)?
+        .into_owned();
     node.retry_policy = recorded.retry_policy.as_ref().map(project_retry);
     node.timeout = recorded
         .timeout

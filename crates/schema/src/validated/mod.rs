@@ -48,6 +48,15 @@ pub struct SchemaFlags {
     pub max_depth: u8,
 }
 
+/// The answer of [`ValidSchema::declaration_at`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Declaration<'a> {
+    /// The field declared for the place.
+    Field(&'a Property),
+    /// The place is inside a value of any shape: anything may stand there.
+    Open,
+}
+
 /// Cursor into the field tree: breadcrumb of child indices starting from root.
 #[derive(Debug, Clone)]
 pub struct FieldHandle {
@@ -831,6 +840,21 @@ impl ValidSchema {
         first_undeclared_in_level(self.properties(), values.as_object()?, KeySet::OpenObjects)
     }
 
+    /// What the schema says about one place of an input. `values` is the input
+    /// around it, because the variant chosen there decides which field a place
+    /// belongs to. Nothing has to stand at the place yet.
+    ///
+    /// `None` for the root, which is not a field, and for a place that the
+    /// schema does not have.
+    #[must_use]
+    pub fn declaration_at<E>(
+        &self,
+        values: &ValueTree<E>,
+        place: &ValuePath,
+    ) -> Option<Declaration<'_>> {
+        preparation::scope_at(self, values, place).declaration()
+    }
+
     /// Whether this schema is a concrete [`Record`](SchemaKind::Record), the
     /// gradual-typing [`Any`](SchemaKind::Any), or a tagged
     /// [`Union`](SchemaKind::Union).
@@ -1164,6 +1188,49 @@ impl ValidSchema {
     pub fn validate(&self, values: AuthoredValue) -> Result<ValidValues, ValidationReport> {
         self.ensure_current_semantics()?;
         values::validate_input(self, values)
+    }
+
+    /// Check `values` before the data at the `later` places is known, such as
+    /// what another workflow node will return.
+    ///
+    /// Those places pass, and every rule that has to see them is in the returned
+    /// list, as it would be for an expression there. What stands at them now is
+    /// not looked at. Unlike for an expression, the field does not have to allow
+    /// one: only data ends up there. The answer is not a proof, so the complete
+    /// input still goes through [`validate`](Self::validate).
+    ///
+    /// # Errors
+    ///
+    /// The report of [`validate`](Self::validate), and `expression.required`
+    /// for a later place whose field takes nothing but an expression.
+    ///
+    /// ```rust
+    /// use nebula_schema::{AuthoredValue, Property, Schema, ValuePath, field_key};
+    /// use serde_json::json;
+    ///
+    /// let schema = Schema::builder()
+    ///     .property(Property::integer(field_key!("total")).min_int(1).required())
+    ///     .build()
+    ///     .unwrap();
+    /// let values = AuthoredValue::from_data(json!({"total": null})).unwrap();
+    /// assert!(schema.validate_partial(values.clone(), &[]).is_err());
+    ///
+    /// let pending = schema.validate_partial(values, &[ValuePath::single("total")]).unwrap();
+    /// assert_eq!(pending[0].path().as_str(), "/total");
+    /// ```
+    #[tracing::instrument(
+        level = "debug",
+        target = "nebula_schema::validate",
+        skip(self, values, later),
+        fields(property_count = self.properties().len(), later = later.len())
+    )]
+    pub fn validate_partial(
+        &self,
+        values: AuthoredValue,
+        later: &[ValuePath],
+    ) -> Result<Vec<PendingValidation>, ValidationReport> {
+        self.ensure_current_semantics()?;
+        values::validate_partial(self, values, later)
     }
 
     /// Project authored input into redacted data with output-key remaps.

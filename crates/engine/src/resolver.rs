@@ -1,19 +1,15 @@
 //! Schema-bound admission of authored node parameters and retained-program evaluation.
 
-use std::{
-    collections::{HashMap, HashSet},
-    fmt,
-    sync::Arc,
-};
+use std::{collections::HashSet, fmt, sync::Arc};
 
 use dashmap::DashMap;
 use nebula_core::NodeKey;
 use nebula_expression::{EvaluationContext, ExpressionEngine, ExpressionError};
 use nebula_schema::{
-    AuthoredValue, CompiledProgram, EvalFuture, Expression, ExpressionContext, ResolvedValues,
-    ValidSchema, ValidValues, ValidationError, ValidationReport,
+    CompiledProgram, EvalFuture, ExpressionContext, ResolvedValues, ValidSchema, ValidValues,
+    ValidationError, ValidationReport, ValuePath,
 };
-use nebula_workflow::ParamValue;
+use nebula_workflow::{NodeParameters, ValueSource};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::EngineError;
@@ -26,7 +22,7 @@ pub(crate) struct ParamResolver {
 /// Complete context for one node-input admission operation.
 pub(crate) struct NodeInputRequest<'a> {
     pub(crate) node_key: &'a NodeKey,
-    pub(crate) parameters: &'a HashMap<String, ParamValue>,
+    pub(crate) parameters: &'a NodeParameters,
     pub(crate) predecessor_input: serde_json::Value,
     pub(crate) outputs: &'a DashMap<NodeKey, serde_json::Value>,
     pub(crate) shared_outputs: &'a DashMap<NodeKey, Arc<nebula_expression::RuntimeValue>>,
@@ -40,7 +36,8 @@ impl ParamResolver {
         Self { expression_engine }
     }
 
-    /// Named parameters are internal schema fields; absent parameters use raw serde wire.
+    /// Parameters are the input of the action. Without them the input is what the
+    /// previous node sent, as raw serde wire.
     #[tracing::instrument(name = "engine.input.prepare", skip_all, fields(node_key = %request.node_key), err)]
     pub(crate) fn prepare(
         &self,
@@ -63,19 +60,18 @@ impl ParamResolver {
                 })?;
             (values, None)
         } else {
-            let has_expressions = params.values().any(|parameter| {
-                matches!(
-                    parameter,
-                    ParamValue::Expression { .. } | ParamValue::Template { .. }
-                )
-            });
-            let referenced_nodes: HashSet<NodeKey> = params
-                .values()
-                .filter_map(|parameter| match parameter {
-                    ParamValue::Reference { node_key, .. } => Some(node_key.clone()),
+            let referenced_nodes: HashSet<&NodeKey> = params
+                .sources()
+                .iter()
+                .filter_map(|source| match source {
+                    ValueSource::Reference { node, .. } => Some(node),
                     _ => None,
                 })
                 .collect();
+            let has_expressions = params
+                .sources()
+                .iter()
+                .any(|source| !matches!(source, ValueSource::Reference { .. }));
             let mut expression_values = EvaluationContext::new();
             if has_expressions || !referenced_nodes.is_empty() {
                 let snapshot = outputs
@@ -107,12 +103,8 @@ impl ParamResolver {
                 }
             }
             let values = params
-                .iter()
-                .map(|(key, parameter)| {
-                    Self::author_parameter(node_key, key, parameter, outputs)
-                        .map(|value| (key.clone(), value))
-                })
-                .collect::<Result<_, EngineError>>()?;
+                .authored(|place, node, output| referenced_value(place, node, output, outputs))
+                .map_err(|fault| fault.at_node(node_key))?;
             let context = has_expressions.then(|| {
                 expression_values.set_input(predecessor_input);
                 NodeExpressionContext {
@@ -121,7 +113,7 @@ impl ParamResolver {
                     cancellation,
                 }
             });
-            (AuthoredValue::Object(values), context)
+            (values, context)
         };
         let values = schema
             .validate(authored)
@@ -132,59 +124,51 @@ impl ParamResolver {
             context,
         })
     }
+}
 
-    fn author_parameter(
-        node_key: &NodeKey,
-        key: &str,
-        param: &ParamValue,
-        outputs: &DashMap<NodeKey, serde_json::Value>,
-    ) -> Result<AuthoredValue, EngineError> {
-        let data = |value| {
-            AuthoredValue::from_data(value)
-                .map_err(|error| input_error(node_key, error.into(), "input data is invalid"))
-        };
-        match param {
-            ParamValue::Literal { value } => data(value.clone()),
-            ParamValue::Expression { expr } => {
-                Ok(AuthoredValue::Expression(Expression::new(expr.as_str())))
-            },
-            ParamValue::Template { template } => Ok(AuthoredValue::Expression(
-                Expression::template(template.as_str()),
-            )),
+/// The value a reference takes from the output of another node.
+fn referenced_value(
+    parameter: &ValuePath,
+    node: &NodeKey,
+    path: &ValuePath,
+    outputs: &DashMap<NodeKey, serde_json::Value>,
+) -> Result<serde_json::Value, InputFault> {
+    let missing = |error| InputFault::Reference {
+        parameter: parameter.clone(),
+        error,
+    };
+    let output = outputs
+        .get(node)
+        .ok_or_else(|| missing(format!("referenced node {node} has no output")))?;
+    output.pointer(path.as_str()).cloned().ok_or_else(|| {
+        missing(format!(
+            "referenced node {node} output path `{path}` does not resolve"
+        ))
+    })
+}
 
-            ParamValue::Reference {
-                node_key: ref_node,
-                output_path,
-            } => {
-                let output =
-                    outputs
-                        .get(ref_node)
-                        .ok_or_else(|| EngineError::ParameterResolution {
-                            node_key: node_key.clone(),
-                            param_key: key.to_owned(),
-                            error: format!("referenced node {ref_node} has no output"),
-                            source: None,
-                        })?;
-                let pointer = output_path.as_str();
-                let value = output.value().pointer(pointer).cloned().ok_or_else(|| {
-                    EngineError::ParameterResolution {
-                        node_key: node_key.clone(),
-                        param_key: key.to_owned(),
-                        error: format!(
-                            "referenced node {ref_node} output path `{pointer}` does not resolve"
-                        ),
-                        source: None,
-                    }
-                })?;
-                data(value)
-            },
+/// Why the parameters of a node do not make up an input.
+enum InputFault {
+    Reference { parameter: ValuePath, error: String },
+    Data(ValidationError),
+}
 
-            _ => Err(EngineError::ParameterResolution {
+impl From<ValidationError> for InputFault {
+    fn from(error: ValidationError) -> Self {
+        Self::Data(error)
+    }
+}
+
+impl InputFault {
+    fn at_node(self, node_key: &NodeKey) -> EngineError {
+        match self {
+            Self::Reference { parameter, error } => EngineError::ParameterResolution {
                 node_key: node_key.clone(),
-                param_key: key.to_owned(),
-                error: format!("unsupported parameter type for key `{key}`"),
+                parameter,
+                error,
                 source: None,
-            }),
+            },
+            Self::Data(error) => input_error(node_key, error.into(), "input data is invalid"),
         }
     }
 }
@@ -307,31 +291,24 @@ fn expression_snapshot_error(node_key: &NodeKey, error: ExpressionError) -> Engi
         .build();
     EngineError::ParameterResolution {
         node_key: node_key.clone(),
-        param_key: String::new(),
+        parameter: ValuePath::root(),
         error: message.to_owned(),
         source: Some(Box::new(source)),
     }
 }
 
 fn input_error(node_key: &NodeKey, report: ValidationReport, message: &'static str) -> EngineError {
-    let param_key = report
+    let parameter = report
         .errors()
         .next()
-        .and_then(|error| {
-            error
-                .path()
-                .segments()
-                .next()
-                .map(std::borrow::Cow::into_owned)
-        })
-        .unwrap_or_default();
+        .map_or_else(ValuePath::root, |error| error.path().clone());
     let source = ValidationError::builder("input.validation")
         .message(message)
         .source(PrivateInputCause { _source: report })
         .build();
     EngineError::ParameterResolution {
         node_key: node_key.clone(),
-        param_key,
+        parameter,
         error: message.to_owned(),
         source: Some(Box::new(source)),
     }

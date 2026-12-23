@@ -123,9 +123,11 @@ Transforms run once for each newly prepared scalar or secret. Existing literal
 siblings are not transformed again during resolution; newly evaluated subtrees
 receive their own preparation once. Property transformer metadata remains intact.
 
-Expression permission belongs to the exact declaration, not its ancestors.
-Opaque or undeclared descendants cannot acquire code capability merely because
-their parent permits expressions. A parent's `Forbidden` restriction does apply
+Expression permission belongs to the exact declaration, not its ancestors. What
+stands inside a `json` or `dynamic` field, or inside an object that declares no
+fields, has no declaration of its own, so the field speaks for all of it; an input
+of any shape permits expressions inside it, though not in place of the whole input. Undeclared descendants of other fields
+have no permission. A parent's `Forbidden` restriction does apply
 to its whole subtree; a child cannot reopen that restriction. `ExpressionMode::Required` rejects authored
 literals with `expression.required`. Template-like strings or `$expr` objects
 returned by the evaluator remain data and cannot trigger another evaluation.

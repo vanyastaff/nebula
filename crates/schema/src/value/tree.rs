@@ -170,15 +170,22 @@ impl<E> ValueTree<E> {
         for segment in path.segments() {
             current = match current {
                 Self::Object(values) => values.get(segment.as_ref())?,
-                Self::List(values) => {
-                    if (segment.starts_with('0') && segment.len() > 1)
-                        || segment.is_empty()
-                        || !segment.bytes().all(|byte| byte.is_ascii_digit())
-                    {
-                        return None;
-                    }
-                    values.get(segment.parse::<usize>().ok()?)?
-                },
+                Self::List(values) => values.get(list_index(&segment)?)?,
+                _ => return None,
+            };
+        }
+        Some(current)
+    }
+
+    /// Like [`Self::get_path`], to put another value at the place. This does
+    /// not confer schema validation.
+    #[must_use]
+    pub fn get_path_mut(&mut self, path: &ValuePath) -> Option<&mut Self> {
+        let mut current = self;
+        for segment in path.segments() {
+            current = match current {
+                Self::Object(values) => values.get_mut(segment.as_ref())?,
+                Self::List(values) => values.get_mut(list_index(&segment)?)?,
                 _ => return None,
             };
         }
@@ -329,6 +336,16 @@ impl<E> ValueTree<E> {
             Self::Secret(_) => Value::String("<redacted>".into()),
         }
     }
+}
+
+/// The index of an RFC6901 array segment: digits without a leading zero.
+fn list_index(segment: &str) -> Option<usize> {
+    if (segment.starts_with('0') && segment.len() > 1)
+        || !segment.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    segment.parse().ok()
 }
 
 impl AuthoredValue {

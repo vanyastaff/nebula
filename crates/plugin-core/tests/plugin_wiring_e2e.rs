@@ -40,8 +40,7 @@ use nebula_metrics::MetricsRegistry;
 use nebula_plugin::{Plugin, PluginError, PluginManifest, ResolvedPlugin};
 use nebula_plugin_core::CorePlugin;
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, Version, WorkflowConfig,
-    WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 
 // ── Engine builder helper ─────────────────────────────────────────────────────
@@ -82,7 +81,7 @@ fn set_fields_workflow(assignments_json: serde_json::Value) -> WorkflowDefinitio
         "core.set_fields",
     )
     .expect("NodeDefinition must build with valid keys")
-    .with_parameter("assignments", ParamValue::literal(assignments_json));
+    .with_parameter("assignments", assignments_json);
 
     WorkflowDefinition {
         id: nebula_core::WorkflowId::new(),
@@ -395,7 +394,7 @@ async fn with_plugin_on_load_failure_aborts_wiring() {
 /// Builds a single-node `core.json_transform` workflow.
 ///
 /// `data_json` is the base object and `operations_json` is the serialized
-/// operations array. Both are wired as `ParamValue::literal` parameters so the
+/// operations array. Both are wired as literal parameters so the
 /// engine resolves them into [`JsonTransformInput`] before dispatch.
 fn json_transform_workflow(
     data_json: serde_json::Value,
@@ -409,8 +408,8 @@ fn json_transform_workflow(
         "core.json_transform",
     )
     .expect("NodeDefinition must build with valid keys")
-    .with_parameter("data", ParamValue::literal(data_json))
-    .with_parameter("operations", ParamValue::literal(operations_json));
+    .with_parameter("data", data_json)
+    .with_parameter("operations", operations_json);
 
     WorkflowDefinition {
         id: nebula_core::WorkflowId::new(),
@@ -531,7 +530,7 @@ async fn with_plugin_json_transform_executes_and_transforms() {
 ///
 /// Both branches are `core.set_fields` nodes that each add a distinct marker
 /// field so we can tell which one ran. The `condition` and `data` for the IF
-/// node are wired as `ParamValue::literal` parameters.
+/// node are wired as literal parameters.
 ///
 /// Returns `(workflow, true_branch_key, false_branch_key)`.
 fn if_branch_workflow(
@@ -550,8 +549,8 @@ fn if_branch_workflow(
 
     let if_node = NodeDefinition::new(if_node_key.clone(), "If step", "core", "core.if")
         .expect("NodeDefinition must build with valid keys")
-        .with_parameter("condition", ParamValue::literal(condition_json))
-        .with_parameter("data", ParamValue::literal(data_json));
+        .with_parameter("condition", condition_json)
+        .with_parameter("data", data_json);
 
     // Both branch nodes use core.set_fields to stamp a unique marker key.
     let true_node = NodeDefinition::new(
@@ -563,7 +562,7 @@ fn if_branch_workflow(
     .expect("NodeDefinition must build with valid keys")
     .with_parameter(
         "assignments",
-        ParamValue::literal(serde_json::json!([{"name": "branch_taken", "value": "true"}])),
+        serde_json::json!([{"name": "branch_taken", "value": "true"}]),
     );
 
     let false_node = NodeDefinition::new(
@@ -575,7 +574,7 @@ fn if_branch_workflow(
     .expect("NodeDefinition must build with valid keys")
     .with_parameter(
         "assignments",
-        ParamValue::literal(serde_json::json!([{"name": "branch_taken", "value": "false"}])),
+        serde_json::json!([{"name": "branch_taken", "value": "false"}]),
     );
 
     // Wire: if_node["true"] → true_node, if_node["false"] → false_node.
@@ -734,7 +733,7 @@ async fn if_action_false_condition_executes_false_branch_skips_true() {
 ///
 /// All three branch nodes are `core.set_fields` nodes that stamp a distinct
 /// `branch_taken` marker so we can tell which ran. The switch `data` and
-/// `cases` are wired as `ParamValue::literal` parameters.
+/// `cases` are wired as literal parameters.
 ///
 /// `cases` ports use the literal string names "a" and "b". Edges reference
 /// those same strings via `with_from_port`. The engine routes via the
@@ -765,21 +764,21 @@ fn switch_branch_workflow(
         "core.switch",
     )
     .expect("NodeDefinition must build with valid keys")
-    .with_parameter("data", ParamValue::literal(data_json))
-    .with_parameter("cases", ParamValue::literal(cases_json));
+    .with_parameter("data", data_json)
+    .with_parameter("cases", cases_json);
 
     let node_a = NodeDefinition::new(node_a_key.clone(), "Branch A", "core", "core.set_fields")
         .expect("NodeDefinition must build")
         .with_parameter(
             "assignments",
-            ParamValue::literal(serde_json::json!([{"name": "branch_taken", "value": "a"}])),
+            serde_json::json!([{"name": "branch_taken", "value": "a"}]),
         );
 
     let node_b = NodeDefinition::new(node_b_key.clone(), "Branch B", "core", "core.set_fields")
         .expect("NodeDefinition must build")
         .with_parameter(
             "assignments",
-            ParamValue::literal(serde_json::json!([{"name": "branch_taken", "value": "b"}])),
+            serde_json::json!([{"name": "branch_taken", "value": "b"}]),
         );
 
     let node_default = NodeDefinition::new(
@@ -791,7 +790,7 @@ fn switch_branch_workflow(
     .expect("NodeDefinition must build")
     .with_parameter(
         "assignments",
-        ParamValue::literal(serde_json::json!([{"name": "branch_taken", "value": "default"}])),
+        serde_json::json!([{"name": "branch_taken", "value": "default"}]),
     );
 
     // Wire switch output ports to the three branch nodes.
@@ -1092,7 +1091,7 @@ async fn if_action_compound_all_condition_routes_correctly() {
 /// Build a single-node `core.datetime` workflow with the given `op` JSON.
 ///
 /// The `op` value and any accompanying fields are passed as individual
-/// `ParamValue::literal` parameters so the engine resolves them into a flat
+/// literal parameters so the engine resolves them into a flat
 /// `DateTimeInput` before dispatch.  The helper accepts a single JSON object
 /// whose keys map one-to-one to `DateTimeInput` fields (including the `"op"`
 /// discriminant injected via `serde(tag = "op")`).
@@ -1100,7 +1099,7 @@ fn datetime_workflow(params: serde_json::Value) -> WorkflowDefinition {
     let now = chrono::Utc::now();
 
     // `params` is an object like {"op":"format","input":"...","format":"..."}.
-    // Wire each key as a separate ParamValue::literal parameter.
+    // Wire each key as a separate literal parameter.
     let params_map = params
         .as_object()
         .expect("datetime_workflow: params must be a JSON object");
@@ -1114,7 +1113,7 @@ fn datetime_workflow(params: serde_json::Value) -> WorkflowDefinition {
     .expect("NodeDefinition must build with valid keys");
 
     for (key, value) in params_map {
-        node = node.with_parameter(key.as_str(), ParamValue::literal(value.clone()));
+        node = node.with_parameter(key.as_str(), value.clone());
     }
 
     WorkflowDefinition {
@@ -1238,7 +1237,7 @@ async fn with_plugin_duplicate_action_key_returns_typed_error() {
 /// Build a single-node `core.filter` workflow.
 ///
 /// `data_json` is the input array and `condition_json` is the serialized
-/// `Condition`. Both are wired as `ParamValue::literal` parameters so the
+/// `Condition`. Both are wired as literal parameters so the
 /// engine resolves them into `FilterInput` before dispatch.
 fn filter_workflow(
     data_json: serde_json::Value,
@@ -1252,8 +1251,8 @@ fn filter_workflow(
         "core.filter",
     )
     .expect("NodeDefinition must build with valid keys")
-    .with_parameter("data", ParamValue::literal(data_json))
-    .with_parameter("condition", ParamValue::literal(condition_json));
+    .with_parameter("data", data_json)
+    .with_parameter("condition", condition_json);
 
     WorkflowDefinition {
         id: nebula_core::WorkflowId::new(),
@@ -1366,7 +1365,7 @@ async fn with_plugin_filter_executes_and_filters() {
 
 /// Build a single-node `core.aggregate` workflow.
 ///
-/// Parameters are wired as `ParamValue::literal` so the engine resolves them
+/// Parameters are wired as literals so the engine resolves them
 /// into `AggregateInput` before dispatch. `aggregations_json` is the
 /// serialized aggregation array; `group_by_json` is the serialized group-by
 /// field list.
@@ -1383,9 +1382,9 @@ fn aggregate_workflow(
         "core.aggregate",
     )
     .expect("NodeDefinition must build with valid keys")
-    .with_parameter("data", ParamValue::literal(data_json))
-    .with_parameter("group_by", ParamValue::literal(group_by_json))
-    .with_parameter("aggregations", ParamValue::literal(aggregations_json));
+    .with_parameter("data", data_json)
+    .with_parameter("group_by", group_by_json)
+    .with_parameter("aggregations", aggregations_json);
 
     WorkflowDefinition {
         id: nebula_core::WorkflowId::new(),
@@ -1452,7 +1451,7 @@ async fn without_plugin_aggregate_dispatch_fails() {
 /// Build a single-node `core.sort` workflow.
 ///
 /// `data_json` is the input array and `keys_json` is the serialized sort-key
-/// array. Both are wired as `ParamValue::literal` parameters so the engine
+/// array. Both are wired as literal parameters so the engine
 /// resolves them into `SortInput` before dispatch.
 fn sort_workflow(data_json: serde_json::Value, keys_json: serde_json::Value) -> WorkflowDefinition {
     let now = chrono::Utc::now();
@@ -1463,8 +1462,8 @@ fn sort_workflow(data_json: serde_json::Value, keys_json: serde_json::Value) -> 
         "core.sort",
     )
     .expect("NodeDefinition must build with valid keys")
-    .with_parameter("data", ParamValue::literal(data_json))
-    .with_parameter("keys", ParamValue::literal(keys_json));
+    .with_parameter("data", data_json)
+    .with_parameter("keys", keys_json);
 
     WorkflowDefinition {
         id: nebula_core::WorkflowId::new(),
@@ -1645,7 +1644,7 @@ async fn with_plugin_aggregate_executes_and_summarizes() {
 /// Build a single-node `core.dedupe` workflow.
 ///
 /// `data_json` is the input array and `keys_json` is the serialized key list.
-/// Both are wired as `ParamValue::literal` parameters so the engine resolves
+/// Both are wired as literal parameters so the engine resolves
 /// them into `DedupeInput` before dispatch.
 fn dedupe_workflow(
     data_json: serde_json::Value,
@@ -1659,8 +1658,8 @@ fn dedupe_workflow(
         "core.dedupe",
     )
     .expect("NodeDefinition must build with valid keys")
-    .with_parameter("data", ParamValue::literal(data_json))
-    .with_parameter("keys", ParamValue::literal(keys_json));
+    .with_parameter("data", data_json)
+    .with_parameter("keys", keys_json);
 
     WorkflowDefinition {
         id: nebula_core::WorkflowId::new(),
@@ -1780,7 +1779,7 @@ async fn with_plugin_dedupe_executes_and_dedupes() {
 /// Build a single-node `core.map` workflow.
 ///
 /// `data_json` is the input array and `operations_json` is the serialized
-/// operations array. Both are wired as `ParamValue::literal` parameters so the
+/// operations array. Both are wired as literal parameters so the
 /// engine resolves them into `MapInput` before dispatch.
 fn map_workflow(
     data_json: serde_json::Value,
@@ -1794,8 +1793,8 @@ fn map_workflow(
         "core.map",
     )
     .expect("NodeDefinition must build with valid keys")
-    .with_parameter("data", ParamValue::literal(data_json))
-    .with_parameter("operations", ParamValue::literal(operations_json));
+    .with_parameter("data", data_json)
+    .with_parameter("operations", operations_json);
 
     WorkflowDefinition {
         id: nebula_core::WorkflowId::new(),

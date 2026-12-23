@@ -32,8 +32,8 @@ use nebula_storage_port::{
     store::{ExecutionStore, NodeResultStore, StartAcceptanceStore, WorkflowStore},
 };
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, TriggerBinding, Version,
-    WorkflowConfig, WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, TriggerBinding, Version, WorkflowConfig,
+    WorkflowDefinition,
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -238,11 +238,8 @@ fn set_fields_node(id: nebula_core::NodeKey) -> NodeDefinition {
 /// A `core.set_fields` that adds `name: true` to what it receives.
 fn mark_node(id: nebula_core::NodeKey, name: &str) -> NodeDefinition {
     set_fields_node(id)
-        .with_parameter("data", ParamValue::expression("{{ $input }}"))
-        .with_parameter(
-            "assignments",
-            ParamValue::literal(json!([{"name": name, "value": true}])),
-        )
+        .with_expression("data", "$input")
+        .with_parameter("assignments", json!([{"name": name, "value": true}]))
 }
 
 async fn activate_workflow(
@@ -539,14 +536,11 @@ async fn connected_nodes_activate_and_pass_the_output_on() {
     let stores = TestStores::new();
     let first = set_fields_node(node_key!("first")).with_parameter(
         "assignments",
-        ParamValue::literal(json!([{"name": "greeting", "value": "hello"}])),
+        json!([{"name": "greeting", "value": "hello"}]),
     );
     let second = set_fields_node(node_key!("second"))
-        .with_parameter("data", ParamValue::expression("{{ $input }}"))
-        .with_parameter(
-            "assignments",
-            ParamValue::literal(json!([{"name": "seen", "value": true}])),
-        );
+        .with_expression("data", "$input")
+        .with_parameter("assignments", json!([{"name": "seen", "value": true}]));
     let workflow_id = activate_workflow(
         &stores,
         vec![first, second],
@@ -563,31 +557,41 @@ async fn connected_nodes_activate_and_pass_the_output_on() {
 }
 
 /// The nodes behind `core.switch` run only on the port it takes, and behind
-/// `core.if` two branches may meet again. Both conditions are plain literals.
+/// `core.if` two branches may meet again. One condition is a plain
+/// literal, the other has a computed number inside.
 #[tokio::test(start_paused = true)]
 async fn branches_run_only_on_the_port_their_source_takes() {
     let stores = TestStores::new();
     let order = set_fields_node(node_key!("order")).with_parameter(
         "assignments",
-        ParamValue::literal(
-            json!([{"name": "total", "value": 40}, {"name": "kind", "value": "book"}]),
-        ),
+        json!([
+            {"name": "total", "value": 40},
+            {"name": "limit", "value": 100},
+            {"name": "kind", "value": "book"},
+        ]),
     );
     let by_kind = core_node(node_key!("by_kind"), "core.switch")
-        .with_parameter("data", ParamValue::expression("{{ $input }}"))
+        .with_expression("data", "$input")
         .with_parameter(
             "cases",
-            ParamValue::literal(json!([
+            json!([
                 {"condition": {"field": "kind", "op": "eq", "value": "film"}, "port": "film"},
                 {"condition": {"field": "kind", "op": "eq", "value": "book"}, "port": "book"},
-            ])),
+            ]),
         );
+    // The number to compare with is computed inside the literal condition.
+    let parameters = json!({
+        "data": {
+            "data": null,
+            "condition": {"field": "total", "op": "gte", "value": null},
+        },
+        "sources": [
+            {"kind": "expression", "path": "/data", "text": "$input"},
+            {"kind": "expression", "path": "/condition/value", "text": "$input.limit"},
+        ],
+    });
     let is_large = core_node(node_key!("is_large"), "core.if")
-        .with_parameter("data", ParamValue::expression("{{ $input }}"))
-        .with_parameter(
-            "condition",
-            ParamValue::literal(json!({"field": "total", "op": "gte", "value": 100})),
-        );
+        .with_parameters(serde_json::from_value(parameters).unwrap());
     let from = |source: nebula_core::NodeKey, port, target| {
         Connection::new(source, target).with_from_port(port)
     };
@@ -653,16 +657,11 @@ async fn a_node_that_needs_a_list_takes_it_from_the_node_before() {
         ("null", json!(null), ExecutionStatus::Failed),
     ] {
         let stores = TestStores::new();
-        let source = set_fields_node(node_key!("source")).with_parameter(
-            "assignments",
-            ParamValue::literal(json!([{"name": "rows", "value": rows}])),
-        );
+        let source = set_fields_node(node_key!("source"))
+            .with_parameter("assignments", json!([{"name": "rows", "value": rows}]));
         let sort = core_node(node_key!("sort"), "core.sort")
-            .with_parameter("data", ParamValue::expression("{{ $input.rows }}"))
-            .with_parameter(
-                "keys",
-                ParamValue::literal(json!([{"field": "n", "order": "desc"}])),
-            );
+            .with_expression("data", "$input.rows")
+            .with_parameter("keys", json!([{"field": "n", "order": "desc"}]));
         let workflow_id = activate_workflow(
             &stores,
             vec![source, sort],

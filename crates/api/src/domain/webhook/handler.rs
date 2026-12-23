@@ -175,27 +175,9 @@ pub async fn register_webhook(
         })?;
 
     // Parse the definition to extract trigger_bindings.  A parse failure is
-    // not a 500 — the stored definition might be an older schema version.  Treat
-    // it as "trigger not found" (the binding couldn't be verified, so we refuse).
-    //
-    // NOTE: We round-trip through `to_string` + `from_str` rather than
-    // `from_value` because `serde_json::Value`'s deserializer cannot lend
-    // a `&str` borrow to `Key::deserialize` (which calls `<&str>::deserialize`
-    // for human-readable formats).  `from_str` drives the streaming JSON
-    // parser which CAN serve `&str` borrows.
-    let definition_str = serde_json::to_string(&definition_value).map_err(|e| {
-        tracing::warn!(
-            target: "nebula::api::webhook::register",
-            error = %e,
-            workflow_id = %body.workflow_id,
-            "failed to serialize workflow definition for trigger ownership check"
-        );
-        ApiError::NotFound(format!(
-            "trigger_id {:?} not found in workflow {:?}",
-            body.trigger_id, body.workflow_id
-        ))
-    })?;
-    let definition: WorkflowDefinition = serde_json::from_str(&definition_str).map_err(|e| {
+    // not a 500: the binding cannot be verified, so we refuse it as "trigger not
+    // found".
+    let definition = WorkflowDefinition::from_document(definition_value).map_err(|e| {
         tracing::warn!(
             target: "nebula::api::webhook::register",
             error = %e,

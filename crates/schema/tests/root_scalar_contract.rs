@@ -285,14 +285,37 @@ fn derived_any_fields_are_json_and_preserve_opaque_data() {
 }
 
 #[test]
-fn derived_any_fields_do_not_admit_expressions_in_opaque_descendants() {
-    let schema = schema_of::<NestedUnknown>().unwrap();
-    let values =
-        AuthoredValue::from_template_json(json!({"inner":{"child":"{{ $data.value }}"}})).unwrap();
-    let report = schema.validate(values).unwrap_err();
-    let error = report.errors().next().unwrap();
-    assert_eq!(error.code(), "expression.forbidden");
-    assert_eq!(error.path().to_string(), "/inner/child");
+fn an_expression_may_stand_inside_a_value_of_any_shape() {
+    let codes = |schema: ValidSchema, data| {
+        let values = AuthoredValue::from_template_json(data).unwrap();
+        schema.validate(values).map(|_| ()).map_err(|report| {
+            let error = report.errors().next().unwrap().clone();
+            (error.code().to_owned(), error.path().to_string())
+        })
+    };
+    let forbidden = |path: &str| Err(("expression.forbidden".to_owned(), path.to_owned()));
+    let nested = json!({"inner": {"rows": ["{{ $data.value }}"]}});
+
+    codes(schema_of::<NestedUnknown>().unwrap(), nested.clone()).unwrap();
+    codes(ValidSchema::any(), nested.clone()).unwrap();
+    // An untyped input is still an input, not something computed as a whole.
+    assert_eq!(
+        codes(ValidSchema::any(), json!("{{ $data.value }}")),
+        forbidden("")
+    );
+    // The field speaks for everything in it, and only for that.
+    let closed = Schema::builder()
+        .property(Property::json(field_key!("inner")).no_expression())
+        .build()
+        .unwrap();
+    assert_eq!(codes(closed, nested), forbidden("/inner/rows/0"));
+    assert_eq!(
+        codes(
+            schema_of::<NestedUnknown>().unwrap(),
+            json!({"inner": 1, "unknown": "{{ $data.value }}"})
+        ),
+        forbidden("/unknown")
+    );
 }
 
 #[derive(Serialize, Deserialize)]

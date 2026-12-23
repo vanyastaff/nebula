@@ -2,7 +2,6 @@ use nebula_schema::{
     ExpressionMode, HasSchema, Property, Rule, Schema, Transformer, ValidSchema, ValidationReport,
     field_key,
 };
-use nebula_workflow::ParamValue;
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -79,11 +78,11 @@ async fn remote_effect_consumes_resolved_input_with_transforms_once() {
     let fixture = Fixture::with_typed_input::<TransformedRemoteInput>(
         ProviderBehavior::Applied,
         Ports::memory(),
-        &[
-            ("label", ParamValue::expression("{{ 'xready' }}")),
-            ("literal", ParamValue::literal(json!("x{{ 7 }}"))),
-            ("token", ParamValue::expression("{{ $input.token }}")),
-        ],
+        |node| {
+            node.with_expression("label", "'xready'")
+                .with_parameter("literal", "x{{ 7 }}")
+                .with_expression("token", "$input.token")
+        },
     )
     .await;
     let execution = fixture
@@ -110,7 +109,7 @@ async fn remote_raw_input_is_rejected_before_effect_preparation_or_invocation() 
     let fixture = Fixture::with_typed_input::<BoundedAmountInput>(
         ProviderBehavior::Applied,
         Ports::memory(),
-        &[],
+        |node| node,
     )
     .await;
     let execution = fixture.start().await;
@@ -122,7 +121,7 @@ async fn remote_raw_input_is_rejected_before_effect_preparation_or_invocation() 
     assert_eq!(result.status, ExecutionStatus::Failed);
     assert_eq!(
         result.node_errors[&node_key!("send")],
-        "ENGINE:PARAM_RESOLUTION: parameter resolution failed for node send, param 'amount': \
+        "ENGINE:PARAM_RESOLUTION: parameter resolution failed for node send, param '/amount': \
          input schema validation failed"
     );
     assert!(fixture.provider.prepared_inputs.lock().is_empty());
@@ -135,7 +134,7 @@ async fn remote_schema_acceptance_is_not_typed_decode_proof() {
     let fixture = Fixture::with_typed_input::<SerdeRejectingRemoteInput>(
         ProviderBehavior::Applied,
         Ports::memory(),
-        &[],
+        |node| node,
     )
     .await;
     let execution = fixture.start_with_input(json!({"amount": 9})).await;

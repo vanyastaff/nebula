@@ -1,7 +1,10 @@
 //! Authority-free immutable executable-plan contracts.
 
 use core::fmt;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
+};
 
 use indexmap::IndexMap;
 use nebula_core::{
@@ -11,10 +14,12 @@ use nebula_core::{
 use nebula_credential::Capabilities;
 use nebula_error::ActivationDiagnostic;
 use nebula_schema::{
-    Assignability, AuthoredValue, DeferredReason, FieldKey, InputSchema, OutputSchema, PathWalk,
-    PendingValidation, Property, RequiredMode, ResolvedValue, RootShape, Schema, SchemaKind,
-    ValidSchema, ValuePath, canonical_json_v1, explain_assignable, explain_field_assignable,
+    Assignability, AuthoredValue, Declaration, DeferredReason, FieldKey, InputSchema, OutputSchema,
+    PathWalk, PendingValidation, ProgramSyntax, Property, RequiredMode, ResolvedValue, RootShape,
+    Schema, SchemaKind, ValidSchema, ValidationError, ValuePath, canonical_json_v1,
+    explain_assignable, explain_field_assignable,
 };
+use nebula_workflow::{NodeParameters, ValueSource};
 use semver::{BuildMetadata, Prerelease, Version};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,6 +34,8 @@ pub(crate) const COMPILER_VERSION_GRAPH_V5: u16 = 5;
 pub(crate) const COMPILER_VERSION_GRAPH_V6: u16 = 6;
 /// The first epoch whose action kind records may carry `Agent`.
 pub(crate) const COMPILER_VERSION_GRAPH_V7: u16 = 7;
+/// The first epoch whose node parameters are data and sources.
+pub(crate) const COMPILER_VERSION_GRAPH_V8: u16 = 8;
 pub(crate) const CANONICAL_HASH_VERSION_V1: u16 = 1;
 pub(crate) const CANONICAL_HASH_VERSION_V2: u16 = 2;
 pub(crate) const CANONICAL_HASH_VERSION_V3: u16 = 3;
@@ -49,6 +56,11 @@ const _: () = assert!(nebula_schema::ScalarSchema::WIRE_VERSION == 1);
 // current epoch: a reader that predates it refuses such a record, because an
 // unknown field kind and a member it cannot write back are both non-canonical.
 const _: () = assert!(nebula_schema::SCHEMA_WIRE_VERSION == 3);
+/// The workflow format of the epochs before graph-v8.
+const TAGGED_PARAMETERS_WORKFLOW_VERSION: u32 = 2;
+// A plan keeps the parameters as the workflow format writes them, so the next
+// format requires an explicit plan-epoch decision too.
+const _: () = assert!(nebula_workflow::CURRENT_SCHEMA_VERSION == 3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanEpoch {
@@ -61,10 +73,12 @@ pub(crate) enum PlanEpoch {
     GraphV6,
     /// Graph-v6 semantics whose action kind grammar adds `Agent`.
     GraphV7,
+    /// Graph-v7 semantics whose node parameters are data and sources.
+    GraphV8,
 }
 
 impl PlanEpoch {
-    pub(crate) const CURRENT: Self = Self::GraphV7;
+    pub(crate) const CURRENT: Self = Self::GraphV8;
 
     pub(crate) const fn from_record(
         compiler_version: u16,
@@ -78,6 +92,7 @@ impl PlanEpoch {
             (COMPILER_VERSION_GRAPH_V5, CANONICAL_HASH_VERSION_V3) => Some(Self::GraphV5),
             (COMPILER_VERSION_GRAPH_V6, CANONICAL_HASH_VERSION_V3) => Some(Self::GraphV6),
             (COMPILER_VERSION_GRAPH_V7, CANONICAL_HASH_VERSION_V3) => Some(Self::GraphV7),
+            (COMPILER_VERSION_GRAPH_V8, CANONICAL_HASH_VERSION_V3) => Some(Self::GraphV8),
             _ => None,
         }
     }
@@ -90,6 +105,7 @@ impl PlanEpoch {
             Self::GraphV5 => COMPILER_VERSION_GRAPH_V5,
             Self::GraphV6 => COMPILER_VERSION_GRAPH_V6,
             Self::GraphV7 => COMPILER_VERSION_GRAPH_V7,
+            Self::GraphV8 => COMPILER_VERSION_GRAPH_V8,
         }
     }
 
@@ -98,7 +114,7 @@ impl PlanEpoch {
             Self::GraphV1 => CANONICAL_HASH_VERSION_V1,
             Self::GraphV3 => CANONICAL_HASH_VERSION_V2,
             Self::GraphV4Legacy => CANONICAL_HASH_VERSION_V2,
-            Self::GraphV4 | Self::GraphV5 | Self::GraphV6 | Self::GraphV7 => {
+            Self::GraphV4 | Self::GraphV5 | Self::GraphV6 | Self::GraphV7 | Self::GraphV8 => {
                 CANONICAL_HASH_VERSION_V3
             },
         }
@@ -113,6 +129,7 @@ impl PlanEpoch {
                 | Self::GraphV5
                 | Self::GraphV6
                 | Self::GraphV7
+                | Self::GraphV8
         )
     }
 
@@ -120,14 +137,28 @@ impl PlanEpoch {
     /// epochs froze a closed grammar without it, so a `Journaled` record
     /// labelled with one of them is non-canonical, never reinterpreted.
     pub(crate) const fn records_journaled_effects(self) -> bool {
-        matches!(self, Self::GraphV6 | Self::GraphV7)
+        matches!(self, Self::GraphV6 | Self::GraphV7 | Self::GraphV8)
     }
 
     /// Whether this epoch's action kind grammar includes `Agent`. Earlier
     /// epochs froze a closed grammar without it, so an `Agent` record
     /// labelled with one of them is non-canonical, never reinterpreted.
     pub(crate) const fn records_agent_kind(self) -> bool {
-        matches!(self, Self::GraphV7)
+        matches!(self, Self::GraphV7 | Self::GraphV8)
+    }
+
+    /// Whether this epoch records node parameters as data and sources. Earlier
+    /// epochs recorded one tagged value per parameter.
+    pub(crate) const fn records_value_sources(self) -> bool {
+        matches!(self, Self::GraphV8)
+    }
+
+    const fn workflow_definition_schema_version(self) -> u32 {
+        if self.records_value_sources() {
+            nebula_workflow::CURRENT_SCHEMA_VERSION
+        } else {
+            TAGGED_PARAMETERS_WORKFLOW_VERSION
+        }
     }
 
     const fn supports_intrinsic_error_port(self) -> bool {
@@ -139,32 +170,46 @@ impl PlanEpoch {
                 | Self::GraphV5
                 | Self::GraphV6
                 | Self::GraphV7
+                | Self::GraphV8
         )
     }
 
     const fn records_binding_selector_provenance(self) -> bool {
         matches!(
             self,
-            Self::GraphV4 | Self::GraphV5 | Self::GraphV6 | Self::GraphV7
+            Self::GraphV4 | Self::GraphV5 | Self::GraphV6 | Self::GraphV7 | Self::GraphV8
         )
     }
 
     const fn supports_scalar_schema(self) -> bool {
         matches!(
             self,
-            Self::GraphV4Legacy | Self::GraphV4 | Self::GraphV5 | Self::GraphV6 | Self::GraphV7
+            Self::GraphV4Legacy
+                | Self::GraphV4
+                | Self::GraphV5
+                | Self::GraphV6
+                | Self::GraphV7
+                | Self::GraphV8
         )
     }
 
     const fn supports_static_root_rules(self) -> bool {
         matches!(
             self,
-            Self::GraphV4Legacy | Self::GraphV4 | Self::GraphV5 | Self::GraphV6 | Self::GraphV7
+            Self::GraphV4Legacy
+                | Self::GraphV4
+                | Self::GraphV5
+                | Self::GraphV6
+                | Self::GraphV7
+                | Self::GraphV8
         )
     }
 
     const fn supports_property_policy(self) -> bool {
-        matches!(self, Self::GraphV5 | Self::GraphV6 | Self::GraphV7)
+        matches!(
+            self,
+            Self::GraphV5 | Self::GraphV6 | Self::GraphV7 | Self::GraphV8
+        )
     }
 }
 
@@ -721,11 +766,69 @@ pub(crate) struct RecordedNodeV1 {
     pub(crate) plugin_key: String,
     pub(crate) action_key: String,
     pub(crate) action_version: RecordedSemverV1,
-    pub(crate) parameters: Box<[RecordedParameterV1]>,
+    pub(crate) parameters: RecordedParametersV1,
     pub(crate) retry_policy: Option<RecordedRetryV1>,
     pub(crate) timeout: Option<RecordedDurationV1>,
     pub(crate) rate_limit: Option<RecordedRateLimitV1>,
     pub(crate) enabled: bool,
+}
+
+/// The parameters of a node, in the grammar of the record's epoch.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum RecordedParametersV1 {
+    /// Up to graph-v7: one tagged value per parameter, sorted by key.
+    Tagged(Box<[RecordedParameterV1]>),
+    /// From graph-v8 on: the parameters as the workflow has them.
+    Sourced(NodeParameters),
+}
+
+impl RecordedParametersV1 {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Tagged(recorded) => recorded.is_empty(),
+            Self::Sourced(parameters) => parameters.is_empty(),
+        }
+    }
+
+    /// The parameters as the engine works with them. A recorded expression that
+    /// left it to its text whether it was a template is settled here.
+    pub(crate) fn node_parameters(
+        &self,
+    ) -> Result<Cow<'_, NodeParameters>, ExecutablePlanIntegrityError> {
+        let recorded = match self {
+            Self::Sourced(parameters) => return Ok(Cow::Borrowed(parameters)),
+            Self::Tagged(recorded) => recorded,
+        };
+        let mut parameters = NodeParameters::default();
+        for parameter in recorded {
+            let key = parameter.key.as_str();
+            match &parameter.value {
+                RecordedParameterValueV1::Literal { value } => {
+                    parameters.set_value(key, value.clone());
+                },
+                RecordedParameterValueV1::Expression { expression } => {
+                    match nebula_workflow::settle(expression) {
+                        (ProgramSyntax::Template, text) => parameters.set_template(key, text),
+                        (_, text) => parameters.set_expression(key, text),
+                    }
+                },
+                RecordedParameterValueV1::Template { template } => {
+                    parameters.set_template(key, template.as_str());
+                },
+                RecordedParameterValueV1::Reference {
+                    node_key,
+                    output_path,
+                } => {
+                    let node = node_key
+                        .parse()
+                        .map_err(|_| noncanonical("nodes.parameters"))?;
+                    parameters.set_reference(key, node, output_path.clone());
+                },
+            }
+        }
+        Ok(Cow::Owned(parameters))
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1485,7 +1588,7 @@ fn validate_record(
         }
     }
 
-    validate_manifest(&record.manifest)?;
+    validate_manifest(&record.manifest, epoch)?;
     if !record.content.converters.is_empty() {
         return Err(ExecutablePlanIntegrityError::ConvertersUnsupported);
     }
@@ -1525,8 +1628,9 @@ fn noncanonical(section: &'static str) -> ExecutablePlanIntegrityError {
 
 fn validate_manifest(
     manifest: &RecordedPlanManifestV1,
+    epoch: PlanEpoch,
 ) -> Result<(), ExecutablePlanIntegrityError> {
-    if manifest.workflow_definition_schema_version != nebula_workflow::CURRENT_SCHEMA_VERSION {
+    if manifest.workflow_definition_schema_version != epoch.workflow_definition_schema_version() {
         return Err(noncanonical("manifest.workflow_definition_schema_version"));
     }
     if let Some(pre) = manifest.workflow_semantic_version.pre.as_deref()
@@ -1947,34 +2051,6 @@ fn validate_credentials<'a>(
     Ok(by_key)
 }
 
-pub(crate) fn validate_parameter(
-    parameter: &RecordedParameterV1,
-) -> Result<(), ExecutablePlanIntegrityError> {
-    if FieldKey::new(&parameter.key).is_err() {
-        return Err(noncanonical("nodes.parameters"));
-    }
-    match &parameter.value {
-        RecordedParameterValueV1::Literal { value } => {
-            canonical_json_v1(value).map_err(|_| noncanonical("nodes.parameters"))?;
-        },
-        RecordedParameterValueV1::Expression { expression } => {
-            if expression.trim().is_empty() {
-                return Err(noncanonical("nodes.parameters"));
-            }
-        },
-        RecordedParameterValueV1::Template { .. } => {},
-        RecordedParameterValueV1::Reference {
-            node_key,
-            output_path: _,
-        } => {
-            if node_key.parse::<NodeKey>().is_err() {
-                return Err(noncanonical("nodes.parameters"));
-            }
-        },
-    }
-    Ok(())
-}
-
 fn is_canonical_reference_path(path: &str) -> bool {
     if path.is_empty() {
         return true;
@@ -1990,188 +2066,169 @@ fn is_canonical_reference_path(path: &str) -> bool {
     })
 }
 
-pub(crate) fn validate_parameter_contract(
-    parameter: &RecordedParameterV1,
-    action: &RecordedActionV1,
-) -> Result<(), ExecutablePlanIntegrityError> {
-    if action.input_schema.schema.kind() == SchemaKind::Any {
-        return typed_parameter_value(&parameter.value).map(|_| ());
-    }
-    let key = FieldKey::new(&parameter.key).map_err(|_| noncanonical("nodes.parameters"))?;
-    let field = action
-        .input_schema
-        .schema
-        .find_property(&key)
-        .ok_or_else(|| noncanonical("nodes.parameters.schema"))?;
-    if let RecordedParameterValueV1::Literal { value } = &parameter.value
-        && value_populates_secret(field, value)
-    {
-        return Err(noncanonical("nodes.parameters.secret"));
-    }
-    let Some(typed) = typed_parameter_value(&parameter.value)? else {
-        return Ok(());
-    };
-    if field_contains_contextual_policy(field) {
-        return Ok(());
-    }
-    let one_field_schema = Schema::builder()
-        .property(field.clone())
-        .build()
-        .map_err(|_| noncanonical("nodes.parameters.schema"))?;
-    let mut values = AuthoredValue::object();
-    values
-        .insert(key.as_str(), typed)
-        .map_err(|_| noncanonical("nodes.parameters.schema"))?;
-    one_field_schema
-        .validate(values)
-        .map(|_| ())
-        .map_err(|_| noncanonical("nodes.parameters.schema"))
+/// What is wrong with the parameters of a node, and where in them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParameterFault {
+    pub(crate) place: ValuePath,
+    pub(crate) section: &'static str,
 }
 
-fn typed_parameter_value(
-    value: &RecordedParameterValueV1,
-) -> Result<Option<AuthoredValue>, ExecutablePlanIntegrityError> {
-    match value {
-        RecordedParameterValueV1::Literal { value } => typed_literal(value.clone()).map(Some),
-        RecordedParameterValueV1::Expression { expression } => Ok(Some(AuthoredValue::Expression(
-            nebula_schema::Expression::new(expression.as_str()),
-        ))),
-        RecordedParameterValueV1::Template { template } => Ok(Some(AuthoredValue::Expression(
-            nebula_schema::Expression::template(template.as_str()),
-        ))),
-        RecordedParameterValueV1::Reference { .. } => Ok(None),
-    }
-}
-
-#[tracing::instrument(level = "debug", skip_all, fields(compiler_version = epoch.compiler_version(), parameter_count = parameters.len(), root_rule_count = action.input_schema.schema.root_rules().len()), err)]
+/// Prove the parameters of a node against the input of its action.
+///
+/// Expressions, templates and references stand for values that are not there
+/// yet. Everything else is checked in full, and nothing is refused only because
+/// of what will come.
+#[tracing::instrument(level = "debug", skip_all, fields(compiler_version = epoch.compiler_version(), parameter_count = parameters.data().len(), source_count = parameters.sources().len(), root_rule_count = action.input_schema.schema.root_rules().len()))]
 pub(crate) fn validate_node_parameters(
-    parameters: &[RecordedParameterV1],
+    parameters: &NodeParameters,
     action: &RecordedActionV1,
     epoch: PlanEpoch,
-) -> Result<(), ExecutablePlanIntegrityError> {
-    if action.input_schema.schema.kind() == SchemaKind::Any {
-        for parameter in parameters {
-            typed_parameter_value(&parameter.value)?;
+) -> Result<(), Vec<ParameterFault>> {
+    let mut faults = Vec::new();
+    let mut fault = |place: ValuePath, section| faults.push(ParameterFault { place, section });
+    for (key, value) in parameters.data() {
+        if FieldKey::new(key).is_err() || canonical_json_v1(value).is_err() {
+            fault(ValuePath::single(key), "nodes.parameters");
         }
-        return Ok(());
     }
-    let has_root_rules = !action.input_schema.schema.root_rules().is_empty();
-    if has_root_rules
-        && (!epoch.supports_static_root_rules()
-            || action.input_schema.schema.scalar_schema().is_some())
-    {
-        // A scalar passthrough has no concrete payload to prove at compilation.
-        return Err(noncanonical("nodes.parameters.root_rules"));
-    }
-    if action.input_schema.schema.scalar_schema().is_some() {
-        // An empty parameter map passes the predecessor/root payload through.
-        // Named parameters always produce an object and cannot author a scalar.
-        return parameters
-            .is_empty()
-            .ok_or_else(|| noncanonical("nodes.parameters.schema"));
-    }
-
-    let supplied = parameters
-        .iter()
-        .map(|parameter| parameter.key.as_str())
-        .collect::<HashSet<_>>();
-    let referenced = parameters
-        .iter()
-        .filter(|parameter| matches!(parameter.value, RecordedParameterValueV1::Reference { .. }))
-        .map(|parameter| parameter.key.as_str())
-        .collect::<HashSet<_>>();
-    if has_root_rules && !referenced.is_empty() {
-        // Omitted reference values cannot stand in for the complete rule input.
-        return Err(noncanonical("nodes.parameters.root_rules"));
-    }
-    let schema = &action.input_schema.schema;
-    let computed_secrets = parameters
-        .iter()
-        .filter(|parameter| !matches!(parameter.value, RecordedParameterValueV1::Literal { .. }))
-        .filter(|parameter| {
-            schema
-                .properties()
-                .iter()
-                .any(|field| field.key().as_str() == parameter.key && field_contains_secret(field))
-        })
-        .map(|parameter| parameter.key.as_str())
-        .collect::<HashSet<_>>();
-    if schema
-        .root_rules()
-        .iter()
-        .any(|rule| rule_reads_secret_of(rule, schema.properties(), &computed_secrets))
-    {
-        // Rules see a secret as absent, also in the engine, so nobody can tell
-        // whether a rule that reads this one holds.
-        return Err(noncanonical("nodes.parameters.root_rules"));
-    }
-    for field in action.input_schema.schema.properties() {
-        match field.required() {
-            RequiredMode::Always if !supplied.contains(field.key().as_str()) => {
-                return Err(noncanonical("nodes.parameters.required"));
+    let mut later = Vec::new();
+    for source in parameters.sources() {
+        match source {
+            ValueSource::Expression { path, text } if text.trim().is_empty() => {
+                fault(path.clone(), "nodes.parameters");
             },
+            ValueSource::Reference { path, .. } => later.push(path.clone()),
             _ => {},
         }
-        if field_context_depends_on_reference(field, &referenced) {
-            return Err(noncanonical("nodes.parameters.conditional_reference"));
+    }
+    let values = parameters
+        .authored(|_, _, _| Ok::<_, ValidationError>(Value::Null))
+        .map_err(|error| fault(error.path().clone(), "nodes.parameters.schema"))
+        .ok()
+        .filter(|_| faults.is_empty());
+    let Some(values) = values else {
+        return Err(faults);
+    };
+
+    let schema = &action.input_schema.schema;
+    let has_root_rules = !schema.root_rules().is_empty();
+    if schema.kind() == SchemaKind::Any {
+        if !epoch.records_value_sources() {
+            // These epochs left a program that does not compile to the run.
+            return Ok(());
         }
+    } else {
+        check_declared_parameters(parameters, &values, &later, action, epoch)?;
+    }
+    if schema.scalar_schema().is_some() {
+        return Ok(());
+    }
+    let pending = schema.validate_partial(values, &later).map_err(|report| {
+        report
+            .errors()
+            .map(|error| ParameterFault {
+                place: error.path().clone(),
+                section: "nodes.parameters.schema",
+            })
+            .collect::<Vec<_>>()
+    })?;
+    // Without parameters the input is a payload this check has never seen, so an
+    // empty object proves nothing about it. The engine finishes a rule that reads a
+    // supplied field, as it does the pending checks of the properties: it validates
+    // the complete input and refuses it when a check stays open. A rule over the
+    // whole object, such as `unique_by`, would fail there whatever the field holds.
+    if has_root_rules
+        && (parameters.is_empty()
+            || pending
+                .iter()
+                .any(|check| check.path().is_root() && !waits_for_field(check)))
+    {
+        return Err(vec![ParameterFault {
+            place: ValuePath::root(),
+            section: "nodes.parameters.root_rules",
+        }]);
+    }
+    Ok(())
+}
+
+/// What a recorded plan asks of typed parameters beyond a valid value.
+fn check_declared_parameters(
+    parameters: &NodeParameters,
+    values: &AuthoredValue,
+    later: &[ValuePath],
+    action: &RecordedActionV1,
+    epoch: PlanEpoch,
+) -> Result<(), Vec<ParameterFault>> {
+    let schema = &action.input_schema.schema;
+    let at_root = |section| {
+        Err(vec![ParameterFault {
+            place: ValuePath::root(),
+            section,
+        }])
+    };
+    if !schema.root_rules().is_empty()
+        && (!epoch.supports_static_root_rules() || schema.scalar_schema().is_some())
+    {
+        // A scalar passthrough has no concrete payload to prove at compilation.
+        return at_root("nodes.parameters.root_rules");
+    }
+    if schema.scalar_schema().is_some() {
+        // No parameters pass the predecessor/root payload through. Parameters
+        // always produce an object and cannot author a scalar.
+        return if parameters.is_empty() {
+            Ok(())
+        } else {
+            at_root("nodes.parameters.schema")
+        };
+    }
+    if root_rules_read_supplied_secret(schema, parameters, values) {
+        // Rules see a secret as absent, also in the engine, so nobody can tell
+        // whether a rule that reads this one holds.
+        return at_root("nodes.parameters.root_rules");
     }
 
-    let mut values = AuthoredValue::object();
-    for parameter in parameters {
-        let key =
-            FieldKey::new(&parameter.key).map_err(|_| noncanonical("nodes.parameters.schema"))?;
-        let Some(value) = typed_parameter_value(&parameter.value)? else {
-            continue;
-        };
-        values
-            .insert(key.as_str(), value)
-            .map_err(|_| noncanonical("nodes.parameters.schema"))?;
-    }
-    if action
-        .input_schema
-        .schema
-        .first_undeclared_path_outside_open_objects(&values)
-        .is_some()
-    {
-        return Err(noncanonical("nodes.parameters.schema"));
-    }
-    match action.input_schema.schema.validate(values) {
-        // Without parameters the input is a payload this check has never seen, so
-        // an empty object proves nothing about it. The engine finishes a rule that
-        // reads a computed field. A rule over the whole object, such as
-        // `unique_by`, would fail there whatever the field holds.
-        Ok(prepared)
-            if has_root_rules
-                && (parameters.is_empty()
-                    || prepared
-                        .pending()
-                        .iter()
-                        .any(|check| check.path().is_root() && !waits_for_field(check))) =>
+    let mut faults = Vec::new();
+    let mut fault = |place: ValuePath, section| faults.push(ParameterFault { place, section });
+    for (key, value) in parameters.data() {
+        let place = ValuePath::single(key);
+        match FieldKey::new(key)
+            .ok()
+            .and_then(|key| schema.find_property(&key))
         {
-            Err(noncanonical("nodes.parameters.root_rules"))
-        },
-        // A check that waits for an expression is left to the engine, whether it
-        // belongs to a property or to the root: the engine validates the complete
-        // input and refuses it when a check stays open.
-        Ok(_) => Ok(()),
-        Err(report)
-            if report.errors().all(|error| {
-                error.code() == "required"
-                    && error
-                        .path()
-                        .segments()
-                        .next()
-                        .is_some_and(|segment| referenced.contains(segment.as_ref()))
-            }) =>
+            None => fault(place, "nodes.parameters.schema"),
+            Some(field) => {
+                let mut secrets = Vec::new();
+                secret_literals(field, value, place, parameters, &mut secrets);
+                for place in secrets {
+                    fault(place, "nodes.parameters.secret");
+                }
+            },
+        }
+    }
+    for field in schema.properties() {
+        let key = field.key().as_str();
+        if matches!(field.required(), RequiredMode::Always) && !parameters.data().contains_key(key)
         {
-            Ok(())
-        },
-        Err(_) => Err(noncanonical("nodes.parameters.schema")),
+            fault(ValuePath::single(key), "nodes.parameters.required");
+        }
+        if field_context_depends_on_reference(field, later) {
+            fault(
+                ValuePath::single(key),
+                "nodes.parameters.conditional_reference",
+            );
+        }
+    }
+    if let Some(place) = schema.first_undeclared_path_outside_open_objects(values) {
+        fault(place, "nodes.parameters.schema");
+    }
+    if faults.is_empty() {
+        Ok(())
+    } else {
+        Err(faults)
     }
 }
 
-fn field_context_depends_on_reference(field: &Property, referenced: &HashSet<&str>) -> bool {
+fn field_context_depends_on_reference(field: &Property, referenced: &[ValuePath]) -> bool {
     let contextual_rules = match field.required() {
         RequiredMode::When(required) => Some(required),
         _ => None,
@@ -2201,25 +2258,6 @@ fn field_context_depends_on_reference(field: &Property, referenced: &HashSet<&st
     }
 }
 
-fn field_contains_contextual_policy(field: &Property) -> bool {
-    if matches!(field.required(), RequiredMode::When(_)) {
-        return true;
-    }
-
-    match field {
-        Property::Object(object) => object.fields.iter().any(field_contains_contextual_policy),
-        Property::List(list) => list
-            .item
-            .as_deref()
-            .is_some_and(field_contains_contextual_policy),
-        Property::Mode(mode) => mode
-            .variants
-            .iter()
-            .any(|variant| field_contains_contextual_policy(variant.field.as_ref())),
-        _ => false,
-    }
-}
-
 /// Whether a check waits for the value of a field that a rule reads.
 fn waits_for_field(check: &PendingValidation) -> bool {
     matches!(
@@ -2231,92 +2269,165 @@ fn waits_for_field(check: &PendingValidation) -> bool {
     )
 }
 
-fn rule_depends_on_reference(rule: &nebula_schema::Rule, referenced: &HashSet<&str>) -> bool {
+/// Whether a rule reads a referenced value, something in it, or a value around
+/// it.
+fn rule_depends_on_reference(rule: &nebula_schema::Rule, referenced: &[ValuePath]) -> bool {
     !referenced.is_empty()
-        && rule_paths(rule)
-            .iter()
-            .any(|path| path.first().is_none_or(|key| referenced.contains(key)))
-}
-
-/// Whether a rule reads a secret, or a value with a secret inside, of one of the
-/// `computed` properties.
-fn rule_reads_secret_of(
-    rule: &nebula_schema::Rule,
-    properties: &[Property],
-    computed: &HashSet<&str>,
-) -> bool {
-    !computed.is_empty()
-        && rule_paths(rule).iter().any(|path| {
-            path.first().is_none_or(|key| computed.contains(key))
-                && property_at(properties, path).is_none_or(field_contains_secret)
+        && rule_paths(rule).iter().any(|read| {
+            referenced
+                .iter()
+                .any(|place| read.starts_with(place) || place.starts_with(read))
         })
 }
 
-/// The path of each field a rule reads. A path without segments may be any field.
-fn rule_paths(rule: &nebula_schema::Rule) -> Vec<Vec<&str>> {
+/// Whether a root rule reads a secret, or a value with a secret inside, that one
+/// of the sources supplies.
+fn root_rules_read_supplied_secret(
+    schema: &ValidSchema,
+    parameters: &NodeParameters,
+    values: &AuthoredValue,
+) -> bool {
+    let supplied = parameters
+        .sources()
+        .iter()
+        .map(ValueSource::path)
+        .filter(|place| match schema.declaration_at(values, place) {
+            Some(Declaration::Field(field)) => field_contains_secret(field),
+            Some(Declaration::Open) => false,
+            None => true,
+        })
+        .collect::<Vec<_>>();
+    !supplied.is_empty()
+        && schema.root_rules().iter().flat_map(rule_paths).any(|read| {
+            property_at(schema.properties(), &read).is_none_or(field_contains_secret)
+                && supplied
+                    .iter()
+                    .any(|place| may_be_one_value(schema.properties(), &read, place))
+        })
+}
+
+/// The place of each field a rule reads. The root may be any field.
+fn rule_paths(rule: &nebula_schema::Rule) -> Vec<ValuePath> {
     let mut references = Vec::new();
     rule.field_references(&mut references);
     references
         .into_iter()
         .map(|reference| {
             let reference = reference.trim_prefix('#');
-            if let Some(path) = reference.strip_prefix('/') {
-                path.split('/').collect()
-            } else if let Some(path) = reference.strip_prefix("$root.") {
-                path.split('.').collect()
-            } else {
-                Vec::new()
+            match reference.strip_prefix("$root.") {
+                Some(path) => ValuePath::from_segments(path.split('.')),
+                None => ValuePath::from_pointer(reference).unwrap_or_else(|_| ValuePath::root()),
             }
         })
         .collect()
 }
 
 /// The property declared at `path`, `None` when the schema does not name one.
-fn property_at<'a>(properties: &'a [Property], path: &[&str]) -> Option<&'a Property> {
-    let (key, rest) = path.split_first()?;
-    let field = properties
-        .iter()
-        .find(|field| field.key().as_str() == *key)?;
-    match field {
-        _ if rest.is_empty() => Some(field),
-        Property::Object(object) => property_at(&object.fields, rest),
-        _ => None,
+fn property_at<'a>(mut properties: &'a [Property], path: &ValuePath) -> Option<&'a Property> {
+    let mut found = None;
+    for key in path.segments() {
+        let field = declared_as(properties, &key)?;
+        properties = match field {
+            Property::Object(object) => &object.fields,
+            _ => &[],
+        };
+        found = Some(field);
     }
+    found
 }
 
-fn typed_literal(value: Value) -> Result<AuthoredValue, ExecutablePlanIntegrityError> {
-    AuthoredValue::from_data(value).map_err(|_| noncanonical("nodes.parameters.schema"))
+/// The property that takes the value written under `key`, which may be a read
+/// alias.
+fn declared_as<'a>(properties: &'a [Property], key: &str) -> Option<&'a Property> {
+    properties.iter().find(|field| {
+        std::iter::once(field.key())
+            .chain(field.read_aliases())
+            .any(|name| name.as_str() == key)
+    })
+}
+
+/// Whether two places are one value, or one is inside the other. Yes when the
+/// schema cannot tell them apart.
+fn may_be_one_value(mut properties: &[Property], one: &ValuePath, other: &ValuePath) -> bool {
+    for (one, other) in one.segments().zip(other.segments()) {
+        match (
+            declared_as(properties, &one),
+            declared_as(properties, &other),
+        ) {
+            (Some(one), Some(other)) if one.key() != other.key() => return false,
+            (Some(Property::Object(object)), Some(_)) => properties = &object.fields,
+            _ => return true,
+        }
+    }
+    true
+}
+
+/// The places in `value` where a secret stands as plain text. The place of a
+/// source holds none.
+fn secret_literals(
+    field: &Property,
+    value: &Value,
+    place: ValuePath,
+    parameters: &NodeParameters,
+    found: &mut Vec<ValuePath>,
+) {
+    match (field, value) {
+        (Property::Secret(_), _) => {
+            if parameters.source(&place).is_none() {
+                found.push(place);
+            }
+        },
+        (Property::Object(object), Value::Object(values)) => {
+            for child in &object.fields {
+                // Raw records retain shadowed aliases, so every spelling must be checked.
+                for key in std::iter::once(child.key()).chain(child.read_aliases()) {
+                    if let Some(value) = values.get(key.as_str()) {
+                        secret_literals(child, value, place.push(key.as_str()), parameters, found);
+                    }
+                }
+            }
+        },
+        (Property::List(list), Value::Array(values)) => {
+            if let Some(item) = list.item.as_deref() {
+                for (index, value) in values.iter().enumerate() {
+                    secret_literals(
+                        item,
+                        value,
+                        place.push(index.to_string()),
+                        parameters,
+                        found,
+                    );
+                }
+            }
+        },
+        (Property::Mode(mode), Value::Object(envelope)) => {
+            let selected = match envelope.get("mode") {
+                Some(selected) => selected.as_str(),
+                None => mode.default_variant.as_deref(),
+            };
+            let variant = mode
+                .variants
+                .iter()
+                .find(|variant| selected == Some(variant.key.as_str()));
+            if let (Some(variant), Some(value)) = (variant, envelope.get("value")) {
+                secret_literals(
+                    &variant.field,
+                    value,
+                    place.push("value"),
+                    parameters,
+                    found,
+                );
+            }
+        },
+        _ => {},
+    }
 }
 
 fn value_populates_secret(field: &Property, value: &Value) -> bool {
-    match field {
-        Property::Secret(_) => true,
-        Property::Object(object) => value.as_object().is_some_and(|values| {
-            object.fields.iter().any(|child| {
-                // Raw records retain shadowed aliases, so every spelling must be checked.
-                std::iter::once(child.key())
-                    .chain(child.read_aliases())
-                    .filter_map(|key| values.get(key.as_str()))
-                    .any(|child_value| value_populates_secret(child, child_value))
-            })
-        }),
-        Property::List(list) => list.item.as_deref().is_some_and(|item| {
-            value.as_array().is_some_and(|values| {
-                values
-                    .iter()
-                    .any(|child_value| value_populates_secret(item, child_value))
-            })
-        }),
-        Property::Mode(mode) => value.as_object().is_some_and(|envelope| {
-            let selected = envelope.get("mode").and_then(Value::as_str);
-            let payload = envelope.get("value");
-            mode.variants.iter().any(|variant| {
-                selected == Some(variant.key.as_str())
-                    && payload.is_some_and(|value| value_populates_secret(&variant.field, value))
-            })
-        }),
-        _ => false,
-    }
+    let mut found = Vec::new();
+    let nothing = NodeParameters::default();
+    secret_literals(field, value, ValuePath::root(), &nothing, &mut found);
+    !found.is_empty()
 }
 
 fn validate_nodes<'a>(
@@ -2346,18 +2457,25 @@ fn validate_nodes<'a>(
         if contract_mismatch || matches!(action.kind, RecordedActionKindV1::Trigger) {
             return Err(noncanonical("nodes.action"));
         }
-        if node
-            .parameters
-            .windows(2)
-            .any(|pair| pair[0].key >= pair[1].key)
-        {
+        let grammar_matches = match &node.parameters {
+            RecordedParametersV1::Tagged(recorded) => {
+                !epoch.records_value_sources()
+                    && recorded.windows(2).all(|pair| pair[0].key < pair[1].key)
+            },
+            RecordedParametersV1::Sourced(_) => epoch.records_value_sources(),
+        };
+        if !grammar_matches {
             return Err(noncanonical("nodes.parameters"));
         }
-        for parameter in &node.parameters {
-            validate_parameter(parameter)?;
-            validate_parameter_contract(parameter, action)?;
-        }
-        validate_node_parameters(&node.parameters, action, epoch)?;
+        validate_node_parameters(&*node.parameters.node_parameters()?, action, epoch).map_err(
+            |faults| {
+                noncanonical(
+                    faults
+                        .first()
+                        .map_or("nodes.parameters", |fault| fault.section),
+                )
+            },
+        )?;
         if let Some(retry) = &node.retry_policy {
             validate_retry(retry, "nodes.retry_policy")?;
         }
@@ -2639,9 +2757,10 @@ impl<'a> ResolvedConnection<'a> {
 /// Whether `node` has a main output named `port`.
 ///
 /// A dynamic output is a template: it has one port for each item of the list at
-/// its `source_field`, and that list is known before a run only as a literal
-/// parameter. A port nobody can name yet is refused, because an edge from a port
-/// that never fires would skip its target without a word.
+/// its `source_field`, and that list is known before a run only when the
+/// parameters hold it as plain data. A port nobody can name yet is refused,
+/// because an edge from a port that never fires would skip its target without a
+/// word.
 pub(crate) fn has_main_port(node: &RecordedNodeV1, action: &RecordedActionV1, port: &str) -> bool {
     action.outputs.iter().any(|output| match output {
         RecordedOutputPortV1::Flow { key, flow_kind } => {
@@ -2654,7 +2773,7 @@ pub(crate) fn has_main_port(node: &RecordedNodeV1, action: &RecordedActionV1, po
             include_fallback,
         } => {
             (*include_fallback && port == FALLBACK_OUTPUT_PORT)
-                || literal_items(node, action, source_field)
+                || known_items(node, action, source_field)
                     .iter()
                     .enumerate()
                     .any(|(index, item)| match label_field {
@@ -2667,27 +2786,18 @@ pub(crate) fn has_main_port(node: &RecordedNodeV1, action: &RecordedActionV1, po
     })
 }
 
-/// The list a literal parameter holds at `path`, empty when there is none. The
-/// items are what the action gets: a transformer of the schema may change a label.
-fn literal_items(
-    node: &RecordedNodeV1,
-    action: &RecordedActionV1,
-    path: &str,
-) -> Vec<ResolvedValue> {
+/// The list the parameters hold at `path`, empty when there is none. The items are
+/// what the action gets: a transformer of the schema may change a label. The place
+/// of a source is empty, so a label that is computed is not among them.
+fn known_items(node: &RecordedNodeV1, action: &RecordedActionV1, path: &str) -> Vec<ResolvedValue> {
     let path = ValuePath::from_segments(path.split('.'));
-    let literal = path.segments().next().and_then(|key| {
-        node.parameters
-            .iter()
-            .find_map(|parameter| match &parameter.value {
-                RecordedParameterValueV1::Literal { value } if *parameter.key == *key => {
-                    Some(Value::from_iter([(parameter.key.clone(), value.clone())]))
-                },
-                _ => None,
-            })
+    let list = node.parameters.node_parameters().ok().and_then(|given| {
+        let key = path.segments().next()?;
+        let value = given.data().get(&*key)?.clone();
+        let schema = &action.input_schema.schema;
+        let prepared = schema.prepare_data(Value::from_iter([(key, value)])).ok()?;
+        prepared.get_path(&path).cloned()
     });
-    let list = literal
-        .and_then(|literal| action.input_schema.schema.prepare_data(literal).ok())
-        .and_then(|prepared| prepared.get_path(&path).cloned());
     match list {
         Some(ResolvedValue::List(items)) => items,
         _ => Vec::new(),
@@ -2733,26 +2843,20 @@ fn validate_parameter_references(
     epoch: PlanEpoch,
 ) -> Result<(), ExecutablePlanIntegrityError> {
     for node in nodes.values() {
-        for parameter in &node.parameters {
-            let RecordedParameterValueV1::Reference {
-                node_key,
-                output_path,
-            } = &parameter.value
-            else {
-                continue;
-            };
+        let parameters = node.parameters.node_parameters()?;
+        for reference in references(&parameters) {
             let source = nodes
-                .get(node_key.as_str())
+                .get(reference.node.as_str())
                 .ok_or_else(|| noncanonical("nodes.parameters.reference"))?;
             let carried = connections.iter().any(|connection| {
-                connection.from_node == *node_key && connection.to_node == node.id
+                connection.from_node == reference.node.as_str() && connection.to_node == node.id
             });
             if !carried {
                 return Err(noncanonical("nodes.parameters.reference"));
             }
             validate_reference_contract(
-                parameter,
-                output_path,
+                reference,
+                &parameters,
                 source,
                 node,
                 actions,
@@ -2798,9 +2902,34 @@ fn validate_support_port_cardinality(
     Ok(())
 }
 
+/// A parameter that is read from the output of another node.
+#[derive(Clone, Copy)]
+pub(crate) struct ParameterReference<'a> {
+    /// Where the value goes in the parameters.
+    pub(crate) place: &'a ValuePath,
+    pub(crate) node: &'a NodeKey,
+    pub(crate) output: &'a ValuePath,
+}
+
+pub(crate) fn references(
+    parameters: &NodeParameters,
+) -> impl Iterator<Item = ParameterReference<'_>> {
+    parameters
+        .sources()
+        .iter()
+        .filter_map(|source| match source {
+            ValueSource::Reference { path, node, output } => Some(ParameterReference {
+                place: path,
+                node,
+                output,
+            }),
+            _ => None,
+        })
+}
+
 pub(crate) fn validate_reference_contract(
-    parameter: &RecordedParameterV1,
-    output_path: &ValuePath,
+    reference: ParameterReference<'_>,
+    parameters: &NodeParameters,
     source: &RecordedNodeV1,
     consumer: &RecordedNodeV1,
     actions: &HashMap<&str, &RecordedActionV1>,
@@ -2823,7 +2952,7 @@ pub(crate) fn validate_reference_contract(
             } else {
                 source_action.output_schema.schema.clone()
             };
-        validate_reference_schema(parameter, output_path, &producer_schema, consumer, actions)?;
+        validate_reference_schema(reference, parameters, &producer_schema, consumer, actions)?;
     }
     if !found {
         return Err(noncanonical("nodes.parameters.reference"));
@@ -2832,34 +2961,35 @@ pub(crate) fn validate_reference_contract(
 }
 
 fn validate_reference_schema(
-    parameter: &RecordedParameterV1,
-    output_path: &ValuePath,
+    reference: ParameterReference<'_>,
+    parameters: &NodeParameters,
     producer_schema: &ValidSchema,
     consumer: &RecordedNodeV1,
     actions: &HashMap<&str, &RecordedActionV1>,
 ) -> Result<(), ExecutablePlanIntegrityError> {
+    let output_path = reference.output;
     let consumer_action = actions
         .get(consumer.action_key.as_str())
         .ok_or_else(|| noncanonical("nodes.parameters.reference"))?;
-    if consumer_action.input_schema.schema.kind() == SchemaKind::Any {
-        if output_path.is_root() {
-            return Ok(());
-        }
-        return match producer_schema.walk_reference_path(output_path) {
-            PathWalk::Resolved(_) => Ok(()),
-            PathWalk::Unresolved(_) | PathWalk::Opaque => {
-                Err(noncanonical("nodes.parameters.reference.path"))
-            },
-            _ => Err(noncanonical("nodes.parameters.reference.path")),
-        };
-    }
-    let consumer_key =
-        FieldKey::new(&parameter.key).map_err(|_| noncanonical("nodes.parameters.reference"))?;
-    let consumer_field = consumer_action
+    let values = AuthoredValue::from_data(Value::Object(parameters.data().clone()))
+        .map_err(|_| noncanonical("nodes.parameters.reference"))?;
+    let consumer_field = match consumer_action
         .input_schema
         .schema
-        .find_property(&consumer_key)
-        .ok_or_else(|| noncanonical("nodes.parameters.reference"))?;
+        .declaration_at(&values, reference.place)
+    {
+        Some(Declaration::Field(field)) => field,
+        Some(Declaration::Open) => {
+            if output_path.is_root() {
+                return Ok(());
+            }
+            return match producer_schema.walk_reference_path(output_path) {
+                PathWalk::Resolved(_) => Ok(()),
+                _ => Err(noncanonical("nodes.parameters.reference.path")),
+            };
+        },
+        None => return Err(noncanonical("nodes.parameters.reference")),
+    };
     if output_path.is_root() {
         let Property::Object(object) = consumer_field else {
             return Err(noncanonical("nodes.parameters.reference.root"));

@@ -59,7 +59,7 @@ use nebula_storage_port::{
     store::{TenantProvisioningStore, WorkflowStore},
 };
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, NodeDefinition, ParamValue, Version, WorkflowConfig, WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 use serde_json::json;
 use sqlx::{PgPool, Row, postgres::PgPoolOptions};
@@ -462,10 +462,10 @@ async fn activate_delay_workflow(
     let now = chrono::Utc::now();
     let delay = NodeDefinition::new(node_key!("delay"), "Park", "core", "core.delay")
         .expect("delay node")
-        .with_parameter("mode", ParamValue::literal(json!("for")))
-        .with_parameter("amount", ParamValue::literal(json!(delay_ms)))
-        .with_parameter("unit", ParamValue::literal(json!("milliseconds")))
-        .with_parameter("data", ParamValue::literal(json!({"workflow": slug})));
+        .with_parameter("mode", "for")
+        .with_parameter("amount", json!(delay_ms))
+        .with_parameter("unit", "milliseconds")
+        .with_parameter("data", json!({"workflow": slug}));
     let definition = WorkflowDefinition {
         id: workflow_id,
         name: format!("multiprocess-{slug}"),

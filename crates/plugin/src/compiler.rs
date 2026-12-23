@@ -10,9 +10,10 @@ use nebula_core::{
     SlotKind, WorkflowVersionId,
 };
 use nebula_credential::AuthPattern;
+use nebula_schema::ValuePath;
 use nebula_workflow::{
-    Connection, ErrorStrategy, NodeDefinition, ParamValue, RetryConfig, SlotBinding,
-    TriggerBinding, WorkflowDefinition,
+    Connection, ErrorStrategy, NodeDefinition, RetryConfig, SlotBinding, TriggerBinding,
+    WorkflowDefinition,
 };
 use semver::{BuildMetadata, Version};
 
@@ -24,12 +25,11 @@ use crate::plan::{
     RecordedConverterV1, RecordedCredentialV1, RecordedDependenciesV1, RecordedDependencyV1,
     RecordedDurationV1, RecordedErrorStrategyV1, RecordedExecutablePlanRevisionV1,
     RecordedFlowKindV1, RecordedGraphContentV1, RecordedInputPortV1, RecordedIsolationV1,
-    RecordedNodeV1, RecordedOutputPortV1, RecordedParameterV1, RecordedParameterValueV1,
-    RecordedPlanManifestV1, RecordedPlanProfileV1, RecordedPluginV1, RecordedRateLimitV1,
-    RecordedResourceV1, RecordedRetryV1, RecordedSchemaV1, RecordedSemverV1, RecordedSlotV1,
-    RecordedTriggerV1, RecordedVariableV1, RecordedWorkflowConfigV1, RecordedWorkflowVersionV1,
-    has_main_port, takes_flow_payload, validate_node_parameters, validate_parameter,
-    validate_parameter_contract, validate_trigger_configuration,
+    RecordedNodeV1, RecordedOutputPortV1, RecordedParametersV1, RecordedPlanManifestV1,
+    RecordedPlanProfileV1, RecordedPluginV1, RecordedRateLimitV1, RecordedResourceV1,
+    RecordedRetryV1, RecordedSchemaV1, RecordedSemverV1, RecordedSlotV1, RecordedTriggerV1,
+    RecordedVariableV1, RecordedWorkflowConfigV1, RecordedWorkflowVersionV1, has_main_port,
+    takes_flow_payload, validate_node_parameters, validate_trigger_configuration,
 };
 use crate::resolved_plugin::{
     ActionContractSnapshot, CredentialContractSnapshot, ResourceContractSnapshot,
@@ -371,6 +371,12 @@ impl JsonPointer {
 
     fn child(mut self, segment: &str) -> Self {
         self.push(segment);
+        self
+    }
+
+    /// The address of `place` in the value this points at.
+    fn at(mut self, place: &ValuePath) -> Self {
+        self.0.push_str(place.as_str());
         self
     }
 
@@ -990,20 +996,21 @@ impl<'a> GraphCompiler<'a> {
                 );
                 continue;
             }
-            let parameters = self.compile_parameters(node, &action);
-            if parameters.len() != node.parameters.len() {
-                continue;
-            }
-            if validate_node_parameters(&parameters, &action, PlanEpoch::CURRENT).is_err() {
-                self.diagnostics.push(
-                    DiagnosticCode::InvalidParameterContract,
-                    JsonPointer::root("nodes")
-                        .child(node.id.as_str())
-                        .child("parameters"),
-                    DiagnosticValue::ValidParameterContract,
-                    DiagnosticValue::UnsupportedVariant,
-                    Remediation::AlignParameterContract,
-                );
+            if let Err(faults) =
+                validate_node_parameters(&node.parameters, &action, PlanEpoch::CURRENT)
+            {
+                for fault in faults {
+                    self.diagnostics.push(
+                        DiagnosticCode::InvalidParameterContract,
+                        JsonPointer::root("nodes")
+                            .child(node.id.as_str())
+                            .child("parameters")
+                            .at(&fault.place),
+                        DiagnosticValue::ValidParameterContract,
+                        DiagnosticValue::UnsupportedVariant,
+                        Remediation::AlignParameterContract,
+                    );
+                }
                 continue;
             }
             let Some(dependencies) = self.action_dependencies.get(full_key.as_str()).cloned()
@@ -1023,7 +1030,7 @@ impl<'a> GraphCompiler<'a> {
                     plugin_key: node.plugin_key.to_string(),
                     action_key: full_key.to_string(),
                     action_version: action.version.clone(),
-                    parameters: parameters.into_boxed_slice(),
+                    parameters: RecordedParametersV1::Sourced(node.parameters.clone()),
                     retry_policy: node.retry_policy.as_ref().map(record_retry),
                     timeout: node.timeout.map(record_duration),
                     rate_limit: node.rate_limit.as_ref().map(|limit| RecordedRateLimitV1 {
@@ -1244,71 +1251,6 @@ impl<'a> GraphCompiler<'a> {
             .entry(full_key.to_string())
             .or_insert_with(|| action.clone());
         Some((full_key, action))
-    }
-
-    fn compile_parameters(
-        &mut self,
-        node: &NodeDefinition,
-        action: &RecordedActionV1,
-    ) -> Vec<RecordedParameterV1> {
-        let mut parameters = node.parameters.iter().collect::<Vec<_>>();
-        parameters.sort_by_key(|(key, _)| *key);
-        parameters
-            .into_iter()
-            .filter_map(|(key, value)| {
-                let value = match value {
-                    ParamValue::Literal { value } => RecordedParameterValueV1::Literal {
-                        value: value.clone(),
-                    },
-                    ParamValue::Expression { expr } => RecordedParameterValueV1::Expression {
-                        expression: expr.clone(),
-                    },
-                    ParamValue::Template { template } => RecordedParameterValueV1::Template {
-                        template: template.clone(),
-                    },
-                    ParamValue::Reference {
-                        node_key,
-                        output_path,
-                    } => RecordedParameterValueV1::Reference {
-                        node_key: node_key.to_string(),
-                        output_path: output_path.clone(),
-                    },
-                    _ => {
-                        self.diagnostics.push(
-                            DiagnosticCode::UnsupportedContractProjection,
-                            JsonPointer::root("nodes")
-                                .child(node.id.as_str())
-                                .child("parameters")
-                                .child(key),
-                            DiagnosticValue::CanonicalPlan,
-                            DiagnosticValue::UnsupportedVariant,
-                            Remediation::UpgradeCompilerProfile,
-                        );
-                        return None;
-                    },
-                };
-                let parameter = RecordedParameterV1 {
-                    key: key.clone(),
-                    value,
-                };
-                if validate_parameter(&parameter).is_err()
-                    || validate_parameter_contract(&parameter, action).is_err()
-                {
-                    self.diagnostics.push(
-                        DiagnosticCode::InvalidParameterContract,
-                        JsonPointer::root("nodes")
-                            .child(node.id.as_str())
-                            .child("parameters")
-                            .child(key),
-                        DiagnosticValue::ValidParameterContract,
-                        DiagnosticValue::UnsupportedVariant,
-                        Remediation::AlignParameterContract,
-                    );
-                    return None;
-                }
-                Some(parameter)
-            })
-            .collect()
     }
 
     fn compile_bindings_for_node(&mut self, node: &NodeDefinition, dependencies: &Dependencies) {
@@ -1730,7 +1672,7 @@ impl<'a> GraphCompiler<'a> {
             let path = JsonPointer::root("nodes")
                 .child(&violation.consumer_node)
                 .child("parameters")
-                .child(&violation.parameter_key);
+                .at(&violation.place);
             let actual = match violation.reason {
                 RecordedReferenceViolationReason::MissingSource => DiagnosticValue::Missing,
                 RecordedReferenceViolationReason::IncompatibleSchema => {

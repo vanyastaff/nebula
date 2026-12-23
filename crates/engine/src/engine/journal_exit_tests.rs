@@ -213,8 +213,8 @@ impl JournaledNode {
             ))
         });
         let amount = match input {
-            Input::Valid => "{{ 7 }}",
-            Input::Failing => "{{ fail_input() }}",
+            Input::Valid => "7",
+            Input::Failing => "fail_input()",
         };
         let node = NodeDefinition::new(
             node_key!("charge"),
@@ -223,7 +223,7 @@ impl JournaledNode {
             "test.journaled_probe",
         )
         .expect("node")
-        .with_parameter("amount", nebula_workflow::ParamValue::expression(amount));
+        .with_expression("amount", amount);
         let prepared = ParamResolver::new(Arc::new(expressions))
             .prepare(NodeInputRequest {
                 node_key: &node.id,

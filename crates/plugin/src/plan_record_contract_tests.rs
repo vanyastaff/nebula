@@ -57,7 +57,7 @@ fn a_journaled_effect_record_round_trips_and_rejects_unknown_protocols() {
 
 #[test]
 fn current_compiler_epoch_identifies_property_semantics_with_journaled_effects_and_agents() {
-    assert_eq!(PlanEpoch::CURRENT.compiler_version(), 7);
+    assert_eq!(PlanEpoch::CURRENT.compiler_version(), 8);
     assert_eq!(PlanEpoch::CURRENT.canonical_hash_version(), 3);
     assert!(PlanEpoch::CURRENT.records_journaled_effects());
     assert!(PlanEpoch::CURRENT.records_agent_kind());
@@ -158,8 +158,11 @@ fn effect_epoch_record(
     effect: crate::plan_effect::RecordedActionEffectV1,
 ) -> RecordedExecutablePlanRevisionV1 {
     let mut record = fixture_record();
-    record.compiler_version = epoch.compiler_version();
-    record.canonical_hash_version = epoch.canonical_hash_version();
+    label(
+        &mut record,
+        epoch.compiler_version(),
+        epoch.canonical_hash_version(),
+    );
     record.content.actions[0].effect_contract = Some(effect);
     reseal(&mut record);
     record
@@ -211,7 +214,12 @@ fn the_epoch_header_refuses_unknown_epochs_before_the_body() {
         serde_json::from_value::<RecordedPlanEpochV1>(serde_json::to_value(record).unwrap())
             .unwrap()
     };
-    for epoch in [PlanEpoch::GraphV5, PlanEpoch::GraphV6, PlanEpoch::GraphV7] {
+    for epoch in [
+        PlanEpoch::GraphV5,
+        PlanEpoch::GraphV6,
+        PlanEpoch::GraphV7,
+        PlanEpoch::GraphV8,
+    ] {
         let record =
             effect_epoch_record(epoch, crate::plan_effect::RecordedActionEffectV1::ReadOnly);
         header(&record).check().unwrap();
@@ -224,7 +232,7 @@ fn the_epoch_header_refuses_unknown_epochs_before_the_body() {
         crate::plan_effect::RecordedActionEffectV1::ReadOnly,
     ))
     .unwrap();
-    future["compiler_version"] = json!(COMPILER_VERSION_GRAPH_V7 + 1);
+    future["compiler_version"] = json!(COMPILER_VERSION_GRAPH_V8 + 1);
     future["content"]["actions"][0]["effect_contract"] = json!({ "FutureEffect": {} });
     assert!(serde_json::from_value::<RecordedExecutablePlanRevisionV1>(future.clone()).is_err());
     let header = serde_json::from_value::<RecordedPlanEpochV1>(future).unwrap();
@@ -427,10 +435,61 @@ fn historical_schema(schema: &ValidSchema) -> ValidSchema {
     serde_json::from_value(wire).expect("historical definition remains structural evidence")
 }
 
+/// Label `record` as one of another epoch, in the grammar that epoch has for
+/// the workflow format and for a node without parameters.
+fn label(record: &mut RecordedExecutablePlanRevisionV1, compiler: u16, hash: u16) {
+    record.compiler_version = compiler;
+    record.canonical_hash_version = hash;
+    record.manifest.workflow_definition_schema_version = if compiler >= COMPILER_VERSION_GRAPH_V8 {
+        nebula_workflow::CURRENT_SCHEMA_VERSION
+    } else {
+        TAGGED_PARAMETERS_WORKFLOW_VERSION
+    };
+    for node in &mut record.content.nodes {
+        if node.parameters.is_empty() {
+            node.parameters = parameters(compiler, []);
+        }
+    }
+}
+
+/// The parameters of a node as `compiler` records them.
+fn parameters<const N: usize>(
+    compiler: u16,
+    values: [(&str, RecordedParameterValueV1); N],
+) -> RecordedParametersV1 {
+    let tagged = RecordedParametersV1::Tagged(
+        values
+            .into_iter()
+            .map(|(key, value)| RecordedParameterV1 {
+                key: key.into(),
+                value,
+            })
+            .collect(),
+    );
+    if compiler >= COMPILER_VERSION_GRAPH_V8 {
+        RecordedParametersV1::Sourced(tagged.node_parameters().unwrap().into_owned())
+    } else {
+        tagged
+    }
+}
+
+fn current_parameters<const N: usize>(
+    values: [(&str, RecordedParameterValueV1); N],
+) -> RecordedParametersV1 {
+    parameters(PlanEpoch::CURRENT.compiler_version(), values)
+}
+
+fn literal(value: Value) -> RecordedParameterValueV1 {
+    RecordedParameterValueV1::Literal { value }
+}
+
 fn historical_fixture_record() -> RecordedExecutablePlanRevisionV1 {
     let mut record = fixture_record();
-    record.compiler_version = COMPILER_VERSION_GRAPH_V1;
-    record.canonical_hash_version = CANONICAL_HASH_VERSION_V1;
+    label(
+        &mut record,
+        COMPILER_VERSION_GRAPH_V1,
+        CANONICAL_HASH_VERSION_V1,
+    );
     for action in &mut record.content.actions {
         action.effect_contract = None;
         action.input_schema = recorded_schema(historical_schema(&action.input_schema.schema));
@@ -476,7 +535,7 @@ fn minimal_node(id: &str) -> RecordedNodeV1 {
         plugin_key: "demo".into(),
         action_key: "demo.echo".into(),
         action_version: recorded_semver(1, 0, 0),
-        parameters: Vec::new().into_boxed_slice(),
+        parameters: current_parameters([]),
         retry_policy: None,
         timeout: None,
         rate_limit: None,
@@ -537,8 +596,8 @@ fn reseal(record: &mut RecordedExecutablePlanRevisionV1) {
 fn fixture_record() -> RecordedExecutablePlanRevisionV1 {
     let mut record = RecordedExecutablePlanRevisionV1 {
         record_version: RECORD_VERSION_V1,
-        compiler_version: COMPILER_VERSION_GRAPH_V5,
-        canonical_hash_version: CANONICAL_HASH_VERSION_V3,
+        compiler_version: PlanEpoch::CURRENT.compiler_version(),
+        canonical_hash_version: PlanEpoch::CURRENT.canonical_hash_version(),
         profile: RecordedPlanProfileV1::GraphV1,
         claimed_id: ExecutablePlanRevisionId::from_bytes([0; 32]),
         workflow_version_id: WorkflowVersionId::from_bytes([1; 16]),
@@ -781,6 +840,7 @@ fn compiler_effect_tuples_are_closed_and_legacy_fields_stay_absent() {
         COMPILER_VERSION_GRAPH_V5,
         COMPILER_VERSION_GRAPH_V6,
         COMPILER_VERSION_GRAPH_V7,
+        COMPILER_VERSION_GRAPH_V8,
     ] {
         for hash in [
             CANONICAL_HASH_VERSION_V1,
@@ -789,8 +849,7 @@ fn compiler_effect_tuples_are_closed_and_legacy_fields_stay_absent() {
         ] {
             for declared in [false, true] {
                 let mut record = fixture_record();
-                record.compiler_version = compiler;
-                record.canonical_hash_version = hash;
+                label(&mut record, compiler, hash);
                 record.content.actions[0].effect_contract =
                     declared.then_some(crate::plan_effect::RecordedActionEffectV1::ReadOnly);
                 reseal(&mut record);
@@ -799,6 +858,7 @@ fn compiler_effect_tuples_are_closed_and_legacy_fields_stay_absent() {
                     COMPILER_VERSION_GRAPH_V5
                         | COMPILER_VERSION_GRAPH_V6
                         | COMPILER_VERSION_GRAPH_V7
+                        | COMPILER_VERSION_GRAPH_V8
                 ) && hash == CANONICAL_HASH_VERSION_V3
                     && declared;
                 assert_eq!(
@@ -821,8 +881,11 @@ fn compiler_effect_tuples_are_closed_and_legacy_fields_stay_absent() {
 #[test]
 fn scalar_aware_compiler_epoch_preserves_legacy_schema_bytes() {
     let mut record = historical_fixture_record();
-    record.compiler_version = COMPILER_VERSION_GRAPH_V4;
-    record.canonical_hash_version = CANONICAL_HASH_VERSION_V3;
+    label(
+        &mut record,
+        COMPILER_VERSION_GRAPH_V4,
+        CANONICAL_HASH_VERSION_V3,
+    );
     record.content.actions[0].effect_contract =
         Some(crate::plan_effect::RecordedActionEffectV1::ReadOnly);
     reseal(&mut record);
@@ -836,8 +899,11 @@ fn scalar_aware_compiler_epoch_preserves_legacy_schema_bytes() {
     );
 
     let current_id = record.claimed_id;
-    record.compiler_version = COMPILER_VERSION_GRAPH_V3;
-    record.canonical_hash_version = CANONICAL_HASH_VERSION_V2;
+    label(
+        &mut record,
+        COMPILER_VERSION_GRAPH_V3,
+        CANONICAL_HASH_VERSION_V2,
+    );
     reseal(&mut record);
     assert_ne!(current_id, record.claimed_id);
     assert_matches!(
@@ -857,8 +923,7 @@ fn legacy_empty_record_never_decodes_as_null() {
         ),
     ] {
         let mut record = historical_fixture_record();
-        record.compiler_version = compiler;
-        record.canonical_hash_version = hash;
+        label(&mut record, compiler, hash);
         record.content.actions[0].effect_contract = effect;
         reseal(&mut record);
         let encoded = serde_json::to_vec(&record).unwrap();
@@ -899,8 +964,7 @@ fn scalar_schema_envelopes_require_current_policy_at_every_contract_site() {
                     },
                     _ => fixture_record(),
                 };
-                record.compiler_version = compiler;
-                record.canonical_hash_version = compiler_epoch_hash(compiler);
+                label(&mut record, compiler, compiler_epoch_hash(compiler));
                 record.content.actions[0].effect_contract =
                     (compiler != 1).then_some(crate::plan_effect::RecordedActionEffectV1::ReadOnly);
                 let contract = match site {
@@ -998,8 +1062,11 @@ fn scalar_compiler_does_not_relabel_legacy_record_any_or_union_schema_wire() {
         let schema = historical_schema(&schema);
         for epoch in [PlanEpoch::GraphV1, PlanEpoch::GraphV3, PlanEpoch::GraphV4] {
             let mut record = historical_fixture_record();
-            record.compiler_version = epoch.compiler_version();
-            record.canonical_hash_version = epoch.canonical_hash_version();
+            label(
+                &mut record,
+                epoch.compiler_version(),
+                epoch.canonical_hash_version(),
+            );
             record.content.actions[0].effect_contract = epoch
                 .records_effect_contract()
                 .then_some(crate::plan_effect::RecordedActionEffectV1::ReadOnly);
@@ -1054,8 +1121,11 @@ fn trigger_root_configuration_preserves_legacy_normalization_without_scalar_coer
 #[test]
 fn effect_plan_hash_uses_new_domain_and_complete_record_projection() {
     let mut record = historical_fixture_record();
-    record.compiler_version = COMPILER_VERSION_GRAPH_V3;
-    record.canonical_hash_version = CANONICAL_HASH_VERSION_V2;
+    label(
+        &mut record,
+        COMPILER_VERSION_GRAPH_V3,
+        CANONICAL_HASH_VERSION_V2,
+    );
     record.content.actions[0].effect_contract =
         Some(crate::plan_effect::RecordedActionEffectV1::ReadOnly);
     reseal(&mut record);
@@ -1092,8 +1162,11 @@ fn intrinsic_error_edges_require_the_effect_aware_compiler() {
     }]
     .into_boxed_slice();
     let mut legacy = record.clone();
-    legacy.compiler_version = COMPILER_VERSION_GRAPH_V1;
-    legacy.canonical_hash_version = CANONICAL_HASH_VERSION_V1;
+    label(
+        &mut legacy,
+        COMPILER_VERSION_GRAPH_V1,
+        CANONICAL_HASH_VERSION_V1,
+    );
     reseal(&mut legacy);
     assert_matches!(
         ExecutablePlanRevision::try_from(legacy),
@@ -1163,28 +1236,16 @@ fn resealed_error_references_cannot_read_success_only_fields() {
         .unwrap();
     let nodes = ["source", "target"].map(|id| {
         let mut node = minimal_node(id);
-        node.parameters = vec![
-            RecordedParameterV1 {
-                key: "error".into(),
-                value: if id == "target" {
-                    RecordedParameterValueV1::Reference {
-                        node_key: "source".into(),
-                        output_path: ValuePath::from_pointer("/error").unwrap(),
-                    }
-                } else {
-                    RecordedParameterValueV1::Literal {
-                        value: serde_json::json!("fixture"),
-                    }
-                },
-            },
-            RecordedParameterV1 {
-                key: "node_id".into(),
-                value: RecordedParameterValueV1::Literal {
-                    value: serde_json::json!("source"),
-                },
-            },
-        ]
-        .into_boxed_slice();
+        let error = if id == "target" {
+            RecordedParameterValueV1::Reference {
+                node_key: "source".into(),
+                output_path: ValuePath::from_pointer("/error").unwrap(),
+            }
+        } else {
+            literal(json!("fixture"))
+        };
+        node.parameters =
+            current_parameters([("error", error), ("node_id", literal(json!("source")))]);
         node
     });
     record.content.nodes = nodes.into();
@@ -1197,10 +1258,16 @@ fn resealed_error_references_cannot_read_success_only_fields() {
     .into_boxed_slice();
     reseal(&mut record);
     ExecutablePlanRevision::try_from(record.clone()).expect("intrinsic error field is valid");
-    record.content.nodes[1].parameters[0].value = RecordedParameterValueV1::Reference {
-        node_key: "source".into(),
-        output_path: ValuePath::from_pointer("/success_only").unwrap(),
-    };
+    record.content.nodes[1].parameters = current_parameters([
+        (
+            "error",
+            RecordedParameterValueV1::Reference {
+                node_key: "source".into(),
+                output_path: ValuePath::from_pointer("/success_only").unwrap(),
+            },
+        ),
+        ("node_id", literal(json!("source"))),
+    ]);
     reseal(&mut record);
     assert!(matches!(
         ExecutablePlanRevision::try_from(record),
@@ -1261,7 +1328,7 @@ fn unsupported_versions_and_profile_fail_closed() {
     for mutate in [
         |record: &mut RecordedExecutablePlanRevisionV1| record.record_version += 1,
         |record: &mut RecordedExecutablePlanRevisionV1| {
-            record.compiler_version = COMPILER_VERSION_GRAPH_V7 + 1;
+            record.compiler_version = COMPILER_VERSION_GRAPH_V8 + 1;
         },
         |record: &mut RecordedExecutablePlanRevisionV1| record.canonical_hash_version += 1,
     ] {
@@ -1320,20 +1387,22 @@ fn explicit_literals_are_not_reclassified_as_expressions() {
             .build()
             .expect("fixture schema is valid"),
     );
-    literal.content.nodes[0].parameters = vec![RecordedParameterV1 {
-        key: "value".into(),
-        value: RecordedParameterValueV1::Literal {
+    literal.content.nodes[0].parameters = current_parameters([(
+        "value",
+        RecordedParameterValueV1::Literal {
             value: json!("{{ $workflow.input }}"),
         },
-    }]
-    .into_boxed_slice();
+    )]);
     reseal(&mut literal);
     ExecutablePlanRevision::try_from(literal.clone())
         .expect("the tagged literal must remain a literal");
 
-    literal.content.nodes[0].parameters[0].value = RecordedParameterValueV1::Expression {
-        expression: "{{ $workflow.input }}".into(),
-    };
+    literal.content.nodes[0].parameters = current_parameters([(
+        "value",
+        RecordedParameterValueV1::Expression {
+            expression: "{{ $workflow.input }}".into(),
+        },
+    )]);
     reseal(&mut literal);
     assert!(matches!(
         ExecutablePlanRevision::try_from(literal),
@@ -1355,11 +1424,10 @@ fn parameter_validation_rejects_invalid_nested_values_and_secret_literals() {
             .build()
             .expect("fixture schema is valid"),
     );
-    nested.content.nodes[0].parameters = vec![RecordedParameterV1 {
-        key: "config".into(),
-        value: RecordedParameterValueV1::Literal { value: json!({}) },
-    }]
-    .into_boxed_slice();
+    nested.content.nodes[0].parameters = current_parameters([(
+        "config",
+        RecordedParameterValueV1::Literal { value: json!({}) },
+    )]);
     reseal(&mut nested);
     assert!(matches!(
         ExecutablePlanRevision::try_from(nested),
@@ -1378,13 +1446,12 @@ fn parameter_validation_rejects_invalid_nested_values_and_secret_literals() {
             .build()
             .expect("fixture schema is valid"),
     );
-    secret.content.nodes[0].parameters = vec![RecordedParameterV1 {
-        key: "auth".into(),
-        value: RecordedParameterValueV1::Literal {
+    secret.content.nodes[0].parameters = current_parameters([(
+        "auth",
+        RecordedParameterValueV1::Literal {
             value: json!({"token": SECRET_PAYLOAD}),
         },
-    }]
-    .into_boxed_slice();
+    )]);
     reseal(&mut secret);
     let error = ExecutablePlanRevision::try_from(secret)
         .expect_err("an executable plan cannot persist credential material");
@@ -1420,11 +1487,8 @@ fn recorded_literals_reject_secret_read_aliases(#[case] value: Value) {
             .build()
             .unwrap(),
     );
-    record.content.nodes[0].parameters = vec![RecordedParameterV1 {
-        key: "auth".into(),
-        value: RecordedParameterValueV1::Literal { value },
-    }]
-    .into_boxed_slice();
+    record.content.nodes[0].parameters =
+        current_parameters([("auth", RecordedParameterValueV1::Literal { value })]);
     reseal(&mut record);
     let error = ExecutablePlanRevision::try_from(record)
         .expect_err("recorded aliases cannot retain secrets");
@@ -1463,16 +1527,6 @@ fn trigger_configuration_rejects_a_secret_read_alias() {
         }
     );
     assert!(!format!("{error:?}: {error}").contains(SECRET_PAYLOAD));
-}
-
-#[test]
-fn typed_literal_keeps_arbitrary_keys_and_program_shaped_data() {
-    let raw = json!({"a/b": [{"": {"$expr": "{{ 1 }}"}}], "0": "{{ 2 }}"});
-    let typed = typed_literal(raw.clone()).unwrap();
-    let path = nebula_schema::ValuePath::from_pointer("/a~1b/0//$expr").unwrap();
-    assert_eq!(typed.get_path(&path).unwrap().as_str(), Some("{{ 1 }}"));
-    assert_eq!(typed.get("0").unwrap().as_str(), Some("{{ 2 }}"));
-    assert_eq!(typed.to_json(), raw);
 }
 
 #[test]
@@ -1541,8 +1595,11 @@ fn root_rule_record(
     value: Option<RecordedParameterValueV1>,
 ) -> RecordedExecutablePlanRevisionV1 {
     let mut record = fixture_record();
-    record.compiler_version = epoch.compiler_version();
-    record.canonical_hash_version = epoch.canonical_hash_version();
+    label(
+        &mut record,
+        epoch.compiler_version(),
+        epoch.canonical_hash_version(),
+    );
     record.content.actions[0].effect_contract = epoch
         .records_effect_contract()
         .then_some(crate::plan_effect::RecordedActionEffectV1::ReadOnly);
@@ -1557,13 +1614,11 @@ fn root_rule_record(
             .build()
             .unwrap(),
     );
-    record.content.nodes[0].parameters = value
-        .map(|value| RecordedParameterV1 {
-            key: "data".into(),
-            value,
-        })
-        .into_iter()
-        .collect();
+    let compiler = epoch.compiler_version();
+    record.content.nodes[0].parameters = match value {
+        Some(value) => parameters(compiler, [("data", value)]),
+        None => parameters(compiler, []),
+    };
     reseal(&mut record);
     record
 }
@@ -1583,6 +1638,7 @@ fn static_root_rules_are_proved_in_current_plans_without_changing_legacy_epochs(
         PlanEpoch::GraphV5,
         PlanEpoch::GraphV6,
         PlanEpoch::GraphV7,
+        PlanEpoch::GraphV8,
     ] {
         for value in [json!([]), json!([1])] {
             let record = root_rule_record(
@@ -1596,7 +1652,7 @@ fn static_root_rules_are_proved_in_current_plans_without_changing_legacy_epochs(
             );
             if matches!(
                 epoch,
-                PlanEpoch::GraphV5 | PlanEpoch::GraphV6 | PlanEpoch::GraphV7
+                PlanEpoch::GraphV5 | PlanEpoch::GraphV6 | PlanEpoch::GraphV7 | PlanEpoch::GraphV8
             ) {
                 let checked = checked.expect("current plans prove pure root presence predicates");
                 assert_eq!(checked.id(), record.claimed_id);
@@ -1630,13 +1686,10 @@ fn current_root_rules_are_rechecked_after_resealed_parameter_changes() {
     assert_eq!(checked.id(), record.claimed_id);
     for value in [None, Some(json!([1])), Some(Value::Null)] {
         let mut tampered = record.clone();
-        tampered.content.nodes[0].parameters = value
-            .map(|value| RecordedParameterV1 {
-                key: "data".into(),
-                value: RecordedParameterValueV1::Literal { value },
-            })
-            .into_iter()
-            .collect();
+        tampered.content.nodes[0].parameters = match value {
+            Some(value) => current_parameters([("data", literal(value))]),
+            None => current_parameters([]),
+        };
         reseal(&mut tampered);
         assert_matches!(
             ExecutablePlanRevision::try_from(tampered),
@@ -1653,7 +1706,12 @@ fn a_root_rule_that_waits_for_an_expression_is_left_to_the_engine() {
         nebula_schema::ValuePath::root().push("data"),
     ))
     .unwrap();
-    for epoch in [PlanEpoch::GraphV5, PlanEpoch::GraphV6, PlanEpoch::GraphV7] {
+    for epoch in [
+        PlanEpoch::GraphV5,
+        PlanEpoch::GraphV6,
+        PlanEpoch::GraphV7,
+        PlanEpoch::GraphV8,
+    ] {
         for value in [
             RecordedParameterValueV1::Expression {
                 expression: "[]".into(),
@@ -1682,6 +1740,67 @@ fn a_root_rule_that_waits_for_an_expression_is_left_to_the_engine() {
     );
 }
 
+/// A reference waits for its value like an expression does.
+#[test]
+fn a_root_rule_that_waits_for_another_node_is_left_to_the_engine() {
+    let data = || ValuePath::root().push("data");
+    let presence = nebula_schema::Rule::predicate(nebula_schema::Predicate::Set(data())).unwrap();
+    let unique = nebula_schema::Rule::unique_by("id").unwrap();
+    for (rule, admitted) in [(presence, true), (unique, false)] {
+        let mut record = fixture_record();
+        record.content.actions[0].output_schema = recorded_schema(
+            Schema::builder()
+                .property(Property::string(field_key!("items")).required())
+                .build()
+                .unwrap(),
+        );
+        let mut consumer = record.content.actions[0].clone();
+        consumer.key = "demo.list".into();
+        consumer.input_schema = recorded_schema(
+            Schema::builder()
+                .property(Property::json(field_key!("data")))
+                .root_rule(rule)
+                .build()
+                .unwrap(),
+        );
+        record.content.actions = vec![record.content.actions[0].clone(), consumer].into();
+        record.content.nodes = vec![
+            minimal_node("source"),
+            RecordedNodeV1 {
+                action_key: "demo.list".into(),
+                parameters: current_parameters([(
+                    "data",
+                    RecordedParameterValueV1::Reference {
+                        node_key: "source".into(),
+                        output_path: ValuePath::root().push("items"),
+                    },
+                )]),
+                ..minimal_node("target")
+            },
+        ]
+        .into_boxed_slice();
+        record.content.connections = vec![RecordedConnectionV1 {
+            from_node: "source".into(),
+            from_port: "out".into(),
+            to_node: "target".into(),
+            to_port: None,
+        }]
+        .into_boxed_slice();
+        reseal(&mut record);
+        let checked = ExecutablePlanRevision::try_from(record);
+        if admitted {
+            checked.unwrap();
+        } else {
+            assert_matches!(
+                checked,
+                Err(ExecutablePlanIntegrityError::NonCanonical {
+                    section: "nodes.parameters.root_rules"
+                })
+            );
+        }
+    }
+}
+
 /// `core.map` in short: two lists, and a root rule for each of them.
 #[test]
 fn an_expression_does_not_hide_a_root_rule_that_is_already_broken() {
@@ -1689,19 +1808,15 @@ fn an_expression_does_not_hide_a_root_rule_that_is_already_broken() {
         nebula_schema::Rule::predicate(nebula_schema::Predicate::Set(ValuePath::root().push(key)))
             .unwrap()
     };
-    let expression = RecordedParameterV1 {
-        key: "data".into(),
-        value: RecordedParameterValueV1::Expression {
-            expression: "$input".into(),
-        },
-    };
-    let operations = RecordedParameterV1 {
-        key: "operations".into(),
-        value: RecordedParameterValueV1::Literal { value: json!([1]) },
+    let data = RecordedParameterValueV1::Expression {
+        expression: "$input".into(),
     };
     for (parameters, admitted) in [
-        (vec![expression.clone(), operations], true),
-        (vec![expression], false),
+        (
+            current_parameters([("data", data.clone()), ("operations", literal(json!([1])))]),
+            true,
+        ),
+        (current_parameters([("data", data)]), false),
     ] {
         let mut record = fixture_record();
         record.content.actions[0].input_schema = recorded_schema(
@@ -1713,7 +1828,7 @@ fn an_expression_does_not_hide_a_root_rule_that_is_already_broken() {
                 .build()
                 .unwrap(),
         );
-        record.content.nodes[0].parameters = parameters.into_boxed_slice();
+        record.content.nodes[0].parameters = parameters;
         reseal(&mut record);
         let checked = ExecutablePlanRevision::try_from(record);
         if admitted {
@@ -1730,7 +1845,8 @@ fn an_expression_does_not_hide_a_root_rule_that_is_already_broken() {
 }
 
 /// Rules see a secret as absent, in the engine too, so a rule that reads one
-/// would let a broken input through or refuse a good one.
+/// would let a broken input through or refuse a good one. Only the places that a
+/// source fills count: `auth` may hold a password and compute something else.
 #[test]
 fn a_root_rule_that_reads_a_computed_secret_is_refused() {
     for (rule_reads, admitted) in [
@@ -1759,25 +1875,14 @@ fn a_root_rule_that_reads_a_computed_secret_is_refused() {
                 .build()
                 .unwrap(),
         );
-        record.content.nodes[0].parameters = vec![
-            RecordedParameterV1 {
-                key: "account".into(),
-                value: RecordedParameterValueV1::Literal { value: json!("a") },
-            },
-            RecordedParameterV1 {
-                key: "auth".into(),
-                value: RecordedParameterValueV1::Expression {
-                    expression: "$input".into(),
-                },
-            },
-            RecordedParameterV1 {
-                key: "token".into(),
-                value: RecordedParameterValueV1::Expression {
-                    expression: "$input".into(),
-                },
-            },
-        ]
-        .into_boxed_slice();
+        let computed = || RecordedParameterValueV1::Expression {
+            expression: "$input".into(),
+        };
+        record.content.nodes[0].parameters = current_parameters([
+            ("account", literal(json!("a"))),
+            ("auth", computed()),
+            ("token", computed()),
+        ]);
         reseal(&mut record);
         let checked = ExecutablePlanRevision::try_from(record);
         if admitted {
@@ -1794,25 +1899,11 @@ fn a_root_rule_that_reads_a_computed_secret_is_refused() {
 }
 
 #[test]
-fn current_root_rules_cannot_discard_unresolved_parameter_obligations() {
+fn a_root_rule_over_a_scalar_passthrough_is_refused() {
     let presence = nebula_schema::Rule::predicate(nebula_schema::Predicate::Set(
         nebula_schema::ValuePath::root().push("data"),
     ))
     .unwrap();
-    let reference = root_rule_record(
-        PlanEpoch::CURRENT,
-        presence.clone(),
-        Some(RecordedParameterValueV1::Reference {
-            node_key: "fetch".into(),
-            output_path: ValuePath::root(),
-        }),
-    );
-    assert_matches!(
-        ExecutablePlanRevision::try_from(reference),
-        Err(ExecutablePlanIntegrityError::NonCanonical {
-            section: "nodes.parameters.root_rules"
-        })
-    );
     // A scalar passthrough has no payload to prove its root rules against.
     let mut scalar = root_rule_record(
         PlanEpoch::CURRENT,
@@ -1825,7 +1916,7 @@ fn current_root_rules_cannot_discard_unresolved_parameter_obligations() {
         )
         .unwrap(),
     );
-    scalar.content.nodes[0].parameters = Box::default();
+    scalar.content.nodes[0].parameters = current_parameters([]);
     reseal(&mut scalar);
     assert_matches!(
         ExecutablePlanRevision::try_from(scalar),
@@ -1973,12 +2064,10 @@ fn only_replayable_connection_contracts_are_certified() {
 fn port_record(
     epoch: PlanEpoch,
     outputs: Vec<RecordedOutputPortV1>,
-    parameters: Vec<RecordedParameterV1>,
+    parameters: RecordedParametersV1,
     from_port: &str,
 ) -> RecordedExecutablePlanRevisionV1 {
     let mut record = fixture_record();
-    record.compiler_version = epoch.compiler_version();
-    record.canonical_hash_version = epoch.canonical_hash_version();
     record.content.actions[0].outputs = outputs.into_boxed_slice();
     record.content.actions[0].input_schema = recorded_schema(
         Schema::builder()
@@ -1991,12 +2080,17 @@ fn port_record(
     );
     record.content.nodes = vec![
         RecordedNodeV1 {
-            parameters: parameters.into_boxed_slice(),
+            parameters,
             ..minimal_node("source")
         },
         minimal_node("target"),
     ]
     .into_boxed_slice();
+    label(
+        &mut record,
+        epoch.compiler_version(),
+        epoch.canonical_hash_version(),
+    );
     record.content.connections = vec![RecordedConnectionV1 {
         from_node: "source".into(),
         from_port: from_port.into(),
@@ -2043,7 +2137,12 @@ fn an_edge_may_leave_any_main_port_the_action_declares() {
             },
         ]
     };
-    for epoch in [PlanEpoch::GraphV5, PlanEpoch::GraphV6, PlanEpoch::GraphV7] {
+    for epoch in [
+        PlanEpoch::GraphV5,
+        PlanEpoch::GraphV6,
+        PlanEpoch::GraphV7,
+        PlanEpoch::GraphV8,
+    ] {
         for (port, admitted) in [
             ("true", true),
             ("false", true),
@@ -2053,7 +2152,7 @@ fn an_edge_may_leave_any_main_port_the_action_declares() {
             ("broken", false),
         ] {
             assert_port(
-                port_record(epoch, declared(), Vec::new(), port),
+                port_record(epoch, declared(), current_parameters([]), port),
                 admitted,
                 port,
             );
@@ -2071,12 +2170,7 @@ fn a_dynamic_output_has_a_port_for_each_item_of_a_literal_list() {
             include_fallback,
         }]
     };
-    let literal = |key: &str, value: Value| {
-        vec![RecordedParameterV1 {
-            key: key.into(),
-            value: RecordedParameterValueV1::Literal { value },
-        }]
-    };
+    let literal = |key: &str, value: Value| current_parameters([(key, literal(value))]);
     let cases = json!([{"port": "paid"}, {"port": "late"}, {"port": 7}, {}]);
     let labelled = || dynamic("cases", Some("port"), true);
     let check = |outputs, parameters, port: &str, admitted| {
@@ -2123,16 +2217,26 @@ fn a_dynamic_output_has_a_port_for_each_item_of_a_literal_list() {
     // Before the run nobody can name the ports of a list that an expression
     // makes. The fallback port does not depend on the list.
     let expression = || {
-        vec![RecordedParameterV1 {
-            key: "cases".into(),
-            value: RecordedParameterValueV1::Expression {
-                expression: "{{ $input }}".into(),
-            },
-        }]
+        let expression = "{{ $input }}".into();
+        current_parameters([("cases", RecordedParameterValueV1::Expression { expression })])
     };
     check(labelled(), expression(), "paid", false);
     check(labelled(), expression(), "default", true);
-    check(labelled(), Vec::new(), "paid", false);
+    check(labelled(), current_parameters([]), "paid", false);
+
+    // One computed label hides only its own port.
+    let mixed = || {
+        let source = ValueSource::Expression {
+            path: ValuePath::parse("/cases/0/port").unwrap(),
+            text: "$input.port".into(),
+        };
+        let data = serde_json::from_value(json!({"cases": [{"port": null}, {"port": "late"}]}));
+        RecordedParametersV1::Sourced(NodeParameters::new(data.unwrap(), vec![source]).unwrap())
+    };
+    check(labelled(), mixed(), "late", true);
+    check(labelled(), mixed(), "paid", false);
+    check(labelled(), mixed(), "null", false);
+    check(dynamic("cases", None, false), mixed(), "case_0", true);
 }
 
 /// The action routes by the label it gets, after the schema has prepared it.
@@ -2151,12 +2255,7 @@ fn a_port_is_named_by_the_label_the_action_gets() {
                 label_field: Some("port".into()),
                 include_fallback: false,
             }],
-            vec![RecordedParameterV1 {
-                key: "cases".into(),
-                value: RecordedParameterValueV1::Literal {
-                    value: json!([case]),
-                },
-            }],
+            current_parameters([("cases", literal(json!([case])))]),
             port,
         );
         record.content.actions[0].input_schema = recorded_schema(
@@ -2188,10 +2287,7 @@ fn an_object_that_declares_no_fields_takes_any_key() {
                 key: "out".into(),
                 flow_kind: RecordedFlowKindV1::Main,
             }],
-            vec![RecordedParameterV1 {
-                key: "cases".into(),
-                value: RecordedParameterValueV1::Literal { value },
-            }],
+            current_parameters([("cases", literal(value))]),
             "out",
         )
     };
@@ -2233,28 +2329,34 @@ fn a_recorded_flow_edge_must_fit_only_a_target_without_parameters() {
         to_port: None,
     }]
     .into_boxed_slice();
-    let with_parameter = RecordedNodeV1 {
-        parameters: vec![RecordedParameterV1 {
-            key: "value".into(),
-            value: RecordedParameterValueV1::Expression {
-                expression: "{{ $input }}".into(),
-            },
-        }]
-        .into_boxed_slice(),
-        ..minimal_node("target")
-    };
-    for epoch in [PlanEpoch::GraphV5, PlanEpoch::GraphV6, PlanEpoch::GraphV7] {
-        record.compiler_version = epoch.compiler_version();
-        record.canonical_hash_version = epoch.canonical_hash_version();
-
-        record.content.nodes =
-            vec![minimal_node("source"), with_parameter.clone()].into_boxed_slice();
+    for epoch in [
+        PlanEpoch::GraphV5,
+        PlanEpoch::GraphV6,
+        PlanEpoch::GraphV7,
+        PlanEpoch::GraphV8,
+    ] {
+        let compiler = epoch.compiler_version();
+        let with_parameter = RecordedNodeV1 {
+            parameters: parameters(
+                compiler,
+                [(
+                    "value",
+                    RecordedParameterValueV1::Expression {
+                        expression: "{{ $input }}".into(),
+                    },
+                )],
+            ),
+            ..minimal_node("target")
+        };
+        record.content.nodes = vec![minimal_node("source"), with_parameter].into_boxed_slice();
+        label(&mut record, compiler, epoch.canonical_hash_version());
         reseal(&mut record);
         ExecutablePlanRevision::try_from(record.clone())
             .expect("the parameters are the input, whatever the payload is");
 
         record.content.nodes =
             vec![minimal_node("source"), minimal_node("target")].into_boxed_slice();
+        label(&mut record, compiler, epoch.canonical_hash_version());
         reseal(&mut record);
         assert_matches!(
             ExecutablePlanRevision::try_from(record.clone()),
@@ -2263,6 +2365,167 @@ fn a_recorded_flow_edge_must_fit_only_a_target_without_parameters() {
             })
         );
     }
+}
+
+/// `source` and `target`, whose parameters come from everywhere.
+fn parameter_record(epoch: PlanEpoch) -> RecordedExecutablePlanRevisionV1 {
+    let compiler = epoch.compiler_version();
+    let mut record = fixture_record();
+    let schema = Schema::builder()
+        .property(Property::json(field_key!("data")))
+        .property(Property::string(field_key!("id")))
+        .property(Property::string(field_key!("order")))
+        .property(Property::string(field_key!("subject")))
+        .property(Property::string(field_key!("title")))
+        .build()
+        .unwrap();
+    record.content.actions[0].input_schema = recorded_schema(schema.clone());
+    record.content.actions[0].output_schema = recorded_schema(schema);
+    let expression = |text: &str| RecordedParameterValueV1::Expression {
+        expression: text.into(),
+    };
+    let target = RecordedNodeV1 {
+        parameters: parameters(
+            compiler,
+            [
+                ("data", literal(json!({"$expr": "{{ data }}"}))),
+                ("id", expression(" {{ $input.id }} ")),
+                (
+                    "order",
+                    RecordedParameterValueV1::Reference {
+                        node_key: "source".into(),
+                        output_path: ValuePath::single("order"),
+                    },
+                ),
+                ("subject", expression("Order {{ $input.id }}")),
+                (
+                    "title",
+                    RecordedParameterValueV1::Template {
+                        template: "{{ $input.id }}".into(),
+                    },
+                ),
+            ],
+        ),
+        ..minimal_node("target")
+    };
+    record.content.nodes = vec![minimal_node("source"), target].into_boxed_slice();
+    record.content.connections = vec![RecordedConnectionV1 {
+        from_node: "source".into(),
+        from_port: "out".into(),
+        to_node: "target".into(),
+        to_port: None,
+    }]
+    .into_boxed_slice();
+    label(&mut record, compiler, epoch.canonical_hash_version());
+    reseal(&mut record);
+    record
+}
+
+#[test]
+fn a_plan_recorded_before_value_sources_runs_as_it_did() {
+    let recorded = parameter_record(PlanEpoch::GraphV7);
+    assert_eq!(
+        recorded.claimed_id.to_string(),
+        "f62d4722fe5b19ed66d607a17580ac7fd1455b1f9e9338a65767acea9739a43b",
+        "the epoch-7 parameter grammar is a frozen golden vector"
+    );
+    let wire = serde_json::to_value(&recorded).unwrap();
+    assert_eq!(wire["manifest"]["workflow_definition_schema_version"], 2);
+    assert_eq!(
+        wire["content"]["nodes"][1]["parameters"][1],
+        json!({"key": "id", "value": {"kind": "expression", "expression": " {{ $input.id }} "}})
+    );
+
+    let current = parameter_record(PlanEpoch::GraphV8);
+    let expected = json!({
+        "data": {
+            "data": {"$expr": "{{ data }}"},
+            "id": null, "order": null, "subject": null, "title": null
+        },
+        "sources": [
+            {"kind": "expression", "path": "/id", "text": "$input.id"},
+            {"kind": "reference", "path": "/order", "node": "source", "output": "/order"},
+            {"kind": "template", "path": "/subject", "text": "Order {{ $input.id }}"},
+            {"kind": "template", "path": "/title", "text": "{{ $input.id }}"}
+        ]
+    });
+    assert_eq!(
+        serde_json::to_value(&current).unwrap()["content"]["nodes"][1]["parameters"],
+        expected
+    );
+    assert_eq!(
+        current.claimed_id.to_string(),
+        "8fe581853956390bc5e79b57919b53ae07a7d5a9cc9da7c9aaf29e18ee6a3283",
+        "the epoch-8 parameter grammar is a frozen golden vector"
+    );
+
+    for record in [recorded, current] {
+        let encoded = serde_json::to_vec(&record).unwrap();
+        let loaded =
+            ExecutablePlanRevision::try_from_recorded_v1(serde_json::from_slice(&encoded).unwrap())
+                .unwrap();
+        assert_eq!(loaded.id(), record.claimed_id);
+        assert_eq!(
+            serde_json::to_vec(&RecordedExecutablePlanRevisionV1::from(&loaded)).unwrap(),
+            encoded,
+            "a plan is never rewritten"
+        );
+        let graph = loaded.execution_graph().unwrap();
+        assert_eq!(
+            serde_json::to_value(&graph.nodes()[1].parameters).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn parameters_have_the_grammar_of_their_epoch() {
+    let refused = |mut record: RecordedExecutablePlanRevisionV1| {
+        reseal(&mut record);
+        match ExecutablePlanRevision::try_from(record) {
+            Err(ExecutablePlanIntegrityError::NonCanonical { section }) => section,
+            other => panic!("expected a non-canonical record, got {other:?}"),
+        }
+    };
+    let old = parameter_record(PlanEpoch::GraphV7);
+    let new = parameter_record(PlanEpoch::GraphV8);
+
+    let mut mixed = old.clone();
+    mixed.content.nodes = new.content.nodes.clone();
+    assert_eq!(refused(mixed), "nodes.parameters");
+    let mut mixed = new.clone();
+    mixed.content.nodes = old.content.nodes.clone();
+    assert_eq!(refused(mixed), "nodes.parameters");
+    let mut mixed = old.clone();
+    mixed.manifest = new.manifest.clone();
+    assert_eq!(
+        refused(mixed),
+        "manifest.workflow_definition_schema_version"
+    );
+    let mut mixed = new;
+    mixed.manifest = old.manifest;
+    assert_eq!(
+        refused(mixed),
+        "manifest.workflow_definition_schema_version"
+    );
+}
+
+#[test]
+fn a_record_with_unsorted_or_misplaced_sources_does_not_load() {
+    let record = serde_json::to_value(parameter_record(PlanEpoch::GraphV8)).unwrap();
+    let loads = |parameters: &dyn Fn(&mut Value)| {
+        let mut wire = record.clone();
+        parameters(&mut wire["content"]["nodes"][1]["parameters"]);
+        serde_json::from_value::<RecordedExecutablePlanRevisionV1>(wire)
+            .is_ok_and(|record| ExecutablePlanRevision::try_from_recorded_v1(record).is_ok())
+    };
+    assert!(loads(&|_| {}));
+    assert!(!loads(&|parameters| {
+        parameters["data"]["id"] = json!("a value and a source");
+    }));
+    assert!(!loads(&|parameters| {
+        parameters["sources"][0]["kind"] = json!("model");
+    }));
 }
 
 #[test]
@@ -2547,14 +2810,13 @@ fn empty_reference_path_means_whole_output_and_requires_a_durable_edge() {
     ]
     .into_boxed_slice();
     record.content.nodes = vec![minimal_node("source"), minimal_node("target")].into_boxed_slice();
-    record.content.nodes[1].parameters = vec![RecordedParameterV1 {
-        key: "payload".into(),
-        value: RecordedParameterValueV1::Reference {
+    record.content.nodes[1].parameters = current_parameters([(
+        "payload",
+        RecordedParameterValueV1::Reference {
             node_key: "source".into(),
             output_path: ValuePath::root(),
         },
-    }]
-    .into_boxed_slice();
+    )]);
     record.content.connections = vec![RecordedConnectionV1 {
         from_node: "source".into(),
         from_port: "out".into(),
@@ -2676,8 +2938,11 @@ fn legacy_binding_records_decode_without_inventing_selector_provenance() {
 #[test]
 fn current_binding_records_distinguish_defaults_from_overrides_without_prefix_inference() {
     let mut default_record = credential_binding_record("auth", Capabilities::REFRESHABLE.bits());
-    default_record.compiler_version = COMPILER_VERSION_GRAPH_V5;
-    default_record.canonical_hash_version = CANONICAL_HASH_VERSION_V3;
+    label(
+        &mut default_record,
+        COMPILER_VERSION_GRAPH_V5,
+        CANONICAL_HASH_VERSION_V3,
+    );
     default_record.content.actions[0].effect_contract =
         Some(crate::plan_effect::RecordedActionEffectV1::ReadOnly);
     default_record.bindings[0].slot_key = "auth".into();
@@ -2688,8 +2953,11 @@ fn current_binding_records_distinguish_defaults_from_overrides_without_prefix_in
 
     let mut override_record =
         credential_binding_record("primary", Capabilities::REFRESHABLE.bits());
-    override_record.compiler_version = COMPILER_VERSION_GRAPH_V5;
-    override_record.canonical_hash_version = CANONICAL_HASH_VERSION_V3;
+    label(
+        &mut override_record,
+        COMPILER_VERSION_GRAPH_V5,
+        CANONICAL_HASH_VERSION_V3,
+    );
     override_record.content.actions[0].effect_contract =
         Some(crate::plan_effect::RecordedActionEffectV1::ReadOnly);
     override_record.bindings[0].selector_provenance =
@@ -2712,8 +2980,11 @@ fn current_binding_records_distinguish_defaults_from_overrides_without_prefix_in
 #[test]
 fn current_binding_record_rejects_cross_kind_selector_provenance() {
     let mut record = credential_binding_record("primary", Capabilities::REFRESHABLE.bits());
-    record.compiler_version = COMPILER_VERSION_GRAPH_V5;
-    record.canonical_hash_version = CANONICAL_HASH_VERSION_V3;
+    label(
+        &mut record,
+        COMPILER_VERSION_GRAPH_V5,
+        CANONICAL_HASH_VERSION_V3,
+    );
     record.content.actions[0].effect_contract =
         Some(crate::plan_effect::RecordedActionEffectV1::ReadOnly);
     record.bindings[0].selector_provenance =

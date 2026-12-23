@@ -407,34 +407,16 @@ fn install_expression(
     tree: &mut AuthoredValue,
     expression: ExpressionEntry,
 ) -> Result<(), ValidationError> {
-    let malformed = || {
-        invalid_wire(
-            &expression.path,
-            "expression path must identify a null placeholder",
-        )
-    };
-    let mut current = tree;
-    for segment in expression.path.segments() {
-        current = match current {
-            ValueTree::Object(values) => values.get_mut(segment.as_ref()),
-            ValueTree::List(values) => {
-                if segment.is_empty()
-                    || !segment.bytes().all(|byte| byte.is_ascii_digit())
-                    || (segment.starts_with('0') && segment.len() > 1)
-                {
-                    return Err(malformed());
-                }
-                let index = segment.parse::<usize>().map_err(|_| malformed())?;
-                values.get_mut(index)
-            },
-            _ => None,
-        }
-        .ok_or_else(malformed)?;
-    }
-    if !current.as_literal().is_some_and(Value::is_null) {
-        return Err(malformed());
-    }
-    *current = AuthoredValue::Expression(Expression::with_syntax(
+    let place = tree
+        .get_path_mut(&expression.path)
+        .filter(|place| place.as_literal().is_some_and(Value::is_null))
+        .ok_or_else(|| {
+            invalid_wire(
+                &expression.path,
+                "expression path must identify a null placeholder",
+            )
+        })?;
+    *place = AuthoredValue::Expression(Expression::with_syntax(
         expression.source,
         expression.syntax,
     ));

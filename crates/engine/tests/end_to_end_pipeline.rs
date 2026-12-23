@@ -48,7 +48,7 @@ use nebula_resource::{
     topology::resident::ResidentProvider,
 };
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, NodeDefinition, ParamValue, Version, WorkflowConfig, WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 
 // ── Action handler ─────────────────────────────────────────────────────────
@@ -282,16 +282,9 @@ async fn pipeline_resolves_expressions_before_handler_runs() {
     let node = node_key!("e2e_node");
     let mut node_def =
         NodeDefinition::new(node.clone(), "Witness", "core", "phase9.witness").unwrap();
-    node_def.parameters.insert(
-        "name".into(),
-        ParamValue::literal(serde_json::json!("alice")),
-    );
-    node_def
-        .parameters
-        .insert("timestamp".into(), ParamValue::expression("{{ now() }}"));
-    node_def
-        .parameters
-        .insert("count".into(), ParamValue::literal(serde_json::json!(7)));
+    node_def.parameters.set_value("name", "alice");
+    node_def.parameters.set_expression("timestamp", "now()");
+    node_def.parameters.set_value("count", 7);
     let wf = make_workflow(vec![node_def]);
 
     // Capture wall-clock before+after to bound the resolved timestamp.
@@ -403,14 +396,10 @@ async fn pipeline_with_resource_manager_resolves_and_executes() {
     let node = node_key!("e2e_node_with_manager");
     let mut node_def =
         NodeDefinition::new(node.clone(), "Witness", "core", "phase9.witness").unwrap();
-    node_def.parameters.insert(
-        "greeting".into(),
-        ParamValue::template("hello, {{ \"world\" }}!"),
-    );
-    node_def.parameters.insert(
-        "static_value".into(),
-        ParamValue::literal(serde_json::json!(42)),
-    );
+    node_def
+        .parameters
+        .set_template("greeting", "hello, {{ \"world\" }}!");
+    node_def.parameters.set_value("static_value", 42);
     let wf = make_workflow(vec![node_def]);
 
     let result = engine
@@ -471,10 +460,9 @@ async fn pipeline_unresolvable_expression_fails_node_before_handler() {
     let mut node_def =
         NodeDefinition::new(node.clone(), "Witness", "core", "phase9.witness").unwrap();
     // A function that doesn't exist — runtime resolution failure.
-    node_def.parameters.insert(
-        "value".into(),
-        ParamValue::expression("{{ no_such_function() }}"),
-    );
+    node_def
+        .parameters
+        .set_expression("value", "no_such_function()");
     let wf = make_workflow(vec![node_def]);
 
     let result = engine
@@ -501,6 +489,6 @@ async fn pipeline_unresolvable_expression_fails_node_before_handler() {
     assert_eq!(
         result.node_errors[&node],
         "ENGINE:PARAM_RESOLUTION: parameter resolution failed for node bad_node, param \
-         'value': input expression resolution failed"
+         '/value': input expression resolution failed"
     );
 }

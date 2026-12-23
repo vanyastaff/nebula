@@ -36,7 +36,7 @@
 //! ```
 //!
 //! Each downstream node pulls its `input` from the upstream node's output via
-//! `ParamValue::root_reference(<upstream node>)`; the op config (`op` / `amount`
+//! a reference to it (`with_reference`); the op config (`op` / `amount`
 //! / `unit` / `format`) is supplied as literal parameters. The connections give
 //! the engine the execution order and publish each predecessor's output.
 //!
@@ -65,9 +65,9 @@ use nebula_engine::{
 use nebula_execution::{ExecutionStatus, context::ExecutionBudget};
 use nebula_metrics::MetricsRegistry;
 use nebula_plugin_core::CorePlugin;
+use nebula_schema::ValuePath;
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, Version, WorkflowConfig,
-    WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 use serde_json::{Value, json};
 
@@ -213,8 +213,8 @@ fn build_schedule_workflow() -> WorkflowDefinition {
         "core.datetime",
     )
     .expect("normalize NodeDefinition has valid keys")
-    .with_parameter("op", ParamValue::literal(json!("parse")))
-    .with_parameter("input", ParamValue::expression("$input"));
+    .with_parameter("op", "parse")
+    .with_expression("input", "$input");
 
     // Advance by the back-off interval, in milliseconds.
     // Wire shape: {"op":"add","input":"<normalize>","amount":1500,"unit":"milliseconds"}.
@@ -225,10 +225,10 @@ fn build_schedule_workflow() -> WorkflowDefinition {
         "core.datetime",
     )
     .expect("next_poll NodeDefinition has valid keys")
-    .with_parameter("op", ParamValue::literal(json!("add")))
-    .with_parameter("input", ParamValue::root_reference(normalize_key.clone()))
-    .with_parameter("amount", ParamValue::literal(json!(POLL_INTERVAL_MILLIS)))
-    .with_parameter("unit", ParamValue::literal(json!("milliseconds")));
+    .with_parameter("op", "add")
+    .with_reference("input", normalize_key.clone(), ValuePath::root())
+    .with_parameter("amount", json!(POLL_INTERVAL_MILLIS))
+    .with_parameter("unit", "milliseconds");
 
     // Format the next-poll instant for a human-readable log line.
     // Wire shape: {"op":"format","input":"<next_poll>","format":"..."}.
@@ -239,12 +239,9 @@ fn build_schedule_workflow() -> WorkflowDefinition {
         "core.datetime",
     )
     .expect("render NodeDefinition has valid keys")
-    .with_parameter("op", ParamValue::literal(json!("format")))
-    .with_parameter("input", ParamValue::root_reference(next_poll_key.clone()))
-    .with_parameter(
-        "format",
-        ParamValue::literal(json!("%Y-%m-%d %H:%M:%S%.3f UTC")),
-    );
+    .with_parameter("op", "format")
+    .with_reference("input", next_poll_key.clone(), ValuePath::root())
+    .with_parameter("format", "%Y-%m-%d %H:%M:%S%.3f UTC");
 
     // Connections drive execution order and publish each predecessor's output.
     let normalize_to_next = Connection::new(normalize_key, next_poll_key.clone());

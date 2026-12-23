@@ -29,7 +29,7 @@
 //! ```
 //!
 //! Each downstream node pulls its `data` from the upstream node's output via
-//! `ParamValue::root_reference(<upstream node>)`; the op config is a literal
+//! a reference to it (`with_reference`); the op config is a literal
 //! parameter. Every stage is asserted (dedup drops the duplicate, the secret
 //! never survives projection, the final batching has the right shape), so the
 //! example doubles as a smoke test.
@@ -55,9 +55,9 @@ use nebula_engine::{
 use nebula_execution::{ExecutionStatus, context::ExecutionBudget};
 use nebula_metrics::MetricsRegistry;
 use nebula_plugin_core::CorePlugin;
+use nebula_schema::ValuePath;
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, Version, WorkflowConfig,
-    WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 use serde_json::{Value, json};
 
@@ -218,8 +218,8 @@ fn build_batch_workflow() -> WorkflowDefinition {
     let dedupe_node =
         NodeDefinition::new(dedupe_key.clone(), "Dedupe by id", "core", "core.dedupe")
             .expect("dedupe NodeDefinition has valid keys")
-            .with_parameter("data", ParamValue::expression("$input"))
-            .with_parameter("keys", ParamValue::literal(json!(["id"])));
+            .with_expression("data", "$input")
+            .with_parameter("keys", json!(["id"]));
 
     // Project each element to a clean public shape.
     let project_node = NodeDefinition::new(
@@ -229,13 +229,13 @@ fn build_batch_workflow() -> WorkflowDefinition {
         "core.map",
     )
     .expect("project NodeDefinition has valid keys")
-    .with_parameter("data", ParamValue::root_reference(dedupe_key.clone()))
+    .with_reference("data", dedupe_key.clone(), ValuePath::root())
     .with_parameter(
         "operations",
-        ParamValue::literal(json!([
+        json!([
             { "op": "omit", "fields": ["secret"] },
             { "op": "rename", "from": "first_name", "to": "name" },
-        ])),
+        ]),
     );
 
     // Group the projection into fixed-size batches.
@@ -246,11 +246,8 @@ fn build_batch_workflow() -> WorkflowDefinition {
         "core.array",
     )
     .expect("batch NodeDefinition has valid keys")
-    .with_parameter("data", ParamValue::root_reference(project_key.clone()))
-    .with_parameter(
-        "operations",
-        ParamValue::literal(json!([{ "op": "chunk", "size": 2 }])),
-    );
+    .with_reference("data", project_key.clone(), ValuePath::root())
+    .with_parameter("operations", json!([{ "op": "chunk", "size": 2 }]));
 
     let dedupe_to_project = Connection::new(dedupe_key, project_key.clone());
     let project_to_batch = Connection::new(project_key, batch_key);

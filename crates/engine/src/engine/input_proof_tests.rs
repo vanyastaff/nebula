@@ -76,11 +76,8 @@ async fn cancellation_during_program_resolution_never_refreshes_or_executes() {
     let resolver = ParamResolver::new(Arc::new(expression_engine));
     let node = NodeDefinition::new(node_key!("cancel"), "Cancel", "test", "test.cancel_input")
         .unwrap()
-        .with_parameter(
-            "first",
-            nebula_workflow::ParamValue::expression("{{ cancel_input() }}"),
-        )
-        .with_parameter("second", nebula_workflow::ParamValue::expression("{{ 7 }}"));
+        .with_expression("first", "cancel_input()")
+        .with_expression("second", "7");
     let prepared = resolver
         .prepare(NodeInputRequest {
             node_key: &node.id,

@@ -16,7 +16,7 @@ use nebula_core::{Dependencies, node_key, port_key};
 use nebula_engine::{ActionRegistry, ExecutionResult};
 use nebula_execution::context::ExecutionBudget;
 use nebula_schema::HasSchema;
-use nebula_workflow::{Connection, NodeDefinition, ParamValue};
+use nebula_workflow::{Connection, NodeDefinition};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -170,7 +170,7 @@ where
     let mut node =
         NodeDefinition::new(node_key!("root"), "Root", "test", "test.root_echo").unwrap();
     if let Some(parameter) = parameter {
-        node = node.with_parameter("value", ParamValue::literal(parameter));
+        node = node.with_parameter("value", parameter);
     }
     let workflow = make_workflow(vec![node], vec![]);
     let result = engine
@@ -252,7 +252,7 @@ async fn required_expression_parameter_reaches_typed_action() {
     let (engine, _) = make_engine(registry);
     let node = NodeDefinition::new(node_key!("root"), "Root", "test", "test.root_echo")
         .unwrap()
-        .with_parameter("value", ParamValue::expression("{{ $input.value }}"));
+        .with_expression("value", "$input.value");
     let workflow = make_workflow(vec![node], vec![]);
 
     let result = engine

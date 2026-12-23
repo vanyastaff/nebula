@@ -13,7 +13,11 @@ use nebula_core::prelude::KeyParseError;
 ///
 /// v1 → v2: replaced `trigger: Option<TriggerDefinition>` with
 /// `trigger_bindings: Vec<TriggerBinding>` (pluggable-trigger reframe, ADR-0095).
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+///
+/// v2 → v3: the parameters of a node are [`NodeParameters`](crate::NodeParameters),
+/// `data` and `sources`, instead of one tagged value per parameter.
+/// [`upgrade_document`](crate::upgrade_document) rewrites a v2 document.
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// A complete workflow definition: nodes, connections, metadata, and config.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -34,9 +34,14 @@ cannot activate a workflow without explicitly handling the result.
 
 - `WorkflowDefinition` — top-level workflow struct; carries `WorkflowConfig`,
   `Vec<NodeDefinition>`, `Vec<Connection>`, `UiMetadata`.
-- `NodeDefinition` — individual step: `ActionKey`, params (`HashMap<String, ParamValue>`),
+- `NodeDefinition` — individual step: `ActionKey`, `NodeParameters`,
   `RateLimit`, `RetryConfig`, position.
-- `ParamValue` — typed value variant for node parameters (static literal or expression string).
+- `NodeParameters` — the parameters of a node: plain `data`, and `sources` that say, by
+  address, which of its values are computed and from what.
+- `ValueSource` — one such source: an expression, a template or a reference to the output
+  of another node.
+- `WorkflowDefinition::from_document`, `upgrade_document` — read a stored document, also one
+  of the previous format. `check_document_parameters` checks the parameters of a draft.
 - `Connection` — directed wire `(from_node, to_node, from_port, to_port)`. Edges carry no
   conditions or matchers; conditional and error routing live in explicit `ControlAction`
   nodes (the trait lives in `nebula_action::control`; canonical implementations — `If`,
@@ -64,6 +69,28 @@ cannot activate a workflow without explicitly handling the result.
   connections, duplicate node IDs, cycles, invalid action keys) must be rejected at
   activation with structured RFC 9457 errors, not silently deferred to runtime dispatch
   failures. Test: `crates/workflow/src/validate.rs` tests, builder tests.
+- **Node parameters** — `data` is what the action receives and never turns into code,
+  whatever it looks like. A computed value is `null` in `data` and has one entry in
+  `sources`:
+
+  ```json
+  {
+    "data": {"to": "ops@example.com", "order": {"id": null}, "subject": null},
+    "sources": [
+      {"kind": "reference", "path": "/order/id", "node": "load", "output": "/body/id"},
+      {"kind": "template", "path": "/subject", "text": "Order {{ $input.number }}"}
+    ]
+  }
+  ```
+
+  `path` and `output` are JSON Pointers. An `expression` is written without `{{ }}` and
+  keeps the type of its result; a `template` always gives text. A source without a place
+  in `data`, with a value already there, or for a place that has another source is
+  refused, also when the record is read from JSON. Without parameters a node receives
+  what the previous one sent.
+- **Document format** — `schema_version` is `CURRENT_SCHEMA_VERSION`, now 3. Format 2 had one
+  tagged value per parameter; `upgrade_document` moves it to format 3 and keeps the meaning
+  of every program. Older builds refuse format 3.
 - **JSON round-trip** — `WorkflowDefinition` must survive a `serde_json` round-trip
   without information loss. Workflow definition schema compatibility is a public surface.
   Seam: `crates/workflow/src/definition.rs`.
@@ -74,7 +101,7 @@ cannot activate a workflow without explicitly handling the result.
   `ExecutionState`, `ExecutionPlan`).
 - Not the storage layer — JSON persistence and activation state live in `nebula-storage`
   and `nebula-api`.
-- Not an expression evaluator — `ParamValue` carries unresolved expression strings;
+- Not an expression evaluator — `NodeParameters` carries unresolved expression strings;
   resolution is `nebula-expression`'s job.
 - Not a DAG executor — `DependencyGraph` computes topological order; execution scheduling
   is `nebula-engine`'s job.
@@ -97,7 +124,7 @@ See `docs/MATURITY.md` row for `nebula-workflow`.
   §12.2 (validation as shift-left contract).
 - Siblings: `nebula-execution` (consumes `DependencyGraph` via `ExecutionPlan`),
   `nebula-engine` (orchestrates; calls `validate_workflow` at activation),
-  `nebula-expression` (resolves `ParamValue` expressions at runtime).
+  `nebula-expression` (evaluates the expressions of `NodeParameters` at runtime).
 
 ## Appendix
 

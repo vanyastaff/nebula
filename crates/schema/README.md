@@ -194,10 +194,11 @@ Old empty record snapshots remain records, never implicitly become `null`.
 - **L1-4.5:** a tree phase alone is not validation proof. `ValidValues` and
   `ResolvedValues` have private custody and cannot be minted by deserialization
   or a runtime flag.
-- Expressions require permission at their exact declared field. Required
-  expressions reject literal input with `expression.required`; opaque or
-  undeclared descendants do not inherit expression permission. A prohibition on
-  an ancestor cannot be reopened by a child declaration.
+- Expressions require permission at their exact declared field. Inside a `json`
+  or `dynamic` field or an object without declared fields that permits them, and
+  inside an input of any shape, they may stand at any depth; undeclared fields elsewhere have no permission.
+  Required expressions reject literal input with `expression.required`. A
+  prohibition on an ancestor cannot be reopened by a child declaration.
 - Rules and conditional policies cross into `nebula-validator` through
   `validate_rules_with_ctx` and `resolve_field_policies`. Validator-native rule
   codes are preserved; data paths use RFC6901.

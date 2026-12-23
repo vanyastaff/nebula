@@ -193,6 +193,37 @@ impl CompiledProgram {
         Ok(Template::new(source)?.program().clone())
     }
 
+    /// Name the grammar that [`Self::compile`] picks for `source`, with the text
+    /// to compile in it.
+    ///
+    /// For records that used to leave the choice to [`ProgramSyntax::Auto`] and
+    /// now have to state it. A lone `{{ x }}` becomes the expression `x`, so its
+    /// type is kept; everything else keeps its text.
+    ///
+    /// ```
+    /// use nebula_expression::{CompiledProgram, ProgramSyntax};
+    ///
+    /// let settled = |source| CompiledProgram::settle_auto(source).unwrap();
+    /// assert_eq!(settled("{{ $input.id }}"), (ProgramSyntax::Expression, "$input.id".into()));
+    /// assert_eq!(settled("No {{ $input.id }}"), (ProgramSyntax::Template, "No {{ $input.id }}".into()));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns the error of [`Self::compile`] for a source that it refuses.
+    #[tracing::instrument(level = "debug", skip_all, fields(source_bytes = source.len()))]
+    pub fn settle_auto(source: &str) -> ExpressionResult<(ProgramSyntax, String)> {
+        if Self::compile_expression(source).is_ok() {
+            return Ok((ProgramSyntax::Expression, source.to_owned()));
+        }
+        let program = Self::compile(source)?;
+        if let ProgramBody::Expression(_) = program.body.as_ref()
+            && let [inner] = Template::new(source)?.expressions().as_slice()
+        {
+            return Ok((ProgramSyntax::Expression, inner.trim().to_owned()));
+        }
+        Ok((ProgramSyntax::Template, source.to_owned()))
+    }
+
     /// Return the original, unmodified source.
     pub fn source(&self) -> &str {
         &self.source

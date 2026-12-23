@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use nebula_schema::ValuePath;
 use nebula_workflow::Connection;
 
 use crate::plan::{
     PlanEpoch, RecordedActionV1, RecordedBindingContractV1, RecordedBindingSiteV1,
-    RecordedBindingV1, RecordedConnectionV1, RecordedInputPortV1, RecordedNodeV1,
-    RecordedParameterValueV1, validate_reference_contract,
+    RecordedBindingV1, RecordedConnectionV1, RecordedInputPortV1, RecordedNodeV1, references,
+    validate_reference_contract,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +20,7 @@ pub(super) enum RecordedReferenceViolationReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RecordedReferenceViolation {
     pub(super) consumer_node: String,
-    pub(super) parameter_key: String,
+    pub(super) place: ValuePath,
     pub(super) reason: RecordedReferenceViolationReason,
 }
 
@@ -34,49 +35,41 @@ pub(super) fn validate_recorded_references(
         .collect::<HashMap<_, _>>();
     let mut violations = Vec::new();
     for consumer in nodes.values() {
-        for parameter in &consumer.parameters {
-            let RecordedParameterValueV1::Reference {
-                node_key,
-                output_path,
-            } = &parameter.value
-            else {
-                continue;
-            };
-            let Some(source) = nodes.get(node_key) else {
-                violations.push(RecordedReferenceViolation {
-                    consumer_node: consumer.id.clone(),
-                    parameter_key: parameter.key.clone(),
-                    reason: RecordedReferenceViolationReason::MissingSource,
-                });
-                continue;
-            };
-            let has_incoming_source = connections.iter().any(|connection| {
-                connection.from_node == *node_key && connection.to_node == consumer.id
+        // A record this compiler has just made has the current grammar.
+        let Ok(parameters) = consumer.parameters.node_parameters() else {
+            continue;
+        };
+        for reference in references(&parameters) {
+            let node_key = reference.node.as_str();
+            let source = nodes.get(node_key).filter(|_| {
+                connections.iter().any(|connection| {
+                    connection.from_node == node_key && connection.to_node == consumer.id
+                })
             });
-            let reason = if !has_incoming_source {
-                Some(RecordedReferenceViolationReason::MissingSource)
-            } else if validate_reference_contract(
-                parameter,
-                output_path,
-                source,
-                consumer,
-                &actions_by_key,
-                connections,
-                PlanEpoch::CURRENT,
-            )
-            .is_err()
-            {
-                Some(RecordedReferenceViolationReason::IncompatibleSchema)
-            } else {
-                None
+            let reason = match source {
+                None => RecordedReferenceViolationReason::MissingSource,
+                Some(source) => {
+                    if validate_reference_contract(
+                        reference,
+                        &parameters,
+                        source,
+                        consumer,
+                        &actions_by_key,
+                        connections,
+                        PlanEpoch::CURRENT,
+                    )
+                    .is_ok()
+                    {
+                        continue;
+                    }
+                    RecordedReferenceViolationReason::IncompatibleSchema
+                },
             };
-            if let Some(reason) = reason {
-                violations.push(RecordedReferenceViolation {
-                    consumer_node: consumer.id.clone(),
-                    parameter_key: parameter.key.clone(),
-                    reason,
-                });
-            }
+            violations.push(RecordedReferenceViolation {
+                consumer_node: consumer.id.clone(),
+                place: reference.place.clone(),
+                reason,
+            });
         }
     }
     violations

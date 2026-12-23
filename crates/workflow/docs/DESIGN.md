@@ -30,7 +30,7 @@ storage, engine, validation) парсил бы и переинтерпретир
 **ЯВНО НЕ делает:**
 - НЕ исполняет DAG — `DependencyGraph` лишь считает топологический порядок;
   планирование — забота `nebula-engine`.
-- НЕ резолвит выражения — `ParamValue::Expression`/`Template`/`Reference` несут
+- НЕ резолвит выражения — `ValueSource::Expression`/`Template`/`Reference` несут
   нерезолвленные строки; вычисление — это `nebula-expression`.
 - НЕ хранит — JSON-персист и состояние активации живут в `nebula-storage`/`nebula-api`.
 - НЕ является execution state machine — `ExecutionStatus`/`ExecutionState` в `nebula-execution`.
@@ -40,7 +40,7 @@ storage, engine, validation) парсил бы и переинтерпретир
 
 | Item | Where |
 |------|-------|
-| `WorkflowDefinition`; `is_schema_supported()`; `CURRENT_SCHEMA_VERSION = 2` | `definition.rs:16 / :64 / :12` |
+| `WorkflowDefinition`; `is_schema_supported()`; `CURRENT_SCHEMA_VERSION = 3` | `definition.rs:16 / :64 / :12` |
 | `WorkflowConfig` (timeout, max_parallel_nodes, checkpointing, retry_policy, error_strategy) | `definition.rs:111` |
 | `ErrorStrategy` (`FailFast` \| `ContinueOnError` \| `IgnoreErrors`) | `definition.rs:98` |
 | `TriggerBinding` (id: `NodeKey`, action_key: `ActionKey`, interface_version, config: `serde_json::Value`) | `definition.rs:72` |
@@ -49,7 +49,8 @@ storage, engine, validation) парсил бы и переинтерпретир
 | `NodeDefinition` (id: `NodeKey`, action_key: `ActionKey`, interface_version: `Option<semver::Version>`, parameters, retry_policy, timeout, enabled, rate_limit) | `node.rs:13` |
 | `NodeDefinition.slot_bindings: HashMap<String, SlotBinding>` | `node.rs:55` |
 | `SlotBinding` (`ResourceId(String)` \| `CredentialId(String)`) + helpers `with_*_binding` / `*_binding` | `node.rs:219 / :119 / :131 / :147 / :159` |
-| `ParamValue` (`Literal` \| `Expression` \| `Template` \| `Reference`) — НЕ резолвится здесь | `node.rs:230` |
+| `NodeParameters` (`data` + `sources`), `ValueSource` (`Expression` \| `Template` \| `Reference`) — НЕ резолвится здесь | `parameters.rs` |
+| `WorkflowDefinition::from_document`, `upgrade_document`, `check_document_parameters` — перевод формата 2 в 3 и проверка черновика | `document.rs` |
 | `RateLimit` | `node.rs:71` |
 | `Connection` (from_node, to_node, from_port, to_port — «чистый провод»); `effective_from_port()` → `"out"` | `connection.rs:45 / :98` |
 | `DependencyGraph`: `from_definition` / `topological_sort` / `compute_levels` (Kahn) / `entry_nodes` / `exit_nodes` / `validate` | `graph.rs:24 / :63 / :75 / :148 / :163 / :203` |
@@ -70,8 +71,9 @@ storage, engine, validation) парсил бы и переинтерпретир
 
 ## 4. Внутренняя архитектура
 
-Девять модулей + `lib.rs`, разрезанные по ответственности:
-`definition` (данные), `node` (узел + `ParamValue` + `SlotBinding` + `RateLimit`),
+Одиннадцать модулей + `lib.rs`, разрезанные по ответственности:
+`definition` (данные), `node` (узел + `SlotBinding` + `RateLimit`), `parameters` (данные узла и источники
+значений), `document` (перевод старых документов),
 `connection` (порт-ориентированный провод + таблица активации `ActionResult → port`
 в module doc), `graph` (структура на `petgraph`), `validate` (контракт активации),
 `builder` (DX-сборка), `state` (прогресс выполнения узла), `error` (`WorkflowError`),
@@ -100,7 +102,7 @@ storage, engine, validation) парсил бы и переинтерпретир
   рёбра с `from_port == "error"`. Pre-Spec-28 trio `EdgeCondition`/`ResultMatcher`/
   `ErrorMatcher` удалён.
 - **JSON round-trip как public surface.** `WorkflowDefinition` обязан переживать
-  `serde_json` round-trip без потерь; `CURRENT_SCHEMA_VERSION = 2` + `is_schema_supported()`
+  `serde_json` round-trip без потерь; `CURRENT_SCHEMA_VERSION = 3` + `is_schema_supported()`
   — версионный gate (`definition.rs:12/:63`).
 - **Все коды — `category="validation"`.** 15 вариантов `WorkflowError`, единый класс —
   крейт не вводит runtime/io-ошибок (`error.rs:9`).
