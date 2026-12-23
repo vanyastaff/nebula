@@ -26,7 +26,6 @@ fn assert_typed_debug(field: &Property) {
         Property::Mode(field) => assert_private_debug(field),
         Property::Code(field) => assert_private_debug(field),
         Property::File(field) => assert_private_debug(field),
-        Property::Computed(field) => assert_private_debug(field),
         Property::Json(field) => assert_private_debug(field),
         Property::Dynamic(field) => assert_private_debug(field),
         Property::Notice(field) => assert_private_debug(field),
@@ -46,7 +45,6 @@ fn assert_typed_debug(field: &Property) {
 #[case::mode(Property::mode(field_key!("field")).default(json!({"mode": "token", "value": PRIVATE})).into())]
 #[case::code(Property::code(field_key!("field")).default(json!(PRIVATE)).into())]
 #[case::file(Property::file(field_key!("field")).default(json!(PRIVATE)).into())]
-#[case::computed(Property::computed(field_key!("field")).default(json!(PRIVATE)).into())]
 #[case::json(Property::json(field_key!("field")).default(json!(PRIVATE)).into())]
 #[case::dynamic(Property::dynamic(field_key!("field")).default(json!(PRIVATE)).into())]
 #[case::notice(Property::notice(field_key!("field")).default(json!(PRIVATE)).into())]

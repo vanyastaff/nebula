@@ -260,6 +260,9 @@ pub fn validate_workflow_with_resolver(
 ///   `to_port: None` — carry the typed `A::Output` / `A::Input` payload that
 ///   `output_schema` / `base.schema` describe. Named ports carry different
 ///   payloads and must not be validated against the success-output schema.
+/// - the consumer node has parameters: they are its input, and the payload is
+///   only `$input` for their expressions. [`ParamValue::Reference`] parameters
+///   are checked on their own.
 /// - either endpoint's `action_key` is missing from the catalog
 ///   (`resolver.io_schemas` returns `None`), or
 /// - either endpoint's node does not exist in the definition (already
@@ -320,6 +323,13 @@ pub fn validate_workflow_with_resolver_mode(
         // flow input; a named `to_port` indicates a support or supply input whose
         // schema is not captured by `base.schema`.
         if conn.effective_from_port().as_str() != "out" || conn.to_port.is_some() {
+            continue;
+        }
+
+        // The payload is the consumer's whole input only when the consumer has
+        // no parameters. Otherwise its parameters are the input, and their
+        // expressions read the payload as `$input`, which has no static type.
+        if !consumer_node.parameters.is_empty() {
             continue;
         }
 

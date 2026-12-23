@@ -139,6 +139,78 @@ fn anything_else_is_refused_where_it_stands(#[case] wrong: Value) {
     );
 }
 
+#[derive(Debug, Deserialize, Schema)]
+struct Application {
+    #[property(validate(file(accept = ".pdf, image/*", max_size = 8)))]
+    resume: File,
+    #[property(validate(file(max_size = 8), items(max = 2)))]
+    extra: Option<Vec<File>>,
+}
+
+#[test]
+fn a_field_takes_only_the_files_it_declares() {
+    let schema = Application::schema().unwrap();
+    let small = file("cv.pdf", "%PDF-1.7");
+    let accepted = json!({"resume": small, "extra": [small, "https://example.com/big.iso"]});
+    let application = typed::<Application>(accepted);
+    assert_eq!(application.resume, small);
+    assert_eq!(application.extra.unwrap().len(), 2);
+
+    let refused = json!({
+        "resume": file("cv.exe", "MZ"),
+        "extra": [small, file("note.txt", "123456789")]
+    });
+    assert_eq!(
+        codes(&schema, refused),
+        [
+            ("/resume".to_owned(), "file.type".to_owned()),
+            ("/extra/1".to_owned(), "file.max_size".to_owned())
+        ]
+    );
+    assert_eq!(
+        codes(&schema, json!({"resume": file("cv.pdf", "not a document")})),
+        [
+            ("/resume".to_owned(), "file.max_size".to_owned()),
+            ("/resume".to_owned(), "file.content".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn the_form_and_the_shared_graph_know_the_limits() {
+    use nebula_schema::{PropertyTypeContract, SchemaDirection};
+
+    let form = serde_json::to_value(Application::schema().unwrap().form().unwrap()).unwrap();
+    let input = &form["root"]["fields"][0]["input"];
+    assert_eq!(input["accept"], ".pdf, image/*");
+    assert_eq!(input["max_size"], 8);
+
+    let report = <Application as PropertyTypeContract>::definition(SchemaDirection::Input)
+        .expect_err("the graph has no file kind and must not drop the limits");
+    assert_eq!(
+        report.errors().next().unwrap().code(),
+        "schema.type.file_limits"
+    );
+}
+
+#[test]
+fn a_malformed_accept_list_does_not_build() {
+    let upload = || Property::file(field_key!("upload")).accept("pdf");
+    for property in [
+        Property::from(upload()),
+        Property::list(field_key!("uploads")).item(upload()).into(),
+        Property::mode(field_key!("source"))
+            .variant("upload", "Upload", upload())
+            .into(),
+    ] {
+        let report = Schema::builder().property(property).build().unwrap_err();
+        assert_eq!(
+            report.errors().next().unwrap().code(),
+            "file.invalid_accept"
+        );
+    }
+}
+
 #[test]
 fn an_expression_stands_for_the_whole_file() {
     let schema = Schema::builder()

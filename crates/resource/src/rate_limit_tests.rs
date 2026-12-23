@@ -55,6 +55,13 @@ const fn throttled(retry_after: Duration) -> Verdict {
     }
 }
 
+/// Reports the verdict on a call granted right now, after everything
+/// reported before it.
+async fn report(limits: &ResourceLimiter, verdict: Verdict, key: Option<(&str, &str)>) {
+    tokio::time::advance(Duration::from_millis(1)).await;
+    limits.report(verdict, key, Instant::now()).await;
+}
+
 /// Time until `limits` admits the next call.
 async fn wait_for_slot(limits: &ResourceLimiter) -> Duration {
     let started = Instant::now();
@@ -204,9 +211,7 @@ async fn penalty_is_capped_by_the_policy() {
 async fn a_throttled_call_pauses_the_quota_for_its_retry_after() {
     let limits = limiter(per_second(100, 1));
     limits.ready(None).await.expect("the call's permit");
-    limits
-        .report(throttled(Duration::from_secs(30)), None)
-        .await;
+    report(&limits, throttled(Duration::from_secs(30)), None).await;
     assert_eq!(wait_for_slot(&limits).await, Duration::from_secs(30));
 }
 
@@ -222,14 +227,14 @@ async fn unsignalled_throttling_backs_off_exponentially_and_resets() {
     };
     limits.ready(None).await.expect("the first call's permit");
     for step in [1, 2, 4] {
-        limits.report(unsignalled, None).await;
+        report(&limits, unsignalled, None).await;
         let wait = wait_for_slot(&limits).await;
         assert!(within(wait, step), "step {step} s waited {wait:?}");
     }
     // Any other outcome, success or not, resets the backoff.
-    limits.report(Verdict::Pass, None).await;
+    report(&limits, Verdict::Pass, None).await;
     limits.ready(None).await.expect("the next call's permit");
-    limits.report(unsignalled, None).await;
+    report(&limits, unsignalled, None).await;
     let wait = wait_for_slot(&limits).await;
     assert!(within(wait, 1), "after a reset waited {wait:?}");
 }
@@ -244,14 +249,14 @@ async fn one_keys_refusals_do_not_escalate_another_keys_backoff() {
             .ready_for("chat_id", 1, None)
             .await
             .expect("chat 1 admitted");
-        limits.report(refused, Some(("chat_id", "1"))).await;
+        report(&limits, refused, Some(("chat_id", "1"))).await;
     }
     // Chat 2's first refusal starts from the first step, 0.5–1 s.
     limits
         .ready_for("chat_id", 2, None)
         .await
         .expect("chat 2 admitted");
-    limits.report(refused, Some(("chat_id", "2"))).await;
+    report(&limits, refused, Some(("chat_id", "2"))).await;
     let started = Instant::now();
     limits
         .ready_for("chat_id", 2, None)
@@ -271,9 +276,7 @@ async fn a_limiter_without_a_rate_only_honours_pauses() {
     for _ in 0..1_000 {
         assert_eq!(wait_for_slot(&limits).await, Duration::ZERO);
     }
-    limits
-        .report(throttled(Duration::from_secs(20)), None)
-        .await;
+    report(&limits, throttled(Duration::from_secs(20)), None).await;
     let error = limits
         .ready(Some(std::time::Instant::now()))
         .await
@@ -513,14 +516,10 @@ async fn a_key_throttle_pauses_only_that_key() {
         .ready_for("chat_id", 42, None)
         .await
         .expect("the refused call's permit");
-    limits
-        .report(
-            Verdict::KeyThrottled {
-                retry_after: Some(Duration::from_secs(20)),
-            },
-            Some(("chat_id", "42")),
-        )
-        .await;
+    let refused = Verdict::KeyThrottled {
+        retry_after: Some(Duration::from_secs(20)),
+    };
+    report(&limits, refused, Some(("chat_id", "42"))).await;
     let started = Instant::now();
     limits
         .ready_for("chat_id", 7, None)
@@ -813,24 +812,18 @@ async fn refusal_runs_are_exact_per_key() {
     let (limits, _) = chat_limiter(per_second(10_000, 10_000));
     let values: Vec<String> = (0..200).map(|chat| chat.to_string()).collect();
     for value in &values {
-        limits
-            .report(
-                Verdict::KeyThrottled { retry_after: None },
-                Some(("chat_id", value)),
-            )
-            .await;
+        let refused = Verdict::KeyThrottled { retry_after: None };
+        report(&limits, refused, Some(("chat_id", value))).await;
     }
     {
         let runs = limits.key_refusals.lock().unwrap();
         assert_eq!(runs.len(), values.len());
         assert!(
-            runs.values().all(|(count, _)| *count == 1),
+            runs.values().all(|run| run.count == 1),
             "no key shares a run"
         );
     }
-    limits
-        .report(Verdict::Pass, Some(("chat_id", &values[0])))
-        .await;
+    report(&limits, Verdict::Pass, Some(("chat_id", &values[0]))).await;
     let runs = limits.key_refusals.lock().unwrap();
     assert_eq!(
         runs.len(),
@@ -1511,32 +1504,24 @@ async fn key_calls_behind_an_account_pause_keep_their_spacing() {
 async fn a_refusal_on_one_quota_ends_the_other_quotas_run() {
     let (limits, _) = chat_limiter(per_second(10_000, 10_000));
     let chat = Some(("chat_id", "1"));
-    limits
-        .report(Verdict::Throttled { retry_after: None }, chat)
-        .await;
-    limits
-        .report(Verdict::Throttled { retry_after: None }, chat)
-        .await;
-    assert_eq!(limits.refusals.load(Ordering::Relaxed), 2);
+    report(&limits, Verdict::Throttled { retry_after: None }, chat).await;
+    report(&limits, Verdict::Throttled { retry_after: None }, chat).await;
+    assert_eq!(limits.refusals.lock().unwrap().count, 2);
 
-    limits
-        .report(Verdict::KeyThrottled { retry_after: None }, chat)
-        .await;
+    report(&limits, Verdict::KeyThrottled { retry_after: None }, chat).await;
     assert_eq!(
-        limits.refusals.load(Ordering::Relaxed),
+        limits.refusals.lock().unwrap().count,
         0,
         "a key-level refusal means the account quota admitted the call"
     );
     assert_eq!(limits.key_refusals.lock().unwrap().len(), 1);
 
-    limits
-        .report(Verdict::Throttled { retry_after: None }, chat)
-        .await;
+    report(&limits, Verdict::Throttled { retry_after: None }, chat).await;
     assert!(
         limits.key_refusals.lock().unwrap().is_empty(),
         "an account-level refusal means this key's quota admitted the call"
     );
-    assert_eq!(limits.refusals.load(Ordering::Relaxed), 1);
+    assert_eq!(limits.refusals.lock().unwrap().count, 1);
 }
 
 /// A limit store whose penalty writes never finish.
@@ -1605,6 +1590,7 @@ async fn a_stalled_store_cannot_hold_a_reported_refusal() {
                 retry_after: Some(Duration::from_secs(30)),
             },
             None,
+            started,
         )
         .await;
     assert_eq!(started.elapsed(), REPORT_BUDGET);
@@ -1613,4 +1599,719 @@ async fn a_stalled_store_cannot_hold_a_reported_refusal() {
         .await
         .expect_err("the local pause outlives the abandoned write");
     assert!(matches!(error.kind(), ErrorKind::Exhausted { .. }));
+}
+
+/// Spawns a keyed caller that resolves to when it was admitted.
+fn keyed_caller(
+    limits: &Arc<ResourceLimiter>,
+    chat: u64,
+    started: Instant,
+) -> tokio::task::JoinHandle<Duration> {
+    let limits = Arc::clone(limits);
+    tokio::spawn(async move {
+        limits
+            .ready_for("chat_id", chat, None)
+            .await
+            .expect("admitted");
+        started.elapsed()
+    })
+}
+
+/// A free key on a free account admits its call at once: on a clock that
+/// moves, the second of the two bookings always lies a moment after the
+/// first, and that moment is no reason to wait a whole interval for the key.
+#[tokio::test]
+async fn a_free_key_admits_at_once_on_a_moving_clock() {
+    let (limits, store) = chat_limiter(per_second(10, 10));
+    let started = std::time::Instant::now();
+    for chat in 0..3 {
+        limits
+            .ready_for("chat_id", chat, None)
+            .await
+            .expect("admitted");
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "three free chats took {:?}",
+        started.elapsed()
+    );
+    // One permit of the account each, and not a second one for alignment.
+    let account = per_second(10, 10);
+    let left = nebula_resilience::rate_limiter::gcra::LimitStore::reserve(
+        &*store,
+        &LimitKey::new("acct:test").unwrap(),
+        &account,
+        ReserveRequest::new(7, Duration::ZERO),
+    )
+    .await
+    .unwrap();
+    assert!(left.is_ok(), "seven permits of ten are left: {left:?}");
+}
+
+/// A paused key holds back its own callers alone: one already queued behind
+/// the pause books nothing on the account until its key is nearly free.
+#[tokio::test(start_paused = true)]
+async fn a_caller_waiting_for_a_paused_key_does_not_hold_the_account() {
+    let (limits, _) = chat_limiter(per_second(100, 1));
+    limits
+        .ready_for("chat_id", 42, None)
+        .await
+        .expect("the chat's first call");
+    limits
+        .penalize_for("chat_id", 42, Duration::from_secs(20))
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let paused = keyed_caller(&limits, 42, started);
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    let asked = Instant::now();
+    limits
+        .ready_for("chat_id", 7, None)
+        .await
+        .expect("another chat");
+    assert_eq!(asked.elapsed(), Duration::ZERO, "another chat's call");
+    limits.ready(None).await.expect("a call without a chat");
+    assert!(
+        asked.elapsed() <= Duration::from_millis(10),
+        "a call without a chat waited {:?}",
+        asked.elapsed()
+    );
+    assert_eq!(
+        paused.await.unwrap(),
+        Duration::from_secs(20),
+        "the paused chat resumes as its pause ends"
+    );
+}
+
+/// The same for a pause this process hears of only from the store: the caller
+/// that meets it gives its slot of the account back and books the next one
+/// once the pause is nearly over.
+#[tokio::test(start_paused = true)]
+async fn a_key_paused_by_another_worker_does_not_hold_the_account() {
+    let account = Rate::new(nz(1), Duration::from_secs(10))
+        .and_then(|rate| rate.with_burst(nz(1)))
+        .unwrap();
+    let (limits, store) = chat_limiter(account);
+    pause_as_another_worker(&limits, &store, Duration::from_secs(15)).await;
+    let started = Instant::now();
+    limits.ready(None).await.expect("the slot of now");
+    let paused = keyed_caller(&limits, 42, started);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    limits.ready(None).await.expect("a call without a chat");
+    assert_eq!(started.elapsed(), Duration::from_secs(10), "the next slot");
+    assert_eq!(
+        paused.await.unwrap(),
+        Duration::from_secs(20),
+        "the paused chat takes the one after its pause"
+    );
+}
+
+/// Pauses chat 42 in the shared store alone.
+async fn pause_as_another_worker(
+    limits: &ResourceLimiter,
+    store: &MemoryLimitStore,
+    pause: Duration,
+) {
+    let (key, rate) = limits.limit_key(("chat_id", "42")).expect("declared");
+    nebula_resilience::rate_limiter::gcra::LimitStore::penalize(
+        store,
+        &key,
+        &rate,
+        pause,
+        Duration::from_mins(1),
+    )
+    .await
+    .unwrap();
+}
+
+/// On a free account that caller goes on as the pause ends, not an interval of
+/// the key later: the slot it gave back is free again.
+#[tokio::test(start_paused = true)]
+async fn a_caller_goes_on_as_another_workers_pause_ends() {
+    let (limits, store) = chat_limiter(per_second(100, 100));
+    pause_as_another_worker(&limits, &store, Duration::from_secs(5)).await;
+    let started = Instant::now();
+    limits
+        .ready_for("chat_id", 42, None)
+        .await
+        .expect("admitted");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(5) && waited <= Duration::from_millis(5_100),
+        "resumed after {waited:?}"
+    );
+}
+
+/// The same for a key that is only busy: the queue of one chat takes its own
+/// permits of the account and no more than a moment besides.
+#[tokio::test(start_paused = true)]
+async fn one_busy_chat_leaves_the_account_to_the_others() {
+    let (limits, _) = chat_limiter(per_second(10, 1));
+    let started = Instant::now();
+    let queue: Vec<_> = (0..5).map(|_| keyed_caller(&limits, 42, started)).collect();
+    tokio::task::yield_now().await;
+    // Ten a second for three seconds; the busy chat takes one each second.
+    let mut others = 0;
+    while started.elapsed() < Duration::from_secs(3) {
+        limits.ready(None).await.expect("admitted");
+        others += 1;
+    }
+    assert!(others >= 24, "only {others} other calls in three seconds");
+    let mut admitted = Vec::new();
+    for caller in queue {
+        admitted.push(caller.await.unwrap());
+    }
+    assert!(
+        admitted.is_sorted(),
+        "callers of a key are served in arrival order: {admitted:?}"
+    );
+}
+
+/// Callers queued for one key on a crowded account are all admitted, a key's
+/// interval apart, in bounded time.
+#[tokio::test(start_paused = true)]
+async fn a_queue_for_one_key_moves_on_a_crowded_account() {
+    // Whether the crowd names keys of its own or none.
+    for keyed in [false, true] {
+        queue_on_a_crowded_account(keyed).await;
+    }
+}
+
+async fn queue_on_a_crowded_account(keyed_crowd: bool) {
+    let (limits, _) = chat_limiter(per_second(10, 1));
+    let started = Instant::now();
+    // Three seconds of other calls are booked ahead, and more keep coming at
+    // the account's own pace.
+    let crowd = tokio::spawn({
+        let limits = Arc::clone(&limits);
+        async move {
+            let mut calls = tokio::task::JoinSet::new();
+            for call in 0..200_u32 {
+                if call >= 30 {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                let limits = Arc::clone(&limits);
+                calls.spawn(async move {
+                    let admitted = if keyed_crowd {
+                        limits.ready_for("chat_id", 1_000 + call, None).await
+                    } else {
+                        limits.ready(None).await
+                    };
+                    admitted.expect("admitted");
+                });
+            }
+            calls.join_all().await;
+        }
+    });
+    tokio::task::yield_now().await;
+    let queue: Vec<_> = (0..5).map(|_| keyed_caller(&limits, 42, started)).collect();
+    let mut admitted = Vec::new();
+    for caller in queue {
+        admitted.push(caller.await.unwrap());
+    }
+    for pair in admitted.windows(2) {
+        assert!(
+            pair[1].saturating_sub(pair[0]) >= Duration::from_secs(1),
+            "a second apart: {admitted:?}"
+        );
+    }
+    // Behind the three seconds booked ahead, then one call a second: a caller
+    // joins the account's queue while its key is still busy, instead of
+    // waiting for the key first and for the whole queue after it.
+    assert!(
+        admitted[4] <= Duration::from_secs(10),
+        "the queue took {admitted:?}, keyed crowd: {keyed_crowd}"
+    );
+    crowd.abort();
+}
+
+/// Books like the in-memory store, counts it, and takes `delay` to answer.
+struct Counted {
+    store: MemoryLimitStore,
+    reserves: AtomicUsize,
+    delay: Duration,
+}
+
+impl Counted {
+    fn answering_after(delay: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            store: MemoryLimitStore::new(),
+            reserves: AtomicUsize::new(0),
+            delay,
+        })
+    }
+}
+
+impl nebula_resilience::rate_limiter::gcra::LimitStore for Counted {
+    async fn reserve(
+        &self,
+        key: &LimitKey,
+        rate: &Rate,
+        request: ReserveRequest,
+    ) -> Result<Result<Grant, Denied>, LimitStoreError> {
+        self.reserves.fetch_add(1, Ordering::Relaxed);
+        tokio::time::sleep(self.delay).await;
+        nebula_resilience::rate_limiter::gcra::LimitStore::reserve(&self.store, key, rate, request)
+            .await
+    }
+
+    async fn penalize(
+        &self,
+        key: &LimitKey,
+        rate: &Rate,
+        retry_after: Duration,
+        max_penalty: Duration,
+    ) -> Result<(), LimitStoreError> {
+        nebula_resilience::rate_limiter::gcra::LimitStore::penalize(
+            &self.store,
+            key,
+            rate,
+            retry_after,
+            max_penalty,
+        )
+        .await
+    }
+
+    async fn cancel(
+        &self,
+        key: &LimitKey,
+        rate: &Rate,
+        grant: &Grant,
+    ) -> Result<bool, LimitStoreError> {
+        nebula_resilience::rate_limiter::gcra::LimitStore::cancel(&self.store, key, rate, grant)
+            .await
+    }
+
+    async fn penalty(&self, key: &LimitKey) -> Result<Duration, LimitStoreError> {
+        nebula_resilience::rate_limiter::gcra::LimitStore::penalty(&self.store, key).await
+    }
+}
+
+/// Callers of one key book one after the other. Together they would all book
+/// the account for the same free slot of the key, and all but one would have
+/// to give theirs back.
+#[tokio::test(start_paused = true)]
+async fn callers_of_one_key_book_in_turn() {
+    const CALLERS: usize = 4;
+    let store = Counted::answering_after(Duration::from_millis(10));
+    let shared: Arc<dyn ErasedLimitStore> = store.clone();
+    let base = LimitKey::new("acct:test").unwrap();
+    let limits = Arc::new(ResourceLimiter::new(
+        Some(Quota::new(
+            Arc::clone(&shared),
+            base.clone(),
+            per_second(100, 100),
+        )),
+        Some(KeyedLimits::new(
+            shared,
+            base,
+            vec![("chat_id", per_second(1, 1))],
+        )),
+        Duration::from_mins(1),
+        ResourceKey::new("test.resource").unwrap(),
+        Arc::new(EventBus::new(16)),
+    ));
+    let started = Instant::now();
+    let queue: Vec<_> = (0..CALLERS)
+        .map(|_| keyed_caller(&limits, 42, started))
+        .collect();
+    for caller in queue {
+        caller.await.unwrap();
+    }
+    assert_eq!(
+        store.reserves.load(Ordering::Relaxed),
+        CALLERS * 2,
+        "one booking of the account and one of the key for each"
+    );
+}
+
+/// A refusal that names no time, of a call that was already in flight, is the
+/// "slow down" the pause in force answers: the pause ends when it did.
+#[tokio::test(start_paused = true)]
+async fn a_late_refusal_does_not_extend_the_pause_in_force() {
+    for key in [None, Some(("chat_id", "42"))] {
+        let (limits, _) = chat_limiter(per_second(100, 100));
+        let (verdict, left): (_, &dyn Fn() -> Duration) = if key.is_some() {
+            (Verdict::KeyThrottled { retry_after: None }, &|| {
+                let (key, _) = limits.limit_key(("chat_id", "42")).expect("declared");
+                limits.keys.pause_remaining(&key)
+            })
+        } else {
+            (Verdict::Throttled { retry_after: None }, &|| {
+                limits.pause_remaining()
+            })
+        };
+        limits
+            .ready_for("chat_id", 42, None)
+            .await
+            .expect("admitted");
+        let granted = Instant::now();
+        // The calls take longer than the key's own interval.
+        tokio::time::advance(Duration::from_secs(5)).await;
+        limits.report(verdict, key, granted).await;
+        let pause = left();
+        assert!(!pause.is_zero(), "{key:?}: a refusal pauses");
+        tokio::time::advance(pause / 2).await;
+        let rest = left();
+        limits.report(verdict, key, granted).await;
+        assert_eq!(left(), rest, "{key:?}: the pause ends when it did");
+    }
+}
+
+/// A caller that its key's queue cannot serve in time is refused at once,
+/// with the time to come back at, and takes no place from the others.
+#[tokio::test(start_paused = true)]
+async fn a_queue_past_the_deadline_refuses_at_once() {
+    let (limits, _) = chat_limiter(per_second(100, 100));
+    let started = Instant::now();
+    let queue: Vec<_> = (0..5).map(|_| keyed_caller(&limits, 42, started)).collect();
+    tokio::task::yield_now().await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let error = limits
+        .ready_for("chat_id", 42, Some(deadline))
+        .await
+        .expect_err("five seconds of calls are ahead");
+    assert_eq!(started.elapsed(), Duration::ZERO, "refused at once");
+    assert!(
+        matches!(
+            error.kind(),
+            ErrorKind::Exhausted { retry_after: Some(after) }
+                if *after >= Duration::from_millis(4_900) && *after <= Duration::from_secs(5)
+        ),
+        "{error:?}"
+    );
+    let sixth = keyed_caller(&limits, 42, started);
+    for caller in queue {
+        caller.await.unwrap();
+    }
+    let sixth = sixth.await.unwrap();
+    assert!(
+        sixth <= Duration::from_millis(5_100),
+        "the refused caller left no gap: {sixth:?}"
+    );
+}
+
+/// So is one whose turn would come in time, but only into a pause of the
+/// account that outlasts its deadline.
+#[tokio::test(start_paused = true)]
+async fn a_queue_behind_an_account_pause_refuses_at_once() {
+    let (limits, _) = chat_limiter(per_second(100, 100));
+    let started = Instant::now();
+    limits.ready_for("chat_id", 42, None).await.expect("first");
+    let head = keyed_caller(&limits, 42, started);
+    tokio::task::yield_now().await;
+    limits.penalize(Duration::from_secs(20)).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let error = limits
+        .ready_for("chat_id", 42, Some(deadline))
+        .await
+        .expect_err("the account pauses for twenty seconds");
+    assert_eq!(started.elapsed(), Duration::ZERO, "refused at once");
+    assert!(
+        matches!(error.kind(), ErrorKind::Exhausted { .. }),
+        "{error:?}"
+    );
+    head.abort();
+}
+
+/// A caller that gives up in line, or while it holds the turn, lets the next
+/// one move up.
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_gives_up_leaves_the_line() {
+    let (limits, _) = chat_limiter(per_second(100, 100));
+    limits.ready_for("chat_id", 42, None).await.expect("first");
+    let started = Instant::now();
+    let head = keyed_caller(&limits, 42, started);
+    let second = keyed_caller(&limits, 42, started);
+    let third = keyed_caller(&limits, 42, started);
+    tokio::task::yield_now().await;
+    second.abort();
+    head.abort();
+    let third = third.await.expect("the last one stays");
+    assert!(
+        third <= Duration::from_millis(1_100),
+        "moved up to the next slot: {third:?}"
+    );
+}
+
+/// One process of several that share `store`, the account and its chats.
+fn worker_sharing(store: &Arc<dyn ErasedLimitStore>) -> Arc<ResourceLimiter> {
+    let base = LimitKey::new("acct:shared").unwrap();
+    Arc::new(ResourceLimiter::new(
+        Some(Quota::new(
+            Arc::clone(store),
+            base.clone(),
+            per_second(10, 1),
+        )),
+        Some(KeyedLimits::new(
+            Arc::clone(store),
+            base,
+            vec![("chat_id", per_second(1, 1))],
+        )),
+        Duration::from_mins(1),
+        ResourceKey::new("test.resource").unwrap(),
+        Arc::new(EventBus::new(16)),
+    ))
+}
+
+/// Two processes that share a store also share a key: their callers keep its
+/// interval between them, and all of them get through.
+#[tokio::test(start_paused = true)]
+async fn workers_that_share_a_key_take_turns() {
+    let store: Arc<dyn ErasedLimitStore> = Arc::new(MemoryLimitStore::new());
+    let workers: Vec<_> = (0..3).map(|_| worker_sharing(&store)).collect();
+    let started = Instant::now();
+    let callers: Vec<_> = (0..12)
+        .map(|call| keyed_caller(&workers[call % 3], 42, started))
+        .collect();
+    let mut admitted = Vec::new();
+    for caller in callers {
+        admitted.push(caller.await.unwrap());
+    }
+    admitted.sort();
+    for pair in admitted.windows(2) {
+        assert!(
+            pair[1].saturating_sub(pair[0]) >= Duration::from_millis(999),
+            "the chat's calls stay a second apart: {admitted:?}"
+        );
+    }
+    assert!(
+        admitted[11] <= Duration::from_secs(30),
+        "nobody starves: {admitted:?}"
+    );
+}
+
+/// A worker that loses the key to another books earlier the next time. On a
+/// store slower than the usual lead the one that won would otherwise go on
+/// winning until its own queue is empty.
+#[tokio::test(start_paused = true)]
+async fn workers_on_a_slow_store_take_turns_as_well() {
+    const WORKERS: usize = 4;
+    const CALLS: usize = 6;
+    let store: Arc<dyn ErasedLimitStore> = Counted::answering_after(Duration::from_millis(150));
+    let workers: Vec<_> = (0..WORKERS).map(|_| worker_sharing(&store)).collect();
+    let started = Instant::now();
+    let callers: Vec<_> = (0..WORKERS * CALLS)
+        .map(|call| keyed_caller(&workers[call % WORKERS], 42, started))
+        .collect();
+    let mut done = [Duration::ZERO; WORKERS];
+    for (call, caller) in callers.into_iter().enumerate() {
+        let worker = &mut done[call % WORKERS];
+        *worker = (*worker).max(caller.await.unwrap());
+    }
+    done.sort();
+    assert!(
+        done[0] >= done[WORKERS - 1] / 2,
+        "one worker was served long before the others: {done:?}"
+    );
+}
+
+/// What is remembered of keys nobody waits for is bounded, and goes once
+/// their schedule has passed.
+#[tokio::test(start_paused = true)]
+async fn keys_nobody_uses_are_forgotten() {
+    let (limits, _) = chat_limiter(per_second(1_000_000, 1_000_000));
+    for chat in 0..10_000 {
+        limits.ready_for("chat_id", chat, None).await.unwrap();
+    }
+    assert!(limits.keys.len() <= 8_192, "{} keys", limits.keys.len());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    for chat in 10_000..20_000 {
+        limits.ready_for("chat_id", chat, None).await.unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(2)).await;
+    limits.ready_for("chat_id", 1, None).await.unwrap();
+    assert!(limits.keys.len() <= 8_192, "{} keys", limits.keys.len());
+}
+
+/// Calls in flight together are refused together, and count as one refusal:
+/// the pause stays the first step's.
+#[tokio::test(start_paused = true)]
+async fn refusals_of_one_moment_count_once() {
+    let limits = limiter(per_second(100, 100));
+    let unsignalled = Verdict::Throttled { retry_after: None };
+    let granted = Instant::now();
+    tokio::time::advance(Duration::from_millis(5)).await;
+    for _ in 0..10 {
+        limits.report(unsignalled, None, granted).await;
+    }
+    let wait = wait_for_slot(&limits).await;
+    assert!(
+        wait <= Duration::from_millis(1_010),
+        "ten refusals of one moment paused for {wait:?}"
+    );
+
+    // One of the same calls answered only now: refused, so it pauses again,
+    // but still as part of that first refusal.
+    limits.report(unsignalled, None, granted).await;
+    assert_eq!(limits.refusals.lock().unwrap().count, 1);
+    let wait = wait_for_slot(&limits).await;
+    assert!(
+        wait >= Duration::from_millis(500) && wait <= Duration::from_millis(1_010),
+        "a late answer paused for {wait:?}"
+    );
+
+    // And one of them that passed says nothing about the time since.
+    limits.report(Verdict::Pass, None, granted).await;
+    assert_eq!(limits.refusals.lock().unwrap().count, 1);
+    report(&limits, unsignalled, None).await;
+    let wait = wait_for_slot(&limits).await;
+    assert!(
+        wait >= Duration::from_secs(1),
+        "the second refusal in a row paused for {wait:?}"
+    );
+}
+
+/// The same per key.
+#[tokio::test(start_paused = true)]
+async fn a_keys_refusals_of_one_moment_count_once() {
+    let (limits, _) = chat_limiter(per_second(100, 100));
+    let chat = Some(("chat_id", "42"));
+    let refused = Verdict::KeyThrottled { retry_after: None };
+    let granted = Instant::now();
+    limits.ready_for("chat_id", 42, None).await.unwrap();
+    tokio::time::advance(Duration::from_millis(5)).await;
+    for _ in 0..10 {
+        limits.report(refused, chat, granted).await;
+    }
+    limits.report(Verdict::Pass, chat, granted).await;
+    let runs: Vec<u32> = limits
+        .key_refusals
+        .lock()
+        .unwrap()
+        .values()
+        .map(|run| run.count)
+        .collect();
+    assert_eq!(
+        runs,
+        [1],
+        "one refusal, and an earlier call does not end it"
+    );
+    let started = Instant::now();
+    limits.ready_for("chat_id", 42, None).await.unwrap();
+    assert!(
+        started.elapsed() <= Duration::from_secs(1),
+        "paused for {:?}",
+        started.elapsed()
+    );
+}
+
+/// A refusal that names a time extends the pause, whoever was granted when.
+#[tokio::test(start_paused = true)]
+async fn a_named_time_extends_a_pause_in_force() {
+    let limits = limiter(per_second(100, 100));
+    let granted = Instant::now();
+    limits
+        .report(throttled(Duration::from_secs(2)), None, granted)
+        .await;
+    limits
+        .report(throttled(Duration::from_secs(30)), None, granted)
+        .await;
+    assert_eq!(wait_for_slot(&limits).await, Duration::from_secs(30));
+}
+
+/// `Retry-After: 0`, or a date the local clock has already passed, is a
+/// refusal all the same: it backs off instead of trying again at once.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_that_names_no_wait_backs_off() {
+    let limits = limiter(per_second(100, 100));
+    report(&limits, throttled(Duration::ZERO), None).await;
+    let wait = wait_for_slot(&limits).await;
+    assert!(
+        wait >= Duration::from_millis(500) && wait <= Duration::from_millis(1_010),
+        "waited {wait:?}"
+    );
+}
+
+/// One pause is one event, however many calls were refused together.
+#[tokio::test(start_paused = true)]
+async fn one_pause_is_reported_once() {
+    let events = Arc::new(EventBus::new(64));
+    let mut seen = events.subscribe();
+    let store: Arc<dyn ErasedLimitStore> = Arc::new(MemoryLimitStore::new());
+    let base = LimitKey::new("acct:test").unwrap();
+    let limits = ResourceLimiter::new(
+        Some(Quota::new(
+            Arc::clone(&store),
+            base.clone(),
+            per_second(100, 100),
+        )),
+        Some(KeyedLimits::new(
+            store,
+            base,
+            vec![("chat_id", per_second(1, 1))],
+        )),
+        Duration::from_mins(5),
+        ResourceKey::new("test.resource").unwrap(),
+        Arc::clone(&events),
+    );
+    let mut penalized = move || {
+        std::iter::from_fn(|| seen.try_recv())
+            .filter(|event| matches!(event, ResourceEvent::RateLimitPenalized { .. }))
+            .count()
+    };
+    limits.ready_for("chat_id", 42, None).await.unwrap();
+    for chat in [None, Some(("chat_id", "42"))] {
+        for call in 0..20_u64 {
+            tokio::time::advance(Duration::from_millis(10)).await;
+            let after = Some(Duration::from_secs(30) + Duration::from_millis(call));
+            let refused = match chat {
+                None => Verdict::Throttled { retry_after: after },
+                Some(_) => Verdict::KeyThrottled { retry_after: after },
+            };
+            limits.report(refused, chat, Instant::now()).await;
+        }
+        assert_eq!(penalized(), 1, "{chat:?}: one pause");
+        let longer = Duration::from_mins(2);
+        match chat {
+            None => limits.penalize(longer).await.unwrap(),
+            Some((dimension, value)) => {
+                limits.penalize_for(dimension, value, longer).await.unwrap();
+            },
+        }
+        assert_eq!(penalized(), 1, "{chat:?}: a longer pause is news");
+    }
+}
+
+/// An acquire that only honours pauses waits out one extended while it
+/// slept, and learns at once that an extension does not fit its deadline.
+#[tokio::test(start_paused = true)]
+async fn a_latched_acquire_waits_out_an_extended_pause() {
+    let limits = Arc::new(limiter(per_second(100, 100)));
+    limits.latch_per_attempt();
+    limits.penalize(Duration::from_secs(1)).await.unwrap();
+    let started = Instant::now();
+    let patient = tokio::spawn({
+        let limits = Arc::clone(&limits);
+        async move {
+            limits.ready_to_acquire(None).await.expect("admitted");
+            started.elapsed()
+        }
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let hurried = tokio::spawn({
+        let limits = Arc::clone(&limits);
+        async move {
+            let refused = limits
+                .ready_to_acquire(Some(deadline))
+                .await
+                .expect_err("the pause no longer fits");
+            (refused, started.elapsed())
+        }
+    });
+    tokio::time::advance(Duration::from_millis(500)).await;
+    limits.penalize(Duration::from_mins(1)).await.unwrap();
+    let (refused, at) = hurried.await.unwrap();
+    assert!(at <= Duration::from_millis(1_001), "refused at {at:?}");
+    assert!(
+        matches!(
+            refused.kind(),
+            ErrorKind::Exhausted { retry_after: Some(after) }
+                if *after >= Duration::from_secs(59)
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(patient.await.unwrap(), Duration::from_millis(60_500));
 }

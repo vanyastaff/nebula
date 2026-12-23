@@ -483,6 +483,7 @@ pub const STANDARD_CODES: &[&str] = &[
     // rule failures — surfaced verbatim from nebula-validator
     "min_length",
     "max_length",
+    "max_bytes",
     "min",
     "max",
     "invalid_format",
@@ -490,6 +491,9 @@ pub const STANDARD_CODES: &[&str] = &[
     "items.max",
     "items.unique",
     "option.invalid",
+    "file.max_size",
+    "file.type",
+    "file.content",
     // mode
     "mode.required",
     "mode.invalid",
@@ -569,6 +573,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "duplicate_key",
     "dangling_reference",
     "widget.key_value_item",
+    "file.invalid_accept",
     "self_dependency",
     "visibility_cycle",
     "required_cycle",
@@ -584,6 +589,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "secret.loader_dependency",
     // option lint
     "option.type_inconsistent",
+    "option.duplicate",
     // warnings
     "rule.incompatible",
     "notice.misuse",
@@ -596,6 +602,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "reference.legacy_root",
     "rule.budget_exceeded",
     "secret.predicate_on_value",
+    "rule.impossible_value",
     "mode.no_payload_variant_must_forbid_expression",
     "union.root_rules",
     "union.newtype_not_record",

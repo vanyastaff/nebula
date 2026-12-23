@@ -75,7 +75,7 @@ impl<P: Polarity> DirectedSchema<P> {
     /// Tag a [`ValidSchema`] with polarity `P`.
     ///
     /// Infallible. The direction-aware **input-position** lint (rejecting
-    /// `Computed` / unresolved `Dynamic` fields in an [`InputSchema`]) is
+    /// unresolved `Dynamic` fields in an [`InputSchema`]) is
     /// deferred; when it lands it will arrive as an additive fallible
     /// `TryFrom<ValidSchema>` constructor, leaving this one for schemas already
     /// known to satisfy the position rules.

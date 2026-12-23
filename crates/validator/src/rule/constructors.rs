@@ -101,6 +101,12 @@ impl Rule {
         trusted_value(ValueRule::MaxLength(n))
     }
 
+    /// Creates a maximum string-size rule, in bytes of UTF-8.
+    #[must_use]
+    pub fn max_bytes(n: usize) -> Self {
+        trusted_value(ValueRule::MaxBytes(n))
+    }
+
     /// Creates a checked regular-expression rule.
     ///
     /// # Errors

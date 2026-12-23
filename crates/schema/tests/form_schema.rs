@@ -1,9 +1,9 @@
 //! The form contract: what a client reads to draw a configuration form.
 
 use nebula_schema::{
-    AuthoredValue, FORM_SCHEMA_VERSION, FieldKey, FormExportError, FormField, FormRoot, FormSchema,
-    HasSchema, HasSelectOptions, ModeField, NoticeSeverity, Property, Rule, ScalarSchema, Schema,
-    SelectOption, SerdeTagging, ValidSchema, VisibilityMode, field_key,
+    AuthoredValue, FORM_SCHEMA_VERSION, FieldKey, FileField, FormExportError, FormField, FormRoot,
+    FormSchema, HasSchema, HasSelectOptions, ModeField, NoticeSeverity, Property, Rule,
+    ScalarSchema, Schema, SelectOption, SerdeTagging, ValidSchema, VisibilityMode, field_key,
 };
 use nebula_validator::{Predicate, foundation::FieldPath};
 use pretty_assertions::assert_eq;
@@ -707,4 +707,17 @@ fn a_key_value_list_needs_pairs_and_a_unique_key_that_exists() {
     ] {
         assert_eq!(report.errors().next().unwrap().code(), code);
     }
+}
+
+#[rstest::rstest]
+#[case::one_file(Property::file(field_key!("upload")), false)]
+#[case::several_files(Property::file(field_key!("upload")).multiple(), true)]
+fn a_unique_key_may_be_a_position_in_an_item_that_is_a_list(
+    #[case] item: FileField,
+    #[case] builds: bool,
+) {
+    let uploads = Property::list(field_key!("uploads"))
+        .item(item)
+        .with_rule(Rule::unique_by("/0").unwrap());
+    assert_eq!(Schema::builder().property(uploads).build().is_ok(), builds);
 }

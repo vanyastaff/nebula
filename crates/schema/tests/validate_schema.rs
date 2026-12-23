@@ -201,9 +201,9 @@ fn object_field_can_use_mode_and_value_keys_without_mode_coercion() {
 }
 
 #[test]
-fn computed_field_literal_emits_expression_required() {
+fn a_literal_where_an_expression_is_required_is_refused() {
     let schema = Schema::builder()
-        .property(Property::computed(fk("derived")))
+        .property(Property::string(fk("derived")).expression_mode(ExpressionMode::Required))
         .build()
         .unwrap();
     let values = AuthoredValue::from_template_json(json!({"derived": "plain"})).unwrap();
@@ -213,31 +213,6 @@ fn computed_field_literal_emits_expression_required() {
             .errors()
             .any(|e| e.code() == "expression.required" || e.code() == "expression.type_mismatch"),
         "expected expression.required/type_mismatch, got: {:?}",
-        report
-            .errors()
-            .map(ValidationError::code)
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn computed_field_cannot_disable_expression_requirement() {
-    let schema = Schema::builder()
-        .property(Property::computed(fk("derived")).no_expression())
-        .build()
-        .unwrap();
-
-    assert_eq!(
-        schema.properties()[0].expression(),
-        &ExpressionMode::Required,
-        "computed field must remain expression-required"
-    );
-
-    let values = AuthoredValue::from_template_json(json!({"derived": "plain"})).unwrap();
-    let report = schema.validate(values).unwrap_err();
-    assert!(
-        report.errors().any(|e| e.code() == "expression.required"),
-        "expected expression.required, got: {:?}",
         report
             .errors()
             .map(ValidationError::code)
@@ -271,15 +246,9 @@ fn notice_field_cannot_enable_expression_mode() {
 }
 
 #[test]
-fn computed_and_notice_expression_modes_are_normalized_after_deserialize() {
+fn a_notice_expression_mode_is_normalized_after_deserialize() {
     let schema: Schema = serde_json::from_value(json!({
         "fields": [
-            {
-                "type": "computed",
-                "key": "calc",
-                "returns": "number",
-                "expression": "forbidden"
-            },
             {
                 "type": "notice",
                 "key": "banner",
@@ -292,32 +261,7 @@ fn computed_and_notice_expression_modes_are_normalized_after_deserialize() {
 
     assert_eq!(
         schema.properties()[0].expression(),
-        &ExpressionMode::Required
-    );
-    assert_eq!(
-        schema.properties()[1].expression(),
         &ExpressionMode::Forbidden
-    );
-}
-
-#[test]
-fn computed_field_ignores_removed_expression_source_key() {
-    // `expression_source` was removed from `ComputedField` (it was a write-only
-    // orphan never read or evaluated). A document written before the removal must
-    // still deserialize — the stale key is ignored, not rejected.
-    let schema: Schema = serde_json::from_value(json!({
-        "fields": [{
-            "type": "computed",
-            "key": "calc",
-            "expression_source": "1 + 1",
-            "returns": "number"
-        }]
-    }))
-    .expect("a legacy computed field carrying expression_source still parses");
-    assert_eq!(schema.properties()[0].key().as_str(), "calc");
-    assert_eq!(
-        schema.properties()[0].expression(),
-        &ExpressionMode::Required
     );
 }
 

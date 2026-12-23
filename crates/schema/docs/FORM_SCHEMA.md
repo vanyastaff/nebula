@@ -41,6 +41,9 @@ struct Delivery {
   field, and the document carries the wire key. `root("..")` is refused.
 - The condition follows the record. Embedded as `delivery`, the example reads
   `/delivery/preset`; as a union payload it reads the payload's `preset`.
+- The compared value has to be one that the field can hold: an option of a closed
+  select, a variant of a mode, or a value of the field's type. Construction fails
+  with `rule.impossible_value` otherwise.
 - A record with conditions cannot be a `Vec<T>` item: one condition has one
   address and a list has one value per row. Construction fails with
   `schema.condition.list_item`.
@@ -98,6 +101,41 @@ struct Request {
 - `unique_by(key)` works on any list of records and refuses two items with the
   same value at that key, written as it is submitted. Leave it out where a key
   may repeat, as a header may.
+
+Rules for each item of a list go into `each(..)`, next to those of the list:
+
+```rust
+#[derive(Schema, Deserialize)]
+struct Issue {
+    #[property(validate(items(max = 10), each(length(min = 1, max = 50))))]
+    labels: Vec<String>,
+    #[property(validate(max_bytes = 256))]
+    title: String,
+}
+```
+
+- `each(..)` takes the rules of a text or a number. A record states the rules of
+  its own fields.
+- `length` counts characters and `max_bytes` counts bytes of UTF-8, as many
+  services do: a Cyrillic letter takes two and an emoji four.
+
+A file says which types and sizes it takes:
+
+```rust
+#[derive(Schema, Deserialize)]
+struct Application {
+    #[property(validate(file(accept = ".pdf,image/*", max_size = 200_000)))]
+    resume: File,
+}
+```
+
+- `accept` is written as in an HTML file input, so a form can pass it on. The
+  server checks it too: an extension against the name, a type against the stated
+  or detected one, and the first bytes of common formats against both.
+- Browsers do not agree on the type of rare files, a `.pem` for example. List the
+  extension there, with or without the type.
+- The server takes a link whatever its size, and refuses it only for a type that
+  the link itself states.
 
 Options that are known only at run time come from a source:
 
@@ -215,7 +253,8 @@ required. Offer a JSON editor, and leave the key out while the editor is empty.
 
 A field of `input.type` `list` with `widget` `key_value` holds items of exactly
 two fields. Show a table of two columns, the key and the value.
-`constraints.unique_by` is a JSON Pointer inside an item to a value that no two
+`constraints.max_bytes` counts bytes of UTF-8; the other text limits count
+characters. `constraints.unique_by` is a JSON Pointer inside an item to a value that no two
 items may share.
 
 ## Loading options

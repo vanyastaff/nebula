@@ -18,10 +18,7 @@ use export_budget::ExportBudget;
 
 use crate::{
     context::field_subtree_has_secret,
-    field::{
-        ComputedReturn, ListField, ModeField, ModeVariant, NumberField, ObjectField, Property,
-        SelectField,
-    },
+    field::{ListField, ModeField, ModeVariant, NumberField, ObjectField, Property, SelectField},
     mode::{ExpressionMode, RequiredMode, VisibilityMode},
     validated::{RootShape, ScalarSchema, SerdeTagging},
 };
@@ -417,8 +414,7 @@ fn field_schema_value(
         Property::Object(f) => object_schema(f, budget)?,
         Property::List(f) => list_schema(f, budget)?,
         Property::Mode(f) => mode_schema(f, budget)?,
-        Property::File(f) => file_schema(f.multiple),
-        Property::Computed(f) => computed_schema(f.returns),
+        Property::File(f) => file_schema(f),
         Property::Json(_) => Map::new(),
         // The fields are known only at run time, so the record stays open.
         Property::Dynamic(field) if field.loader.is_some() => primitive_schema("object"),
@@ -492,7 +488,6 @@ fn apply_common_keywords(field: &Property, schema: &mut Map<String, Value>) {
         Property::Mode(f) => (&f.label, &f.description, &f.default),
         Property::Code(f) => (&f.label, &f.description, &f.default),
         Property::File(f) => (&f.label, &f.description, &f.default),
-        Property::Computed(f) => (&f.label, &f.description, &f.default),
         Property::Json(f) => (&f.label, &f.description, &f.default),
         Property::Dynamic(f) => (&f.label, &f.description, &f.default),
         Property::Notice(f) => (&f.label, &f.description, &f.default),
@@ -669,9 +664,13 @@ fn mode_schema(
 }
 
 /// A [`File`](crate::File): an object with its content or a link to it, or a
-/// bare link.
-fn file_schema(multiple: bool) -> Map<String, Value> {
+/// bare link. The `accept` list stays an annotation: it reads the content.
+fn file_schema(field: &crate::FileField) -> Map<String, Value> {
     use crate::file::{FILE_TYPE, FILE_URL, MAX_FILE_NAME_CHARS};
+    let max_size = field
+        .max_size
+        .unwrap_or(u64::MAX)
+        .min(crate::MAX_INLINE_FILE_BYTES as u64);
     let url = serde_json::json!({"type": "string", "format": "uri", "pattern": FILE_URL});
     let object = serde_json::json!({
         "type": "object",
@@ -685,28 +684,27 @@ fn file_schema(multiple: bool) -> Map<String, Value> {
                 "not": {"enum": [".", ".."]}
             },
             "mime_type": {"type": "string"},
-            "size": {"type": "integer", "minimum": 0, "maximum": crate::MAX_INLINE_FILE_BYTES},
-            "data": {"type": "string", "contentEncoding": "base64"},
+            "size": {"type": "integer", "minimum": 0},
+            "data": {
+                "type": "string",
+                "contentEncoding": "base64",
+                "maxLength": max_size.div_ceil(3) * 4
+            },
             "url": url
         },
-        "oneOf": [{"required": ["data"]}, {"required": ["url"]}]
+        "oneOf": [{"required": ["data"]}, {"required": ["url"]}],
+        // A link may state any size.
+        "if": {"required": ["data"]},
+        "then": {"properties": {"size": {"maximum": max_size}}}
     });
     let mut file = Map::new();
     file.insert("anyOf".to_owned(), Value::Array(vec![url, object]));
-    if multiple {
+    if field.multiple {
         let mut out = primitive_schema("array");
         out.insert("items".to_owned(), Value::Object(file));
         out
     } else {
         file
-    }
-}
-
-fn computed_schema(returns: ComputedReturn) -> Map<String, Value> {
-    match returns {
-        ComputedReturn::String => primitive_schema("string"),
-        ComputedReturn::Number => primitive_schema("number"),
-        ComputedReturn::Boolean => primitive_schema("boolean"),
     }
 }
 
@@ -742,6 +740,12 @@ fn apply_value_rules(
             let (keyword, constraint) = match v {
                 ValueRule::MinLength(n) => ("minLength", Value::from(*n)),
                 ValueRule::MaxLength(n) => ("maxLength", Value::from(*n)),
+                // A character takes at least one byte, so the bound holds for
+                // characters too. Only the extension states it exactly.
+                ValueRule::MaxBytes(n) => {
+                    insert_constraint(schema, "x-nebula-max-bytes", Value::from(*n));
+                    ("maxLength", Value::from(*n))
+                },
                 ValueRule::Pattern(pattern) => {
                     ("pattern", Value::String(pattern.as_str().to_owned()))
                 },
@@ -778,6 +782,7 @@ fn apply_rule_types(schema: &mut Map<String, Value>, rules: &[nebula_validator::
         .filter_map(|rule| match rule {
             ValueRule::MinLength(_)
             | ValueRule::MaxLength(_)
+            | ValueRule::MaxBytes(_)
             | ValueRule::Pattern(_)
             | ValueRule::Email
             | ValueRule::Url => Some("string"),

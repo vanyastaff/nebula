@@ -188,7 +188,9 @@ below): each provider call is one `OperationCx::call(cost, ..)`, and a call
 that returns `OperationError::throttled(retry_after)` passes the provider's
 "slow down" on; every caller of the quota then pauses for its `retry_after`
 (`retry_after_from_header` reads seconds and HTTP dates), capped at the
-policy's `max_penalty`, or backs off exponentially when none is given. Only
+policy's `max_penalty`, or backs off exponentially when none is given. Calls
+that were in flight together are refused together, so their refusals are one
+step of that backoff, not one for each. Only
 the call's own classification counts, so a limit hit on another resource
 inside the call never pauses this one, and a call that failed without an
 answer (`unreachable`, `interrupted`) never resets a backoff in progress. A
@@ -201,7 +203,9 @@ with `ResiliencePolicy::keyed("chat_id", rate)` on top of the account rate, and
 apply only to calls that name the key: an attempt at `Cost::keyed("chat_id",
 chat_id)` (or `ResourceLimiter::ready_for`) waits for both that chat's slot and the
 account's, and a call that returns `OperationError::throttled_key` pauses
-that chat alone. Key values
+that chat alone. The calls of one key wait in the order they came, and book
+the account only when the key is about to be free: a busy or paused chat does
+not hold back the account's other chats. Key values
 are SHA-256-hashed under the row's limit key, so a chat id or an e-mail
 address never reaches a store and tenants never share a key. A row may
 override a declared dimension (`resilience_override.keyed`, `[{dimension,
@@ -674,7 +678,9 @@ across a wait, and `Manager.admission` is never held across an await:
 3. the **row gate**: one permit per checkout, FIFO, sized to the topology's
    lease capacity (`Topology::lease_capacity`) at first use — attempts queue
    here rather than failing on a full pool or a taken seat; full until the
-   deadline is `Backpressure`. A same-identity replacement takes the gate over
+   deadline is `Backpressure`. If the provider asks to slow down meanwhile,
+   typically in answer to the call that held the permit, the attempt gives its
+   permit back and books again after the pause. A same-identity replacement takes the gate over
    at its own size, so its units queue behind the displaced row's leases; a
    unit still waiting on the displaced row is refused `Backpressure` when its
    turn comes, and its retry finds the successor;

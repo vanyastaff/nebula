@@ -130,9 +130,6 @@ macro_rules! for_each_field {
             Property::File(inner) => {
                 $mutation(&mut inner.group, &mut inner.visible, &mut inner.required)
             },
-            Property::Computed(inner) => {
-                $mutation(&mut inner.group, &mut inner.visible, &mut inner.required)
-            },
             Property::Json(inner) => {
                 $mutation(&mut inner.group, &mut inner.visible, &mut inner.required)
             },

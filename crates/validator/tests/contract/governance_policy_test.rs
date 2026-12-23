@@ -43,7 +43,7 @@ fn load_error_registry() -> ErrorRegistry {
 #[test]
 fn registry_has_required_metadata_and_policy() {
     let registry = load_error_registry();
-    assert_eq!(registry.version, "1.3.0");
+    assert_eq!(registry.version, "1.4.0");
     assert_eq!(registry.artifact, "validator_error_registry");
     assert_eq!(registry.change_policy.minor_rule, "additive_only");
     assert_eq!(
@@ -100,6 +100,7 @@ fn registry_contains_all_canonical_error_codes() {
         // Length validators
         "not_empty",
         "invalid_range",
+        "max_bytes",
         // Pattern validators
         "contains",
         "starts_with",

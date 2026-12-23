@@ -1128,6 +1128,71 @@ fn strict_mode_still_reports_hard_incompatible_as_incompatible() {
     );
 }
 
+/// The parameters of a consumer are its input, so the output it follows is
+/// not compared with its input schema in either mode. The same schemas are
+/// compared as soon as the consumer has no parameters.
+#[test]
+fn a_consumer_with_parameters_accepts_any_output_on_its_edge() {
+    let conflicting = || {
+        HashMap::from([
+            (
+                "producer.action".to_owned(),
+                NodeIoSchemas {
+                    input: ValidSchema::empty().into(),
+                    output: single_field_schema("a", true).into(),
+                },
+            ),
+            (
+                "consumer.action".to_owned(),
+                NodeIoSchemas {
+                    input: single_field_schema("b", true).into(),
+                    output: ValidSchema::empty().into(),
+                },
+            ),
+        ])
+    };
+    let is_port_error = |error: &WorkflowError| {
+        matches!(
+            error,
+            WorkflowError::PortSchemaIncompatible(_) | WorkflowError::PortSchemaUndecidable(_)
+        )
+    };
+
+    for (schemas, parameter) in [(conflicting(), "b"), (undecidable_edge_schemas(), "data")] {
+        let resolver = MapResolver(schemas);
+        let (without_parameters, _, consumer) = two_node_def();
+        let mut with_parameters = without_parameters.clone();
+        with_parameters
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == consumer)
+            .expect("the consumer is in the definition")
+            .parameters
+            .insert(
+                parameter.to_owned(),
+                ParamValue::literal(serde_json::json!("own value")),
+            );
+
+        for mode in [SchemaCheckMode::Gradual, SchemaCheckMode::Strict] {
+            let errors = validate_workflow_with_resolver_mode(&with_parameters, &resolver, mode);
+            assert!(
+                !errors.iter().any(is_port_error),
+                "{mode:?}, parameter {parameter}: {errors:?}"
+            );
+        }
+        let errors = validate_workflow_with_resolver_mode(
+            &without_parameters,
+            &resolver,
+            SchemaCheckMode::Strict,
+        );
+        assert_eq!(
+            errors.iter().filter(|error| is_port_error(error)).count(),
+            1,
+            "without parameters: {errors:?}"
+        );
+    }
+}
+
 /// `ValidatedWorkflow::validate_with_resolver_mode(Strict)` rejects an
 /// undecidable graph, while the gradual witness accepts it.
 #[test]

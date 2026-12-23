@@ -364,6 +364,23 @@ fn file_objects_match(#[case] value: Value, #[case] accepted: bool) {
 }
 
 #[rstest]
+#[case::fits(json!({"$type": "file", "size": 5, "data": "aGVsbG8="}), true)]
+#[case::too_large(json!({"$type": "file", "size": 6, "data": "aGVsbG8h"}), false)]
+#[case::much_too_large(json!({"$type": "file", "data": "aGVsbG8gd29ybGQh"}), false)]
+#[case::large_link(json!({"$type": "file", "size": 1_000_000, "url": "https://example.com/a"}), true)]
+fn a_file_size_limit_matches(#[case] value: Value, #[case] accepted: bool) {
+    let schema = Schema::builder()
+        .property(
+            Property::file(field_key!("value"))
+                .no_expression()
+                .max_size(5),
+        )
+        .build()
+        .unwrap();
+    assert_parity(&schema, json!({"value": value}), accepted);
+}
+
+#[rstest]
 #[case::pattern(Rule::pattern("txt$").unwrap(), true)]
 #[case::length(Rule::max_length(100), true)]
 #[case::number(Rule::greater_than(5), false)]
@@ -475,7 +492,6 @@ fn all_declared_basic_constraints_remain_conjunctive(
 }
 
 #[rstest]
-#[case::duplicate_option(Property::select(field_key!("value")).option("red", "Red").option("red", "Alternate label").into(), json!("red"), true)]
 #[case::empty_option_set(Property::select(field_key!("value")).into(), json!("anything"), false)]
 #[case::empty_multi_option_set(Property::select(field_key!("value")).multiple().into(), json!(["anything"]), false)]
 #[case::empty_multi_selection(Property::select(field_key!("value")).multiple().into(), json!([]), true)]

@@ -62,7 +62,6 @@ fn field_variants_wire_format() {
             .into(),
         Property::code(field_key!("c")).into(),
         Property::file(field_key!("f")).multiple().into(),
-        Property::computed(field_key!("comp")).into(),
         Property::json(field_key!("j")).into(),
         Property::dynamic(field_key!("d")).into(),
         Property::notice(field_key!("not")).into(),
@@ -366,8 +365,8 @@ fn json_schema_expression_modes() {
         )
         .property(Property::string(field_key!("template")).min_length(2))
         .property(
-            Property::computed(field_key!("computed"))
-                .returns(nebula_schema::ComputedReturn::Number),
+            Property::number(field_key!("required"))
+                .expression_mode(nebula_schema::ExpressionMode::Required),
         )
         .build()
         .expect("expression mode fixture has valid declarations");

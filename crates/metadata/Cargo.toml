@@ -34,5 +34,8 @@ tracing-subscriber = { workspace = true, features = ["fmt"] }
 # Render feature-gated items on docs.rs (build with every feature).
 all-features = true
 
+[package.metadata.nebula.ci]
+test-weight = 2
+
 [lints]
 workspace = true

@@ -445,6 +445,15 @@ impl StringField {
         self
     }
 
+    /// Add a limit on the bytes that the text takes in UTF-8.
+    ///
+    /// Many services count bytes: a Cyrillic letter takes two and an emoji four.
+    #[must_use]
+    pub fn max_bytes(mut self, max: usize) -> Self {
+        self.rules.push(Rule::max_bytes(max));
+        self
+    }
+
     /// Add a checked pattern rule.
     ///
     /// # Errors
@@ -883,16 +892,22 @@ define_field!(FileField {
 } expr: ExpressionMode::Allowed);
 
 impl FileField {
-    /// Suggest accepted MIME patterns to the form. The server does not check
-    /// them.
+    /// Take only files of these types, written as in the `accept` attribute of
+    /// an HTML file input: `.pem,application/pdf,image/*`.
+    ///
+    /// Validation compares an extension with the name, and a type with the
+    /// stated or detected one. A file that passes as a PNG, JPEG, GIF, WebP,
+    /// PDF, ZIP, gzip or Office document also has to begin like one. A link is
+    /// refused only for the type that it states, because nobody has read it.
     #[must_use]
-    pub fn accept(mut self, mime: impl Into<String>) -> Self {
-        self.accept = Some(mime.into());
+    pub fn accept(mut self, types: impl Into<String>) -> Self {
+        self.accept = Some(types.into());
         self
     }
 
-    /// Suggest a maximum file size in bytes to the form. The server does not
-    /// check it.
+    /// Take only files of at most this many bytes.
+    ///
+    /// The size of a file behind a link is not known, so a link passes.
     #[must_use]
     pub const fn max_size(mut self, bytes: u64) -> Self {
         self.max_size = Some(bytes);
@@ -903,32 +918,6 @@ impl FileField {
     #[must_use]
     pub const fn multiple(mut self) -> Self {
         self.multiple = true;
-        self
-    }
-}
-
-define_field!(ComputedField {
-    returns: ComputedReturn = ComputedReturn::String,
-} expr: ExpressionMode::Required);
-
-/// Return-type hint for computed fields.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ComputedReturn {
-    /// Expression returns string.
-    String,
-    /// Expression returns number.
-    Number,
-    /// Expression returns boolean.
-    Boolean,
-}
-
-impl ComputedField {
-    /// Set the return type hint.
-    #[must_use]
-    pub const fn returns(mut self, r: ComputedReturn) -> Self {
-        self.returns = r;
         self
     }
 }
@@ -1026,8 +1015,6 @@ pub enum Property {
     Code(CodeField),
     /// File field.
     File(FileField),
-    /// Computed field (expression always required).
-    Computed(ComputedField),
     /// Any JSON value: an object, a list, text, a number, a boolean or null.
     Json(JsonField),
     /// A record whose fields are known only at run time and come from a loader.
@@ -1084,7 +1071,6 @@ impl std::fmt::Debug for UnknownField {
     }
 }
 
-const REQUIRED_EXPRESSION_MODE: ExpressionMode = ExpressionMode::Required;
 const FORBIDDEN_EXPRESSION_MODE: ExpressionMode = ExpressionMode::Forbidden;
 
 /// Apply a token body to every [`Property`] variant, including
@@ -1103,7 +1089,6 @@ macro_rules! with_field {
             Property::Mode($f) => $body,
             Property::Code($f) => $body,
             Property::File($f) => $body,
-            Property::Computed($f) => $body,
             Property::Json($f) => $body,
             Property::Dynamic($f) => $body,
             Property::Notice($f) => $body,
@@ -1112,7 +1097,7 @@ macro_rules! with_field {
     };
 }
 
-/// Apply a token body to the 14 *known* [`Property`] variants, yielding
+/// Apply a token body to the 13 *known* [`Property`] variants, yielding
 /// `$fallback` for [`Property::Unknown`] (which stores no rules, transformers,
 /// defaults, aliases, or `emit_as`). Total by construction — no variant is
 /// left to a caller-side `match` that could forget the `Unknown` arm.
@@ -1129,7 +1114,6 @@ macro_rules! with_known_field {
             Property::Mode($f) => $body,
             Property::Code($f) => $body,
             Property::File($f) => $body,
-            Property::Computed($f) => $body,
             Property::Json($f) => $body,
             Property::Dynamic($f) => $body,
             Property::Notice($f) => $body,
@@ -1140,9 +1124,9 @@ macro_rules! with_known_field {
 
 /// The known `type` discriminators — routes deserialization between a known
 /// variant and the forward-compat [`Property::Unknown`] preservation path.
-const KNOWN_FIELD_TYPES: [&str; 14] = [
+const KNOWN_FIELD_TYPES: [&str; 13] = [
     "string", "secret", "number", "boolean", "select", "object", "list", "mode", "code", "file",
-    "computed", "json", "dynamic", "notice",
+    "json", "dynamic", "notice",
 ];
 
 /// Private mirror of the *known* [`Property`] variants carrying the derived
@@ -1161,7 +1145,6 @@ enum KnownField {
     Mode(ModeField),
     Code(CodeField),
     File(FileField),
-    Computed(ComputedField),
     Json(JsonField),
     Dynamic(DynamicField),
     Notice(NoticeField),
@@ -1180,7 +1163,6 @@ impl From<KnownField> for Property {
             KnownField::Mode(f) => Self::Mode(f),
             KnownField::Code(f) => Self::Code(f),
             KnownField::File(f) => Self::File(f),
-            KnownField::Computed(f) => Self::Computed(f),
             KnownField::Json(f) => Self::Json(f),
             KnownField::Dynamic(f) => Self::Dynamic(f),
             KnownField::Notice(f) => Self::Notice(f),
@@ -1203,7 +1185,6 @@ impl Property {
             Self::Mode(f) => KnownField::Mode(f.clone()),
             Self::Code(f) => KnownField::Code(f.clone()),
             Self::File(f) => KnownField::File(f.clone()),
-            Self::Computed(f) => KnownField::Computed(f.clone()),
             Self::Json(f) => KnownField::Json(f.clone()),
             Self::Dynamic(f) => KnownField::Dynamic(f.clone()),
             Self::Notice(f) => KnownField::Notice(f.clone()),
@@ -1520,22 +1501,6 @@ impl Property {
         Ok(FileField::with_key(key))
     }
 
-    /// Create `ComputedField`.
-    #[must_use]
-    pub fn computed(key: FieldKey) -> ComputedField {
-        ComputedField::new(key)
-    }
-
-    /// Fallible variant of [`Property::computed`] for runtime-provided keys.
-    ///
-    /// # Errors
-    ///
-    /// Returns `invalid_key` when `key` cannot be parsed into a [`FieldKey`].
-    pub fn try_computed(key: impl AsRef<str>) -> Result<ComputedField, ValidationError> {
-        let key = Self::parse_key_or_error(key.as_ref())?;
-        Ok(ComputedField::with_key(key))
-    }
-
     /// Create `JsonField`, whose value is any JSON.
     #[must_use]
     pub fn json(key: FieldKey) -> JsonField {
@@ -1614,7 +1579,6 @@ impl Property {
     #[must_use]
     pub const fn expression(&self) -> &ExpressionMode {
         match self {
-            Self::Computed(_) => &REQUIRED_EXPRESSION_MODE,
             // Notice is display-only and must never carry an expression.
             Self::Notice(_) => &FORBIDDEN_EXPRESSION_MODE,
             // Known variants store the mode on the inner field; Unknown is opaque.
@@ -1776,7 +1740,6 @@ impl Property {
             Self::Mode(_) => "mode",
             Self::Code(_) => "code",
             Self::File(_) => "file",
-            Self::Computed(_) => "computed",
             Self::Json(_) => "json",
             Self::Dynamic(_) => "dynamic",
             Self::Notice(_) => "notice",
@@ -1816,8 +1779,8 @@ impl Property {
 // ── From impls ────────────────────────────────────────────────────────────────
 
 /// Generate a trivial `From<XField> for Property` impl for fields whose
-/// conversion is a simple enum wrapper. `ComputedField` and `NoticeField` are
-/// kept manual because they enforce expression-mode invariants.
+/// conversion is a simple enum wrapper. `NoticeField` is kept manual because it
+/// enforces an expression-mode invariant.
 macro_rules! impl_from_field {
     ($field:ty, $variant:ident) => {
         impl From<$field> for Property {
@@ -1840,15 +1803,6 @@ impl_from_field!(CodeField, Code);
 impl_from_field!(FileField, File);
 impl_from_field!(JsonField, Json);
 impl_from_field!(DynamicField, Dynamic);
-
-impl From<ComputedField> for Property {
-    fn from(mut value: ComputedField) -> Self {
-        // `ComputedField` is expression-backed by design; keep this invariant
-        // even if generic builder helpers changed the mode.
-        value.expression = ExpressionMode::Required;
-        Self::Computed(value)
-    }
-}
 
 impl From<NoticeField> for Property {
     fn from(mut value: NoticeField) -> Self {

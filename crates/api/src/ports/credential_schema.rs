@@ -78,7 +78,7 @@ impl CredentialValidationCode {
         match code {
             "required" => Self::Required,
             "min_length" => Self::MinLength,
-            "max_length" => Self::MaxLength,
+            "max_length" | "max_bytes" => Self::MaxLength,
             "min" => Self::Min,
             "max" => Self::Max,
             "invalid_format" => Self::InvalidFormat,

@@ -123,12 +123,6 @@ expression: variants
     "multiple": true
   },
   {
-    "type": "computed",
-    "key": "comp",
-    "expression": "required",
-    "returns": "string"
-  },
-  {
     "type": "json",
     "key": "j"
   },

@@ -8,7 +8,7 @@
 # Pre-push = full-workspace `clippy -D warnings` (CI clippy-job parity) plus
 # the crate-diff gate for the pending push range (nextest + `cargo check` +
 # `RUSTDOCFLAGS=-D warnings cargo doc` for the changed crates, mirroring the
-# CI Documentation required job). Doctests / MSRV remain CI-owned; CI
+# CI Documentation required job). Doctests remain CI-owned; CI
 # required jobs stay the authoritative final gate.
 
 skip_output:
@@ -73,7 +73,7 @@ pre-push:
       # when `DATABASE_URL` is unset (M2.2 / M3.4 contract).
       run: bash scripts/pre-push-crate-diff.sh
 
-# Doctests / MSRV remain CI-owned checks (rustdoc -D warnings is now
+# Doctests remain CI-owned checks (rustdoc -D warnings is now
 # mirrored per changed crate by crate-diff-gate, above).
 # `cargo udeps` is NOT in pre-push — requires nightly and is slow; kept in
 # the weekly CI workflow instead.

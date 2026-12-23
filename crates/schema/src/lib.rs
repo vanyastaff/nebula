@@ -201,6 +201,7 @@ pub mod field;
 pub(crate) mod field_tree;
 /// The value of a file field.
 pub mod file;
+mod file_accept;
 /// Renderable form descriptions projected from admitted schemas.
 pub mod form;
 /// Traits linking Rust types to schema definitions.
@@ -312,9 +313,9 @@ pub use expression::{
 /// and non-required.
 pub use field::ModeField;
 pub use field::{
-    BooleanField, CodeField, ComputedField, ComputedReturn, DynamicField, FileField, JsonField,
-    ListField, ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField, Property,
-    SecretField, SelectField, StringField, UnknownField,
+    BooleanField, CodeField, DynamicField, FileField, JsonField, ListField, ModeVariant,
+    NoticeField, NoticeSeverity, NumberField, ObjectField, Property, SecretField, SelectField,
+    StringField, UnknownField,
 };
 pub use file::{File, FileError, FileSource, MAX_INLINE_FILE_BYTES};
 pub use form::{
@@ -370,7 +371,8 @@ pub use widget::{
 /// Current schema-definition writer version, independent of plugin envelopes.
 /// Historical definitions retain their original bytes when reserialized.
 ///
-/// Version 3 adds the `json` field kind and the value type of a select.
+/// Version 3 adds the `json` field kind and the value type of a select, and
+/// drops the `computed` field kind.
 pub const SCHEMA_WIRE_VERSION: u16 = 3;
 
 #[doc(hidden)]

@@ -36,8 +36,8 @@ impl Cost {
 
     /// No permit: a call the provider does not count (a local buffer, a
     /// cached read). The attempt still passes admission — the lease must be
-    /// open and the row admitting — but books nothing and never waits out a
-    /// pause.
+    /// open and the row admitting — but books nothing: it runs whatever is
+    /// left of the limit, and only waits out a pause of the account.
     pub const FREE: Self = Self {
         permits: 0,
         key: None,

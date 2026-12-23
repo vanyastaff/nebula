@@ -177,8 +177,13 @@ Record is never reinterpreted as null on load. Logical
 pins still belong to the composition root.
 
 Scalar node inputs require an empty named-parameter map, which preserves the incoming root
-payload. Flow edges use whole-schema assignability. Whole-output references into named scalar
-fields remain unsupported without a schema-to-field assignability proof. New trigger plans
+payload. A flow edge into a node without parameters uses whole-schema assignability, because
+the output of the previous node is that node's whole input. A node with parameters takes them
+as its input and reads the output only as `$input`, so its edge accepts any output schema.
+Compilation, recorded-plan checking and `nebula-workflow` validation follow the same rule.
+
+Whole-output references into named scalar fields remain unsupported without a
+schema-to-field assignability proof. New trigger plans
 validate and retain the actual JSON root; only legacy plan checking retains null-to-object
 normalization. Current node compilation and recorded-plan checking admit root rules only
 when schema's static pass proves them against the complete parameter object. Pending root

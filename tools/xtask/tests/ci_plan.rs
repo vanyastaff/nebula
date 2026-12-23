@@ -33,6 +33,24 @@ struct PlanEntry {
     test_features: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShardedPlan {
+    schema_version: u8,
+    scope: String,
+    reason: String,
+    count: usize,
+    shard_count: usize,
+    include: Vec<PlanShard>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanShard {
+    shard: usize,
+    packages: Vec<PlanEntry>,
+}
+
 #[derive(Clone, Copy)]
 struct PackageSpec<'a> {
     path: &'a str,
@@ -470,8 +488,124 @@ fn missing_sha_selects_full_but_invalid_nonempty_ref_is_an_error() {
 }
 
 #[test]
+fn shards_balance_declared_weights_and_carry_test_features() {
+    let repo = weighted_repo();
+
+    let plan = sharded_plan(&xtask(repo.path(), &["ci-plan", "full", "--shards", "2"]));
+
+    assert_eq!(plan.schema_version, 1);
+    assert_eq!(plan.scope, "full");
+    assert_eq!(plan.reason, "full-request");
+    assert_eq!(plan.count, 4);
+    assert_eq!(plan.shard_count, 2);
+    assert_eq!(
+        packages_by_shard(&plan),
+        BTreeMap::from([
+            (0, vec!["fixture-heavy"]),
+            (1, vec!["fixture-beta", "fixture-gamma", "fixture-leaf"]),
+        ])
+    );
+    assert_eq!(plan.include[0].packages[0].test_features, vec!["fast"]);
+}
+
+#[test]
+fn diff_shards_keep_the_full_workspace_assignment_and_drop_empty_shards() {
+    let repo = weighted_repo();
+    let base = revision(repo.path());
+    change_source(repo.path(), "crates/leaf", "sharded");
+    let head = commit_all(repo.path(), "change the leaf package");
+
+    let plan = sharded_plan(&xtask(
+        repo.path(),
+        &[
+            "ci-plan",
+            "diff",
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--comparison",
+            "direct",
+            "--shards",
+            "2",
+        ],
+    ));
+
+    assert_eq!(plan.scope, "diff");
+    assert_eq!(plan.count, 1);
+    assert_eq!(plan.shard_count, 1);
+    assert_eq!(
+        packages_by_shard(&plan),
+        BTreeMap::from([(1, vec!["fixture-leaf"])]),
+        "a package must stay in the shard whose cache the full run built"
+    );
+}
+
+#[test]
+fn sharded_docs_only_plan_has_no_shards() {
+    let repo = fixture_repo();
+    let base = revision(repo.path());
+    fs::write(repo.path().join("README.md"), "documentation\n").expect("README writes");
+    let head = commit_all(repo.path(), "docs only");
+
+    let plan = sharded_plan(&xtask(
+        repo.path(),
+        &[
+            "ci-plan", "diff", "--base", &base, "--head", &head, "--shards", "3",
+        ],
+    ));
+
+    assert_eq!(plan.reason, "docs-assets-only");
+    assert_eq!(plan.count, 0);
+    assert_eq!(plan.shard_count, 0);
+    assert!(plan.include.is_empty());
+}
+
+#[test]
+fn live_workspace_shards_partition_the_unsharded_plan() {
+    let root = workspace_root();
+    let unsharded = successful_plan(&xtask(&root, &["ci-plan", "full"]));
+    let sharded = sharded_plan(&xtask(&root, &["ci-plan", "full", "--shards", "3"]));
+
+    assert_eq!(sharded.count, unsharded.count);
+    assert_eq!(sharded.shard_count, 3);
+    let mut selected = sharded
+        .include
+        .iter()
+        .flat_map(|shard| &shard.packages)
+        .map(|entry| (entry.package.as_str(), entry.test_features.as_slice()))
+        .collect::<Vec<_>>();
+    selected.sort_unstable();
+    assert_eq!(
+        selected,
+        unsharded
+            .include
+            .iter()
+            .map(|entry| (entry.package.as_str(), entry.test_features.as_slice()))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn shard_count_outside_its_bounds_is_a_usage_error() {
+    for shards in ["0", "17", "many"] {
+        let output = xtask(&workspace_root(), &["ci-plan", "full", "--shards", shards]);
+        assert_eq!(output.status.code(), Some(2), "--shards {shards}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
 fn malformed_or_unknown_feature_metadata_fails_without_partial_stdout() {
     for extra_manifest in [
+        r"
+[package.metadata.nebula.ci]
+test-weight = 0
+",
+        r#"
+[package.metadata.nebula.ci]
+test-weight = "heavy"
+"#,
         r#"
 [package.metadata.nebula.ci]
 test-features = "fast"
@@ -967,6 +1101,59 @@ fn ci_required_check_depends_on_the_openapi_runtime_compatibility_producer() {
     }
 }
 
+/// Without a condition a failed dependency would skip the aggregator, and a
+/// skipped required check counts as passed. With `always()` it would wait for a
+/// runner even in a cancelled run and keep the next run from starting.
+#[test]
+fn required_aggregators_report_every_outcome_but_do_not_outlive_a_cancelled_run() {
+    for (path, job) in [
+        (".github/workflows/ci.yml", "required"),
+        (".github/workflows/test-matrix.yml", "tests"),
+    ] {
+        let workflow = fs::read_to_string(workspace_root().join(path)).expect("workflow reads");
+        assert_eq!(
+            yaml_mapping_value_at_path(&workflow, &["jobs", job, "if"]),
+            Some("${{ !cancelled() }}"),
+            "{path}: job {job}"
+        );
+    }
+}
+
+/// The workflows name the toolchain in `RUSTUP_TOOLCHAIN`, which overrides
+/// `rust-toolchain.toml`, and no job checks the MSRV on its own because the
+/// pinned toolchain is the MSRV. Both hold only while the three values agree.
+#[test]
+fn required_workflows_run_on_the_pinned_toolchain_and_it_is_the_msrv() {
+    let root = workspace_root();
+    let read = |path: &str| fs::read_to_string(root.join(path)).expect("repository file reads");
+    let pinned = toml::from_str::<toml::Table>(&read("rust-toolchain.toml"))
+        .expect("rust-toolchain.toml is TOML");
+    let channel = pinned["toolchain"]["channel"]
+        .as_str()
+        .expect("the channel is a string");
+    let manifest =
+        toml::from_str::<toml::Table>(&read("Cargo.toml")).expect("the root manifest is TOML");
+    let msrv = manifest["workspace"]["package"]["rust-version"]
+        .as_str()
+        .expect("the workspace declares rust-version");
+
+    for path in [
+        ".github/workflows/ci.yml",
+        ".github/workflows/test-matrix.yml",
+    ] {
+        assert_eq!(
+            yaml_mapping_value_at_path(&read(path), &["env", "RUSTUP_TOOLCHAIN"]),
+            Some(channel),
+            "{path} must run on the toolchain that rust-toolchain.toml pins"
+        );
+    }
+    assert!(
+        channel == msrv || channel.starts_with(&format!("{msrv}.")),
+        "the pinned toolchain {channel} is no longer the MSRV {msrv}: ci.yml needs a job that runs \
+         `cargo check --workspace --all-targets` on {msrv}"
+    );
+}
+
 fn yaml_mapping_value_at_path<'a>(document: &'a str, path: &[&str]) -> Option<&'a str> {
     let mut parents: Vec<(usize, &str)> = Vec::new();
 
@@ -1112,6 +1299,34 @@ fn fixture_repo() -> TempDir {
     temp
 }
 
+/// One package that outweighs all the others together, and three light ones.
+fn weighted_repo() -> TempDir {
+    workspace_repo(&[
+        package(
+            "crates/heavy",
+            "fixture-heavy",
+            r#"
+[features]
+fast = []
+
+[package.metadata.nebula.ci]
+test-features = ["fast"]
+test-weight = 10
+"#,
+        ),
+        package(
+            "crates/beta",
+            "fixture-beta",
+            r"
+[package.metadata.nebula.ci]
+test-weight = 4
+",
+        ),
+        package("crates/gamma", "fixture-gamma", ""),
+        package("crates/leaf", "fixture-leaf", ""),
+    ])
+}
+
 fn workspace_repo(specs: &[PackageSpec<'_>]) -> TempDir {
     let temp = tempfile::tempdir().expect("temporary directory is available");
     let members = specs
@@ -1192,6 +1407,29 @@ fn successful_plan(output: &Output) -> Plan {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).expect("stdout is a plan")
+}
+
+fn sharded_plan(output: &Output) -> ShardedPlan {
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("stdout is a sharded CI plan")
+}
+
+fn packages_by_shard(plan: &ShardedPlan) -> BTreeMap<usize, Vec<&str>> {
+    plan.include
+        .iter()
+        .map(|shard| {
+            let packages = shard
+                .packages
+                .iter()
+                .map(|entry| entry.package.as_str())
+                .collect();
+            (shard.shard, packages)
+        })
+        .collect()
 }
 
 fn packages(plan: &Plan) -> Vec<&str> {

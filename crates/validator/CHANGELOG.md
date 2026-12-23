@@ -79,6 +79,10 @@ format, and the `Rule` wire encoding — are catalogued in
 
 ### Added
 
+- **`ValueRule::MaxBytes` and `Rule::max_bytes`.** They limit a string in bytes of UTF-8,
+  where `max_length` counts characters. The wire form is `{"max_bytes": 4096}` and the error
+  code `max_bytes`; error registry 1.4.0.
+
 - `Rule::moved(from, to)` moves the predicate references under one path to
   another, and `FieldPath::strip_prefix` gives the rest of a path below a prefix.
 - `Rule::rebased(prefix)` moves every predicate reference under a path, for a

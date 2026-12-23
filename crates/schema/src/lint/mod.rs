@@ -7,13 +7,15 @@ use nebula_validator::{
 };
 
 use crate::{
-    FieldPath, ListField, ListWidget, ModeField, Property, RequiredMode, VisibilityMode,
+    FieldPath, FileField, ListField, ListWidget, ModeField, Property, RequiredMode, VisibilityMode,
     context::field_subtree_has_secret,
     error::{ValidationError, ValidationReport},
     field_tree::{defined_field_paths, walk_schema_fields},
     path::PathSegment,
     rule_ref::{normalize_rule_target_path, referenced_root_key, resolve_rule_dependency},
 };
+
+mod condition_values;
 
 fn has_nonempty_loader_key(loader: Option<&str>) -> bool {
     loader.is_some_and(|key| !key.trim().is_empty())
@@ -74,6 +76,7 @@ pub(crate) fn lint_tree(fields: &[Property], prefix: &FieldPath, report: &mut Va
     lint_required_cycles_new(fields, prefix, report);
     lint_loader_dependency_cycles(fields, prefix, report);
     lint_secret_predicate_on_value(fields, report);
+    condition_values::lint_field_conditions(fields, report);
     lint_mode_no_payload_variant_must_forbid_expression(fields, report);
     if report.has_errors() || report.has_warnings() {
         tracing::debug!(
@@ -119,6 +122,7 @@ pub(crate) fn lint_root_rules(rules: &[Rule], fields: &[Property], report: &mut 
     let defined = defined_field_paths(fields);
 
     for rule in rules {
+        condition_values::lint_rule(rule, fields, &FieldPath::root(), report);
         let mut refs = Vec::new();
         rule.field_references(&mut refs);
         for field_ref in refs {
@@ -237,9 +241,27 @@ fn lint_fields_new(
             Property::Mode(mode) => {
                 lint_mode_new(mode, &path, root_keys, report);
             },
+            Property::File(file) => lint_file_accept(file, &path, report),
             Property::Notice(notice) => lint_notice_field(notice, &path, report),
             _ => {},
         }
+    }
+}
+
+fn lint_file_accept(file: &FileField, path: &FieldPath, report: &mut ValidationReport) {
+    if let Some(accept) = &file.accept
+        && !crate::file_accept::is_valid(accept)
+    {
+        report.push(
+            ValidationError::builder("file.invalid_accept")
+                .at(path.clone())
+                .param("accept", accept.clone())
+                .message(
+                    "`accept` is a comma-separated list of extensions and content types, \
+                     such as `.pem,application/pdf,image/*`",
+                )
+                .build(),
+        );
     }
 }
 
@@ -342,10 +364,9 @@ fn lint_default_type(field: &Property, path: &FieldPath, report: &mut Validation
                 false
             }
         },
-        // File, Computed, Json, Dynamic, Notice, Unknown: skip default type validation
+        // File, Json, Dynamic, Notice, Unknown: skip default type validation
         // (`Unknown` is opaque — this version cannot type-check its default).
         Property::File(_)
-        | Property::Computed(_)
         | Property::Json(_)
         | Property::Dynamic(_)
         | Property::Notice(_)
@@ -418,7 +439,6 @@ pub(crate) fn lint_current_secret_defaults(
             | Property::Select(_)
             | Property::Code(_)
             | Property::File(_)
-            | Property::Computed(_)
             | Property::Json(_)
             | Property::Dynamic(_)
             | Property::Notice(_)
@@ -484,7 +504,6 @@ fn default_contains_secret(field: &Property, default: &serde_json::Value) -> boo
                 | Property::Select(_)
                 | Property::Code(_)
                 | Property::File(_)
-                | Property::Computed(_)
                 | Property::Json(_)
                 | Property::Dynamic(_)
                 | Property::Notice(_)
@@ -776,6 +795,19 @@ fn lint_select_option_types(
     path: &FieldPath,
     report: &mut ValidationReport,
 ) {
+    let mut seen = HashSet::new();
+    for option in &select.options {
+        if !seen.insert(option.value.to_string()) {
+            report.push(
+                ValidationError::builder("option.duplicate")
+                    .at(path.clone())
+                    .param("value", option.value.clone())
+                    .message("two options of a select have the same value")
+                    .build(),
+            );
+        }
+    }
+
     // Check 1: warn if any single non-multiple option has a complex (array/object) value.
     // This needs only >= 1 option and runs before the early-return below.
     if !select.dynamic && !select.multiple && !select.options.is_empty() {
@@ -918,6 +950,7 @@ fn lint_list_new(
         Some(Property::Object(obj)) => lint_fields_new(&obj.fields, path, root_keys, report),
         Some(Property::List(inner)) => lint_list_new(inner, path, root_keys, report),
         Some(Property::Mode(inner)) => lint_mode_new(inner, path, root_keys, report),
+        Some(Property::File(inner)) => lint_file_accept(inner, path, report),
         _ => {},
     }
 }
@@ -938,12 +971,9 @@ fn lint_unique_by(list: &ListField, path: &FieldPath, report: &mut ValidationRep
     let declares = |key: &str| match list.item.as_deref() {
         Some(Property::Object(item)) => item.fields.iter().any(|field| field.key().as_str() == key),
         Some(
-            Property::String(_)
-            | Property::Number(_)
-            | Property::Boolean(_)
-            | Property::Code(_)
-            | Property::File(_),
+            Property::String(_) | Property::Number(_) | Property::Boolean(_) | Property::Code(_),
         ) => false,
+        Some(Property::File(file)) => file.multiple,
         // A list of secrets already refuses the rule when it is resolved.
         _ => true,
     };
@@ -1039,6 +1069,7 @@ fn lint_mode_new(
                 Property::Object(obj) => lint_fields_new(&obj.fields, &vpath, root_keys, report),
                 Property::List(inner) => lint_list_new(inner, &vpath, root_keys, report),
                 Property::Mode(inner) => lint_mode_new(inner, &vpath, root_keys, report),
+                Property::File(inner) => lint_file_accept(inner, &vpath, report),
                 _ => {},
             }
         }
@@ -1177,6 +1208,7 @@ fn lint_single_compat_new(
                 ValueRule::Pattern(_)
                 | ValueRule::MinLength(_)
                 | ValueRule::MaxLength(_)
+                | ValueRule::MaxBytes(_)
                 | ValueRule::Email
                 | ValueRule::Url => supports_string_rules(field),
                 ValueRule::Min(_)
@@ -1235,7 +1267,7 @@ fn lint_contradictory_rules_new(rules: &[Rule], path: &FieldPath, report: &mut V
             ValidationError::builder("rule.contradictory")
                 .at(path.clone())
                 .message(format!(
-                    "min_length ({min}) is greater than max_length ({max})"
+                    "min_length ({min}) is greater than the maximum length ({max})"
                 ))
                 .build(),
         );
@@ -1299,6 +1331,7 @@ fn rule_ref_name(mut rule: RuleRef<'_>) -> &'static str {
                 ValueRule::Pattern(_) => "pattern",
                 ValueRule::MinLength(_) => "min_length",
                 ValueRule::MaxLength(_) => "max_length",
+                ValueRule::MaxBytes(_) => "max_bytes",
                 ValueRule::Min(_) => "min",
                 ValueRule::Max(_) => "max",
                 ValueRule::GreaterThan(_) => "greater_than",
@@ -1353,7 +1386,8 @@ fn collect_min_max(
             RuleView::Value(ValueRule::MinLength(min)) => {
                 *min_length = Some(min_length.map_or(*min, |current| current.max(*min)));
             },
-            RuleView::Value(ValueRule::MaxLength(max)) => {
+            // A character takes at least one byte.
+            RuleView::Value(ValueRule::MaxLength(max) | ValueRule::MaxBytes(max)) => {
                 *max_length = Some(max_length.map_or(*max, |current| current.min(*max)));
             },
             RuleView::Value(ValueRule::MinItems(min)) => {

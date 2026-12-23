@@ -347,7 +347,7 @@ fn intrinsic_error_edge_uses_runtime_payload_schema_and_survives_record_roundtri
     let incompatible = ContractAction::with_contract(
         "demo.incompatible",
         Schema::builder()
-            .property(Property::string(field_key!("success_only")).required())
+            .property(Property::boolean(field_key!("error")))
             .build()
             .unwrap(),
         ValidSchema::empty(),
@@ -433,13 +433,20 @@ fn intrinsic_error_edge_uses_runtime_payload_schema_and_survives_record_roundtri
             .iter()
             .any(|d| d.code().ends_with("UNSUPPORTED_TARGET_PORT"))
     );
-    workflow.nodes[1] =
-        NodeDefinition::new(node_key!("handler"), "Handler", "demo", "incompatible")
-            .unwrap()
-            .with_parameter(
-                "success_only",
-                ParamValue::literal(serde_json::json!("fixture")),
-            );
+    let handler =
+        NodeDefinition::new(node_key!("handler"), "Handler", "demo", "incompatible").unwrap();
+    workflow.nodes[1] = handler
+        .clone()
+        .with_parameter("error", ParamValue::literal(serde_json::json!(true)));
+    frozen
+        .compile_graph_v1(WorkflowVersionId::new(), &workflow)
+        .unwrap_or_else(|error| {
+            panic!(
+                "a handler with parameters takes any payload: {:?}",
+                error.diagnostics()
+            )
+        });
+    workflow.nodes[1] = handler;
     let error = frozen
         .compile_graph_v1(WorkflowVersionId::new(), &workflow)
         .unwrap_err();

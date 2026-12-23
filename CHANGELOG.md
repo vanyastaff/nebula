@@ -46,6 +46,18 @@ changes are expected between minor releases — call them out here.
   without a row of its own, `reload_config` now returns `NotFound` and `get_row`
   returns `None`.
 
+- **The `computed` form field is removed.** Nothing evaluated it and nothing used
+  it. `Property::computed`, `ComputedField`, `ComputedReturn` and
+  `FormInput::Computed` are gone, also from `nebula_sdk`. A field that must hold
+  an expression says so with `.expression_mode(ExpressionMode::Required)`, and
+  its value is checked.
+
+- **A form condition that can never hold no longer builds.** A `visible_when`,
+  `required_when` or a rule that compares a select, a number or a switch with a
+  value it never has reports `rule.impossible_value`, and two options of a select
+  with one value report `option.duplicate`. Both built before, and the field
+  never appeared. Correct the value in the condition.
+
 - **A resource provider is a `Component`.** `Provider` now has
   `Component<Kind = kind::Resource, Config: ResourceConfig>` as its supertrait
   and keeps `Instance`, `Topology`, `create` and the lifecycle hooks. The key,
@@ -333,7 +345,8 @@ changes are expected between minor releases — call them out here.
 - **Files as values.** `nebula_schema::File` (also in `nebula_sdk::prelude`) has a
   name, a content type, and up to 512 KiB of content or an `http(s)` URL. As a
   member of an action's input it is a `file` field of the form. A `file` field no
-  longer takes an arbitrary string.
+  longer takes an arbitrary string, and the server checks the type and the size
+  that the field declares: `validate(file(accept = ".pdf,image/*", max_size = ..))`.
 - **A form field for any JSON value.** `Property::json` declares it and
   `#[derive(Schema)]` uses it for `serde_json::Value`. The core actions that took
   free data through a `dynamic` field (`core.set_fields`, `core.delay`, the date
@@ -365,6 +378,18 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **Ordinary chains of nodes can be activated.** A node with parameters follows
+  a node with any output. Activation used to compare the whole output of the
+  previous node with the input schema of the next one and refused the edge with
+  `PLUGIN_PLAN_GRAPH_V1:SCHEMA_INCOMPATIBLE`, even for two connected
+  `core.set_fields`. At run time the parameters are the input of a node, and the
+  output it follows is only `$input` for their expressions. The comparison stays
+  for a node without parameters, which gets that output as its whole input.
+  `validate_workflow_with_resolver` follows the same rule.
+
+  Before a rollback, deactivate the workflows that need it: an older build
+  refuses their plans as `NON_CANONICAL` (`connections.schema`).
+
 - **A stored resource that cannot be used says why.**
   - An action used to get `RESOURCE_NOT_FOUND`, or an empty optional slot, when
     the resource its workflow binds could not be activated. It now gets
@@ -390,6 +415,27 @@ changes are expected between minor releases — call them out here.
     That call waits for it, two seconds at most, instead of failing.
   - A resource whose refresh hook fails or hangs no longer keeps the other
     resources of the same credential out of service.
+
+- **One busy key no longer slows the whole account.** This is about limits per
+  key, such as one message per second per chat.
+  - The first call of a free key used to wait a whole interval of the key, since
+    the account slot and the key slot rarely met: three calls to three free
+    chats took three seconds. They now run at once.
+  - A chat that was busy, or that the provider paused, used to hold back the
+    calls to every other chat of the account.
+  - Ten calls refused at the same moment without a `Retry-After` used to count
+    as ten refusals in a row and pause the account for minutes. They count as
+    one. A `Retry-After: 0` backs off like a missing one instead of being
+    repeated at once.
+  - A call that waits for a pool connection or a seat while the provider asks to
+    slow down now waits out that pause as well.
+  - `RateLimitPenalized` is published when a pause starts or moves by more than a
+    second, not for every refused call.
+- **A stream dropped before its call was made sends nothing.** It used to wait
+  for its quota and make the call with nobody left to read the answer.
+- **An HTTP answer over its byte budget is recorded as applied.** The provider
+  had accepted the request, but the execution journal recorded a rejection. The
+  caller still gets a permanent error.
 
 - **Resources keep their limits across a reload or a replacement.**
   - Leases of a replaced `Bounded` row count against its successor, as a pool's
@@ -642,6 +688,14 @@ changes are expected between minor releases — call them out here.
   stack (`tracing-subscriber`, `tokio`) into every expression consumer. It now
   calls `tracing` directly; its events are unchanged. No workspace crate
   depends on `nebula-log` any more.
+
+- **CI uses about half as many jobs.** The test matrix runs three balanced
+  shards instead of one job per crate (`cargo xtask ci-plan --shards`), each
+  still testing every crate on its own; quick checks share one job, no check in
+  `ci.yml` waits for another one, and dependency builds are cached again under
+  Cargo 1.100, without the workspace crates, so that all caches fit into
+  GitHub's 10 GB. A push no longer waits for the last job of the run it replaced.
+  The required checks stay `CI` and `Tests`.
 
 - **SQLite execution reads no longer wait for writes.** A file-backed SQLite
   deployment in WAL mode now opens four read-only connections beside its one

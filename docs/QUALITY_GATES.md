@@ -31,6 +31,7 @@ The commands are:
 cargo xtask ci-plan full
 cargo xtask ci-plan diff --base <sha> --head <sha> --comparison merge-base
 cargo xtask ci-plan diff --base <sha> --head <sha> --comparison direct
+cargo xtask ci-plan full --shards 3
 ```
 
 `merge-base` uses Git three-dot semantics and is the pull-request/local mode;
@@ -57,25 +58,51 @@ the schema, count, ordering, and entry types before invoking Cargo. Only
 job output so an empty matrix skips the test job without weakening the stable
 aggregator check.
 
-Per-package test features are declared only here:
+`--shards N` (1 to 16) prints the same selection grouped into at most `N` test
+jobs. The test-matrix workflow uses it because every job waits for a runner of
+its own: under load, one job per package spent an hour in the queue for minutes
+of work. The pre-push hook uses the plain plan. `count` still counts packages:
+
+```json
+{"schema_version":1,"scope":"diff","reason":"workspace-packages-changed","count":2,"shard_count":1,"include":[{"shard":1,"packages":[{"package":"nebula-core","test_features":[]},{"package":"nebula-log","test_features":[]}]}]}
+```
+
+The planner always distributes the whole workspace, heaviest package first onto
+the lightest shard, and only then drops the packages a diff did not select. For
+a given `N`, set of packages, and set of weights a package therefore has the
+same shard number in every plan, and a pull request restores the cache that
+`main` saved for the packages it is about to test. Adding a crate or changing a
+weight can move packages; until `main` has run once, their shards rebuild the
+dependencies the old mix did not need. A shard runs nextest once per package:
+naming several packages in one command would unify their features and hide a
+crate that builds only with a feature its neighbour enables.
+
+Per-package test features and test cost are declared only here:
 
 ```toml
 [package.metadata.nebula.ci]
 test-features = ["feature-name"]
+test-weight = 7
 ```
 
-The `metadata.nebula.ci` table is a strict policy object: scalar values and
-unknown keys are errors. The selector also rejects feature names absent from
-that package's declared `[features]`; unrelated package metadata remains
-unrestricted. It never copies Cargo's resolved feature set. These features
-apply only to `nextest`; `cargo check --all-features
+`test-weight` is the package's share of a shard, in units of about ten seconds
+of building and running its tests in CI on cached dependencies; without it the
+weight is 1. Each shard job prints how long every package took. Update a weight
+when a shard becomes clearly slower than the others; a stale weight costs time,
+never coverage.
+
+The `metadata.nebula.ci` table is a strict policy object: unknown keys, values
+of the wrong type, and a zero weight are errors. The selector also rejects
+feature names absent from that package's declared `[features]`; unrelated
+package metadata remains unrestricted. It never copies Cargo's resolved feature
+set. These features apply only to `nextest`; `cargo check --all-features
 --all-targets`, rustdoc with `-D warnings`, the six no-default checks
 (`resilience`, `log`, `expression`, `credential`, `resource`, `storage`), and
-the `DATABASE_URL`-gated Postgres suite retain their independent contracts.
-The six names are an explicit no-default-feature **gate-policy** list, not a
-second package selector: the metadata plan decides membership first, and this
-policy only adds a check when one of those selected packages promises a usable
-minimal feature surface.
+the `DATABASE_URL`-gated Postgres suite retain their independent contracts. The
+six names are an explicit no-default-feature **gate-policy** list, not a second
+package selector: the metadata plan decides membership first, and this policy
+only adds a check when one of those selected packages promises a usable minimal
+feature surface.
 
 Package ownership uses the deepest workspace manifest directory, so a nested
 derive package wins over its parent. Git copy detection includes unchanged
@@ -235,7 +262,7 @@ What is enforced today, observable in the repo (the `Cargo.toml`
 | Pedantic / nursery / cargo lint families | `[workspace.lints.clippy]` at **warn**; CI `cargo clippy … -- -D warnings` turns every warn into a hard failure (`.github/workflows/ci.yml`). |
 | `std::mem::forget` misuse | `mem_forget = "deny"` (`Cargo.toml`). |
 | `Rc<Mutex>` / non-`Send`/`Sync` `Arc` footguns | `rc_mutex` / `arc_with_non_send_sync` = **warn** — cites [C-SEND-SYNC](https://rust-lang.github.io/api-guidelines/interoperability.html#c-send-sync). |
-| Broken relative links in Markdown | `cargo xtask doc-links` in the CI Documentation job (`task docs:links` locally): every relative link in a tracked `.md` file must resolve. Paths in inline code are not checked. |
+| Broken relative links in Markdown | `cargo xtask doc-links` in the CI `lint` job (`task docs:links` locally): every relative link in a tracked `.md` file must resolve. Paths in inline code are not checked. |
 | `dbg!` shipped in non-test code | `dbg_macro = "warn"` (tests exempt via `clippy.toml`). |
 | `unwrap()` / `expect()` / `panic!()` in library code | **Review-only.** `.claude/hooks/edit-guard.sh` implements the check (D10) but is not registered (see above); `clippy::unwrap_used` would need a workspace-wide burn-down first. |
 | `unsafe` without local reasoning | `undocumented_unsafe_blocks` + `clippy.toml` (`accept-comment-above-statement/attributes`); convention `// SAFETY:` above the block. |

@@ -24,7 +24,9 @@
 //! for the provider's `retry_after` (capped at the policy's `max_penalty`),
 //! or for an exponential backoff when it named no time;
 //! [`throttled_key`](crate::call::OperationError::throttled_key) pauses only
-//! the key the call booked. A resource that declares no rate pays nothing for
+//! the key the call booked. Calls of a busy or paused key wait in line for that
+//! key and book the account only when it is about to be free, so they never
+//! hold back the account's other calls. A resource that declares no rate pays nothing for
 //! this: its limiter paces nothing and only honours pauses.
 //!
 //! When the limit is exhausted the caller waits for its slot, never past its
@@ -47,7 +49,7 @@ use std::{
     fmt::{self, Write as _},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -64,6 +66,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::{error::Error, events::ResourceEvent};
+
+mod key_lines;
+
+use key_lines::{KeyLines, Place, is_news, tat_before};
 
 /// Default cap on how long one provider `Retry-After` may block a key.
 pub const DEFAULT_MAX_PENALTY: Duration = Duration::from_mins(5);
@@ -684,16 +690,15 @@ pub struct ResourceLimiter {
     /// one's wait ends.
     waiters: AtomicUsize,
     store_down: AtomicBool,
-    /// Consecutive refusals of the account quota.
-    refusals: AtomicU32,
-    /// Consecutive refusals of each key with an unbroken run of them, and
-    /// when the last one came.
-    key_refusals: Mutex<std::collections::HashMap<LimitKey, (u32, tokio::time::Instant)>>,
-    /// Keys callers of this limiter are booking or waiting on right now,
-    /// with the pause recorded for each meanwhile: a pause only has to be
-    /// kept locally for callers that booked before it, and new bookings see
-    /// it through the store. Bounded by the callers in flight.
-    key_waits: Mutex<std::collections::HashMap<LimitKey, KeyWait>>,
+    /// The run of refusals of the account quota.
+    refusals: Mutex<RefusalRun>,
+    /// The run of refusals of each key that has one.
+    key_refusals: Mutex<std::collections::HashMap<LimitKey, RefusalRun>>,
+    /// Callers of each per-key limit, in line for their turn to book.
+    keys: KeyLines,
+    /// End of the account's schedule as this process last booked it, on the
+    /// store's clock: a key's slot that lies within it leaves no gap.
+    account_booked_to: AtomicU64,
     /// Refunds running in the background (see [`release`](Self::release)).
     refunds: Arc<AtomicUsize>,
     /// Set once the managed call facade serves the row: its granted attempts
@@ -724,54 +729,14 @@ const REFUND_BUDGET: Duration = Duration::from_secs(5);
 /// its own outcome and the pause still holds on this process.
 const REPORT_BUDGET: Duration = Duration::from_secs(5);
 
-/// Callers of one key in flight, and the pause recorded for it meanwhile.
-#[derive(Debug, Default)]
-struct KeyWait {
-    callers: usize,
-    paused_until: Option<tokio::time::Instant>,
-    /// The pause did not reach the store, so it is kept here past its
-    /// callers, until it ends.
-    kept: bool,
-}
-
-impl KeyWait {
-    fn needed(&self, now: tokio::time::Instant) -> bool {
-        self.callers > 0 || (self.kept && self.paused_until.is_some_and(|until| until > now))
-    }
-}
-
-/// Bound on key pauses kept only in this process (their store write
-/// failed); past it such a pause pauses the whole account locally instead,
-/// which errs on sending less.
-const MAX_KEPT_KEY_PAUSES: usize = 4_096;
+/// A pause that moves the end of the one in place by no more than this is not
+/// worth an event: calls refused together each name nearly the same time.
+const PAUSE_EVENT_SLACK: Duration = Duration::from_secs(1);
 
 /// Bound on the keys whose refusal runs are remembered; past it the key
 /// refused longest ago is forgotten, so its next refusal backs off from
 /// the start again.
 const MAX_KEY_REFUSAL_RUNS: usize = 4_096;
-
-/// Registers one caller of a key for as long as it lives, including when
-/// the call is cancelled, so a pause recorded meanwhile reaches it.
-struct KeyInterest<'a> {
-    limiter: &'a ResourceLimiter,
-    key: LimitKey,
-}
-
-impl<'a> KeyInterest<'a> {
-    fn start(limiter: &'a ResourceLimiter, key: &LimitKey) -> Self {
-        limiter
-            .key_waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(key.clone())
-            .or_default()
-            .callers += 1;
-        Self {
-            limiter,
-            key: key.clone(),
-        }
-    }
-}
 
 /// Keeps a key's pause in this process when dropped unconfirmed: the
 /// store write may have failed or been cancelled, and then only this
@@ -791,19 +756,40 @@ impl Drop for KeepUnlessConfirmed<'_> {
     }
 }
 
-impl Drop for KeyInterest<'_> {
-    fn drop(&mut self) {
-        let mut waits = self
-            .limiter
-            .key_waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(wait) = waits.get_mut(&self.key) {
-            wait.callers = wait.callers.saturating_sub(1);
-            if !wait.needed(tokio::time::Instant::now()) {
-                waits.remove(&self.key);
-            }
+/// Refusals of one quota in a row, counted once per episode.
+///
+/// Calls in flight together are refused together: ten refusals of one moment
+/// say no more than one does. So only a call granted after the last recorded
+/// refusal lengthens the run, or ends it by passing.
+#[derive(Debug, Clone, Copy, Default)]
+struct RefusalRun {
+    count: u32,
+    last: Option<tokio::time::Instant>,
+}
+
+impl RefusalRun {
+    /// Whether a call granted at `granted` ran after the last refusal.
+    fn is_over_for(&self, granted: tokio::time::Instant) -> bool {
+        self.last.is_none_or(|last| granted > last)
+    }
+
+    /// Records the refusal of a call granted at `granted` and returns how many
+    /// refusals preceded this episode.
+    fn refused(&mut self, granted: tokio::time::Instant) -> u32 {
+        if self.is_over_for(granted) {
+            self.count = self.count.saturating_add(1);
+            self.last = Some(tokio::time::Instant::now());
         }
+        self.count.saturating_sub(1)
+    }
+
+    /// Ends the run when the call the quota admitted at `granted` ran after
+    /// its last refusal; `true` when nothing is left of it.
+    fn admitted(&mut self, granted: tokio::time::Instant) -> bool {
+        if self.is_over_for(granted) {
+            *self = Self::default();
+        }
+        self.count == 0
     }
 }
 
@@ -886,9 +872,10 @@ impl ResourceLimiter {
             per_attempt: AtomicBool::new(false),
             waiters: AtomicUsize::new(0),
             store_down: AtomicBool::new(false),
-            refusals: AtomicU32::new(0),
+            refusals: Mutex::new(RefusalRun::default()),
             key_refusals: Mutex::new(std::collections::HashMap::new()),
-            key_waits: Mutex::new(std::collections::HashMap::new()),
+            keys: KeyLines::new(),
+            account_booked_to: AtomicU64::new(0),
             refunds: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -1005,20 +992,31 @@ impl ResourceLimiter {
         self.ready(deadline).await
     }
 
-    /// Waits out a local pause only, never past `deadline`, and refuses a
-    /// deadline that has passed (before or after the wait).
+    /// Waits out a local pause only, one extended meanwhile included, never
+    /// past `deadline`, and refuses a deadline that has passed (before or
+    /// after the wait).
     async fn wait_pause_only(&self, deadline: Option<std::time::Instant>) -> Result<(), Error> {
-        self.past_deadline(deadline)?;
-        let pause = self.pause_remaining();
+        let mut pause = self.pause_within(deadline)?;
         if pause.is_zero() {
             return Ok(());
         }
+        let _waiting = Waiting::start(self);
+        while !pause.is_zero() {
+            tokio::time::sleep(pause).await;
+            pause = self.pause_within(deadline)?;
+        }
+        Ok(())
+    }
+
+    /// What is left of the local pause, refused when it or the call would
+    /// overrun `deadline`.
+    fn pause_within(&self, deadline: Option<std::time::Instant>) -> Result<Duration, Error> {
+        self.past_deadline(deadline)?;
+        let pause = self.pause_remaining();
         if pause > max_wait_until(deadline) {
             return Err(self.paused_past_deadline(pause));
         }
-        let _waiting = Waiting::start(self);
-        tokio::time::sleep(pause).await;
-        self.past_deadline(deadline)
+        Ok(pause)
     }
 
     /// Refuses a deadline that has passed: the call then does not run.
@@ -1126,14 +1124,13 @@ impl ResourceLimiter {
             .map_err(|error| self.tagged(error))?;
         // Registered before booking, so a pause recorded after this caller's
         // slot was booked still reaches it when it wakes.
-        let _interest = KeyInterest::start(self, &key);
+        let interest = self.keys.enter(&key);
         loop {
-            let wait = if let Some(quota) = self.quota.as_ref().filter(|quota| {
-                std::ptr::addr_eq(Arc::as_ptr(&quota.store), Arc::as_ptr(&keyed.store))
-            }) {
-                self.aligned_slots(quota, keyed, &key, &rate, permits, deadline)
+            let wait = if let Some(quota) = &self.quota {
+                let place = self.keys.join(&interest, &rate, permits);
+                self.aligned_slots(quota, keyed, (&key, &rate), permits, deadline, place)
                     .await?
-            } else if self.quota.is_none() {
+            } else {
                 // No account rate, only its pauses: a pause is waited out
                 // before the key's slot is booked, so the key's calls keep
                 // their spacing instead of all running as the pause ends.
@@ -1143,23 +1140,11 @@ impl ResourceLimiter {
                     tokio::time::sleep(pause).await;
                     continue;
                 }
-                self.book(&keyed.store, &key, &rate, permits, deadline, 0)
-                    .await?
-                    .wait
-            } else {
-                let key_slot = self
+                let slot = self
                     .book(&keyed.store, &key, &rate, permits, deadline, 0)
                     .await?;
-                match self.account_slot(permits, deadline).await {
-                    Ok(wait) => wait.max(key_slot.wait),
-                    Err(error) => {
-                        // The key's slot goes back while it is still the last
-                        // one booked; otherwise it lapses unused, which errs on
-                        // sending less.
-                        self.release(&keyed.store, &key, &rate, key_slot);
-                        return Err(error);
-                    },
-                }
+                self.keys.booked(&key, &slot);
+                slot.wait
             };
             if self.wait_out(wait, Some(&key), deadline).await? == Admission::Proceed {
                 return Ok(());
@@ -1167,101 +1152,170 @@ impl ResourceLimiter {
         }
     }
 
-    /// Books one account slot and one slot of `key` at the same instant and
+    /// Books one account slot and one slot of a key at the same instant and
     /// returns the wait until it.
     ///
-    /// Each limit only holds if the call runs at its own slot: running at
-    /// the later of two independently booked slots would let calls whose
-    /// earlier slots were spaced out run bunched together. So the later
-    /// slot is taken as the time for both, and the earlier one is rebooked
-    /// no earlier than it, until both land on one instant. A slot given up
-    /// goes back while it is still the last one booked; otherwise it lapses
-    /// unused, which errs on sending less.
+    /// The two limits have a schedule each, and running at the later of two
+    /// slots booked apart would bunch one limit's calls. So the account is
+    /// booked first, no earlier than the key is known to be free, and the key
+    /// at the account's slot. If the key turns out taken there (another
+    /// process booked it, or the provider paused it), both slots go back and
+    /// the caller waits for the key once more.
+    ///
+    /// Nothing is booked while the key is far from free: an account slot in
+    /// the future moves the whole quota's schedule behind it, so one paused
+    /// or busy key would stop every other caller. Until then the caller holds
+    /// its turn in the key's line, and the key's later callers wait behind it.
     async fn aligned_slots(
         &self,
         quota: &Quota,
         keyed: &KeyedLimits,
-        key: &LimitKey,
-        rate: &Rate,
+        (key, rate): (&LimitKey, &Rate),
         permits: u32,
         deadline: Option<std::time::Instant>,
+        mut place: Place<'_>,
     ) -> Result<Duration, Error> {
-        let mut key_slot = self
-            .book(&keyed.store, key, rate, permits, deadline, 0)
-            .await?;
-        for _ in 0..MAX_ALIGN_ROUNDS {
-            let account = match self
+        if permits > rate.burst().get() {
+            return Err(self.never_fits(permits, rate.burst().get()));
+        }
+        self.wait_turn(&mut place, deadline).await?;
+        let (mut lead, mut round) = (KEY_LEAD, 1);
+        loop {
+            let not_before = self
+                .near_key_slot(key, rate, permits, lead, deadline)
+                .await?;
+            let account = self
                 .book(
                     &quota.store,
                     &quota.key,
                     &quota.rate,
                     permits,
                     deadline,
-                    key_slot.allow_at,
+                    not_before,
                 )
-                .await
-            {
-                Ok(account) => account,
-                Err(error) => {
-                    self.release(&keyed.store, key, rate, key_slot);
-                    return Err(error);
-                },
-            };
-            if account.allow_at <= key_slot.allow_at {
-                return Ok(account.wait);
-            }
-            // Given back before rebooking, while it is still the key's last
-            // slot: the rebook then lands at the account's slot rather than
-            // behind the slot it replaces.
-            let key_refunded = matches!(
-                within(deadline, keyed.store.cancel_boxed(key, rate, &key_slot)).await,
-                Some(Ok(true))
-            );
-            let replaced = key_slot;
-            key_slot = match self
+                .await?;
+            self.account_booked_to
+                .store(account.end_tat, Ordering::Relaxed);
+            // Taken as the time for both: the key may turn out busy there.
+            let slot = match self
                 .book(&keyed.store, key, rate, permits, deadline, account.allow_at)
                 .await
             {
-                Ok(key_slot) => key_slot,
+                Ok(slot) => slot,
                 Err(error) => {
                     self.release(&quota.store, &quota.key, &quota.rate, account);
                     return Err(error);
                 },
             };
-            if key_slot.allow_at <= account.allow_at {
-                return Ok(key_slot.wait);
+            self.keys.booked(key, &slot);
+            // A key slot that is due means the account's is as well: the
+            // store's clock only moved on between the two answers.
+            let aligned = slot.wait.is_zero() || slot.allow_at <= account.allow_at;
+            // Past the last round the call runs at the later slot, holding
+            // both. Limits that share one schedule always get there (a full
+            // in-process store serves its new keys from one overflow limit),
+            // and two slots for one call then err on sending less.
+            if aligned || round >= MAX_ALIGN_ROUNDS {
+                return Ok(slot.wait);
             }
-            // Neither slot could be given back, and the key moved past the
-            // account again: both keys run on one schedule (a full in-process
-            // store puts new keys on its shared overflow limit), so they
-            // never meet. Run at the later slot, holding both: two slots for
-            // one call errs on sending less, and each limit still holds.
-            if !key_refunded && key_slot.allow_at > replaced.allow_at {
-                let account_refunded = matches!(
-                    within(
-                        deadline,
-                        quota.store.cancel_boxed(&quota.key, &quota.rate, &account),
-                    )
-                    .await,
-                    Some(Ok(true))
-                );
-                if !account_refunded {
-                    return Ok(key_slot.wait.max(account.wait));
-                }
-                continue;
+            // The key's slot first: it is the last one booked also when both
+            // limits share a schedule.
+            if self
+                .give_back(&keyed.store, key, rate, &slot, deadline)
+                .await
+            {
+                self.keys.refunded(key, rate, &slot);
             }
-            let _ = within(
-                deadline,
-                quota.store.cancel_boxed(&quota.key, &quota.rate, &account),
-            )
-            .await;
+            if self
+                .give_back(&quota.store, &quota.key, &quota.rate, &account, deadline)
+                .await
+            {
+                self.account_booked_to
+                    .store(tat_before(&account, &quota.rate), Ordering::Relaxed);
+            }
+            // Booking earlier next time wins the key from processes that lost
+            // it less often, for a longer gap in the account's schedule.
+            lead = (lead * 2).min(MAX_KEY_LEAD);
+            round += 1;
         }
-        self.release(&keyed.store, key, rate, key_slot);
-        self.engage();
-        Err(self.tagged(Error::exhausted(
-            "rate limit: no instant both the account and the key allow",
-            None,
-        )))
+    }
+
+    /// Waits for `place`'s turn to book, or refuses at once when the callers
+    /// ahead of it, or a pause of the account, already put its slot past
+    /// `deadline`.
+    async fn wait_turn(
+        &self,
+        place: &mut Place<'_>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(), Error> {
+        let wait = place.expected_wait.max(self.pause_remaining());
+        if wait > max_wait_until(deadline) {
+            self.engage();
+            return Err(self.exhausted(wait));
+        }
+        if place.is_first() {
+            return Ok(());
+        }
+        let _waiting = Waiting::start(self);
+        // Past the deadline only when the account quota held the line back:
+        // the key's own schedule was known to fit.
+        within(deadline, place.wait_turn()).await.ok_or_else(|| {
+            self.tagged(Error::exhausted(
+                "rate limit exhausted before the deadline",
+                None,
+            ))
+        })
+    }
+
+    /// Waits until the key's next slot is at most `lead` past the end of the
+    /// account's schedule, and returns that slot for the account to be booked
+    /// no earlier (`0` when nothing is known of the key).
+    async fn near_key_slot(
+        &self,
+        key: &LimitKey,
+        rate: &Rate,
+        permits: u32,
+        lead: Duration,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<u64, Error> {
+        loop {
+            // Read again after every sleep: a pause recorded meanwhile moves
+            // the key's slot later.
+            let Some((slot, now)) = self.keys.next_slot(key, rate, permits) else {
+                return Ok(0);
+            };
+            let wait = Duration::from_nanos(slot.saturating_sub(now));
+            if wait > max_wait_until(deadline) {
+                self.engage();
+                return Err(self.exhausted(wait));
+            }
+            let booked_to = self.account_booked_to.load(Ordering::Relaxed).max(now);
+            let gap = Duration::from_nanos(slot.saturating_sub(booked_to));
+            if gap <= lead {
+                return Ok(slot);
+            }
+            // The gap also closes as other callers book the account, so it is
+            // measured again rather than slept out: on a saturated account
+            // the caller joins the queue behind them instead of after them.
+            let _waiting = Waiting::start(self);
+            tokio::time::sleep(gap.saturating_sub(lead).max(KEY_LEAD / 2)).await;
+        }
+    }
+
+    /// Gives `grant` back to `store` while it is still the last one booked;
+    /// `false` when it lapses unused instead.
+    async fn give_back(
+        &self,
+        store: &Arc<dyn ErasedLimitStore>,
+        key: &LimitKey,
+        rate: &Rate,
+        grant: &Grant,
+        deadline: Option<std::time::Instant>,
+    ) -> bool {
+        matches!(
+            within(deadline, store.cancel_boxed(key, rate, grant)).await,
+            Some(Ok(true))
+        )
     }
 
     fn keyed_limits(&self) -> Result<&KeyedLimits, Error> {
@@ -1280,10 +1334,12 @@ impl ResourceLimiter {
         deadline: Option<std::time::Instant>,
     ) -> Result<Duration, Error> {
         if let Some(quota) = &self.quota {
-            return self
+            let grant = self
                 .book(&quota.store, &quota.key, &quota.rate, permits, deadline, 0)
-                .await
-                .map(|grant| grant.wait);
+                .await?;
+            self.account_booked_to
+                .store(grant.end_tat, Ordering::Relaxed);
+            return Ok(grant.wait);
         }
         let wait = self.pause_remaining();
         if wait > max_wait_until(deadline) {
@@ -1308,7 +1364,7 @@ impl ResourceLimiter {
         deadline: Option<std::time::Instant>,
     ) -> Result<Admission, Error> {
         let pause_now = || {
-            let key_pause = key.map_or(Duration::ZERO, |key| self.key_pause_remaining(key));
+            let key_pause = key.map_or(Duration::ZERO, |key| self.keys.pause_remaining(key));
             self.pause_remaining().max(key_pause)
         };
         // The deadline may already have passed, before the store answered or
@@ -1368,6 +1424,19 @@ impl ResourceLimiter {
         Ok(left)
     }
 
+    fn exhausted(&self, wait: Duration) -> Error {
+        self.tagged(Error::exhausted(
+            "rate limit exhausted before the deadline",
+            Some(wait),
+        ))
+    }
+
+    fn never_fits(&self, permits: u32, burst: u32) -> Error {
+        self.tagged(Error::permanent(format!(
+            "rate limit: {permits} permits exceed the burst of {burst}"
+        )))
+    }
+
     fn paused_past_deadline(&self, pause: Duration) -> Error {
         self.tagged(Error::exhausted(
             "resource paused past the deadline",
@@ -1407,24 +1476,16 @@ impl ResourceLimiter {
                 if grant.wait > max_wait_until(deadline) {
                     self.release(store, key, rate, grant);
                     self.engage();
-                    return Err(self.tagged(Error::exhausted(
-                        "rate limit exhausted before the deadline",
-                        Some(grant.wait),
-                    )));
+                    return Err(self.exhausted(grant.wait));
                 }
                 Ok(grant)
             },
             Ok(Err(Denied::Later { retry_after })) => {
                 self.store_recovered();
                 self.engage();
-                Err(self.tagged(Error::exhausted(
-                    "rate limit exhausted before the deadline",
-                    Some(retry_after),
-                )))
+                Err(self.exhausted(retry_after))
             },
-            Ok(Err(Denied::Never { burst })) => Err(self.tagged(Error::permanent(format!(
-                "rate limit: {permits} permits exceed the burst of {burst}"
-            )))),
+            Ok(Err(Denied::Never { burst })) => Err(self.never_fits(permits, burst)),
             Ok(Err(_)) => {
                 Err(self.tagged(Error::exhausted("rate limit refused the request", None)))
             },
@@ -1465,14 +1526,9 @@ impl ResourceLimiter {
         // this process already sleeping on an earlier booking wake no sooner
         // than the pause ends, even if the store is slow, fails, or this
         // call is cancelled.
-        {
-            let until = pause_deadline(tokio::time::Instant::now(), block);
-            let mut paused_until = self
-                .paused_until
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *paused_until = Some(paused_until.map_or(until, |current| current.max(until)));
-        }
+        let now = tokio::time::Instant::now();
+        let until = pause_deadline(now, block);
+        let news = is_news(self.pause_until(until), until, now, PAUSE_EVENT_SLACK);
         self.engaged.store(true, Ordering::Relaxed);
         if let Some(quota) = &self.quota {
             quota
@@ -1481,10 +1537,12 @@ impl ResourceLimiter {
                 .await
                 .map_err(|error| self.store_unavailable(&error))?;
         }
-        self.emit(|key| ResourceEvent::RateLimitPenalized {
-            key,
-            retry_after: block,
-        });
+        if news {
+            self.emit(|key| ResourceEvent::RateLimitPenalized {
+                key,
+                retry_after: block,
+            });
+        }
         Ok(())
     }
 
@@ -1504,90 +1562,107 @@ impl ResourceLimiter {
         value: impl fmt::Display,
         retry_after: Duration,
     ) -> Result<(), Error> {
-        let keyed = self.keyed_limits()?;
-        let (key, rate) = keyed
+        let (key, rate) = self
+            .keyed_limits()?
             .limit_for(dimension, &value.to_string())
             .map_err(|error| self.tagged(error))?;
+        self.penalize_key(&key, &rate, retry_after).await
+    }
+
+    async fn penalize_key(
+        &self,
+        key: &LimitKey,
+        rate: &Rate,
+        retry_after: Duration,
+    ) -> Result<(), Error> {
+        let keyed = self.keyed_limits()?;
         // Local first, as in `penalize`, and kept while the store records it:
         // this call counts as a caller of the key meanwhile, so one arriving
         // before the store has the penalty still sees it here.
         let block = retry_after.min(self.max_penalty);
-        let _recording = KeyInterest::start(self, &key);
-        self.pause_key(&key, block);
+        let _recording = self.keys.enter(key);
+        let news = self.keys.pause(key, rate, block, PAUSE_EVENT_SLACK);
         // Unless the store confirms it, the pause is kept here until it ends:
         // on a store error, and equally when this call is cancelled while the
         // write is pending (the write may then be rolled back).
         let mut unconfirmed = KeepUnlessConfirmed {
             limiter: self,
-            key: &key,
+            key,
             block,
             confirmed: false,
         };
         if let Err(error) = keyed
             .store
-            .penalize_boxed(&key, &rate, retry_after, self.max_penalty)
+            .penalize_boxed(key, rate, retry_after, self.max_penalty)
             .await
         {
             return Err(self.store_unavailable(&error));
         }
         unconfirmed.confirmed = true;
-        self.emit(|key| ResourceEvent::RateLimitPenalized {
-            key,
-            retry_after: retry_after.min(self.max_penalty),
-        });
+        if news {
+            self.emit(|key| ResourceEvent::RateLimitPenalized {
+                key,
+                retry_after: block,
+            });
+        }
         Ok(())
     }
 
-    /// Records the verdict on one call made under `key` (a per-key limit's
-    /// dimension and value, if the call named one): a pause on a provider's
-    /// "slow down", a backoff reset otherwise.
+    /// Records the verdict on one call granted at `granted` and made under
+    /// `key` (a per-key limit's dimension and value, if the call named one): a
+    /// pause on a provider's "slow down", a backoff reset otherwise.
     ///
-    /// Without a `retry_after` the pause backs off exponentially over
-    /// consecutive refusals, from one second up to the cap; a refusal
-    /// attributed to one quota ends the other's run. A failure to record the
-    /// pause is logged, and recording it in the shared store is bounded by
-    /// [`REPORT_BUDGET`]; neither masks or delays the call's own outcome past
-    /// that bound.
-    pub(crate) async fn report(&self, verdict: Verdict, key: Option<(&str, &str)>) {
-        // Consecutive refusals are counted per quota: the account's, and each
-        // key's apart, so one chat's refusals never lengthen another's pause.
-        let limit_key = key.and_then(|(dimension, value)| {
-            let (limit_key, _) = self.keyed.as_ref()?.limit_for(dimension, value).ok()?;
-            Some(limit_key)
-        });
+    /// Without a `retry_after`, or with a zero one (the provider refused the
+    /// call all the same), the pause backs off exponentially over consecutive
+    /// refusals, from one second up to the cap; a refusal attributed to one
+    /// quota ends the other's run. Calls in flight together count as one
+    /// refusal (see [`RefusalRun`]), and one that names no time adds nothing
+    /// to a pause in force. A failure to record the pause is logged, and
+    /// recording it in the shared store is bounded by [`REPORT_BUDGET`];
+    /// neither masks or delays the call's own outcome past that bound.
+    pub(crate) async fn report(
+        &self,
+        verdict: Verdict,
+        key: Option<(&str, &str)>,
+        granted: tokio::time::Instant,
+    ) {
         let (retry_after, on_key) = match verdict {
             Verdict::Pass => {
-                self.refusals.store(0, Ordering::Relaxed);
-                if let Some(limit_key) = &limit_key {
-                    self.key_refusals
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .remove(limit_key);
-                }
+                self.account_admitted(granted);
+                self.key_admitted(key, granted);
                 return;
             },
             Verdict::Throttled { retry_after } => (retry_after, false),
             Verdict::KeyThrottled { retry_after } => (retry_after, true),
         };
-        let penalized_key = key.filter(|_| on_key);
-        // A refusal attributed to one quota means the other one admitted the
-        // call, so that quota's streak of consecutive refusals ends here.
-        let refusals = if let (Some(_), Some(limit_key)) = (penalized_key, &limit_key) {
-            self.refusals.store(0, Ordering::Relaxed);
-            self.key_refused(limit_key)
+        // Refusals are counted per quota: the account's, and each key's
+        // apart, so one chat's refusals never lengthen another's pause. A
+        // refusal attributed to one quota means the other one admitted the
+        // call, so that quota's run ends here.
+        let penalized = key.filter(|_| on_key).and_then(|key| self.limit_key(key));
+        let (refusals, pause) = if let Some((limit_key, _)) = &penalized {
+            self.account_admitted(granted);
+            (
+                self.key_refused(limit_key, granted),
+                self.keys.pause_remaining(limit_key),
+            )
         } else {
-            if !on_key && let Some(limit_key) = &limit_key {
-                self.key_refusals
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(limit_key);
-            }
-            self.refusals.fetch_add(1, Ordering::Relaxed)
+            self.key_admitted(key, granted);
+            let refusals = self
+                .refusals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .refused(granted);
+            (refusals, self.pause_remaining())
         };
-        let block = retry_after.unwrap_or_else(|| backoff(refusals));
+        let block = match retry_after.filter(|named| !named.is_zero()) {
+            Some(named) => named,
+            None if pause.is_zero() => backoff(refusals),
+            None => return,
+        };
         let recording = async {
-            match penalized_key {
-                Some((dimension, value)) => self.penalize_for(dimension, value, block).await,
+            match &penalized {
+                Some((limit_key, rate)) => self.penalize_key(limit_key, rate, block).await,
                 None => self.penalize(block).await,
             }
         };
@@ -1651,13 +1726,48 @@ impl ResourceLimiter {
         });
     }
 
-    /// Counts one more refusal of `key` and returns the count before it.
+    /// The limit key and rate of a per-key limit's dimension and value; `None`
+    /// when the resource declares no such limit.
+    fn limit_key(&self, (dimension, value): (&str, &str)) -> Option<(LimitKey, Rate)> {
+        self.keyed.as_ref()?.limit_for(dimension, value).ok()
+    }
+
+    /// The account quota admitted a call granted at `granted`.
+    fn account_admitted(&self, granted: tokio::time::Instant) {
+        self.refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admitted(granted);
+    }
+
+    /// The limit of `key`, if the call named one, admitted a call granted at
+    /// `granted`.
+    fn key_admitted(&self, key: Option<(&str, &str)>, granted: tokio::time::Instant) {
+        let runs = || {
+            self.key_refusals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        // Hashing the value is only worth it when some key has a run to end.
+        let Some(key) = key.filter(|_| !runs().is_empty()) else {
+            return;
+        };
+        let Some((key, _)) = self.limit_key(key) else {
+            return;
+        };
+        let mut runs = runs();
+        if runs.get_mut(&key).is_some_and(|run| run.admitted(granted)) {
+            runs.remove(&key);
+        }
+    }
+
+    /// Records the refusal of a call granted at `granted` in the run of `key`
+    /// and returns how many refusals preceded this episode.
     ///
     /// Every key keeps its own run; a pass ends it. At most
     /// [`MAX_KEY_REFUSAL_RUNS`] runs are kept: a new key past that replaces
     /// the one refused longest ago.
-    fn key_refused(&self, key: &LimitKey) -> u32 {
-        let now = tokio::time::Instant::now();
+    fn key_refused(&self, key: &LimitKey, granted: tokio::time::Instant) -> u32 {
         let mut runs = self
             .key_refusals
             .lock()
@@ -1666,63 +1776,42 @@ impl ResourceLimiter {
             && runs.len() >= MAX_KEY_REFUSAL_RUNS
             && let Some(oldest) = runs
                 .iter()
-                .min_by_key(|(_, (_, last))| *last)
+                .min_by_key(|(_, run)| run.last)
                 .map(|(oldest, _)| oldest.clone())
         {
             runs.remove(&oldest);
         }
-        let (count, last) = runs.entry(key.clone()).or_insert((0, now));
-        let before = *count;
-        *count = count.saturating_add(1);
-        *last = now;
-        before
+        runs.entry(key.clone()).or_default().refused(granted)
     }
 
-    /// Records a key's pause for the callers of this limiter booking or
-    /// waiting on it right now, so none wakes before it ends. With no such
-    /// caller there is nothing to keep: later bookings see the pause in the
-    /// store.
-    fn pause_key(&self, key: &LimitKey, block: Duration) {
-        let until = pause_deadline(tokio::time::Instant::now(), block);
-        let mut waits = self
-            .key_waits
+    /// Moves the end of the account's pause in this process to `until`, never
+    /// earlier, and returns the previous one.
+    fn pause_until(&self, until: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        let mut paused_until = self
+            .paused_until
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(wait) = waits.get_mut(key) {
-            wait.paused_until = Some(
-                wait.paused_until
-                    .map_or(until, |current| current.max(until)),
-            );
-        }
+        let previous = *paused_until;
+        *paused_until = Some(previous.map_or(until, |current| current.max(until)));
+        previous
     }
 
-    /// Keeps a key's pause in this process until it ends, for a pause the
-    /// store could not record: callers arriving later would otherwise book
-    /// through the store unaware of it.
+    /// Keeps a pause of `key` in this process until it ends, for a pause the
+    /// store could not record; the account pauses instead when too many keys
+    /// already have one.
     fn keep_key_pause(&self, key: &LimitKey, block: Duration) {
-        let now = tokio::time::Instant::now();
-        let until = pause_deadline(now, block);
-        let mut waits = self
-            .key_waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        waits.retain(|_, wait| wait.needed(now));
-        let kept = waits.values().filter(|wait| wait.kept).count();
-        if kept >= MAX_KEPT_KEY_PAUSES && !waits.get(key).is_some_and(|wait| wait.kept) {
-            drop(waits);
-            let mut paused_until = self
-                .paused_until
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *paused_until = Some(paused_until.map_or(until, |current| current.max(until)));
-            return;
+        if let Some(until) = self.keys.keep_pause(key, block) {
+            self.pause_until(until);
         }
-        let wait = waits.entry(key.clone()).or_default();
-        wait.kept = true;
-        wait.paused_until = Some(
-            wait.paused_until
-                .map_or(until, |current| current.max(until)),
-        );
+    }
+
+    /// Whether a call under `key` would run into a pause this process knows
+    /// of: one recorded for the account, or for the key.
+    pub(crate) fn is_paused(&self, key: Option<(&str, &str)>) -> bool {
+        !self.pause_remaining().is_zero()
+            || key
+                .and_then(|key| self.limit_key(key))
+                .is_some_and(|(key, _)| !self.keys.pause_remaining(&key).is_zero())
     }
 
     /// Takes over the pauses `previous` kept in this process: the account
@@ -1732,46 +1821,16 @@ impl ResourceLimiter {
     /// process knows. Pauses held in a limit store need nothing: the new
     /// limiter reads the same store.
     pub(crate) fn inherit_pauses(&self, previous: &Self) {
-        let now = tokio::time::Instant::now();
         let account = *previous
             .paused_until
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(until) = account.filter(|until| *until > now) {
-            let mut paused_until = self
-                .paused_until
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *paused_until = Some(paused_until.map_or(until, |current| current.max(until)));
+        if let Some(until) = account.filter(|until| *until > tokio::time::Instant::now()) {
+            self.pause_until(until);
         }
-        let kept: Vec<(LimitKey, tokio::time::Instant)> = previous
-            .key_waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|(_, wait)| wait.kept)
-            .filter_map(|(key, wait)| {
-                wait.paused_until
-                    .filter(|until| *until > now)
-                    .map(|until| (key.clone(), until))
-            })
-            .collect();
-        for (key, until) in kept {
-            self.keep_key_pause(&key, until.saturating_duration_since(now));
+        for (key, left) in previous.keys.kept_pauses() {
+            self.keep_key_pause(&key, left);
         }
-    }
-
-    fn key_pause_remaining(&self, key: &LimitKey) -> Duration {
-        let waits = self
-            .key_waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        waits
-            .get(key)
-            .and_then(|wait| wait.paused_until)
-            .map_or(Duration::ZERO, |until| {
-                until.saturating_duration_since(tokio::time::Instant::now())
-            })
     }
 
     fn tagged(&self, error: Error) -> Error {
@@ -1853,10 +1912,17 @@ fn pause_deadline(now: tokio::time::Instant, block: Duration) -> tokio::time::In
     ))
 }
 
-/// Rebooking rounds before [`ResourceLimiter::aligned_slots`] gives up. Each
-/// round moves both slots later, so under contention they meet within a
-/// round or two; the bound only keeps a pathological store from spinning.
+/// Rounds [`ResourceLimiter::aligned_slots`] books both limits before it runs
+/// at the later of two slots that will not meet.
 const MAX_ALIGN_ROUNDS: usize = 8;
+
+/// How long before a key is free its next caller books both limits: enough to
+/// ask the store twice and to give a slot back before it is due, and at most
+/// the time the account's schedule stands idle for it.
+const KEY_LEAD: Duration = Duration::from_millis(100);
+
+/// The lead of a caller that keeps losing the key to other processes.
+const MAX_KEY_LEAD: Duration = Duration::from_millis(1_600);
 
 /// `future`, abandoned at `deadline` (`None` when it did not finish by
 /// then); unbounded without a deadline.
@@ -1910,5 +1976,5 @@ pub fn retry_after_from_header(value: &str) -> Option<Duration> {
 }
 
 #[cfg(test)]
-#[path = "rate_limit_tests.rs"]
+#[path = "../rate_limit_tests.rs"]
 mod tests;

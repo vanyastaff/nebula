@@ -8,7 +8,7 @@
 //! and `expression.required` (an expression-only field rejecting a literal).
 //! These flow through the single crossing unchanged.
 
-use nebula_schema::{AuthoredValue, Property, Schema, field_key};
+use nebula_schema::{AuthoredValue, ExpressionMode, Property, Schema, field_key};
 use serde_json::json;
 
 fn codes(r: &nebula_schema::ValidationReport) -> Vec<String> {
@@ -49,10 +49,10 @@ fn expression_forbidden_code_is_invariant() {
 
 #[test]
 fn expression_required_code_is_invariant() {
-    // ComputedField is ExpressionMode::Required; a literal must be rejected
+    // The field is ExpressionMode::Required; a literal must be rejected
     // with the exact `expression.required` code.
     let schema = Schema::builder()
-        .property(Property::computed(field_key!("derived")))
+        .property(Property::string(field_key!("derived")).expression_mode(ExpressionMode::Required))
         .build()
         .unwrap();
     let vs = AuthoredValue::from_template_json(json!({"derived": "literal"})).unwrap();

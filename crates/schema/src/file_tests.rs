@@ -135,7 +135,7 @@ fn content_above_the_limit_is_refused_on_both_sides() {
 fn malformed_objects_say_what_is_wrong(#[case] value: Value, #[case] expected: FileError) {
     assert_eq!(read(value.clone()).unwrap_err(), expected.to_string());
     assert_eq!(
-        File::check(&value).unwrap_err().to_string(),
+        File::read(&value).unwrap_err().to_string(),
         ValidationError::from(expected).to_string()
     );
 }
@@ -157,7 +157,7 @@ fn neither_debug_nor_a_refusal_shows_the_content_or_the_link() {
         json!({"$type": "file", "data": {"canary": 1}}),
         json!(["canary"]),
     ] {
-        let error = File::check(&value).unwrap_err();
+        let error = File::read(&value).unwrap_err();
         assert!(!format!("{error} {error:?}").contains("canary"));
     }
 }

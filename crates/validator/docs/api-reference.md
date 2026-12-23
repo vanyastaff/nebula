@@ -372,6 +372,7 @@ impl Rule {
     pub fn predicate(predicate: Predicate) -> Result<Self, RuleBuildError>;
     pub fn min_length(n: usize) -> Self;
     pub fn max_length(n: usize) -> Self;
+    pub fn max_bytes(n: usize) -> Self;
     pub fn pattern(pattern: &str) -> Result<Self, RuleBuildError>;
     pub fn min_value(n: i64) -> Self;
     pub fn max_value(n: i64) -> Self;
@@ -394,6 +395,7 @@ impl Rule {
 |---------|------|
 | `ValueRule::MinLength(usize)` | `min_length` |
 | `ValueRule::MaxLength(usize)` | `max_length` |
+| `ValueRule::MaxBytes(usize)` | `max_bytes` |
 | `ValueRule::Pattern(RulePattern)` | `invalid_format` |
 | `ValueRule::Min(Number)` | `min` |
 | `ValueRule::Max(Number)` | `max` |
@@ -479,6 +481,7 @@ entire rule tree.
 | `required` | `Required`, `ValidationError::required` |
 | `min_length` | `MinLength`, `ValidationError::min_length` |
 | `max_length` | `MaxLength`, `ValidationError::max_length` |
+| `max_bytes` | `ValueRule::MaxBytes` |
 | `invalid_format` | `MatchesRegex`, `Email`, `Url`, `ValidationError::invalid_format` |
 | `type_mismatch` | JSON bridge, `ValidationError::type_mismatch` |
 | `out_of_range` | `InRange`, `ValidationError::out_of_range` |

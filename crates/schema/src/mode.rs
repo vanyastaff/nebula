@@ -57,7 +57,7 @@ pub enum ExpressionMode {
     /// Both literal and expression values allowed (default).
     #[default]
     Allowed,
-    /// Only expression values (e.g. Computed field).
+    /// Only expression values.
     Required,
 }
 

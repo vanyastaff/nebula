@@ -28,7 +28,8 @@
 //!    full pool or a taken seat.
 //!    Still full at the unit's deadline: `Backpressure`. The row was replaced
 //!    during this wait or the one for the quota: `Backpressure` too, since a
-//!    retry finds the successor.
+//!    retry finds the successor. The provider asked to slow down during this
+//!    wait: back to step 3, the permit returned.
 //! 5. **Credential read R1**, outside every lock — on a strict manager and
 //!    a row with bound slots (zero reads otherwise).
 //! 6. **Pin** — a unit's slots are pinned on its first attempt, after R1.
@@ -411,17 +412,22 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
             effect.flush_previous().await?;
         }
 
-        // 1–3: budget, the row pre-check and the quota, nothing held.
-        self.admit_local(cost).await?;
         let generation = self.generation;
         let managed = &row.managed;
         let cancel = self.shared.cancel_before_grant();
         let shutdown = row.link.admission().cancel();
+        let slot = loop {
+            // 1–3: budget, the row pre-check and the quota, nothing held.
+            self.admit_local(cost).await?;
 
-        // 4. The row gate, still holding nothing.
-        let slot = match &row.gate {
-            None => None,
-            Some(gate) => Some(tokio::select! {
+            // 4. The row gate, still holding nothing.
+            let Some(gate) = &row.gate else {
+                break None;
+            };
+            if let Some(permit) = gate.try_acquire_queued() {
+                break Some(permit);
+            }
+            let permit = tokio::select! {
                 biased;
                 () = cancelled(cancel) => return Err(cancelled_before_grant()),
                 () = generation.token().cancelled() => return Err(closed_refusal(row, generation)),
@@ -436,7 +442,14 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                         "the row gate stayed full until the unit deadline",
                     ));
                 },
-            }),
+            };
+            // The provider may have asked to slow down while the attempt was
+            // queued, typically in answer to the very call that held the
+            // permit. Its slot is then spent, and it books another one after
+            // the pause.
+            if !managed.rate_limiter.is_paused(cost.key()) {
+                break Some(permit);
+            }
         };
 
         // A replacement closes the row without ending the waits above, and its

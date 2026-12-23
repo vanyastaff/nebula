@@ -140,8 +140,8 @@ fn exports_number_rules_and_expression_wrapper_contract() {
                 .with_rule(nebula_validator::Rule::greater_than(2)),
         )
         .property(
-            Property::computed(FieldKey::new("total").expect("static key"))
-                .returns(crate::field::ComputedReturn::Number),
+            Property::number(FieldKey::new("total").expect("static key"))
+                .expression_mode(crate::ExpressionMode::Required),
         )
         .build()
         .expect("valid schema");
@@ -164,7 +164,7 @@ fn exports_number_rules_and_expression_wrapper_contract() {
         json!(2)
     );
 
-    // Computed fields are ExpressionMode::Required -> wrapper schema.
+    // A field that requires an expression exports only the wrapper schema.
     assert_eq!(json["properties"]["total"]["type"], json!("object"));
     assert_eq!(json["properties"]["total"]["required"], json!(["$expr"]));
     assert_eq!(

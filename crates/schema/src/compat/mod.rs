@@ -167,7 +167,7 @@ pub enum SchemaIncompat {
 /// File/select cardinality must match, and a select's values must fit the value
 /// type an open consumer select declares. Every producer mode variant must exist
 /// in the consumer, with covariant payloads; root unions also require matching
-/// serde tagging. Dynamic/computed and unrecognized fields are unknown.
+/// serde tagging. Dynamic and unrecognized fields are unknown.
 /// Number fields widen integer to number, but narrowing is unknown.
 ///
 /// Findings retain depth-first consumer-field order (producer-variant order
@@ -413,7 +413,7 @@ pub enum UnknownReason {
     /// Consumer root rules are not proven by the producer contract. No rule
     /// contents, predicates, or expression sources enter this diagnostic.
     UnprovenRootRules,
-    /// A matched field is `Dynamic`/`Computed` (loader- or expression-backed),
+    /// A matched field is `Dynamic` (loader-backed),
     /// so its concrete shape is unknown until runtime.
     DynamicLoaderBacked {
         /// Key of the dynamic field.
@@ -470,7 +470,7 @@ impl core::fmt::Display for UnknownReason {
             },
             Self::UnprovenRootRules => write!(f, "consumer root rules are not statically proven"),
             Self::DynamicLoaderBacked { key } => {
-                write!(f, "field `{key}` is dynamic/computed (resolved at runtime)")
+                write!(f, "field `{key}` is dynamic (resolved at runtime)")
             },
             Self::NumberWidening { key } => {
                 write!(
@@ -690,7 +690,7 @@ fn collect_fields(
 ///
 /// Provable conflicts (cardinality, type mismatch, nested, unhandled `Mode`
 /// variant) become [`SchemaIncompat`]; the leniencies the binary check silently
-/// passes — `Dynamic`/`Computed`, a `Json` producer and float→int narrowing — become
+/// passes — `Dynamic`, a `Json` producer and float→int narrowing — become
 /// [`UnknownReason`] so a strict policy can see them. `Number` int→float
 /// widening and equal primitive variants are provably compatible (nothing
 /// pushed).
@@ -709,10 +709,10 @@ fn collect_pair(
         return;
     }
 
-    // Dynamic/Computed on either side: loader/expression-backed, concrete shape
+    // Dynamic on either side: loader-backed, concrete shape
     // unknown until runtime — not statically provable in either direction.
-    if matches!(producer_field, Property::Dynamic(_) | Property::Computed(_))
-        || matches!(consumer_field, Property::Dynamic(_) | Property::Computed(_))
+    if matches!(producer_field, Property::Dynamic(_))
+        || matches!(consumer_field, Property::Dynamic(_))
     {
         acc.unknown
             .push(UnknownReason::DynamicLoaderBacked { key: key.clone() });
@@ -724,7 +724,7 @@ fn collect_pair(
     // generic `_` arm below would compare two distinct future kinds as equal and
     // emit a misleading `Yes` (or, against a known kind, a hard `No`). The opaque
     // contract is genuinely undecidable here — route it to `Unknown`, symmetric
-    // with the `Dynamic`/`Computed` guard above.
+    // with the `Dynamic` guard above.
     if matches!(producer_field, Property::Unknown(_))
         || matches!(consumer_field, Property::Unknown(_))
     {

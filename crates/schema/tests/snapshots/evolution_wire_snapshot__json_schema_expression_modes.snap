@@ -6,7 +6,19 @@ expression: exported
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "properties": {
-    "computed": {
+    "literal": {
+      "minLength": 2,
+      "type": "string",
+      "x-nebula-expression-mode": "forbidden",
+      "x-nebula-field-kind": "string",
+      "x-nebula-required-mode": "never",
+      "x-nebula-resolved-value-schema": {
+        "minLength": 2,
+        "type": "string"
+      },
+      "x-nebula-visibility-mode": "always"
+    },
+    "required": {
       "additionalProperties": false,
       "properties": {
         "$expr": {
@@ -18,22 +30,10 @@ expression: exported
       ],
       "type": "object",
       "x-nebula-expression-mode": "required",
-      "x-nebula-field-kind": "computed",
+      "x-nebula-field-kind": "number",
       "x-nebula-required-mode": "never",
       "x-nebula-resolved-value-schema": {
         "type": "number"
-      },
-      "x-nebula-visibility-mode": "always"
-    },
-    "literal": {
-      "minLength": 2,
-      "type": "string",
-      "x-nebula-expression-mode": "forbidden",
-      "x-nebula-field-kind": "string",
-      "x-nebula-required-mode": "never",
-      "x-nebula-resolved-value-schema": {
-        "minLength": 2,
-        "type": "string"
       },
       "x-nebula-visibility-mode": "always"
     },

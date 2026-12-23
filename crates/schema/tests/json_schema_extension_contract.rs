@@ -6,7 +6,7 @@ use nebula_schema::{
     AuthoredValue, Predicate, Property, Rule, ScalarSchema, Schema, SerdeTagging, ValidSchema,
     field_key, schema_of,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn export_version_identifies_every_root_shape() {
@@ -123,14 +123,14 @@ fn display_attributes_cannot_override_validation_keywords() {
 }
 
 #[test]
-fn file_hints_do_not_check_the_file() {
+fn only_the_runtime_checks_the_type_of_a_file() {
     let schema = Schema::builder()
         .property(
             Property::file(field_key!("upload"))
                 .required()
                 .no_expression()
                 .accept("image/png")
-                .max_size(0),
+                .max_size(8),
         )
         .property(
             Property::file(field_key!("attachments"))
@@ -138,7 +138,7 @@ fn file_hints_do_not_check_the_file() {
                 .no_expression()
                 .multiple()
                 .accept("application/pdf")
-                .max_size(1),
+                .max_size(8),
         )
         .build()
         .unwrap();
@@ -149,22 +149,26 @@ fn file_hints_do_not_check_the_file() {
     );
     assert_eq!(
         exported["properties"]["upload"]["x-nebula-file-max-size"],
-        0
+        8
     );
 
-    // Neither the content type nor the size is compared with the hints.
-    let references = json!({
-        "upload": {"$type": "file", "name": "a.exe", "mime_type": "text/plain", "size": 5, "data": "aGVsbG8="},
-        "attachments": ["https://example.com/document.txt"]
-    });
     let validator = jsonschema::validator_for(&exported).unwrap();
-    assert!(validator.is_valid(&references));
+    let files = |upload: Value| json!({"upload": upload, "attachments": ["https://example.com/a"]});
+    let png = files(json!({"$type": "file", "name": "a.png", "size": 8, "data": "iVBORw0KGgo="}));
+    assert!(validator.is_valid(&png));
     let resolved = schema
-        .validate(AuthoredValue::from_data(references.clone()).unwrap())
+        .validate(AuthoredValue::from_data(png.clone()).unwrap())
         .unwrap()
         .resolve_data()
         .unwrap();
-    assert_eq!(resolved.values().to_json(), references);
+    assert_eq!(resolved.values().to_json(), png);
+
+    let text = files(json!({"$type": "file", "mime_type": "text/plain", "data": "aGVsbG8="}));
+    assert!(validator.is_valid(&text));
+    let refused = schema
+        .validate(AuthoredValue::from_data(text).unwrap())
+        .unwrap_err();
+    assert_eq!(refused.errors().next().unwrap().code(), "file.type");
 
     for invalid in [
         json!({"upload": {"bytes": [1, 2], "mime": "image/png"}, "attachments": []}),

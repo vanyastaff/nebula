@@ -23,10 +23,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use crate::{
-    BooleanWidget, CodeWidget, ComputedReturn, ExpressionMode, FieldPath, InputHint, ListWidget,
-    NoticeSeverity, NumberWidget, ObjectWidget, Property, RequiredMode, RootShape, Rule,
-    ScalarKind, SecretWidget, SelectOption, SelectWidget, SerdeTagging, StringWidget, ValidSchema,
-    ValidationReport, VisibilityMode,
+    BooleanWidget, CodeWidget, ExpressionMode, FieldPath, InputHint, ListWidget, NoticeSeverity,
+    NumberWidget, ObjectWidget, Property, RequiredMode, RootShape, Rule, ScalarKind, SecretWidget,
+    SelectOption, SelectWidget, SerdeTagging, StringWidget, ValidSchema, ValidationReport,
+    VisibilityMode,
     context::field_subtree_has_secret,
     embed::{MODE_PAYLOAD_KEY, MODE_SELECTOR_KEY},
     field::{ModeField, ModeVariant},
@@ -208,6 +208,9 @@ pub struct FormConstraints {
     /// Maximum string length in characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
+    /// Most bytes that the string may take in UTF-8.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<usize>,
     /// Regular expression the string must match.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
@@ -340,19 +343,14 @@ pub enum FormInput {
     },
     /// A file.
     File {
-        /// Accepted MIME patterns.
+        /// Accepted types, as in the `accept` attribute of an HTML file input.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accept: Option<String>,
-        /// Maximum size in bytes.
+        /// Maximum size of the content in bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_size: Option<u64>,
         /// The value is an array of files.
         multiple: bool,
-    },
-    /// A value that is always an expression.
-    Computed {
-        /// The type the expression returns.
-        returns: ComputedReturn,
     },
     /// Any JSON value; offer a JSON editor.
     Json,
@@ -694,9 +692,6 @@ impl Addresses<'_> {
                 max_size: field.max_size,
                 multiple: field.multiple,
             },
-            Property::Computed(field) => FormInput::Computed {
-                returns: field.returns,
-            },
             Property::Json(_) => FormInput::Json,
             Property::Dynamic(field) => FormInput::Dynamic {
                 source: field
@@ -927,6 +922,7 @@ impl FormConstraints {
         match rule {
             ValueRule::MinLength(count) => at_least(&mut self.min_length, *count),
             ValueRule::MaxLength(count) => at_most(&mut self.max_length, *count),
+            ValueRule::MaxBytes(count) => at_most(&mut self.max_bytes, *count),
             ValueRule::MinItems(count) => at_least(&mut self.min_items, *count),
             ValueRule::MaxItems(count) => at_most(&mut self.max_items, *count),
             ValueRule::Min(bound) => tighten(&mut self.min, bound, Ordering::Greater),
