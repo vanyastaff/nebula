@@ -353,6 +353,12 @@ async fn an_answer_about_replaced_material_changes_nothing() {
             ErrorCategory::Validation,
             false,
         ),
+        (
+            ProviderAnswer::ResponseLost,
+            "CREDENTIAL_SERVICE:VERSION_CONFLICT",
+            ErrorCategory::Validation,
+            false,
+        ),
     ] {
         let store = Arc::new(ScriptedStore::racing(
             oauth2_row(),

@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use nebula_error::ErrorCategory;
-use nebula_storage_port::{CredentialPersistenceError, RefreshRetryGate};
+use nebula_storage_port::{
+    CredentialPersistenceError, RefreshRetryBlock, RefreshRetryEvidence, RefreshRetryGate,
+};
 
 use super::credentials::{
     DeferredCredential, MISDECLARED_REFRESH_CALLS, MisdeclaredCredential, TestState,
@@ -24,14 +26,17 @@ use crate::runtime::refresh::{
 use crate::{
     CredentialContext, CredentialServiceError, OAuth2Credential, RefreshAttempt,
     RefreshDiagnosticCode, RefreshErrorKind, RefreshExecutionMode, RefreshFailureSpec,
-    RefreshNotAppliedContext, RefreshNotAppliedPhase, Refreshable, RetryAdvice, RetryDelay,
+    RefreshNotAppliedPhase, Refreshable, RetryAdvice, RetryDelay,
 };
 
-fn transient_failure_before_dispatch() -> RefreshNotAppliedContext {
-    RefreshNotAppliedContext::from_spec(
-        RefreshNotAppliedPhase::BeforeDispatch,
-        RefreshFailureSpec::new(RefreshErrorKind::TransientNetwork, RetryAdvice::Never),
-    )
+fn transient_failure_before_dispatch() -> RefreshRetryBlock {
+    RefreshRetryBlock::Never {
+        evidence: RefreshRetryEvidence::new(
+            RefreshNotAppliedPhase::BeforeDispatch,
+            RefreshErrorKind::TransientNetwork,
+            None,
+        ),
+    }
 }
 
 #[tokio::test]
@@ -341,8 +346,7 @@ async fn stale_same_epoch_retry_gate_cannot_reattach_after_durable_reauth() {
             &store,
             &test_selector(),
             observed,
-            Box::new(transient_failure_before_dispatch()),
-            Duration::ZERO,
+            transient_failure_before_dispatch(),
         )
         .await,
         RetryGateWrite::Superseded(CredentialPersistenceError::VersionConflict { .. })
@@ -365,8 +369,7 @@ async fn bounded_display_churn_is_definite_conflict_not_unknown_outcome() {
             &gate_store,
             &test_selector(),
             gate_store.live_snapshot(),
-            Box::new(transient_failure_before_dispatch()),
-            Duration::ZERO,
+            transient_failure_before_dispatch(),
         )
         .await,
         RetryGateWrite::DefiniteFailure(CredentialPersistenceError::VersionConflict { .. })
@@ -454,8 +457,7 @@ async fn a_gate_does_not_clear_a_stored_reauth_flag() {
             &store,
             &test_selector(),
             store.live_snapshot(),
-            Box::new(transient_failure_before_dispatch()),
-            Duration::ZERO,
+            transient_failure_before_dispatch(),
         )
         .await,
         RetryGateWrite::Applied(_)

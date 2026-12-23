@@ -167,6 +167,9 @@ fn map_gateway_err(err: CredentialGatewayError, cred: &str) -> ApiError {
         } => ApiError::CredentialRefreshNotAppliedAfter {
             retry_after_secs: seconds,
         },
+        CredentialGatewayError::RefreshUnconfirmed { retry_after_secs } => {
+            ApiError::CredentialRefreshUnconfirmed { retry_after_secs }
+        },
         CredentialGatewayError::RefreshReconciliationRequired => {
             ApiError::CredentialRefreshReconciliationRequired
         },

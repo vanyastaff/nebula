@@ -34,7 +34,8 @@ pub use metrics::RefreshCoordMetrics;
 pub use nebula_storage_port::store::{SentinelEscalationPolicy, SentinelEscalationPolicyError};
 pub use reclaim::ReclaimSweepHandle;
 pub(crate) use retry_gate::{
-    ReauthWrite, RetryGateWrite, context_from_block, persist_reauth_required, persist_retry_gate,
+    ReauthWrite, RetryGateWrite, block_refused, block_unknown_outcome, persist_reauth_required,
+    persist_retry_gate,
 };
 pub use scheduler::{CredentialRefreshSchedulerConfig, CredentialRefreshSchedulerConfigError};
 pub(crate) use scheduler::{

@@ -4,7 +4,7 @@
 //! SQL-specific migration, restart, race, and transport-fault evidence lives in
 //! the dedicated backend tests; this file proves behavioural parity.
 
-use std::{error::Error, time::Duration};
+use std::{error::Error, num::NonZeroU8, time::Duration};
 
 use nebula_core::CredentialId;
 use nebula_storage_port::{
@@ -14,8 +14,8 @@ use nebula_storage_port::{
     CredentialRefreshPageSize, CredentialReplacement, CredentialReplacementFence,
     CredentialSelector, CredentialTombstone, CredentialVersion, MaterialUpdate,
     RefreshRetryAdmission, RefreshRetryBlock, RefreshRetryDelay, RefreshRetryDiagnosticCode,
-    RefreshRetryEvidence, RefreshRetryKind, RefreshRetryPhase, RefreshRetryProjection,
-    RefreshRetryTransition, SecretBytes, StoredCredential,
+    RefreshRetryEvidence, RefreshRetryGate, RefreshRetryKind, RefreshRetryPhase,
+    RefreshRetryProjection, RefreshRetryTransition, SecretBytes, StoredCredential,
 };
 use serde_json::{Map, Value};
 
@@ -104,6 +104,189 @@ fn replacement(
     )
 }
 
+fn unconfirmed(delay: Duration, attempts: u8) -> RefreshRetryTransition {
+    RefreshRetryTransition::SetOutcomeUnknown {
+        delay: RefreshRetryDelay::saturating(delay),
+        attempts: NonZeroU8::new(attempts).expect("a test counts from one"),
+    }
+}
+
+/// The gate of a refresh without a proven outcome: how it is read, and that
+/// every other transition leaves no trace of it.
+async fn unconfirmed_refresh_oracle<B>(store: &B, owner: &CredentialOwner) -> TestResult<()>
+where
+    B: CredentialPersistenceConformance + ?Sized,
+{
+    let key = selector(owner, CredentialId::new());
+    let mut version = store
+        .create(&key, create(None, b"paused", "paused"))
+        .await?
+        .version();
+    let evidence = RefreshRetryEvidence::new(
+        RefreshRetryPhase::ProviderConfirmedNotApplied,
+        RefreshRetryKind::ProviderUnavailable,
+        None,
+    );
+    let hour = Duration::from_hours(1);
+    let never = || RefreshRetryTransition::SetNever {
+        evidence: evidence.clone(),
+    };
+    let after = || RefreshRetryTransition::SetAfter {
+        delay: RefreshRetryDelay::saturating(hour),
+        evidence: evidence.clone(),
+    };
+
+    for (transition, attempts) in [
+        (after(), None),
+        (unconfirmed(hour, 1), Some(1)),
+        (unconfirmed(hour, u8::MAX), Some(u8::MAX)),
+        (RefreshRetryTransition::Preserve, Some(u8::MAX)),
+        (never(), None),
+        (unconfirmed(hour, 3), Some(3)),
+        (after(), None),
+        (unconfirmed(hour, 3), Some(3)),
+        (RefreshRetryTransition::Clear, None),
+        (unconfirmed(hour, 3), Some(3)),
+    ] {
+        let marker = format!("{transition:?}");
+        version = store
+            .replace(
+                &key,
+                replacement(
+                    version,
+                    None,
+                    &marker,
+                    CredentialMaterialTransition::preserve(transition),
+                ),
+            )
+            .await?
+            .version();
+        let row = store.get(&key).await?;
+        let gate = row.as_live().and_then(|live| live.refresh_retry_gate());
+        let admission = store.refresh_retry_snapshot(&key).await?.into_admission();
+        let Some(attempts) = attempts.and_then(NonZeroU8::new) else {
+            assert!(
+                !matches!(gate, Some(RefreshRetryGate::OutcomeUnknown { .. })),
+                "{marker}"
+            );
+            assert!(
+                !matches!(
+                    admission,
+                    RefreshRetryAdmission::Blocked(RefreshRetryBlock::OutcomeUnknown { .. })
+                ),
+                "{marker}"
+            );
+            continue;
+        };
+        let Some(RefreshRetryGate::OutcomeUnknown {
+            not_before,
+            attempts: stored,
+        }) = gate
+        else {
+            panic!("{marker} must leave a gate without proof, got {gate:?}");
+        };
+        assert_eq!(*stored, attempts, "{marker}");
+        assert!(gate.is_some_and(|gate| gate.evidence().is_none()));
+        assert_eq!(
+            store.get_head(&key).await?.refresh_retry(),
+            Some(RefreshRetryProjection::NotBefore {
+                not_before: *not_before
+            }),
+            "{marker}"
+        );
+        assert!(
+            matches!(
+                admission,
+                RefreshRetryAdmission::Blocked(RefreshRetryBlock::OutcomeUnknown {
+                    remaining,
+                    attempts: told,
+                }) if told == attempts && (3_500..=3_600).contains(&remaining.as_secs())
+            ),
+            "{marker}: {admission:?}"
+        );
+    }
+
+    let renewed = store
+        .replace(
+            &key,
+            replacement(version, None, "renewed", replace_material(b"new")),
+        )
+        .await?;
+    assert!(
+        store
+            .get(&key)
+            .await?
+            .as_live()
+            .is_some_and(|live| live.refresh_retry_gate().is_none()),
+        "new material starts without a pause and counts from one again"
+    );
+    let paused = replacement(
+        renewed.version(),
+        None,
+        "paused-again",
+        CredentialMaterialTransition::preserve(unconfirmed(hour, 1)),
+    );
+    let paused = store.replace(&key, paused).await?;
+    store
+        .tombstone(&key, CredentialTombstone::new(paused.version()))
+        .await?;
+    assert_eq!(
+        store
+            .refresh_retry_snapshot(&key)
+            .await
+            .expect_err("a revoked credential has no refresh to pause"),
+        CredentialPersistenceError::NotFound
+    );
+    Ok(())
+}
+
+/// A pause that is over: the refresh is due again without anyone's help, and the
+/// next attempt still learns how many came before it.
+async fn passed_pause_oracle<B>(store: &B, paused_key: &CredentialSelector) -> TestResult<()>
+where
+    B: CredentialPersistenceConformance + ?Sized,
+{
+    let paused = store.get(paused_key).await?;
+    let paused = paused.as_live().expect("the paused fixture is live");
+    store
+        .replace(
+            paused_key,
+            CredentialReplacement::new(
+                paused.version(),
+                None,
+                false,
+                metadata(None, "paused-v3"),
+                CredentialMaterialTransition::preserve(unconfirmed(Duration::from_secs(1), 7)),
+            ),
+        )
+        .await?;
+
+    let horizon = CredentialRefreshHorizon::new(Duration::from_mins(10))?;
+    let page = CredentialRefreshPageSize::new(10)?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let due = store.scan_due(None, horizon, page).await?;
+            if due.iter().any(|row| row.selector() == paused_key) {
+                return TestResult::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+
+    assert_eq!(
+        store.refresh_retry_snapshot(paused_key).await?.admission(),
+        &RefreshRetryAdmission::Open
+    );
+    assert_eq!(store.get_head(paused_key).await?.refresh_retry(), None);
+    let row = store.get(paused_key).await?;
+    assert!(matches!(
+        row.as_live().and_then(|live| live.refresh_retry_gate()),
+        Some(RefreshRetryGate::OutcomeUnknown { attempts, .. }) if attempts.get() == 7
+    ));
+    Ok(())
+}
+
 async fn run_semantic_oracle<B>(store: &B) -> TestResult<()>
 where
     B: CredentialPersistenceConformance + ?Sized,
@@ -179,6 +362,25 @@ where
             ),
         )
         .await?;
+    let paused_key = selector(&schedule_owner, CredentialId::new());
+    let paused = store
+        .create(
+            &paused_key,
+            create_expiring(None, b"paused", "paused", Some(common_expiry), false),
+        )
+        .await?;
+    store
+        .replace(
+            &paused_key,
+            CredentialReplacement::new(
+                paused.version(),
+                None,
+                false,
+                metadata(None, "paused-v2"),
+                CredentialMaterialTransition::preserve(unconfirmed(Duration::from_mins(1), 1)),
+            ),
+        )
+        .await?;
     let reauth_id = CredentialId::new();
     store
         .create(
@@ -236,8 +438,10 @@ where
             .scan_due(Some(&second_page[0].cursor()), horizon, one)
             .await?
             .is_empty(),
-        "blocked, deferred, reauth, and outside-horizon rows must not leak into the schedule"
+        "blocked, deferred, paused, reauth, and outside-horizon rows must not leak into the schedule"
     );
+    unconfirmed_refresh_oracle(store, &owner_a).await?;
+    passed_pause_oracle(store, &paused_key).await?;
 
     let credential_id = CredentialId::new();
     let key = selector(&owner_a, credential_id);
@@ -299,7 +503,7 @@ where
             .await?
             .as_live()
             .and_then(|live| live.refresh_retry_gate()),
-        Some(nebula_storage_port::RefreshRetryGate::Never { evidence: stored })
+        Some(RefreshRetryGate::Never { evidence: stored })
             if stored == &evidence
     ));
     assert_eq!(
@@ -358,7 +562,7 @@ where
         .await?
         .as_live()
         .and_then(|live| live.refresh_retry_gate())
-        .and_then(nebula_storage_port::RefreshRetryGate::not_before)
+        .and_then(RefreshRetryGate::not_before)
         .expect("timed gate stores an absolute backend-authored instant");
     assert_eq!(
         store.get_head(&gate_key).await?.refresh_retry(),

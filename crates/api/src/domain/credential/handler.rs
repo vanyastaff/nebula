@@ -300,7 +300,8 @@ pub async fn test_credential(
 /// effect returns 409. When `Retry-After` is present, callers wait for that
 /// delay before retrying. Without `Retry-After`, callers must not retry
 /// automatically; they reconcile or reconnect when durable local finalization
-/// failed.
+/// failed. A server error or a lost answer of the provider returns 409 with
+/// `Retry-After` too; the server then repeats the refresh by itself.
 #[utoipa::path(
     post,
     path = "/orgs/{org}/workspaces/{ws}/credentials/{cred}/refresh",
@@ -317,8 +318,8 @@ pub async fn test_credential(
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
         (status = 404, description = "Credential does not exist.", body = ProblemDetails),
-        (status = 409, description = "The integration credential requires reconnection, refresh was proven not applied (Retry-After gives the earliest retry time), durable local refresh finalization definitely failed and requires reconciliation, a concurrent version changed, or a mutation acknowledgement was lost and state must be reconciled.", body = ProblemDetails, content_type = "application/problem+json", headers(
-            ("Retry-After" = u64, description = "Optional non-zero whole-second delay before a proven no-effect refresh may be retried.")
+        (status = 409, description = "The integration credential requires reconnection, refresh was proven not applied (Retry-After gives the earliest retry time), the provider did not confirm the refresh and it is repeated automatically (Retry-After gives the time), durable local refresh finalization definitely failed and requires reconciliation, a concurrent version changed, or a mutation acknowledgement was lost and state must be reconciled.", body = ProblemDetails, content_type = "application/problem+json", headers(
+            ("Retry-After" = u64, description = "Optional non-zero whole-second delay before the refresh may be sent again.")
         )),
         (status = 503, description = "Credential authority, pre-provider coordination, or persistence is temporarily unavailable.", body = ProblemDetails),
     ),

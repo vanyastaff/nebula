@@ -1287,6 +1287,32 @@ impl StoredCredentialHead {
         })
     }
 
+    /// The head of `stored` as the backend reads it at `now`: a retry gate whose
+    /// time has passed is not shown.
+    #[must_use]
+    pub fn at(stored: &StoredLiveCredential, now: chrono::DateTime<chrono::Utc>) -> Self {
+        let refresh_retry = stored
+            .refresh_retry_gate
+            .as_ref()
+            .filter(|gate| gate.not_before().is_none_or(|not_before| not_before > now))
+            .map(RefreshRetryProjection::from);
+        Self {
+            credential_id: stored.credential_id,
+            name: stored.name.clone(),
+            credential_key: stored.credential_key.clone(),
+            state_kind: stored.state_kind.clone(),
+            state_version: stored.state_version,
+            version: stored.version,
+            material_epoch: stored.material_epoch,
+            created_at: stored.created_at,
+            updated_at: stored.updated_at,
+            expires_at: stored.expires_at,
+            reauth_required: stored.reauth_required,
+            refresh_retry,
+            metadata: stored.metadata.clone(),
+        }
+    }
+
     /// Return the typed credential id.
     #[must_use]
     pub fn credential_id(&self) -> CredentialId {
@@ -1363,37 +1389,6 @@ impl StoredCredentialHead {
     #[must_use]
     pub fn metadata(&self) -> &Map<String, Value> {
         &self.metadata
-    }
-}
-
-impl From<&StoredLiveCredential> for StoredCredentialHead {
-    fn from(stored: &StoredLiveCredential) -> Self {
-        let refresh_retry = match stored.refresh_retry_gate.as_ref() {
-            Some(RefreshRetryGate::Never { .. }) => Some(RefreshRetryProjection::Never),
-            Some(RefreshRetryGate::NotBefore { not_before, .. })
-                if *not_before > chrono::Utc::now() =>
-            {
-                Some(RefreshRetryProjection::NotBefore {
-                    not_before: *not_before,
-                })
-            },
-            Some(RefreshRetryGate::NotBefore { .. }) | None => None,
-        };
-        Self {
-            credential_id: stored.credential_id,
-            name: stored.name.clone(),
-            credential_key: stored.credential_key.clone(),
-            state_kind: stored.state_kind.clone(),
-            state_version: stored.state_version,
-            version: stored.version,
-            material_epoch: stored.material_epoch,
-            created_at: stored.created_at,
-            updated_at: stored.updated_at,
-            expires_at: stored.expires_at,
-            reauth_required: stored.reauth_required,
-            refresh_retry,
-            metadata: stored.metadata.clone(),
-        }
     }
 }
 

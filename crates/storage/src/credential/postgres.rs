@@ -650,6 +650,8 @@ struct CredentialRow {
     refresh_retry_phase: Option<String>,
     refresh_retry_kind: Option<String>,
     refresh_retry_diagnostic_code: Option<String>,
+    refresh_unknown_attempts: Option<i32>,
+    refresh_unknown_not_before: Option<DateTime<Utc>>,
 }
 
 impl CredentialRow {
@@ -658,13 +660,15 @@ impl CredentialRow {
         let version = parse_version(self.version)?;
         let material_epoch = parse_material_epoch(self.material_epoch)?;
         let state_version = parse_state_version(self.state_version)?;
-        let refresh_retry_gate = retry_gate::decode_gate(
-            self.refresh_retry_mode,
-            self.refresh_retry_not_before,
-            self.refresh_retry_phase,
-            self.refresh_retry_kind,
-            self.refresh_retry_diagnostic_code,
-        )?;
+        let refresh_retry_gate = retry_gate::decode_gate(retry_gate::StoredGate {
+            mode: self.refresh_retry_mode,
+            not_before: self.refresh_retry_not_before,
+            phase: self.refresh_retry_phase,
+            kind: self.refresh_retry_kind,
+            diagnostic_code: self.refresh_retry_diagnostic_code,
+            unknown_attempts: self.refresh_unknown_attempts.map(i64::from),
+            unknown_not_before: self.refresh_unknown_not_before,
+        })?;
 
         match self.record_state.as_str() {
             "live" => {
@@ -738,6 +742,7 @@ struct CredentialHeadRow {
     reauth_required: bool,
     refresh_retry_mode: Option<String>,
     refresh_retry_not_before: Option<DateTime<Utc>>,
+    refresh_unknown_not_before: Option<DateTime<Utc>>,
     backend_now: DateTime<Utc>,
     metadata: String,
     record_state: String,
@@ -796,6 +801,7 @@ impl CredentialHeadRow {
         let refresh_retry = retry_gate::decode_projection(
             self.refresh_retry_mode,
             self.refresh_retry_not_before,
+            self.refresh_unknown_not_before,
             self.backend_now,
         )?;
         StoredCredentialHead::new_with_refresh_retry(
@@ -862,6 +868,8 @@ struct RefreshRetrySnapshotRow {
     refresh_retry_phase: Option<String>,
     refresh_retry_kind: Option<String>,
     refresh_retry_diagnostic_code: Option<String>,
+    refresh_unknown_attempts: Option<i32>,
+    refresh_unknown_not_before: Option<DateTime<Utc>>,
     backend_now: DateTime<Utc>,
 }
 
@@ -880,13 +888,15 @@ impl RefreshRetrySnapshotRow {
             return Err(CredentialPersistenceError::CorruptRecord);
         }
         let material_epoch = parse_material_epoch(self.material_epoch)?;
-        let gate = retry_gate::decode_gate(
-            self.refresh_retry_mode,
-            self.refresh_retry_not_before,
-            self.refresh_retry_phase,
-            self.refresh_retry_kind,
-            self.refresh_retry_diagnostic_code,
-        )?;
+        let gate = retry_gate::decode_gate(retry_gate::StoredGate {
+            mode: self.refresh_retry_mode,
+            not_before: self.refresh_retry_not_before,
+            phase: self.refresh_retry_phase,
+            kind: self.refresh_retry_kind,
+            diagnostic_code: self.refresh_retry_diagnostic_code,
+            unknown_attempts: self.refresh_unknown_attempts.map(i64::from),
+            unknown_not_before: self.refresh_unknown_not_before,
+        })?;
         let admission = retry_gate::evaluate_gate(gate.as_ref(), self.backend_now)?;
         Ok(RefreshRetrySnapshot::new(
             version,
@@ -1068,6 +1078,8 @@ impl CredentialRefreshSchedule for PgCredentialRefreshSchedule {
                              OR c.refresh_retry_not_before IS NULL
                              OR c.refresh_retry_not_before <= clock.now_at))
                )
+               AND (c.refresh_unknown_not_before IS NULL
+                    OR c.refresh_unknown_not_before <= clock.now_at)
                AND ($4::timestamptz IS NULL OR c.expires_at > $4
                     OR (c.expires_at = $4 AND c.id COLLATE \"C\" > $5))
              ORDER BY c.expires_at, c.id COLLATE \"C\"
@@ -1141,7 +1153,8 @@ impl CredentialPersistence for PgCredentialPersistence {
                     reauth_required, metadata::text AS metadata, record_state, tombstoned_at,
                     refresh_retry_mode, refresh_retry_not_before,
                     refresh_retry_phase, refresh_retry_kind,
-                    refresh_retry_diagnostic_code
+                    refresh_retry_diagnostic_code,
+                    refresh_unknown_attempts, refresh_unknown_not_before
              FROM credentials
              WHERE id = $1 AND org_id = $2 AND workspace_id = $3 AND deleted_at IS NULL",
         )
@@ -1230,6 +1243,7 @@ impl CredentialPersistence for PgCredentialPersistence {
                     c.tombstoned_at, c.refresh_retry_mode, c.refresh_retry_not_before,
                     c.refresh_retry_phase, c.refresh_retry_kind,
                     c.refresh_retry_diagnostic_code,
+                    c.refresh_unknown_attempts, c.refresh_unknown_not_before,
                     claim.operation_kind, claim.sentinel AS operation_sentinel,
                     claim.expires_at AS operation_expires_at,
                     claim.claim_id AS operation_claim_id,
@@ -1278,6 +1292,7 @@ impl CredentialPersistence for PgCredentialPersistence {
             "SELECT version, material_epoch, reauth_required, record_state, refresh_retry_mode,
                     refresh_retry_not_before, refresh_retry_phase,
                     refresh_retry_kind, refresh_retry_diagnostic_code,
+                    refresh_unknown_attempts, refresh_unknown_not_before,
                     -- Sample the wall clock in the statement that observes
                     -- version and reauthentication state.
                     clock_timestamp() AS backend_now
@@ -1305,7 +1320,7 @@ impl CredentialPersistence for PgCredentialPersistence {
             "SELECT id, name, credential_key, state_kind, state_version,
                     version, material_epoch, admission_epoch, created_at, updated_at, expires_at,
                     reauth_required, refresh_retry_mode, refresh_retry_not_before,
-                    clock_timestamp() AS backend_now,
+                    refresh_unknown_not_before, clock_timestamp() AS backend_now,
                     metadata::text AS metadata, record_state, tombstoned_at,
                     NULL::text AS operation_kind, NULL::boolean AS operation_sentinel,
                     NULL::timestamptz AS operation_expires_at, NULL::uuid AS operation_claim_id
@@ -1334,7 +1349,7 @@ impl CredentialPersistence for PgCredentialPersistence {
             "SELECT c.id, c.name, c.credential_key, c.state_kind, c.state_version, \
                     c.version, c.material_epoch, c.admission_epoch, c.created_at, c.updated_at, \
                     c.expires_at, c.reauth_required, c.refresh_retry_mode, \
-                    c.refresh_retry_not_before, \
+                    c.refresh_retry_not_before, c.refresh_unknown_not_before, \
                     clock_timestamp() AS backend_now, c.metadata::text AS metadata, \
                     c.record_state, c.tombstoned_at, \
                     claim.operation_kind, claim.sentinel AS operation_sentinel, \
@@ -1368,7 +1383,7 @@ impl CredentialPersistence for PgCredentialPersistence {
             "SELECT c.id, c.name, c.credential_key, c.state_kind, c.state_version, \
                     c.version, c.material_epoch, c.admission_epoch, c.created_at, c.updated_at, \
                     c.expires_at, c.reauth_required, c.refresh_retry_mode, \
-                    c.refresh_retry_not_before, \
+                    c.refresh_retry_not_before, c.refresh_unknown_not_before, \
                     clock_timestamp() AS backend_now, c.metadata::text AS metadata, \
                     c.record_state, c.tombstoned_at, \
                     claim.operation_kind, claim.sentinel AS operation_sentinel, \
@@ -1620,6 +1635,7 @@ impl CredentialPersistence for PgCredentialPersistence {
                      WHEN 1 THEN NULL
                      WHEN 2 THEN 'never'
                      WHEN 3 THEN 'not_before'
+                     ELSE NULL
                  END,
                  refresh_retry_not_before = CASE $12::SMALLINT
                      WHEN 0 THEN refresh_retry_not_before
@@ -1642,6 +1658,15 @@ impl CredentialPersistence for PgCredentialPersistence {
                      WHEN 0 THEN refresh_retry_diagnostic_code
                      WHEN 1 THEN NULL
                      ELSE $16
+                 END,
+                 refresh_unknown_attempts = CASE $12::SMALLINT
+                     WHEN 0 THEN refresh_unknown_attempts
+                     ELSE $21::INTEGER
+                 END,
+                 refresh_unknown_not_before = CASE $12::SMALLINT
+                     WHEN 0 THEN refresh_unknown_not_before
+                     WHEN 4 THEN clock_timestamp() + ($13::BIGINT * INTERVAL '1 second')
+                     ELSE NULL
                  END
              WHERE id = $1
                AND org_id = $2
@@ -1671,6 +1696,7 @@ impl CredentialPersistence for PgCredentialPersistence {
         .bind(material.is_some())
         .bind(next_admission_epoch.get())
         .bind(&scope.workspace_id)
+        .bind(retry_transition.unknown_attempts)
         .fetch_optional(&mut *transaction)
         .await;
 
@@ -1745,7 +1771,9 @@ impl CredentialPersistence for PgCredentialPersistence {
                  refresh_retry_not_before = NULL,
                  refresh_retry_phase = NULL,
                  refresh_retry_kind = NULL,
-                 refresh_retry_diagnostic_code = NULL
+                 refresh_retry_diagnostic_code = NULL,
+                 refresh_unknown_attempts = NULL,
+                 refresh_unknown_not_before = NULL
              FROM mutation_clock
              WHERE id = $1
                AND org_id = $2
@@ -1859,7 +1887,9 @@ impl CredentialPersistence for PgCredentialPersistence {
                  metadata = '{}', record_state = 'tombstoned', tombstoned_at = mutation_clock.now,
                  refresh_retry_mode = NULL, refresh_retry_not_before = NULL,
                  refresh_retry_phase = NULL, refresh_retry_kind = NULL,
-                 refresh_retry_diagnostic_code = NULL
+                 refresh_retry_diagnostic_code = NULL,
+                 refresh_unknown_attempts = NULL,
+                 refresh_unknown_not_before = NULL
              FROM mutation_clock
              WHERE org_id = $1 AND workspace_id = $5 AND id = $2 AND record_state = 'live'
                AND deleted_at IS NULL AND material_epoch = $4
@@ -1921,7 +1951,7 @@ impl CredentialPersistence for PgCredentialPersistence {
             "SELECT id, name, credential_key, state_kind, state_version,
                     version, material_epoch, admission_epoch, created_at, updated_at,
                     expires_at, reauth_required, refresh_retry_mode,
-                    refresh_retry_not_before,
+                    refresh_retry_not_before, refresh_unknown_not_before,
                     clock_timestamp() AS backend_now,
                     metadata::text AS metadata, record_state, tombstoned_at,
                     NULL::text AS operation_kind, NULL::boolean AS operation_sentinel,

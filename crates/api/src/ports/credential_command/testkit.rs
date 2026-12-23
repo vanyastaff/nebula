@@ -520,6 +520,11 @@ fn map_service_error(error: CredentialServiceError) -> CredentialGatewayError {
         CredentialServiceError::RefreshNotApplied(context) => {
             map_refresh_not_applied(context.retry())
         },
+        CredentialServiceError::RefreshUnconfirmed { retry_after } => {
+            CredentialGatewayError::RefreshUnconfirmed {
+                retry_after_secs: NonZeroU64::new(retry_after.as_secs()).unwrap_or(NonZeroU64::MIN),
+            }
+        },
         CredentialServiceError::TransientProvider(_)
         | CredentialServiceError::Provider(_)
         | CredentialServiceError::PersistenceUnavailable => CredentialGatewayError::Unavailable,
@@ -567,6 +572,20 @@ mod tests {
                 retry: CredentialGatewayRefreshRetry::After {
                     seconds: NonZeroU64::new(17).expect("test delay is non-zero"),
                 },
+            }
+        );
+    }
+
+    #[test]
+    fn test_gateway_tells_when_an_unconfirmed_refresh_is_repeated() {
+        let error = CredentialServiceError::RefreshUnconfirmed {
+            retry_after: nebula_credential::RetryDelay::from_seconds(60)
+                .expect("a minute is a valid delay"),
+        };
+        assert_eq!(
+            map_service_error(error),
+            CredentialGatewayError::RefreshUnconfirmed {
+                retry_after_secs: NonZeroU64::new(60).expect("test delay is non-zero"),
             }
         );
     }

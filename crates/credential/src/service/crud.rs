@@ -361,14 +361,12 @@ impl CredentialService {
                 Some(RefreshRetryGate::Never { .. }) => {
                     crate::CredentialLifecycleState::RefreshBlocked
                 },
-                Some(RefreshRetryGate::NotBefore { not_before, .. })
-                    if *not_before > commit.updated_at() =>
-                {
-                    crate::CredentialLifecycleState::RefreshDeferred {
-                        retry_at: *not_before,
-                    }
-                },
-                Some(RefreshRetryGate::NotBefore { .. }) => crate::CredentialLifecycleState::Ready,
+                Some(gate) => gate
+                    .not_before()
+                    .filter(|retry_at| *retry_at > commit.updated_at())
+                    .map_or(crate::CredentialLifecycleState::Ready, |retry_at| {
+                        crate::CredentialLifecycleState::RefreshDeferred { retry_at }
+                    }),
             }
         };
         Ok(CredentialHead {

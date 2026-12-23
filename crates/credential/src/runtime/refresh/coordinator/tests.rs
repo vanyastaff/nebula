@@ -1,18 +1,31 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
-use crate::RefreshNotAppliedContext;
 use chrono::Utc;
 use nebula_storage_port::store::{
     ExpiredClaim, ReauthEscalation, RefreshClaimError as RepoError, RefreshClaimReclaimer,
     SentinelEscalationPolicy,
 };
-use nebula_storage_port::{CredentialOwner, CredentialSelector};
+use nebula_storage_port::{
+    CredentialOwner, CredentialSelector, RefreshRetryBlock, RefreshRetryEvidence, RefreshRetryKind,
+    RefreshRetryPhase,
+};
 use tokio::sync::Notify;
 
 use super::*;
 
 const HEARTBEAT_OK: u8 = 0;
 const HEARTBEAT_LOST: u8 = 1;
+
+/// The gate of a credential whose refresh was refused for good.
+fn never_again() -> RefreshRetryBlock {
+    RefreshRetryBlock::Never {
+        evidence: RefreshRetryEvidence::new(
+            RefreshRetryPhase::BeforeDispatch,
+            RefreshRetryKind::ProtocolError,
+            None,
+        ),
+    }
+}
 
 fn test_selector(credential_id: CredentialId) -> CredentialSelector {
     CredentialSelector::new(CredentialOwner::from_canonical("test-owner"), credential_id)
@@ -1331,14 +1344,7 @@ async fn post_acquire_recheck_closes_stale_open_preflight_window() {
                         let gate_installed = Arc::clone(&gate_installed);
                         async move {
                             if gate_installed.load(Ordering::SeqCst) {
-                                let context = RefreshNotAppliedContext::from_spec(
-                                    crate::RefreshNotAppliedPhase::BeforeDispatch,
-                                    crate::RefreshFailureSpec::new(
-                                        crate::RefreshErrorKind::ProtocolError,
-                                        crate::RetryAdvice::Never,
-                                    ),
-                                );
-                                Ok(RefreshRecheck::Suppressed(Box::new(context)))
+                                Ok(RefreshRecheck::Suppressed(Box::new(never_again())))
                             } else {
                                 Ok(RefreshRecheck::Needed)
                             }
@@ -1361,10 +1367,10 @@ async fn post_acquire_recheck_closes_stale_open_preflight_window() {
     repo.try_claim_continue.notify_one();
 
     let outcome = task.await.expect("contender task joins");
-    let Err(RefreshError::RetrySuppressed(context)) = outcome else {
+    let Err(RefreshError::RetrySuppressed(block)) = outcome else {
         panic!("post-acquire recheck must return the typed durable block");
     };
-    assert_eq!(context.retry(), crate::RetryAdvice::Never);
+    assert_eq!(*block, never_again());
     assert_eq!(
         provider_calls.load(Ordering::SeqCst),
         0,
@@ -1399,15 +1405,7 @@ async fn l1_waiter_receives_typed_gate_written_by_winner() {
                         let gate = Arc::clone(&gate_for_recheck);
                         async move {
                             if gate.load(Ordering::SeqCst) {
-                                Ok(RefreshRecheck::Suppressed(Box::new(
-                                    RefreshNotAppliedContext::from_spec(
-                                        crate::RefreshNotAppliedPhase::BeforeDispatch,
-                                        crate::RefreshFailureSpec::new(
-                                            crate::RefreshErrorKind::ProtocolError,
-                                            crate::RetryAdvice::Never,
-                                        ),
-                                    ),
-                                )))
+                                Ok(RefreshRecheck::Suppressed(Box::new(never_again())))
                             } else {
                                 Ok(RefreshRecheck::Needed)
                             }
@@ -1439,15 +1437,7 @@ async fn l1_waiter_receives_typed_gate_written_by_winner() {
                         let gate = Arc::clone(&gate_installed);
                         async move {
                             if gate.load(Ordering::SeqCst) {
-                                Ok(RefreshRecheck::Suppressed(Box::new(
-                                    RefreshNotAppliedContext::from_spec(
-                                        crate::RefreshNotAppliedPhase::BeforeDispatch,
-                                        crate::RefreshFailureSpec::new(
-                                            crate::RefreshErrorKind::ProtocolError,
-                                            crate::RetryAdvice::Never,
-                                        ),
-                                    ),
-                                )))
+                                Ok(RefreshRecheck::Suppressed(Box::new(never_again())))
                             } else {
                                 Ok(RefreshRecheck::Needed)
                             }
@@ -1475,10 +1465,10 @@ async fn l1_waiter_receives_typed_gate_written_by_winner() {
         .expect("winner task joins")
         .expect("winner writes the gate");
     let waiter_outcome = waiter.await.expect("waiter task joins");
-    let Err(RefreshError::RetrySuppressed(context)) = waiter_outcome else {
+    let Err(RefreshError::RetrySuppressed(block)) = waiter_outcome else {
         panic!("L1 waiter must receive the exact durable retry block");
     };
-    assert_eq!(context.retry(), crate::RetryAdvice::Never);
+    assert_eq!(*block, never_again());
     assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
     assert_eq!(duplicate_calls.load(Ordering::SeqCst), 0);
 }

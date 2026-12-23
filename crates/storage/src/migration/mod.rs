@@ -1268,6 +1268,14 @@ mod tests {
     /// terminal executions. Every admitted prefix reaches 0015 first; an index
     /// changes no row, constraint or admitted state, and a build that predates
     /// 0016 refuses the schema as with every new head.
+    ///
+    /// 0017 adds the nullable `credentials.refresh_unknown_attempts` and
+    /// `refresh_unknown_not_before`, the gate of a refresh whose outcome is
+    /// unknown. Every admitted prefix reaches 0016 first; existing rows read as
+    /// "no such gate", which is what they have, and the new checks hold for
+    /// `NULL`. A retained claim of an earlier unknown outcome is not touched:
+    /// it still waits for its reconciliation. A build that predates 0017
+    /// refuses the schema, so none can overlook the gate.
     #[test]
     fn new_catalog_head_requires_explicit_admission_policy_review() {
         use crate::migration_catalog::REVIEWED_HEAD;

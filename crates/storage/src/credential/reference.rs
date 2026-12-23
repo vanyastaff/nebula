@@ -15,9 +15,9 @@ use nebula_storage_port::{
     CredentialOwner, CredentialPersistence, CredentialPersistenceError, CredentialRefreshCursor,
     CredentialRefreshHorizon, CredentialRefreshPageSize, CredentialRefreshSchedule,
     CredentialRefreshScheduleError, CredentialReplacement, CredentialSelector, CredentialTombstone,
-    CredentialVersion, DueCredentialRefresh, RefreshRetryAdmission, RefreshRetryProjection,
-    RefreshRetrySnapshot, StoredCredential, StoredCredentialHead, StoredCredentialOperationalHead,
-    StoredLiveCredential, StoredTombstonedCredential,
+    CredentialVersion, DueCredentialRefresh, RefreshRetryAdmission, RefreshRetrySnapshot,
+    StoredCredential, StoredCredentialHead, StoredCredentialOperationalHead, StoredLiveCredential,
+    StoredTombstonedCredential,
 };
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -184,43 +184,6 @@ impl CredentialRefreshSchedule for ReferenceCredentialPersistence {
     }
 }
 
-fn project_head(
-    live: &StoredLiveCredential,
-    backend_now: chrono::DateTime<chrono::Utc>,
-) -> Result<StoredCredentialHead, CredentialPersistenceError> {
-    let refresh_retry = match live.refresh_retry_gate() {
-        None => None,
-        Some(nebula_storage_port::RefreshRetryGate::Never { .. }) => {
-            Some(RefreshRetryProjection::Never)
-        },
-        Some(nebula_storage_port::RefreshRetryGate::NotBefore { not_before, .. })
-            if *not_before <= backend_now =>
-        {
-            None
-        },
-        Some(nebula_storage_port::RefreshRetryGate::NotBefore { not_before, .. }) => {
-            Some(RefreshRetryProjection::NotBefore {
-                not_before: *not_before,
-            })
-        },
-    };
-    StoredCredentialHead::new_with_refresh_retry(
-        live.credential_id(),
-        live.name().map(str::to_owned),
-        live.credential_key().to_owned(),
-        live.state_kind().to_owned(),
-        live.state_version(),
-        live.version(),
-        live.material_epoch(),
-        live.created_at(),
-        live.updated_at(),
-        live.expires_at(),
-        live.reauth_required(),
-        refresh_retry,
-        live.metadata().clone(),
-    )
-}
-
 impl fmt::Debug for ReferenceCredentialPersistence {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("ReferenceCredentialPersistence")
@@ -382,7 +345,7 @@ impl CredentialPersistence for ReferenceCredentialPersistence {
     ) -> Result<StoredCredentialHead, CredentialPersistenceError> {
         let record = self.get(selector).await?;
         match record {
-            StoredCredential::Live(live) => project_head(&live, self.backend_now()),
+            StoredCredential::Live(live) => Ok(StoredCredentialHead::at(&live, self.backend_now())),
             StoredCredential::Tombstoned(_) => Err(CredentialPersistenceError::NotFound),
         }
     }
@@ -418,7 +381,7 @@ impl CredentialPersistence for ReferenceCredentialPersistence {
         let StoredCredential::Live(live) = &owned.record else {
             return Err(CredentialPersistenceError::NotFound);
         };
-        let head = project_head(live, self.backend_now())?;
+        let head = StoredCredentialHead::at(live, self.backend_now());
         Ok(StoredCredentialOperationalHead::new(
             head,
             owned.open_status(live),
@@ -441,13 +404,10 @@ impl CredentialPersistence for ReferenceCredentialPersistence {
                 if state_kind.is_some_and(|kind| live.state_kind() != kind) {
                     return None;
                 }
-                Some((|| {
-                    let head = project_head(live, self.backend_now())?;
-                    Ok(StoredCredentialOperationalHead::new(
-                        head,
-                        owned.open_status(live),
-                    ))
-                })())
+                Some(Ok(StoredCredentialOperationalHead::new(
+                    StoredCredentialHead::at(live, self.backend_now()),
+                    owned.open_status(live),
+                )))
             })
             .collect()
     }
@@ -732,8 +692,8 @@ impl CredentialPersistence for ReferenceCredentialPersistence {
             .filter(|owned| &owned.owner == owner)
             .filter_map(|owned| owned.record.as_live())
             .filter(|live| state_kind.is_none_or(|kind| live.state_kind() == kind))
-            .map(|live| project_head(live, self.backend_now()))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|live| StoredCredentialHead::at(live, self.backend_now()))
+            .collect::<Vec<_>>();
         heads.sort_unstable_by_key(StoredCredentialHead::credential_id);
         Ok(heads)
     }

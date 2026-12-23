@@ -1,58 +1,98 @@
-//! Conversion between integration-facing refresh evidence and the structural
-//! persistence retry gate.
+//! When a refresh that did not bring new material may be sent again: the block
+//! for each result, and its installation as the durable gate of the credential.
+
+use std::{num::NonZeroU8, time::Duration};
 
 use nebula_storage_port::{
     CredentialMaterialTransition, CredentialPersistence, CredentialPersistenceError,
     CredentialReplacement, CredentialSelector, MaterialUpdate, RefreshRetryAdmission,
-    RefreshRetryBlock, RefreshRetryEvidence, RefreshRetryTransition, StoredCredential,
-    StoredLiveCredential,
+    RefreshRetryBlock, RefreshRetryDelay, RefreshRetryEvidence, RefreshRetryGate,
+    RefreshRetryTransition, StoredCredential, StoredLiveCredential,
 };
 
-use crate::error::{RefreshFailureSpec, RefreshNotAppliedContext, RetryAdvice};
+use crate::error::{RefreshNotAppliedContext, RetryAdvice};
 
-/// Convert one proof-bearing exact failure into a structural CAS transition.
-pub(crate) fn transition_from_context(
-    context: &RefreshNotAppliedContext,
-) -> RefreshRetryTransition {
-    let evidence = evidence_from_context(context);
-    match context.retry() {
-        RetryAdvice::Never => RefreshRetryTransition::SetNever { evidence },
-        RetryAdvice::After(delay) => RefreshRetryTransition::SetAfter { delay, evidence },
-    }
-}
+/// Pause before a refresh whose outcome is unknown is sent again. It doubles
+/// with every attempt in a row that ends this way, up to the longest.
+const FIRST_UNKNOWN_OUTCOME_PAUSE: Duration = Duration::from_mins(1);
+const LONGEST_UNKNOWN_OUTCOME_PAUSE: Duration = Duration::from_mins(15);
 
-/// Reconstruct the typed exact failure from backend-clock gate admission.
-pub(crate) fn context_from_block(block: RefreshRetryBlock) -> RefreshNotAppliedContext {
-    let (evidence, retry) = match block {
-        RefreshRetryBlock::Never { evidence } => (evidence, RetryAdvice::Never),
-        RefreshRetryBlock::After {
-            remaining,
-            evidence,
-        } => (evidence, RetryAdvice::After(remaining)),
-    };
-
-    let mut spec = RefreshFailureSpec::new(evidence.kind(), retry);
-    if let Some(code) = evidence.diagnostic_code() {
-        spec = spec.with_diagnostic_code(code.clone());
-    }
-    RefreshNotAppliedContext::from_spec(evidence.phase(), spec)
-}
-
-fn evidence_from_context(context: &RefreshNotAppliedContext) -> RefreshRetryEvidence {
-    RefreshRetryEvidence::new(
+/// The block for a refresh that was proven not to have been applied.
+pub(crate) fn block_refused(
+    mut context: RefreshNotAppliedContext,
+    minimum_backoff: Duration,
+) -> RefreshRetryBlock {
+    context.apply_min_retry_backoff(minimum_backoff);
+    let evidence = RefreshRetryEvidence::new(
         context.phase(),
         context.kind(),
         context.diagnostic_code().cloned(),
-    )
+    );
+    match context.retry() {
+        RetryAdvice::Never => RefreshRetryBlock::Never { evidence },
+        RetryAdvice::After(remaining) => RefreshRetryBlock::After {
+            remaining,
+            evidence,
+        },
+    }
+}
+
+/// The block for a refresh whose outcome is unknown, given the gate that let it
+/// through.
+///
+/// The same request goes out again after the pause. If the lost one did take
+/// effect at a provider that replaces the refresh token each time, the provider
+/// rejects the repeat, and the credential asks for a new login.
+pub(crate) fn block_unknown_outcome(
+    previous: Option<&RefreshRetryGate>,
+    minimum_backoff: Duration,
+) -> RefreshRetryBlock {
+    let attempts = match previous {
+        Some(RefreshRetryGate::OutcomeUnknown { attempts, .. }) => attempts.saturating_add(1),
+        _ => NonZeroU8::MIN,
+    };
+    let doublings = u32::from(attempts.get() - 1);
+    let pause = 2_u32
+        .checked_pow(doublings)
+        .and_then(|factor| FIRST_UNKNOWN_OUTCOME_PAUSE.checked_mul(factor))
+        .map_or(LONGEST_UNKNOWN_OUTCOME_PAUSE, |pause| {
+            pause.min(LONGEST_UNKNOWN_OUTCOME_PAUSE)
+        });
+    RefreshRetryBlock::OutcomeUnknown {
+        remaining: RefreshRetryDelay::saturating(pause.max(minimum_backoff)),
+        attempts,
+    }
+}
+
+fn transition_to(block: &RefreshRetryBlock) -> RefreshRetryTransition {
+    match block {
+        RefreshRetryBlock::Never { evidence } => RefreshRetryTransition::SetNever {
+            evidence: evidence.clone(),
+        },
+        RefreshRetryBlock::After {
+            remaining,
+            evidence,
+        } => RefreshRetryTransition::SetAfter {
+            delay: *remaining,
+            evidence: evidence.clone(),
+        },
+        RefreshRetryBlock::OutcomeUnknown {
+            remaining,
+            attempts,
+        } => RefreshRetryTransition::SetOutcomeUnknown {
+            delay: *remaining,
+            attempts: *attempts,
+        },
+    }
 }
 
 const MAX_DISPLAY_RACE_RETRIES: usize = 3;
 
-/// Result of durably installing a proof-bearing retry gate.
+/// Result of durably installing a retry gate.
 pub(crate) enum RetryGateWrite {
     /// The requested gate, or an equivalent already-authoritative gate for the
     /// same refresh material, is now durable.
-    Applied(Box<RefreshNotAppliedContext>),
+    Applied(Box<RefreshRetryBlock>),
     /// A newer credential-material epoch superseded the attempted gate.
     Superseded(CredentialPersistenceError),
     /// Persistence definitely rejected the gate transition.
@@ -83,20 +123,18 @@ pub(crate) enum ReauthWrite {
 /// still identifies the same refresh authority. Material replacement advances
 /// that epoch even when the serialized bytes happen to be identical and
 /// supersedes the old provider result. Repeated display churn is bounded and
-/// fails closed so it cannot turn an exact no-effect result into an immediate
-/// duplicate provider request.
+/// fails closed so it cannot turn a result into an immediate duplicate provider
+/// request.
 pub(crate) async fn persist_retry_gate<S>(
     store: &S,
     selector: &CredentialSelector,
     observed: StoredLiveCredential,
-    mut context: Box<RefreshNotAppliedContext>,
-    minimum_backoff: std::time::Duration,
+    block: RefreshRetryBlock,
 ) -> RetryGateWrite
 where
     S: CredentialPersistence + ?Sized,
 {
-    context.apply_min_retry_backoff(minimum_backoff);
-    let transition = transition_from_context(&context);
+    let transition = transition_to(&block);
     let baseline_epoch = observed.material_epoch();
     let mut current = observed;
     let mut last_conflict = None;
@@ -105,7 +143,7 @@ where
         let replacement =
             unchanged_replacement(&current, current.reauth_required(), transition.clone());
         match store.replace(selector, replacement).await {
-            Ok(_) => return RetryGateWrite::Applied(context),
+            Ok(_) => return RetryGateWrite::Applied(Box::new(block)),
             Err(CredentialPersistenceError::OutcomeUnknown) => {
                 return RetryGateWrite::OutcomeUnknown;
             },
@@ -127,9 +165,7 @@ where
                 match store.refresh_retry_snapshot(selector).await {
                     Ok(snapshot) => match snapshot.admission() {
                         RefreshRetryAdmission::Blocked(block) => {
-                            return RetryGateWrite::Applied(Box::new(context_from_block(
-                                block.clone(),
-                            )));
+                            return RetryGateWrite::Applied(Box::new(block.clone()));
                         },
                         RefreshRetryAdmission::Open => current = latest,
                     },
@@ -231,79 +267,110 @@ fn same_refresh_authority(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use chrono::Utc;
 
-    use nebula_storage_port::{
-        RefreshRetryBlock, RefreshRetryDiagnosticCode, RefreshRetryKind, RefreshRetryPhase,
-        RefreshRetryTransition,
-    };
-
-    use super::{context_from_block, transition_from_context};
+    use super::*;
     use crate::error::{
-        RefreshDiagnosticCode, RefreshErrorKind, RefreshFailureSpec, RefreshNotAppliedContext,
-        RefreshNotAppliedPhase, RetryAdvice, RetryDelay,
+        RefreshDiagnosticCode, RefreshErrorKind, RefreshFailureSpec, RefreshNotAppliedPhase,
+        RetryDelay,
     };
 
-    #[test]
-    fn credential_brands_are_the_storage_port_primitives() {
-        let delay = RetryDelay::new(Duration::from_millis(1_001))
-            .expect("canonical delay rounds conservatively");
+    fn refusal(retry: RetryAdvice) -> RefreshNotAppliedContext {
         let code = RefreshDiagnosticCode::parse("oauth.server_error")
             .expect("fixed diagnostic code is valid");
-        let context = RefreshNotAppliedContext::from_spec(
+        RefreshNotAppliedContext::from_spec(
             RefreshNotAppliedPhase::ProviderConfirmedNotApplied,
-            RefreshFailureSpec::new(
-                RefreshErrorKind::ProviderUnavailable,
-                RetryAdvice::After(delay),
-            )
-            .with_diagnostic_code(code.clone()),
-        );
+            RefreshFailureSpec::new(RefreshErrorKind::ProviderUnavailable, retry)
+                .with_diagnostic_code(code),
+        )
+    }
 
-        let transition = transition_from_context(&context);
-        let RefreshRetryTransition::SetAfter {
-            delay: stored_delay,
-            evidence,
-        } = transition
-        else {
-            panic!("timed advice must install a timed gate");
-        };
-
-        assert_eq!(stored_delay, delay);
-        assert_eq!(
-            evidence.phase(),
-            RefreshRetryPhase::ProviderConfirmedNotApplied
-        );
-        assert_eq!(evidence.kind(), RefreshRetryKind::ProviderUnavailable);
-        assert_eq!(
-            evidence
-                .diagnostic_code()
-                .map(RefreshRetryDiagnosticCode::as_str),
-            Some(code.as_str())
-        );
+    fn seconds(seconds: u64) -> RetryDelay {
+        RetryDelay::from_seconds(seconds).expect("test delay is in range")
     }
 
     #[test]
-    fn durable_block_reuses_the_same_validated_values_infallibly() {
-        let remaining = RetryDelay::new(Duration::from_secs(7)).expect("test delay is in range");
-        let code =
-            RefreshDiagnosticCode::parse("oauth.retry").expect("fixed diagnostic code is valid");
-        let block = RefreshRetryBlock::After {
-            remaining,
-            evidence: nebula_storage_port::RefreshRetryEvidence::new(
+    fn a_refusal_keeps_its_proof_and_its_advice() {
+        let evidence = RefreshRetryEvidence::new(
+            RefreshNotAppliedPhase::ProviderConfirmedNotApplied,
+            RefreshErrorKind::ProviderUnavailable,
+            RefreshDiagnosticCode::parse("oauth.server_error").ok(),
+        );
+
+        let after = block_refused(refusal(RetryAdvice::After(seconds(7))), Duration::ZERO);
+        assert_eq!(
+            transition_to(&after),
+            RefreshRetryTransition::SetAfter {
+                delay: seconds(7),
+                evidence: evidence.clone(),
+            }
+        );
+        let never = block_refused(refusal(RetryAdvice::Never), Duration::from_mins(1));
+        assert_eq!(
+            transition_to(&never),
+            RefreshRetryTransition::SetNever { evidence }
+        );
+        // The type of the credential may ask for more patience.
+        assert!(matches!(
+            block_refused(refusal(RetryAdvice::After(seconds(7))), Duration::from_mins(1)),
+            RefreshRetryBlock::After { remaining, .. } if remaining == seconds(60)
+        ));
+    }
+
+    #[test]
+    fn the_pause_after_an_unknown_outcome_doubles_up_to_a_quarter_of_an_hour() {
+        let mut gate = None;
+        let mut pauses = Vec::new();
+        for _ in 0..300 {
+            let block = block_unknown_outcome(gate.as_ref(), Duration::ZERO);
+            let RefreshRetryBlock::OutcomeUnknown {
+                remaining,
+                attempts,
+            } = block
+            else {
+                panic!("an unknown outcome has no proof");
+            };
+            assert_eq!(
+                transition_to(&block),
+                RefreshRetryTransition::SetOutcomeUnknown {
+                    delay: remaining,
+                    attempts,
+                }
+            );
+            pauses.push(remaining.as_secs() / 60);
+            gate = Some(RefreshRetryGate::OutcomeUnknown {
+                not_before: Utc::now(),
+                attempts,
+            });
+        }
+        assert_eq!(pauses[..6], [1, 2, 4, 8, 15, 15]);
+        assert!(pauses[6..].iter().all(|minutes| *minutes == 15));
+    }
+
+    #[test]
+    fn an_unknown_outcome_after_a_refusal_counts_from_one() {
+        let refused = RefreshRetryGate::NotBefore {
+            not_before: Utc::now(),
+            evidence: RefreshRetryEvidence::new(
                 RefreshNotAppliedPhase::BeforeDispatch,
                 RefreshErrorKind::TransientNetwork,
-                Some(code.clone()),
+                None,
             ),
         };
-
-        let context = context_from_block(block);
-
-        assert_eq!(context.phase(), RefreshNotAppliedPhase::BeforeDispatch);
-        assert_eq!(context.kind(), RefreshErrorKind::TransientNetwork);
-        assert_eq!(context.retry(), RetryAdvice::After(remaining));
         assert_eq!(
-            context.diagnostic_code().map(RefreshDiagnosticCode::as_str),
-            Some(code.as_str())
+            block_unknown_outcome(Some(&refused), Duration::ZERO),
+            RefreshRetryBlock::OutcomeUnknown {
+                remaining: seconds(60),
+                attempts: NonZeroU8::MIN,
+            }
+        );
+        assert_eq!(
+            block_unknown_outcome(None, Duration::from_hours(1)),
+            RefreshRetryBlock::OutcomeUnknown {
+                remaining: seconds(3600),
+                attempts: NonZeroU8::MIN,
+            },
+            "the credential type may ask for a longer pause"
         );
     }
 }

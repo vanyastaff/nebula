@@ -637,7 +637,9 @@ impl RefreshClaimReclaimer for PgRefreshClaimRepo {
                                              refresh_retry_not_before = NULL, \
                                              refresh_retry_phase = NULL, \
                                              refresh_retry_kind = NULL, \
-                                             refresh_retry_diagnostic_code = NULL \
+                                             refresh_retry_diagnostic_code = NULL, \
+                                             refresh_unknown_attempts = NULL, \
+                                             refresh_unknown_not_before = NULL \
                                          WHERE org_id = $1 AND workspace_id = $6 AND id = $2 \
                                            AND record_state = 'live' AND reauth_required = FALSE \
                                          RETURNING version, material_epoch",
@@ -825,7 +827,8 @@ impl RefreshClaimAdjudicator for PgRefreshClaimRepo {
                              reauth_required = FALSE, metadata = '{}', record_state = 'tombstoned', \
                              tombstoned_at = mutation_clock.now, refresh_retry_mode = NULL, \
                              refresh_retry_not_before = NULL, refresh_retry_phase = NULL, \
-                             refresh_retry_kind = NULL, refresh_retry_diagnostic_code = NULL \
+                             refresh_retry_kind = NULL, refresh_retry_diagnostic_code = NULL, \
+                             refresh_unknown_attempts = NULL, refresh_unknown_not_before = NULL \
                              FROM mutation_clock \
                              WHERE org_id = $1 AND workspace_id = $5 AND id = $2 \
                                AND record_state = 'live' AND version = $4",

@@ -470,7 +470,10 @@ automatic execution-time refresh.
 tokens or storage mutation authority. Refresh/revoke is single-flight in-process and across
 replicas. The durable claim is marked `RefreshInFlight` before provider egress; caller
 cancellation cannot cancel the owned provider→persistence section. A confirmed result may release
-the exact claim, while an ambiguous or post-provider unpersisted result retains it. Once expired,
+the exact claim. So may a refresh the provider answered with a server error or not at all, once a
+pause is stored on the credential: the same refresh is sent again after 1, 2, 4, 8 and then every
+15 minutes, and a grant the lost answer had used up ends in `ReauthRequired`. A revoke with an
+unknown outcome and a post-provider unpersisted result retain the claim. Once expired,
 that row is durable poison: it records one incident by claim UUID, denies all provider replay, and
 requires an explicit owner-qualified reconciliation command. The N-in-window sentinel threshold
 is evaluated inside the same owner-qualified storage transaction that records the incident. When

@@ -91,7 +91,10 @@ fn exact_failure_disposition(
         CredentialServiceError::OperationBlocked { .. } => {
             Some(ScheduledRefreshDisposition::ReconciliationRequired)
         },
-        CredentialServiceError::OutcomeUnknown => Some(ScheduledRefreshDisposition::OutcomeUnknown),
+        CredentialServiceError::RefreshUnconfirmed { .. }
+        | CredentialServiceError::OutcomeUnknown => {
+            Some(ScheduledRefreshDisposition::OutcomeUnknown)
+        },
         CredentialServiceError::RefreshReconciliationRequired => {
             Some(ScheduledRefreshDisposition::ReconciliationRequired)
         },

@@ -333,6 +333,37 @@ fn refresh_not_applied_after_is_a_fixed_409_with_retry_after() {
 }
 
 #[test]
+fn an_unconfirmed_refresh_is_a_fixed_409_with_retry_after() {
+    use nebula_error::Classify;
+
+    let error = ApiError::CredentialRefreshUnconfirmed {
+        retry_after_secs: NonZeroU64::new(60).expect("test delay is non-zero"),
+    };
+    let (status, problem) = error.to_problem_details();
+
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error.category(), nebula_error::ErrorCategory::Conflict);
+    assert_eq!(error.code().as_str(), "API:CREDENTIAL_REFRESH_UNCONFIRMED");
+    assert!(error.is_retryable());
+    assert_eq!(
+        problem.type_uri,
+        "https://nebula.dev/problems/credential-refresh-unconfirmed"
+    );
+    assert_eq!(problem.title, "Credential Refresh Unconfirmed");
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some(
+            "The provider answered with a server error or not at all. The credential is unchanged, \
+             and the refresh is repeated automatically after the Retry-After delay."
+        )
+    );
+    assert_eq!(
+        error.into_response().headers().get(header::RETRY_AFTER),
+        Some(&axum::http::HeaderValue::from_static("60"))
+    );
+}
+
+#[test]
 fn refresh_reconciliation_required_is_a_fixed_non_retryable_409() {
     use nebula_error::Classify;
 

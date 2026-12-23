@@ -128,6 +128,24 @@ pub enum ApiError {
         retry_after_secs: NonZeroU64,
     },
 
+    /// The provider answered a refresh with a server error or not at all, so
+    /// it may or may not have carried it out (409).
+    ///
+    /// The credential is unchanged. The refresh is sent again by itself after
+    /// the delay, which HTTP `Retry-After` carries.
+    #[classify(
+        category = "conflict",
+        code = "API:CREDENTIAL_REFRESH_UNCONFIRMED",
+        retryable = true
+    )]
+    #[error(
+        "Credential refresh was not confirmed; it is repeated after {retry_after_secs} seconds"
+    )]
+    CredentialRefreshUnconfirmed {
+        /// Validated non-zero whole-second delay.
+        retry_after_secs: NonZeroU64,
+    },
+
     /// The refresh outcome is known, but durable local finalization
     /// definitely failed (409).
     ///
@@ -477,6 +495,9 @@ impl ApiError {
             Self::CredentialRefreshNotAppliedAfter { .. } => {
                 credential_problem(CredentialProblem::RefreshRetryDelayed)
             },
+            Self::CredentialRefreshUnconfirmed { .. } => {
+                credential_problem(CredentialProblem::RefreshUnconfirmed)
+            },
             Self::CredentialRefreshReconciliationRequired => {
                 credential_problem(CredentialProblem::RefreshReconciliationRequired)
             },
@@ -676,6 +697,7 @@ enum CredentialProblem {
     ReauthenticationRequired,
     RefreshNotApplied,
     RefreshRetryDelayed,
+    RefreshUnconfirmed,
     RefreshReconciliationRequired,
     AcquisitionReconciliationRequired,
     StateRefused,
@@ -710,6 +732,11 @@ fn credential_problem(error: CredentialProblem) -> (StatusCode, ProblemDetails) 
             "credential-refresh-not-applied",
             "Credential Refresh Not Applied",
             "The credential refresh was not applied. Retry only after the Retry-After delay.",
+        ),
+        CredentialProblem::RefreshUnconfirmed => (
+            "credential-refresh-unconfirmed",
+            "Credential Refresh Unconfirmed",
+            "The provider answered with a server error or not at all. The credential is unchanged, and the refresh is repeated automatically after the Retry-After delay.",
         ),
         CredentialProblem::RefreshReconciliationRequired => (
             "credential-refresh-reconciliation-required",
@@ -1035,7 +1062,8 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, problem) = self.to_problem_details();
         let retry_after_secs = match &self {
-            Self::CredentialRefreshNotAppliedAfter { retry_after_secs } => Some(*retry_after_secs),
+            Self::CredentialRefreshNotAppliedAfter { retry_after_secs }
+            | Self::CredentialRefreshUnconfirmed { retry_after_secs } => Some(*retry_after_secs),
             _ => None,
         };
 

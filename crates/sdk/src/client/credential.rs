@@ -651,6 +651,9 @@ pub mod v1 {
         /// current one; the decision was not applied. Read the lifecycle state
         /// for the current incident and establish its outcome separately.
         ReconciliationStaleIncident,
+        /// The provider answered a refresh with a server error or not at all.
+        /// The server repeats it by itself after `Retry-After`.
+        RefreshUnconfirmed,
     }
 
     impl CredentialProblemKind {
@@ -675,6 +678,9 @@ pub mod v1 {
                 },
                 "https://nebula.dev/problems/credential-reconciliation-stale-incident" => {
                     Self::ReconciliationStaleIncident
+                },
+                "https://nebula.dev/problems/credential-refresh-unconfirmed" => {
+                    Self::RefreshUnconfirmed
                 },
                 "https://nebula.dev/problems/outcome-unknown" => Self::OutcomeUnknown,
                 _ => Self::Other,
@@ -702,6 +708,7 @@ pub mod v1 {
                 Self::ReconciliationStaleIncident => {
                     Some("API:CREDENTIAL_RECONCILIATION_STALE_INCIDENT")
                 },
+                Self::RefreshUnconfirmed => Some("API:CREDENTIAL_REFRESH_UNCONFIRMED"),
                 Self::OutcomeUnknown => Some("API:OUTCOME_UNKNOWN"),
                 Self::Other => None,
             }
@@ -1071,6 +1078,20 @@ mod tests {
         assert_eq!(
             acquisition.credential_kind().code(),
             Some("API:CREDENTIAL_ACQUISITION_RECONCILIATION_REQUIRED")
+        );
+        let unconfirmed: ProblemDetails = serde_json::from_value(json!({
+            "type": "https://nebula.dev/problems/credential-refresh-unconfirmed",
+            "title": "ignored",
+            "status": 409
+        }))
+        .expect("unconfirmed refresh problem decodes");
+        assert_eq!(
+            unconfirmed.credential_kind(),
+            CredentialProblemKind::RefreshUnconfirmed
+        );
+        assert_eq!(
+            unconfirmed.credential_kind().code(),
+            Some("API:CREDENTIAL_REFRESH_UNCONFIRMED")
         );
         let state_refused: ProblemDetails = serde_json::from_value(json!({
             "type": "https://nebula.dev/problems/credential-state-refused",

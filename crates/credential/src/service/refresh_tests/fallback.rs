@@ -89,41 +89,40 @@ async fn an_outage_before_dispatch_is_reported_once_the_material_has_expired() {
 }
 
 /// The stored token still looks usable, but the provider may already have
-/// replaced it, and nobody would come back to find out.
+/// replaced it, and nothing durable says so.
 #[tokio::test]
 async fn usable_material_never_hides_a_failure_after_dispatch() {
     for (answer, store_error, code) in [
         (
             ProviderAnswer::ResponseLost,
-            None,
+            CredentialPersistenceError::Unavailable,
             "CREDENTIAL_SERVICE:OUTCOME_UNKNOWN",
         ),
         (
             ProviderAnswer::Success,
-            Some(CredentialPersistenceError::Unavailable),
+            CredentialPersistenceError::Unavailable,
             "CREDENTIAL_SERVICE:REFRESH_POST_PROVIDER_PERSISTENCE",
         ),
         (
             ProviderAnswer::Success,
-            Some(CredentialPersistenceError::OutcomeUnknown),
+            CredentialPersistenceError::OutcomeUnknown,
             "CREDENTIAL_SERVICE:OUTCOME_UNKNOWN",
         ),
         (
             ProviderAnswer::InvalidGrant,
-            Some(CredentialPersistenceError::Unavailable),
+            CredentialPersistenceError::Unavailable,
             "CREDENTIAL_SERVICE:REAUTH_DECISION_FINALIZATION",
         ),
         (
             ProviderAnswer::InvalidClient,
-            Some(CredentialPersistenceError::Unavailable),
+            CredentialPersistenceError::Unavailable,
             "CREDENTIAL_SERVICE:REFRESH_RETRY_GATE_FINALIZATION",
         ),
     ] {
-        let row = usable_oauth2_row();
-        let store = Arc::new(match store_error {
-            Some(error) => ScriptedStore::failing_replace(row, error),
-            None => ScriptedStore::new(row),
-        });
+        let store = Arc::new(ScriptedStore::failing_replace(
+            usable_oauth2_row(),
+            store_error,
+        ));
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(answer));
 
@@ -138,6 +137,31 @@ async fn usable_material_never_hides_a_failure_after_dispatch() {
         assert_eq!(provider.call_count(), 1, "{answer:?}");
         claims.assert_retained().await;
     }
+}
+
+/// The refresh is sent again by itself, and the stored token serves until it
+/// expires. Whoever asked for the refresh still hears that it did not happen.
+#[tokio::test]
+async fn usable_material_keeps_working_after_an_unconfirmed_refresh() {
+    let store = Arc::new(ScriptedStore::new(usable_oauth2_row()));
+    let claims = Arc::new(ScriptedClaims::default());
+    let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::ServerError));
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
+
+    let error = replica
+        .refresh()
+        .await
+        .expect_err("the provider did not confirm the refresh");
+
+    assert_classified(
+        &error,
+        "CREDENTIAL_SERVICE:REFRESH_UNCONFIRMED",
+        ErrorCategory::External,
+        true,
+    );
+    claims.assert_released().await;
+    let projected = replica.project::<OAuth2Credential>().await;
+    assert!(projected.is_ok(), "the stored token has not expired");
 }
 
 #[tokio::test(start_paused = true)]

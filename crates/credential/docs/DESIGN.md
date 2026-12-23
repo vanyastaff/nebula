@@ -179,44 +179,51 @@ Coordinated refresh has an explicit irreversible boundary: the L2 claim is marke
 replacement run in an owned task. Caller cancellation, caller-wait timeout, and heartbeat loss do
 not cancel that task or release L1/L2 early. A lost commit acknowledgement, or a definite
 post-provider encoding/persistence failure, stops heartbeat but retains the sentinel claim.
+
+A refresh without a proven outcome is repeated. Provider transport/read failure, a server error, a
+malformed successful response, and an opaque integration error do not say whether the grant was
+used, and nothing was stored, so asking again is the only way to find out. Before the claim is
+released, a pause is committed with the credential row (`RefreshRetryGate::OutcomeUnknown`): 1
+minute, doubled by every attempt in a row that ends this way, 15 minutes at most, and never less
+than `RefreshPolicy::min_retry_backoff`. The gate binds every replica and survives a restart; any
+new material, refusal, or reauthentication decision ends the count. When the lost answer had
+rotated the grant, the provider rejects the repeat with `invalid_grant` and the credential asks for
+a new login, which it would have needed anyway. The caller gets the retryable `RefreshUnconfirmed`
+with the pause, and the stored token serves until it expires. If the pause cannot be stored, the
+claim is retained and the result is `OutcomeUnknown`.
+
 The credential implementation receives one move-only `RefreshAttempt`: consuming it through
 `dispatch` destroys the pre-dispatch witness, a failed dispatch yields only outcome-unknown
 evidence, and only a complete-response proof can classify a provider rejection or prove no effect.
 Providerless local completion is explicit, and a local result that cannot be encoded or stored
 releases the claim: there is no provider effect to reconcile. Coalescing, persistence, and claim
 disposition are framework-owned and cannot be synthesized by an integration.
-After TTL, storage keeps an expired `RefreshInFlight` row as durable fail-closed poison:
-`try_claim` returns `OutcomeUnknown`, provider dispatch remains forbidden, and the reclaim sweep
-atomically records evidence without deleting the row. The owner-qualified reclaimer evaluates the
-sentinel window in that same transaction; crossing the threshold advances revision and material
-epoch, clears stale retry evidence, and commits `reauth_required`. Metrics, audit, and EventBus
-notifications consume the committed result and are never the source of truth. Provider
-transport/read failure, a malformed
-successful response, and an opaque integration error are likewise
-`OutcomeUnknown`: dispatch began, so lack of a complete acknowledgement cannot prove the rotating
-grant survived. Exact `invalid_grant` is instead persisted as `reauth_required`; missing local
-refresh material is classified separately and performs no transport dispatch. Ambiguous and
-post-provider outcomes are non-retryable to the originating caller. This is storm containment, not
-provider-side exactly-once: explicit, authorized reconciliation of poisoned operations now ships as
-the owner-qualified credential reconcile command, and elapsed time alone never grants replay
-authority. A live critical task with no exact disposition deliberately keeps heartbeating
-fail-closed; cancelling it cannot prove the provider did not consume the grant.
+After TTL, storage keeps an expired `RefreshInFlight` row as durable fail-closed poison: `try_claim`
+returns `OutcomeUnknown`, provider dispatch remains forbidden, and the reclaim sweep atomically
+records evidence without deleting the row. The owner-qualified reclaimer evaluates the sentinel
+window in that same transaction; crossing the threshold advances revision and material epoch, clears
+stale retry evidence, and commits `reauth_required`. Metrics, audit, and EventBus notifications
+consume the committed result and are never the source of truth. Exact `invalid_grant` is persisted
+as `reauth_required`; missing local refresh material is classified separately and performs no
+transport dispatch. Outcomes that retain the claim are non-retryable to the originating caller. This
+is storm containment, not provider-side exactly-once: explicit, authorized reconciliation of
+poisoned operations now ships as the owner-qualified credential reconcile command, and elapsed time
+alone never grants replay authority. A live critical task with no exact disposition deliberately
+keeps heartbeating fail-closed; cancelling it cannot prove the provider did not consume the grant.
 
 The authenticated management `refresh` and `revoke` commands use the same owned L1/L2 boundary.
-Their erased integration closures are invoked at most once: an opaque error after entry is
-`OutcomeUnknown`, while a definite local encode/CAS/tombstone failure after provider success is
-operation-specific `RefreshPostProviderPersistence` or
-`RevokePostProviderPersistence` at the service boundary (the integration-facing
-`CredentialError::PostProviderPersistence` remains operation-generic).
-Concurrent callers coalesce, re-check the observed refresh-authority epoch or
-revoke CAS version as appropriate, and never repeat provider work merely
-because the first caller disconnected. The payload-free L1 signal preserves
-exactness: a definite retry-unsafe winner yields an operation-specific
-reconciliation error to waiters, while only a genuinely unknown or abnormal
-completion yields `OutcomeUnknown`. Durable reauthentication advances the
-material epoch and clears old retry evidence, so a stale gate finalizer cannot
-reattach to a rejected grant. Refresh fallback to still-valid material is
-permitted only for coordination failures proven to occur before provider
+Their erased integration closures are invoked at most once per command: an opaque error after entry
+is `OutcomeUnknown` for a revoke and pauses a refresh as described above, while a definite local
+encode/CAS/tombstone failure after provider success is operation-specific
+`RefreshPostProviderPersistence` or `RevokePostProviderPersistence` at the service boundary (the
+integration-facing `CredentialError::PostProviderPersistence` remains operation-generic). Concurrent
+callers coalesce, re-check the observed refresh-authority epoch or revoke CAS version as
+appropriate, and never repeat provider work merely because the first caller disconnected. The
+payload-free L1 signal preserves exactness: a definite retry-unsafe winner yields an
+operation-specific reconciliation error to waiters, while only a genuinely unknown or abnormal
+completion yields `OutcomeUnknown`. Durable reauthentication advances the material epoch and clears
+old retry evidence, so a stale gate finalizer cannot reattach to a rejected grant. Refresh fallback
+to still-valid material is permitted only for coordination failures proven to occur before provider
 dispatch.
 
 Encryption binds the
