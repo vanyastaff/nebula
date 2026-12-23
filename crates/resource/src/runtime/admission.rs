@@ -545,6 +545,12 @@ impl AdmissionCell {
         self.suspended.load(Ordering::Acquire)
     }
 
+    /// [`suspension`](Self::suspension) for a hot path: no lock while
+    /// admitting.
+    pub(crate) fn suspension_if_any(&self) -> Option<CredentialSuspension> {
+        self.is_suspended().then(|| self.suspension()).flatten()
+    }
+
     /// The suspended slots and their reasons, or `None` when admitting.
     pub(crate) fn suspension(&self) -> Option<CredentialSuspension> {
         let gate = self.gate();

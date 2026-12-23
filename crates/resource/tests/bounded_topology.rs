@@ -452,6 +452,8 @@ struct Port {
     slow_open: Arc<AtomicBool>,
     opening: Arc<tokio::sync::Notify>,
     open_gate: Arc<tokio::sync::Notify>,
+    /// While set, resetting a session between two leases panics.
+    panic_reset: Arc<AtomicBool>,
     /// While set, closing a session frees the port and then panics.
     panic_close: Arc<AtomicBool>,
     /// While set, closing a session waits for `close_gate`.
@@ -500,7 +502,13 @@ impl Provider for Port {
 }
 
 nebula_resource::no_credential_slots!(Port);
-impl BoundedProvider for Port {}
+
+impl BoundedProvider for Port {
+    async fn reset(&self, _session: &mut u64) -> Result<(), Error> {
+        assert!(!self.panic_reset.load(Ordering::SeqCst), "reset panicked");
+        Ok(())
+    }
+}
 
 fn register_port(manager: &Manager, port: &Port, baud: u64) {
     manager
@@ -631,6 +639,29 @@ async fn an_exclusive_acquire_survives_a_panicking_close() {
         nebula_resource::ErrorKind::Backpressure
     );
     port.panic_close.store(false, Ordering::SeqCst);
+}
+
+/// A session whose reset panicked is closed like any other: dropping it
+/// unclosed would leave the port open for good.
+#[tokio::test]
+async fn an_exclusive_session_is_closed_after_a_panicking_reset() {
+    let manager = Arc::new(Manager::new());
+    let port = Port::default();
+    register_port(&manager, &port, 9600);
+    port.panic_reset.store(true, Ordering::SeqCst);
+    let lease = manager
+        .acquire::<Port>(&ctx(), &AcquireOptions::default())
+        .await
+        .expect("open the port");
+    let _failed = lease.release().await.expect_err("the reset panicked");
+
+    port.panic_reset.store(false, Ordering::SeqCst);
+    let lease = manager
+        .acquire::<Port>(&ctx(), &AcquireOptions::default())
+        .await
+        .expect("the port was closed and opens again");
+    assert_eq!(*lease, 9600);
+    assert_eq!(port.opened.load(Ordering::SeqCst), 2);
 }
 
 /// The successor of a replaced row opens its session once the displaced one

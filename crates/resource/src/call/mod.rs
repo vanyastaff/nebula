@@ -71,7 +71,8 @@
 //!
 //! | Situation | Kind | Sent |
 //! |---|---|---|
-//! | row closing (removal, replacement, shutdown) | `Cancelled` | `NotSent` |
+//! | row closed (removal, replacement, shutdown) before the attempt | `Cancelled` | `NotSent` |
+//! | row replaced while the attempt waited for quota or the row gate | `Backpressure` | `NotSent` |
 //! | credential suspension of the row | `CredentialUnavailable` | `NotSent` |
 //! | credential revoke tainted the row | `Revoked` | `NotSent` |
 //! | strict read refused (blocked, outage, absent, new material) | `CredentialUnavailable` | `NotSent` |

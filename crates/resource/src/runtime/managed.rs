@@ -326,6 +326,26 @@ impl<R: Provider> ManagedResource<R> {
         self.store.begin_close();
         self.retained.begin_close();
         self.maintenance.cancellation.cancel();
+        // An acquire that waits for the previous instance to close is refused
+        // now, not when that close ends.
+        self.sole_instance.wake_waiting();
+    }
+
+    /// Why an admitted acquire gets no instance of this row any more: it
+    /// closed, or a credential revoke or suspension landed since. `None`
+    /// while it may still get one.
+    pub(crate) fn serving_refusal(&self) -> Option<crate::Error> {
+        if self.is_tainted() {
+            return Some(crate::Manager::tainted_error::<R>());
+        }
+        if self.store.is_closed() {
+            return Some(crate::Error::cancelled().with_resource_key(crate::key_of::<R>()));
+        }
+        let suspension = self.admission.suspension_if_any()?;
+        Some(crate::Manager::credential_unavailable_error(
+            &crate::key_of::<R>(),
+            suspension.reason(),
+        ))
     }
 
     /// Breaks maintenance ownership when a terminal job is abandoned.
@@ -482,6 +502,8 @@ impl<R: Provider> ManagedResource<R> {
         self.tainted.store(true, Ordering::Release);
         self.admission.retire();
         self.phase_changed.notify_waiters();
+        // As in `begin_close`: the revoke waits for the acquires in flight.
+        self.sole_instance.wake_waiting();
     }
 
     /// Returns `true` if [`taint`](Self::taint) has been called.

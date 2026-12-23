@@ -1444,7 +1444,7 @@ async fn units_of_a_replacement_wait_for_the_displaced_rows_checkouts() {
 }
 
 /// A unit that still queues on a row when that row is replaced is refused once
-/// its turn comes: it was submitted to a resource that no longer exists.
+/// its turn comes, before it reads anything. Its retry finds the successor.
 #[tokio::test(start_paused = true)]
 async fn a_unit_queued_on_a_displaced_row_is_refused() {
     let manager = Manager::new();
@@ -1465,8 +1465,15 @@ async fn a_unit_queued_on_a_displaced_row_is_refused() {
         .expect("task")
         .expect("a running unit completes on the displaced row");
     let error = queued.await.expect("task").expect_err("the row is gone");
-    assert_eq!(*error.kind(), ErrorKind::Cancelled);
+    assert_eq!(*error.kind(), ErrorKind::Backpressure);
     assert_eq!(error.sent(), SentState::NotSent);
+    assert!(error.is_retryable());
+
+    let late = displaced
+        .submit(Once::sent(Cost::FREE))
+        .await
+        .expect_err("the handle is bound to the displaced row");
+    assert_eq!(*late.kind(), ErrorKind::Cancelled);
 }
 
 /// The first unit after a reload of an exclusive row waits for the old
@@ -1498,6 +1505,69 @@ async fn units_behind_one_that_gave_up_on_a_close_are_served() {
     drop(closes);
     behind.await.expect("task").expect("served");
     assert_eq!(seat.creates.load(Ordering::SeqCst), 2);
+}
+
+/// An acquire of an exclusive row that waits for the old instance to close,
+/// after `event` hit the row: what it got, how often an instance was created,
+/// and whether it was refused before that close ended.
+async fn acquire_overtaken_by(event: impl FnOnce(&Manager)) -> (Error, u64, bool) {
+    let manager = Arc::new(Manager::new());
+    let seat = register(&manager, SeatApi::new(), Bounded::exclusive(), None);
+    let lease = acquire::<SeatApi>(&manager).await;
+    let _released = lease.release().await.expect("release");
+    let closes = seat.closes.acquire().await.expect("open");
+    manager
+        .reload_config::<SeatApi>(Config { version: 2 }, &ScopeLevel::Global)
+        .expect("reload");
+    let waiting = {
+        let manager = Arc::clone(&manager);
+        tokio::spawn(async move {
+            manager
+                .acquire::<SeatApi>(&context(), &AcquireOptions::default())
+                .await
+                .map(drop)
+        })
+    };
+    settle_tasks().await;
+    assert!(!waiting.is_finished(), "the old instance is still closing");
+
+    event(&manager);
+    settle_tasks().await;
+    let before_the_close = waiting.is_finished();
+    drop(closes);
+    let error = waiting.await.expect("task").expect_err("refused");
+    (error, seat.creates.load(Ordering::SeqCst), before_the_close)
+}
+
+/// Waiting for a close can take as long as a teardown. An event that ends the
+/// row's service meanwhile must not be followed by a new instance, and one that
+/// waits for the acquires in flight must not wait for that close.
+#[tokio::test(start_paused = true)]
+async fn an_acquire_waiting_for_a_close_opens_nothing_on_a_row_that_stopped() {
+    let (revoked, creates, early) = acquire_overtaken_by(|manager| {
+        let _tainted = manager
+            .taint_slot(&crate::key_of::<SeatApi>(), ScopeLevel::Global, "db")
+            .expect("taint");
+    })
+    .await;
+    assert_eq!(*revoked.kind(), ErrorKind::Revoked);
+    assert_eq!((creates, early), (1, true));
+
+    let (removed, creates, early) = acquire_overtaken_by(|manager| {
+        manager.remove(&crate::key_of::<SeatApi>()).expect("remove");
+    })
+    .await;
+    assert_eq!(*removed.kind(), ErrorKind::Cancelled);
+    assert_eq!((creates, early), (1, true));
+
+    let (suspended, creates, _) = acquire_overtaken_by(suspend::<SeatApi>).await;
+    assert_eq!(
+        *suspended.kind(),
+        ErrorKind::CredentialUnavailable {
+            reason: CredentialUnavailableReason::ReauthRequired
+        }
+    );
+    assert_eq!(creates, 1);
 }
 
 #[tokio::test(start_paused = true)]

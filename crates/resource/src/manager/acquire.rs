@@ -112,7 +112,7 @@ impl Manager {
     /// The single typed error both taint checks return — keeps the message
     /// and `Revoked` (→ `Unavailable`) classification identical at the
     /// pre-count gate and the post-count re-check.
-    pub(super) fn tainted_error<R: Provider>() -> Error {
+    pub(crate) fn tainted_error<R: Provider>() -> Error {
         Error::revoked(format!(
             "{}: resource tainted by credential revoke — new acquires rejected",
             crate::key_of::<R>()
@@ -197,11 +197,11 @@ impl Manager {
         {
             AcquireLookupOutcome::Found { managed } => {
                 // Sync capacity gate: rejects before the async acquire when the
-                // topology is saturated, warming, recovering, or tainted.
-                // Mapped to the typed `Error` kind the engine uses for
-                // park/reschedule decisions (`Backpressure`, `Transient`,
-                // `Revoked`). The taint-gate and shutdown-guard run first
-                // (above); this gate is the topology-level admission check.
+                // topology is saturated, warming or recovering. Mapped to the
+                // typed `Error` kind the engine uses for park/reschedule
+                // decisions (`Backpressure`, `Transient`, `Revoked`). Only the
+                // shutdown guard ran above; a tainted or suspended row is
+                // refused by the acquire itself.
                 if let Err(unavailable) = managed.try_reserve_gate() {
                     tracing::debug!(
                         target: "nebula.resource",

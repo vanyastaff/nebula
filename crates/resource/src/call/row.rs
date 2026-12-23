@@ -26,7 +26,9 @@
 //! 4. **Row gate** — one permit per checkout, FIFO, sized to the leases the
 //!    topology admits at once: attempts queue here instead of failing on a
 //!    full pool or a taken seat.
-//!    Still full at the unit's deadline: `Backpressure`.
+//!    Still full at the unit's deadline: `Backpressure`. The row was replaced
+//!    during this wait or the one for the quota: `Backpressure` too, since a
+//!    retry finds the successor.
 //! 5. **Credential read R1**, outside every lock — on a strict manager and
 //!    a row with bound slots (zero reads otherwise).
 //! 6. **Pin** — a unit's slots are pinned on its first attempt, after R1.
@@ -105,8 +107,9 @@ use crate::{
 /// }
 /// ```
 ///
-/// Bound to one registration: once that row is removed or replaced, its
-/// units fail `Cancelled`. Clones share the row.
+/// Bound to one registration: once that row is removed or replaced, a new
+/// attempt fails `Cancelled`, and one that was still waiting for the replaced
+/// row `Backpressure`. Clones share the row.
 ///
 /// Bound to the caller that built it too: its units inherit the caller
 /// context's cancellation (a unit whose first attempt was not granted yet
@@ -356,7 +359,10 @@ impl<R: Provider> RowShared<R> {
             ));
         }
         if self.managed.store.is_closed() {
-            return Err(row_closed_refusal());
+            return Err(OperationError::new(
+                ErrorKind::Cancelled,
+                "resource removed or replaced; new attempts refused",
+            ));
         }
         if let Some(suspension) = self.managed.admission.suspension() {
             return Err(OperationError::new(
@@ -374,14 +380,6 @@ impl<R: Provider> RowShared<R> {
         }
         Ok(())
     }
-}
-
-/// The refusal of an attempt on a row that was removed or replaced.
-fn row_closed_refusal() -> OperationError {
-    OperationError::new(
-        ErrorKind::Cancelled,
-        "resource removed or replaced; new attempts refused",
-    )
 }
 
 /// Completes when `cancel` fires; never without one.
@@ -441,11 +439,16 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
             }),
         };
 
-        // A replacement closes the row without ending the wait above, and its
+        // A replacement closes the row without ending the waits above, and its
         // units queue at the same gate: refuse now, not after a credential
-        // read that they would all wait for.
-        if managed.store.is_closed() {
-            return Err(row_closed_refusal());
+        // read that they would all wait for. Retryable, unlike an attempt that
+        // starts on a closed row: the node was only waiting, and its retry
+        // finds the successor.
+        if managed.store.is_closed() && !generation.is_closed() && !shutdown.is_cancelled() {
+            return Err(OperationError::new(
+                ErrorKind::Backpressure,
+                "resource replaced while the attempt waited for it",
+            ));
         }
 
         // 5. R1, outside every lock (zero reads for a row that reads nothing).

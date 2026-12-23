@@ -78,30 +78,26 @@ async fn a_queued_caller_waits_out_the_debt_of_a_shrink() {
 #[tokio::test]
 async fn paying_debt_does_not_cost_a_caller_its_place() {
     let budget = Arc::new(LeaseBudget::new(2));
-    let mut held: Vec<_> = (0..2)
-        .map(|_| budget.try_acquire().expect("free"))
-        .collect();
+    let earlier = budget.acquire().await.expect("free");
+    let later = budget.acquire().await.expect("free");
     budget.resize(1);
-    let queue = |budget: &Arc<LeaseBudget>| {
-        let budget = Arc::clone(budget);
-        Box::pin(async move { budget.acquire().await })
-    };
-    let (mut first, mut second) = (queue(&budget), queue(&budget));
+    let mut first = Box::pin(budget.acquire());
+    let mut second = Box::pin(budget.acquire());
     assert!(futures::poll!(&mut first).is_pending());
     assert!(futures::poll!(&mut second).is_pending());
 
-    while let Some(permit) = held.pop() {
-        drop(permit);
-        assert!(futures::poll!(&mut second).is_pending());
-        assert_eq!(futures::poll!(&mut first).is_ready(), held.is_empty());
-    }
+    drop(earlier);
+    assert!(futures::poll!(&mut first).is_pending(), "it paid the debt");
+    drop(later);
+    assert!(futures::poll!(&mut second).is_pending());
+    assert!(futures::poll!(&mut first).is_ready());
 }
 
 /// A caller that gives up at the head of the queue lets the next one in.
 #[tokio::test]
 async fn a_cancelled_wait_passes_its_place_on() {
     let budget = Arc::new(LeaseBudget::new(1));
-    let held = budget.try_acquire().expect("free");
+    let held = budget.acquire().await.expect("free");
     let mut first = Box::pin(budget.acquire());
     let mut second = Box::pin(budget.acquire());
     assert!(futures::poll!(&mut first).is_pending());
@@ -109,4 +105,21 @@ async fn a_cancelled_wait_passes_its_place_on() {
     drop(first);
     drop(held);
     assert!(futures::poll!(&mut second).is_ready());
+}
+
+/// A waiter whose task does something else for a while holds back the permit
+/// it was handed, not the queue behind it.
+#[tokio::test]
+async fn a_waiter_nobody_polls_does_not_stall_the_queue() {
+    let budget = Arc::new(LeaseBudget::new(2));
+    let held = (
+        budget.acquire().await.expect("free"),
+        budget.acquire().await.expect("free"),
+    );
+    let mut idle = Box::pin(budget.acquire());
+    let mut busy = Box::pin(budget.acquire());
+    assert!(futures::poll!(&mut idle).is_pending());
+    assert!(futures::poll!(&mut busy).is_pending());
+    drop(held);
+    assert!(futures::poll!(&mut busy).is_ready());
 }

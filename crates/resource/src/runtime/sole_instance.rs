@@ -45,9 +45,9 @@ pub(crate) struct SoleInstance {
     /// Written and taken together with the entry: whoever puts the entry in
     /// parks the claim, whoever takes the entry out unparks it.
     idle: Mutex<InstanceClaim>,
-    /// Woken when the instance is back in the idle store: a create that waits
-    /// for the claim can use the instance instead.
-    is_idle: Notify,
+    /// Woken when waiting for the claim may be pointless: the instance is back
+    /// in the idle store, or the row stopped serving.
+    look_again: Notify,
 }
 
 impl SoleInstance {
@@ -84,18 +84,18 @@ impl SoleInstance {
         *self.idle.lock().unwrap_or_else(PoisonError::into_inner) = claim;
     }
 
-    /// Completes once [`announce_idle`](Self::announce_idle) is called after
+    /// Completes once [`wake_waiting`](Self::wake_waiting) is called after
     /// this call, polled or not.
-    pub(crate) fn idle_again(&self) -> Notified<'_> {
-        self.is_idle.notified()
+    pub(crate) fn woken(&self) -> Notified<'_> {
+        self.look_again.notified()
     }
 
-    /// Tells waiting creates that the instance can be checked out again.
+    /// Makes every create that waits for the claim look at the row again.
     ///
-    /// Call it after the idle lock is released, or they would still see an
-    /// empty store.
-    pub(crate) fn announce_idle(&self) {
-        self.is_idle.notify_waiters();
+    /// Call it after the change it announces is visible: the idle lock
+    /// released, the row closed or tainted.
+    pub(crate) fn wake_waiting(&self) {
+        self.look_again.notify_waiters();
     }
 
     /// Takes the claim along with an entry that left the idle store, or that

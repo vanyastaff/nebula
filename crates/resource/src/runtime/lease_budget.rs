@@ -6,8 +6,11 @@
 //! admit a fresh maximum next to the leases the old one still holds. The
 //! successor takes this budget over instead
 //! ([`Topology::inherit_from`](crate::topology::Topology::inherit_from)), so
-//! old and new leases draw from one maximum, and a permit returns to it only
-//! once its instance is destroyed or pooled again.
+//! old and new leases draw from one maximum. A released lease returns its
+//! permit once its instance is destroyed or pooled again; an acquire that is
+//! cancelled or times out returns it at once, while the instance it left
+//! behind may still be closing. The budget bounds leases, not open instances
+//! (for that see [`sole_instance`](crate::runtime::sole_instance)).
 
 use std::sync::{
     Arc,
@@ -30,9 +33,26 @@ pub(crate) struct LeaseBudget {
     /// Permits still out that a shrink owes; each is forgotten as it returns.
     debt: AtomicUsize,
     resize: std::sync::Mutex<()>,
-    /// The queue of [`acquire`](Self::acquire). Only its head waits at the
-    /// semaphore, so a permit that pays debt does not cost it its place.
-    queue: tokio::sync::Mutex<()>,
+}
+
+/// A permit [`LeaseBudget::acquire`] waited for.
+///
+/// It pays a shrink's debt when it is returned. Paid at the next acquire
+/// instead, the debt would be charged to the waiter the permit was handed to,
+/// who would lose its place in the queue.
+#[derive(Debug)]
+#[must_use = "dropping the permit returns it to the budget"]
+pub(crate) struct QueuedPermit {
+    budget: Arc<LeaseBudget>,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for QueuedPermit {
+    fn drop(&mut self) {
+        if let Some(permit) = self.permit.take() {
+            drop(self.budget.settle_debt(permit));
+        }
+    }
 }
 
 impl LeaseBudget {
@@ -45,7 +65,6 @@ impl LeaseBudget {
             target: AtomicUsize::new(size),
             debt: AtomicUsize::new(0),
             resize: std::sync::Mutex::new(()),
-            queue: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -76,15 +95,20 @@ impl LeaseBudget {
         }
     }
 
-    /// Waits for a permit, first come first served.
+    /// Waits for a permit, first come first served. Only a waiter that is
+    /// handed a permit [`QueuedPermit`] could not settle (it comes back during
+    /// a [`resize`](Self::resize), or from a wait dropped after it was served)
+    /// may have to queue again.
     ///
     /// Cancel-safe: a dropped wait gives up its place and holds nothing.
-    pub(crate) async fn acquire(&self) -> Result<OwnedSemaphorePermit, AcquireError> {
-        let _head = self.queue.lock().await;
+    pub(crate) async fn acquire(self: &Arc<Self>) -> Result<QueuedPermit, AcquireError> {
         loop {
             let permit = Arc::clone(&self.permits).acquire_owned().await?;
             if let Some(permit) = self.settle_debt(permit) {
-                return Ok(permit);
+                return Ok(QueuedPermit {
+                    budget: Arc::clone(self),
+                    permit: Some(permit),
+                });
             }
         }
     }

@@ -367,9 +367,8 @@ impl AcquireLink {
         if let Some(metrics) = &self.metrics {
             metrics.record_acquire_error();
         }
-        // `BackpressureDetected` is the pressure signal and a strict subset of
-        // `AcquireFailed`: a subscriber that only cares about pressure gets a
-        // typed event, and `AcquireFailed` stays the feed of every failure.
+        // Pressure publishes both events, so a subscriber that only cares
+        // about pressure gets a typed one.
         if matches!(error.kind(), crate::error::ErrorKind::Backpressure) {
             self.admission
                 .emit(ResourceEvent::BackpressureDetected { key: key.clone() });

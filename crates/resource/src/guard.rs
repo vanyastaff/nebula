@@ -34,6 +34,7 @@ use crate::{
     runtime::{
         acquire_loop::{OwnedEntry, release_entry},
         admission::AdmissionGeneration,
+        lease_budget::QueuedPermit,
         managed::{EntryOf, ManagedResource},
         sole_instance::InstanceClaim,
     },
@@ -135,7 +136,7 @@ pub struct ResourceGuard<R: Provider> {
     created: bool,
     /// The row-gate permit of a managed row attempt's checkout; freed with
     /// the topology permit when the release settles.
-    row_slot: Option<OwnedSemaphorePermit>,
+    row_slot: Option<QueuedPermit>,
 }
 
 /// A cooperative notice that the row a lease came from stopped admitting
@@ -286,7 +287,7 @@ impl<R: Provider> ResourceGuard<R> {
     /// Hands a managed row attempt's row-gate permit to the lease. The
     /// permit is freed when the release settles, after the topology permit,
     /// so a caller woken by the gate finds the checkout capacity free.
-    pub(crate) fn with_row_slot(mut self, permit: OwnedSemaphorePermit) -> Self {
+    pub(crate) fn with_row_slot(mut self, permit: QueuedPermit) -> Self {
         self.row_slot = Some(permit);
         self
     }
@@ -578,7 +579,7 @@ where
 struct ReleaseSettlement {
     permit: Option<OwnedSemaphorePermit>,
     /// Freed after `permit` (see [`ResourceGuard::with_row_slot`]).
-    row_slot: Option<OwnedSemaphorePermit>,
+    row_slot: Option<QueuedPermit>,
     drain_counters: Option<DrainTrackers>,
     event_bus: Option<Arc<EventBus<ResourceEvent>>>,
     metrics: Option<ResourceOpsMetrics>,
