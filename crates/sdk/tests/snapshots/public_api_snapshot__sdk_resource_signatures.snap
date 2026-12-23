@@ -627,6 +627,7 @@ impl<T, O> Streaming<T, O> {
     pub fn cancel(&self);
     pub fn with_deadline(mut self, deadline: Instant) -> Self;
 }
+impl<T, O> Drop for Streaming<T, O>
 impl<T, O> fmt::Debug for Streaming<T, O>
 
 ## struct nebula_resource::config_fingerprint::ConfigFingerprint

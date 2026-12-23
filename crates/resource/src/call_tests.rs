@@ -376,6 +376,33 @@ impl<R: Provider + PinSlots> Operation<R> for Gated {
     }
 }
 
+/// A granted attempt parked until `release` fires, then answered `error`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RefusedLater {
+    #[serde(skip, default = "free")]
+    cost: Cost,
+    #[serde(skip, default = "rejected")]
+    error: OperationError,
+    #[serde(skip)]
+    entered: Arc<Notify>,
+    #[serde(skip)]
+    release: Arc<Notify>,
+}
+
+impl<R: Provider + PinSlots> Operation<R> for RefusedLater {
+    type Output = ();
+    const KEY: &'static str = "test.refused_later";
+
+    async fn run(self, cx: &mut OperationCx<'_, R>) -> Result<(), OperationError> {
+        let attempt = cx.attempt(self.cost).await?;
+        self.entered.notify_one();
+        self.release.notified().await;
+        let answer = Err(self.error);
+        attempt.finish(&answer).await;
+        answer
+    }
+}
+
 /// A granted attempt that never answers: the unit hits its deadline.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Hang<const READ: bool>;
@@ -902,6 +929,133 @@ async fn a_pause_holds_handle_units_already_waiting_for_their_slot() {
         started.elapsed() >= Duration::from_millis(5_100),
         "woke {:?} after start, inside the pause",
         started.elapsed()
+    );
+}
+
+/// One call holds the row's only seat, and the next one waits for it with its
+/// quota already booked. The provider answers the first with "slow down": the
+/// second must not go out on a slot it booked before that.
+#[tokio::test(start_paused = true)]
+async fn a_slow_down_reaches_the_units_queued_for_the_instance() {
+    for per_key in [false, true] {
+        let manager = Manager::new();
+        let seat = Bounded::capped(1).expect("a cap");
+        register(&manager, SeatApi::new(), seat, None);
+        let handle = handle::<SeatApi>(&manager);
+        let chat = |id: u32| Cost::keyed("chat_id", id);
+        let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let first = tokio::spawn(handle.submit(RefusedLater {
+            cost: chat(1),
+            error: if per_key {
+                OperationError::throttled_key(Some(PAUSE))
+            } else {
+                OperationError::throttled(Some(PAUSE))
+            },
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }));
+        entered.notified().await;
+        let second = tokio::spawn(handle.submit(Once::sent(chat(1))));
+        // Past the key's own one-second interval, so only the seat is awaited.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let other = tokio::spawn(handle.submit(Once::sent(chat(2))));
+        settle_tasks().await;
+        assert!(!second.is_finished(), "waits for the seat");
+
+        let refused = Instant::now();
+        release.notify_one();
+        first
+            .await
+            .expect("unit task")
+            .expect_err("the provider asked to slow down");
+        other.await.expect("unit task").expect("another chat");
+        assert_eq!(
+            refused.elapsed() < Duration::from_secs(1),
+            per_key,
+            "a pause of one chat leaves the seat to the others: {:?}",
+            refused.elapsed()
+        );
+        second.await.expect("unit task").expect("after the pause");
+        assert!(
+            refused.elapsed() >= PAUSE,
+            "called {:?} after the slow-down",
+            refused.elapsed()
+        );
+    }
+}
+
+/// Calls that were in flight together are refused together. That is one
+/// overload, so one step of the backoff, not one for each call.
+#[tokio::test(start_paused = true)]
+async fn calls_refused_together_back_off_once() {
+    const CALLS: usize = 6;
+    let manager = Manager::new();
+    resident(&manager, None);
+    let handle = handle::<Api>(&manager);
+    let entered = Arc::new(Notify::new());
+    let releases: Vec<_> = (0..CALLS).map(|_| Arc::new(Notify::new())).collect();
+    let mut calls = Vec::new();
+    for release in &releases {
+        calls.push(tokio::spawn(handle.submit(RefusedLater {
+            cost: Cost::ONE,
+            error: OperationError::throttled(None),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(release),
+        })));
+        entered.notified().await;
+    }
+    settle_tasks().await;
+    let refused = Instant::now();
+    for (release, call) in releases.iter().zip(calls) {
+        release.notify_one();
+        call.await.expect("unit task").expect_err("slow down");
+    }
+    handle
+        .submit(Once::sent(Cost::ONE))
+        .await
+        .expect("after the pause");
+    let paused = refused.elapsed();
+    assert!(
+        paused >= Duration::from_millis(500) && paused <= Duration::from_secs(1),
+        "the first step of the backoff, not the {CALLS}th: {paused:?}"
+    );
+}
+
+/// The same for a call so long that the pause was over when it was refused
+/// too: it was sent before the pause, so it does not say the pause was short.
+#[tokio::test(start_paused = true)]
+async fn a_long_call_refused_after_the_pause_does_not_raise_the_backoff() {
+    let manager = Manager::new();
+    resident(&manager, None);
+    let handle = handle::<Api>(&manager);
+    let entered = Arc::new(Notify::new());
+    let releases = [Arc::new(Notify::new()), Arc::new(Notify::new())];
+    let mut calls = Vec::new();
+    for release in &releases {
+        calls.push(tokio::spawn(handle.submit(RefusedLater {
+            cost: Cost::ONE,
+            error: OperationError::throttled(None),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(release),
+        })));
+        entered.notified().await;
+    }
+    settle_tasks().await;
+    let mut refused = Instant::now();
+    for (release, call) in releases.iter().zip(calls) {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        refused = Instant::now();
+        release.notify_one();
+        call.await.expect("unit task").expect_err("slow down");
+    }
+    handle
+        .submit(Once::sent(Cost::ONE))
+        .await
+        .expect("after the pause");
+    let paused = refused.elapsed();
+    assert!(
+        paused >= Duration::from_millis(500) && paused <= Duration::from_secs(1),
+        "the first step of the backoff again: {paused:?}"
     );
 }
 

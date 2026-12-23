@@ -59,8 +59,10 @@ use crate::{error::ErrorKind, resource::Provider};
 /// - [`Streaming::cancel`] before the first grant settles the unit
 ///   `Cancelled` / `NotSent`. After a grant it tells the operation to stop:
 ///   [`StreamSink::closed`] resolves and every later send fails.
-/// - Dropping the [`Streaming`] handle mid-stream does the same: the
-///   operation sees [`ConsumerGone`] on its next send, or
+/// - Dropping the [`Streaming`] handle does the same: a unit still waiting
+///   for its quota or the row gate settles without a call, since nobody is
+///   left to read what it would yield; a granted one sees
+///   [`ConsumerGone`] on its next send, or
 ///   [`StreamSink::closed`] while it waits on the provider, and ends. The
 ///   runtime still settles the unit, and a checkout still held is released
 ///   after it ends (Design DX-API.md:114).
@@ -364,6 +366,12 @@ pub struct Streaming<T, O = ()> {
     cancel: CancellationToken,
     outcome: Option<Result<O, OperationError>>,
     error_yielded: bool,
+}
+
+impl<T, O> Drop for Streaming<T, O> {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 impl<T, O> fmt::Debug for Streaming<T, O> {

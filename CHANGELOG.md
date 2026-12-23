@@ -377,6 +377,27 @@ changes are expected between minor releases — call them out here.
   - A resource whose refresh hook fails or hangs no longer keeps the other
     resources of the same credential out of service.
 
+- **One busy key no longer slows the whole account.** This is about limits per
+  key, such as one message per second per chat.
+  - The first call of a free key used to wait a whole interval of the key, since
+    the account slot and the key slot rarely met: three calls to three free
+    chats took three seconds. They now run at once.
+  - A chat that was busy, or that the provider paused, used to hold back the
+    calls to every other chat of the account.
+  - Ten calls refused at the same moment without a `Retry-After` used to count
+    as ten refusals in a row and pause the account for minutes. They count as
+    one. A `Retry-After: 0` backs off like a missing one instead of being
+    repeated at once.
+  - A call that waits for a pool connection or a seat while the provider asks to
+    slow down now waits out that pause as well.
+  - `RateLimitPenalized` is published when a pause starts or moves by more than a
+    second, not for every refused call.
+- **A stream dropped before its call was made sends nothing.** It used to wait
+  for its quota and make the call with nobody left to read the answer.
+- **An HTTP answer over its byte budget is recorded as applied.** The provider
+  had accepted the request, but the execution journal recorded a rejection. The
+  caller still gets a permanent error.
+
 - **Resources keep their limits across a reload or a replacement.**
   - Leases of a replaced `Bounded` row count against its successor, as a pool's
     already did. A license with ten seats could be used twenty times. A custom
