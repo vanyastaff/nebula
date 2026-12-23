@@ -629,7 +629,7 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     /// It does not limit leases; a topology with one instance to hand out
     /// admits one lease in [`try_reserve`](Topology::try_reserve). Not for a
     /// topology whose leases share an instance the
-    /// [`RetainedStore`](crate::RetainedStore) keeps.
+    /// [`RetainedStore`] keeps.
     fn single_instance(&self) -> bool {
         false
     }
