@@ -266,17 +266,6 @@ fn named_conditions_use_the_wire_keys() {
 }
 
 #[test]
-fn the_shared_definition_graph_refuses_a_local_condition() {
-    use nebula_schema::{PropertyTypeContract, SchemaDirection};
-
-    let report = <Connection as PropertyTypeContract>::definition(SchemaDirection::Input)
-        .expect_err("inbound graph must not publish the field as optional");
-    let error = report.errors().next().unwrap();
-    assert_eq!(error.code(), "schema.type.conditional_field");
-    assert!(<Connection as PropertyTypeContract>::definition(SchemaDirection::Output).is_ok());
-}
-
-#[test]
 fn secrets_never_leave_the_schema_through_a_form() {
     const CANARY: &str = "canary-secret";
     let schema = Schema::builder()

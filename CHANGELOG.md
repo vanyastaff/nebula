@@ -58,6 +58,13 @@ changes are expected between minor releases — call them out here.
   with one value report `option.duplicate`. Both built before, and the field
   never appeared. Correct the value in the condition.
 
+- **One schema model.** The definition graph is removed from `nebula-schema`:
+  `#[schema_type(..)]`, the `PropertyType` derive, `InputContract`,
+  `OutputContract` and what belongs to them. Nothing in the engine used it. Write
+  `#[derive(Schema, Deserialize)]` in place of `#[schema_type(input)]`. A type that
+  contains itself no longer derives a schema; use `serde_json::Value` for the
+  nested part ([details](crates/schema/CHANGELOG.md)).
+
 - **A resource provider is a `Component`.** `Provider` now has
   `Component<Kind = kind::Resource, Config: ResourceConfig>` as its supertrait
   and keeps `Instance`, `Topology`, `create` and the lifecycle hooks. The key,
@@ -423,6 +430,10 @@ changes are expected between minor releases — call them out here.
   rename or a finished refresh between the two reads of a slot projection
   answered `InvalidState`. The row is now read again, up to three times, and
   then the answer is the retryable `Unavailable`.
+
+- **A whole number from an expression fills an integer field.** `{{ 10 / 2 }}` is
+  `5.0`, and a node with such a field passed validation and then failed to read
+  its parameters. The value is now taken as `5`.
 
 - **A workflow that uses a stored resource can start.** Every such start was
   refused with `WORKFLOW_START:UNSUPPORTED_BINDINGS`: the check dates from before

@@ -158,13 +158,10 @@ and no derive requires an associated type to be `Self`.
 | Credential slot | `#[slot(credential, ...)]` on an action or resource | no | no | `slot_bindings` |
 | Resource slot | `#[slot(resource, ...)]` on an action | no | no | `slot_bindings` |
 
-Target `#[schema_type(input)]`, `#[schema_type(output)]` or `#[schema_type(input, output)]`
-owns real library Serde derives plus Schema on the same DTO and generates recursive
-InputCodec/OutputCodec evidence. Inputs/properties require input evidence; action
-outputs require output evidence; resource configs require both as a new target
-round-trip authoring contract, independent of fingerprinting. Schema-only derive
-remains valid but supplies no codec witness. Custom codecs require explicit reviewed
-adapter newtypes; SDK hidden paths are not a native-code security boundary.
+`#[derive(Schema)]` stands next to the serde derives on the same type and refuses
+a serde option that would give the value another shape than the schema states.
+There is no separate schema per direction; a definition graph with input and
+output codecs was tried and removed.
 
 `#[derive(Schema)]` describes value fields, not dependency declarations. Slots and
 their bindings remain outside parameters, credential properties, and persisted
@@ -186,9 +183,9 @@ domains recursively at admission before handlers/serializers, including absent o
 inactive nested/external branches. Serialize actual ordinary output once and
 validate it as literal data against the exact admitted outbound schema before
 publish/persist, without inbound aliases/transforms/defaults;
-serializer and validation errors are payload-free. Codec evidence is not admission.
+serializer and validation errors are payload-free.
 
-Outgoing trigger payloads use `Action::Output` with the same HasSchema/OutputCodec
+Outgoing trigger payloads use `Action::Output` with the same `HasSchema`
 contract: remove independent `PollAction::Event`, return `PollResult<Self::Output>`,
 and make the public author `TriggerEventOutcome<T>` hold `Skip`, `Emit(T)` or
 `EmitMany(Vec<T>)`, used as `TriggerEventOutcome<Self::Output>`. Webhook author

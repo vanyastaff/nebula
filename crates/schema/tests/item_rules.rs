@@ -1,8 +1,6 @@
 //! Rules of list items and byte limits, from the derive to the form.
 
-use nebula_schema::{
-    AuthoredValue, HasSchema, PropertyTypeContract, Schema, SchemaDirection, ValidSchema,
-};
+use nebula_schema::{AuthoredValue, HasSchema, Schema, ValidSchema};
 use serde_json::{Value, json};
 
 #[derive(Schema)]
@@ -83,15 +81,5 @@ fn json_schema_states_what_it_can() {
     assert!(
         title.to_string().contains(r#""x-nebula-max-bytes":6"#),
         "{title}"
-    );
-}
-
-#[test]
-fn the_definition_graph_refuses_item_rules_instead_of_losing_them() {
-    let report = <Issue as PropertyTypeContract>::definition(SchemaDirection::Input)
-        .expect_err("the graph has no place for item rules");
-    assert_eq!(
-        report.errors().next().expect("an error").code(),
-        "schema.type.item_rules"
     );
 }

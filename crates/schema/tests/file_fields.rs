@@ -177,20 +177,11 @@ fn a_field_takes_only_the_files_it_declares() {
 }
 
 #[test]
-fn the_form_and_the_shared_graph_know_the_limits() {
-    use nebula_schema::{PropertyTypeContract, SchemaDirection};
-
+fn the_form_knows_the_limits() {
     let form = serde_json::to_value(Application::schema().unwrap().form().unwrap()).unwrap();
     let input = &form["root"]["fields"][0]["input"];
     assert_eq!(input["accept"], ".pdf, image/*");
     assert_eq!(input["max_size"], 8);
-
-    let report = <Application as PropertyTypeContract>::definition(SchemaDirection::Input)
-        .expect_err("the graph has no file kind and must not drop the limits");
-    assert_eq!(
-        report.errors().next().unwrap().code(),
-        "schema.type.file_limits"
-    );
 }
 
 #[test]

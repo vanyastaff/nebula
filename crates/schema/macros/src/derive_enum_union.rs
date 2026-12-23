@@ -39,6 +39,7 @@ use crate::{
         loader_registration, resolve_field_key,
     },
     named_conditions::FieldConditionScope,
+    serde_default,
     type_infer::{FieldKind, classify},
 };
 
@@ -77,6 +78,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         ));
     }
     let tagging = classify_tagging(&container_serde, ty_name)?;
+    container_serde.ensure_supported()?;
 
     let enum_name = ty_name.to_string();
     let mut variant_calls = Vec::with_capacity(variants.len());
@@ -113,6 +115,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 ),
             ));
         }
+        variant_serde.ensure_supported()?;
         let wire_key =
             resolve_variant_key(&variant.ident, &variant_serde, container_serde.rename_all);
         // Variant keys are used as schema path segments and as `Mode` variant keys
@@ -242,6 +245,7 @@ fn build_variant_call(
         Fields::Unnamed(unnamed) => {
             for field in &unnamed.unnamed {
                 crate::attrs::reject_field_attributes(&field.attrs, "enum newtype payloads")?;
+                SerdeAttrs::from_attrs(&field.attrs)?.ensure_supported()?;
             }
             let mut fields = unnamed.unnamed.iter();
             let (Some(only), None) = (fields.next(), fields.next()) else {
@@ -295,6 +299,7 @@ fn build_variant_call(
             let mut condition_scope = FieldConditionScope::default();
             declare_condition_fields(&mut condition_scope, &named.named, variant_serde.rename_all)?;
             let mut field_exprs = Vec::with_capacity(named.named.len());
+            let mut default_checks = Vec::new();
             for field in &named.named {
                 let field_name = field.ident.as_ref().ok_or_else(|| {
                     syn::Error::new_spanned(field, "anonymous struct-variant field")
@@ -306,11 +311,13 @@ fn build_variant_call(
                         "#[serde(flatten)] is not supported inside a struct variant",
                     ));
                 }
+                field_serde.ensure_supported()?;
                 let field_attr = FieldAttrs::from_attrs(&field.attrs)?;
                 if field_attr.skip || field_serde.skip {
                     crate::attrs::check_skipped_attributes(&field.attrs)?;
                     continue;
                 }
+                default_checks.extend(serde_default::agreement(field, &field_serde, &field_attr)?);
                 let validate = ValidateAttrs::from_attrs(&field.attrs)?;
                 let kind = classify(&field.ty);
                 loaders.extend(loader_registration(&kind, &field_attr, crate_path));
@@ -344,7 +351,8 @@ fn build_variant_call(
                     crate_path,
                 )?);
             }
-            let payload = quote! {
+            let payload = quote! {{
+                #( #default_checks )*
                 #crate_path::Property::object(
                     #crate_path::FieldKey::new(#wire_key)?,
                 )
@@ -353,7 +361,7 @@ fn build_variant_call(
                     &#crate_path::FieldKey::new(#wire_key)?,
                     ::std::vec![#(#field_exprs),*],
                 )?)
-            };
+            }};
             Ok(quote! { .variant(#wire_key, #label, #payload) })
         },
     }

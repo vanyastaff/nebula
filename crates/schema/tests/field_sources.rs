@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use nebula_schema::{
     AuthoredValue, FieldKey, FieldSource, FormField, HasSchema, LoaderContext, LoaderRegistry,
-    LoaderResult, OptionSource, Property, PropertyTypeContract, Schema, SchemaDirection,
-    SelectOption, SourceField, SourceRequest, ValidSchema, ValidationError, field_key, loaders_of,
+    LoaderResult, OptionSource, Property, Schema, SelectOption, SourceField, SourceRequest,
+    ValidSchema, ValidationError, field_key, loaders_of,
 };
 use pretty_assertions::assert_eq;
 use rstest::rstest;
@@ -280,17 +280,4 @@ async fn options_and_fields_are_not_interchangeable() {
         .await
         .unwrap_err();
     assert_eq!(error.code(), "field.type_mismatch");
-}
-
-#[test]
-fn the_definition_graph_keeps_the_open_record_and_its_source() {
-    let graph = <Insert as PropertyTypeContract>::definition(SchemaDirection::Input).unwrap();
-    let graph = serde_json::to_value(graph.to_document())
-        .unwrap()
-        .to_string();
-    assert!(graph.contains(r#""loader":"test.columns""#), "{graph}");
-    assert!(
-        graph.contains(r#""additional_properties":{"typed""#),
-        "{graph}"
-    );
 }

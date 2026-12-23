@@ -161,74 +161,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a field with the same key, the wrong field decided. A record with conditions
   used as a `Vec<T>` item is now refused with `schema.condition.list_item`.
 
-### Breaking Changes: Derive Serde Projection
+### Removed: Definition Graph
 
-- `#[derive(Schema)]` also emits `PropertyType` and projects the type's serde
-  attributes into the directional definition graph. A serde option without a
-  checked projection is a compile error naming the option; use a reviewed
-  `PropertyType`/codec adapter instead of silencing it.
-- Bare `#[serde(default)]` (field or container) is refused: optional presence
-  is not a codec witness. Migration: drop it on `Option<T>` fields (serde
-  already decodes a missing `Option` as `None`); otherwise pair a literal schema
-  default with a named serde default, for example
+- `ValidSchema` is the only model of a type. The second one is gone: the
+  `definition` module, `SchemaGraphDocument`, `AdmittedSchemaGraph`,
+  `InputContract`, `OutputContract`, `InputCodec`, `OutputCodec`,
+  `SchemaDirection`, `RecordedSchemaContract`, `explain_graph_assignable`,
+  `explain_graph_successor`, `ValidSchema::to_admitted_graph` and `from_graph`,
+  the `PropertyType` trait and derive, and `#[schema_type(..)]`. So are the
+  diagnostics that only it reported. No action, credential or resource used it.
+- Migration: write `#[derive(Schema, Deserialize)]` in place of
+  `#[schema_type(input)]`, and `HasSchema::schema()` with `ValidSchema::validate`
+  in place of `InputContract`. Delete `PropertyType` impls written by hand.
+- Four things that the graph could describe have no schema now: a type that
+  contains itself, an array or an optional value as the whole input, a dictionary
+  with typed values, and a field that serde reads under one name and writes under
+  another (`emit_as` names the output key instead). `HasSchema` for `Vec<T>` and
+  `Option<T>` only ever reported that, so it is removed too; as members of a
+  struct both work as before.
+
+### Breaking Changes: Serde Options of a Derived Schema
+
+- `#[derive(Schema)]` refuses a serde option that changes the value on the wire
+  and names it: `with`, `serialize_with`, `deserialize_with`, `getter`, `from`,
+  `try_from`, `into`, `remote`, `other`. Implement `HasSchema` by hand for such a
+  type.
+- Bare `#[serde(default)]` (field or container) is refused. Drop it on `Option<T>`
+  fields, where serde already reads a missing key as `None`; otherwise pair a
+  literal schema default with a named serde default, for example
   `#[property(input(default = []))]` plus `#[serde(default = "Vec::new")]`, or
-  `#[field(default = "")]` plus `#[serde(default = "String::new")]`. The
-  derived inbound definition calls that provider and refuses the graph with
-  `schema.codec.default_mismatch` unless it yields the literal default.
-- A struct variant's own `#[serde(rename_all = ..)]` (including its
-  `serialize`/`deserialize` form) renames that variant's payload fields in the
-  graph, as serde does; the container rule still renames variants only.
-- `skip_serializing_if` accepts only `Option::is_none` on an actual `Option<T>`.
-  Internally tagged enums (`tag` without `content`) and serde attributes on
-  newtype payloads need a reviewed codec adapter.
-- `#[schema_type(input | output | both)]` owns the serde derives and codec
-  fidelity declarations; structural `PropertyType` alone grants neither codec
-  provenance nor execution admission. Types read through `HasSchema` stay on
-  `#[derive(Schema)]` until their consumers read directional contracts,
-  because `ValidSchema::from_graph` refuses optional, defaulted and closed
-  records.
+  `#[field(default = "")]` plus `#[serde(default = "String::new")]`. `schema()`
+  calls that function and reports `derive.default_mismatch` unless it yields the
+  literal default.
+- `skip_serializing_if` accepts only `Option::is_none`.
+- A type that contains itself is a compile error. So is a newtype over `Option` or
+  `Vec`, which has no schema.
 - `validate(min_items)` is not part of the authoring grammar; use
   `#[property(validate(items(min = n, max = n)))]`.
 
-### Added: Directional Schema Contracts
+### Fixed: Whole Numbers in Integer Fields
 
-- `InputContract` and `OutputContract` bind an admitted definition graph to one
-  direction. `InputContract::for_type::<T: InputCodec>()` /
-  `OutputContract::for_type::<T: OutputCodec>()` admit a type-owned codec;
-  `from_graph` admits an `AdmittedSchemaGraph`. Input contracts prepare
-  (`validate`, `validate_symbolic`, `validate_data`), resolve and decode
-  (`into_typed`) through custody-checked proofs; `OutputContract::validate_data`
-  checks literal outbound data without repairing it.
-- `RecordedSchemaContract` is durable directional evidence (`record()` on either
-  contract). Deserializing it grants no authority: `readmit_input` and
-  `readmit_output` re-admit it under the current epoch and reject the wrong
-  polarity or any altered commitment.
-- `explain_graph_assignable(producer, consumer)` and
-  `explain_graph_successor(successor, previous)` compare admitted graphs and
-  return `Yes`, `No` or `Unknown`, like the legacy schema relations.
-- `ValidSchema::to_admitted_graph` bridges a legacy schema to the graph layer,
-  refusing declarations the graph cannot express exactly.
-- `ValidSchema::ensure_public_output_domain` and
-  `AdmittedSchemaGraph::ensure_public_output_domain` refuse protected output
+- An integer field takes `5.0` as `5`, as a scalar root did. Before, a field
+  filled by an expression such as `{{ 10 / 2 }}` passed validation and then failed
+  to decode, without the address of the field.
+
+### Added: Output Admission
+
+- `ValidSchema::ensure_public_output_domain` refuses protected output
   declarations, including optional and inactive branches, before an action
   runs.
 - `ValidSchema::validate_output_data` validates literal output against an
   admitted outbound schema, skipping aliases, transforms, defaults and
   expression-required enforcement. It returns `ValidatedOutput`, an output-only
   proof with no typed decode that cannot stand in for `ResolvedValues`.
-- New diagnostics: `SchemaIncompat::GraphConstraintMismatch { code }` for a
-  graph constraint that excludes producer values, and
-  `UnknownReason::UnprovenGraphConstraint { code }` for a constraint that
-  needs runtime evidence or exhausted the comparison budget. Both carry a
-  stable, payload-free category only.
-- Graph null semantics follow serde: the outermost occurrence that admits null
-  decides it, so `Option<Newtype>` accepts and emits `null` and admits a
-  `default = null` although the newtype's wrapped occurrence rejects null.
-  Every other alias constraint still intersects.
-- Graph input preparation charges materialized defaults, and resolution
-  charges every expression result, against one overall value budget before
-  the data is allocated (`value.limit_exceeded`). Unique graph arrays are
-  checked in expected linear time.
 
 ### Breaking Changes: Property Admission
 
