@@ -20,7 +20,7 @@ An action cannot do that by itself. It lives for one node of one run, so a clien
 3. **Keep credentials current.** A rotated secret is pushed to the live instances, and a revoked one stops new acquires before the revoke call returns.
 4. **Account for every call.** Each call knows whether it was sent. An interrupted write is reported as unknown instead of being repeated.
 
-The crate defines how a resource lives, not which resources exist. A provider crate implements `Provider` for its client; an operator stores a row with its config and credentials; the engine activates that row for an execution; the action asks for it by type. **No provider ships with the workspace yet**, and a plugin written against `nebula-sdk` alone cannot add one to the shipped binaries. Until that changes, resources serve hosts that embed the engine and register their own factories. Limits hold per process: two workers with a pool of ten open up to twenty connections.
+The crate defines how a resource lives, not which resources exist. A provider crate implements `Provider` for its client; an operator stores a row with its config and credentials; the engine activates that row for an execution; the action asks for it by type. **No provider ships with the workspace yet**, and a plugin written against `nebula-sdk` alone cannot add one to the shipped binaries. Until that changes, resources serve hosts that embed the engine and register their own factories. Lease caps hold per process: two workers with a pool of ten open up to twenty connections. Rate limits hold across workers when the host gives the manager a shared limit store, and per process otherwise.
 
 Actions receive a `ResourceHandle<R>` and submit units on it; each attempt checks out a healthy instance and releases it, and the engine journals the unit's effects. A `ResourceGuard` that derefs to `R::Instance` and releases on drop is the host-side lease (manager, engine, tests) — never an action route.
 
@@ -672,8 +672,10 @@ across a wait, and `Manager.admission` is never held across an await:
 3. the **row gate**: one permit per checkout, FIFO, sized to the topology's
    lease capacity (`Topology::lease_capacity`) at first use — attempts queue
    here rather than failing on a full pool or a taken seat; full until the
-   deadline is `Backpressure`. A same-identity replacement keeps the gate, so
-   leases of the displaced row still count and its waiters keep their place;
+   deadline is `Backpressure`. A same-identity replacement takes the gate over
+   at its own size, so its units queue behind the displaced row's leases; a
+   unit still waiting on the displaced row is refused `Cancelled` when its turn
+   comes;
 4. the strict read R1 outside every lock (zero reads for a slot-less or
    interim row), the unit's pin on its first attempt;
 5. the acquire pipeline's own admission under `Manager.admission` (lock #1),
@@ -749,9 +751,8 @@ gate while the session holds a checkout. Counted by
 `nebula_resource_sessions_total{outcome}`
 (`committed | rolled_back | unknown | open_failed | abandoned`).
 
-Interim, and open in the design package: sessions are `Pooled`-only; the
-row gate ignores a reload that resizes the pool, and a pool saturated by
-plain leases refuses `Backpressure`; a suspended row is not reopened by a
+Interim, and open in the design package: sessions are `Pooled`-only; a pool
+saturated by plain leases refuses `Backpressure`; a suspended row is not reopened by a
 row attempt (it refuses before reading — the next acquire or activation
 reopens it); the unit deadline stays capped at 5 minutes, so long-lived
 subscriptions (`LISTEN` / `NOTIFY`, IMAP `IDLE`) are not supported (an
@@ -761,7 +762,7 @@ refusal, the owner of commit-unknown recovery, sessions on shared
 instances. A strict cap holds across a reload and a same-identity
 replacement for a topology that declares `Topology::single_instance`
 (`Bounded::exclusive`): the next instance is created only after the previous
-one is destroyed. `Pooled` and `Bounded::capped` bound leases, not instances:
+one is destroyed, and an acquire that comes in between waits for that. `Pooled` and `Bounded::capped` bound leases, not instances:
 while a displaced instance is still closing, its successor may already be open.
 
 ### Resource handles in actions

@@ -210,7 +210,9 @@ impl Manager {
                         reason = ?unavailable,
                         "acquire_any: topology admission rejected"
                     );
-                    return Err(unavailable.into_error(key));
+                    let error = unavailable.into_error(key);
+                    manager.acquire.record_failure(key, &error);
+                    return Err(error);
                 }
                 managed
                     .acquire(

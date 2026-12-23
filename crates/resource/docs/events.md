@@ -45,14 +45,14 @@ ADR-0092; it reports per-resource, so there is no aggregate `CredentialRefreshed
 | `Registered` | A resource is registered | `key` |
 | `Removed` | A row is unpublished from the registry; physical teardown may still be running | `key` |
 | `AcquireSuccess` | A handle is acquired | `key`, `duration: Duration` |
-| `AcquireFailed` | A checkout fails: no free lease, or `create` / `accept` / `prepare` failed. An acquire refused earlier (suspension, phase, recovery gate, rate limit, removed row) only counts in `nebula_resource_acquire_error_total`; its cause has an event of its own | `key`, `kind: ErrorKind`, `error: String` |
+| `AcquireFailed` | A checkout fails: no free lease, or `create` / `accept` / `prepare` failed. An acquire that found its row but was refused before the checkout (suspension, phase, recovery gate, rate limit) only counts in `nebula_resource_acquire_error_total`. One that found no usable row (not registered, revoked, manager shutting down) counts nowhere. A `ResourceHandle` unit refused before its checkout counts as a call attempt with outcome `refused` | `key`, `kind: ErrorKind`, `error: String` |
 | `Released` | Queue-owned cleanup for a released handle completes; rejected or abandoned cleanup emits no success event | `key`, `held: Duration`, `tainted: bool` |
 | `HealthChanged` | A shutdown gave up on its drain (`DrainTimeoutPolicy::Abort`) and marked the row failed. Always `healthy: false`; it is not a feed of backend health | `key`, `healthy: bool` |
 | `ConfigReloaded` | Config is hot-reloaded | `key` |
 | `RetryAttempt` | A retry is about to sleep after a transient acquire failure | `key`, `attempt: u32`, `backoff: Duration`, `error: String` |
-| `BackpressureDetected` | An acquire found no free lease, or a `ResourceHandle` unit waited for one until its deadline | `key` |
+| `BackpressureDetected` | An acquire found no free lease or its hooks did not finish within its deadline, or a `ResourceHandle` unit waited for a lease until its deadline | `key` |
 | `RecoveryGateChanged` | A recovery gate transitioned. A gate shared by several resources reports under the key registered first | `key`, `state: String` |
-| `MaintenanceEvicted` | A background pool-maintenance sweep evicted idle-timed-out, max-lifetime-exceeded, stale-fingerprint, or revoked idle instances. Emitted only when at least one instance was evicted | `key`, `evicted: usize` |
+| `MaintenanceEvicted` | A background pool-maintenance sweep evicted idle-timed-out, max-lifetime-exceeded, stale-fingerprint, or revoked idle instances, or ones that failed the background health check. Emitted only when at least one instance was evicted | `key`, `evicted: usize` |
 | `HoldDeadlineExceeded` | A lease was still held past `Provider::max_hold_duration` (leak/hang detection, warn-only) | `key`, `held: Duration`, `deadline: Duration`, `execution_id: Option<ExecutionId>`, `workflow_id: Option<WorkflowId>`, `span_id: Option<SpanId>` |
 | `ResourceTeardownFailed` | A manager-owned row retirement stage fails after replacement, removal, shutdown, or manager drop | `key`, `origin: RetirementOrigin`, `stage: RetirementFailureStage`, `kind: ErrorKind`, `message: SecretFreeMessage` |
 

@@ -18,7 +18,7 @@
 
 use std::{sync::Arc, time::Duration, time::Instant};
 
-use nebula_core::context::Context as _;
+use nebula_core::{ResourceKey, context::Context as _};
 
 use super::{
     AdmissionLink, InFlightCounter, Manager, StrictReading,
@@ -276,10 +276,9 @@ impl AcquireLink {
     ///
     /// Only the error counter: a refusal takes no time worth a wait sample
     /// (thousands of them would pull the histogram down exactly when the
-    /// resource is in trouble), and whatever causes it — a suspension, a
-    /// recovery gate, a paused key, a removed row — has already published an
-    /// event of its own. One per refused acquire would push those out of the
-    /// bounded event bus.
+    /// resource is in trouble), and one event per refused acquire would push
+    /// the event of its cause (a suspension, an opened recovery gate, a paused
+    /// key) out of the bounded event bus.
     pub(crate) fn record_refusal<R: Provider>(&self, refusal: &Error) {
         if let Some(metrics) = &self.metrics {
             metrics.record_acquire_error();
@@ -363,6 +362,25 @@ impl AcquireLink {
         self.admission.shutdown_guard()
     }
 
+    /// Reports a failed checkout: the error counter and its events.
+    pub(crate) fn record_failure(&self, key: &ResourceKey, error: &Error) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_acquire_error();
+        }
+        // `BackpressureDetected` is the pressure signal and a strict subset of
+        // `AcquireFailed`: a subscriber that only cares about pressure gets a
+        // typed event, and `AcquireFailed` stays the feed of every failure.
+        if matches!(error.kind(), crate::error::ErrorKind::Backpressure) {
+            self.admission
+                .emit(ResourceEvent::BackpressureDetected { key: key.clone() });
+        }
+        self.admission.emit(ResourceEvent::AcquireFailed {
+            key: key.clone(),
+            kind: error.kind().clone(),
+            error: error.to_string(),
+        });
+    }
+
     /// Records acquire success/failure in aggregate metrics, the acquire-wait
     /// histogram, and emits the corresponding [`ResourceEvent`]; also checks
     /// the acquire-slow-log threshold.
@@ -386,27 +404,7 @@ impl AcquireLink {
                     duration: elapsed,
                 });
             },
-            Err(e) => {
-                if let Some(m) = &self.metrics {
-                    m.record_acquire_error();
-                }
-                // `BackpressureDetected` is a topology-pressure signal
-                // (semaphore full, max sessions reached). It is a strict
-                // subset of `AcquireFailed` — we emit both so subscribers
-                // that filter on pressure get a typed event without having
-                // to parse error strings, while the unified
-                // `AcquireFailed` stream remains the canonical "acquire
-                // didn't succeed" feed.
-                if matches!(e.kind(), crate::error::ErrorKind::Backpressure) {
-                    self.admission
-                        .emit(ResourceEvent::BackpressureDetected { key: key.clone() });
-                }
-                self.admission.emit(ResourceEvent::AcquireFailed {
-                    key: key.clone(),
-                    kind: e.kind().clone(),
-                    error: e.to_string(),
-                });
-            },
+            Err(error) => self.record_failure(&key, error),
         }
 
         // Acquire wait-time histogram + waited/timed-out counters. A

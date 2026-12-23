@@ -206,9 +206,10 @@ topology-owned entry. See
   the handle. Reactive: detect 401 and refresh inline. Proactive: keep the
   expiry in the instance, answer `false` from `is_alive_sync` shortly before it,
   and set `recreate_on_failure: true`; the next acquire builds a successor.
-- **A failed create is shared.** Acquires that waited for the create get its
-  error instead of each asking the same backend again. An acquire that arrives
-  later makes its own attempt.
+- **A backend failure is shared.** When `create` fails with a transient or
+  exhausted error, the acquires that waited for it get that error instead of
+  each asking the same backend again. Any other error may be about one caller,
+  so the next one asks for itself. An acquire that arrives later always does.
 
 ### Runnable examples
 
@@ -294,10 +295,13 @@ manager.register(RegistrationSpec {
 - **`set_cap(n)`** resizes a `Capped` topology before it is registered (grow
   immediately; shrink as in-flight leases return). A registered row is resized
   by registering a replacement with the same identity: it takes over the
-  budget, and leases of the displaced row still count against the new cap.
+  budget, and leases of the displaced row still count against the new cap. An
+  `Unbounded` row counts no leases, so a cap registered over it starts empty.
 - **`Exclusive` never overlaps two instances.** After a config reload or a
-  replacement the next instance is created only once the previous one is
-  destroyed, and the seat stays taken until then (`Topology::single_instance`).
+  replacement the next instance is created only once `destroy` of the previous
+  one ended; an acquire that comes in between waits for it, up to its deadline.
+  A custom topology gets the same by returning `true` from
+  `Topology::single_instance`.
 
 ---
 

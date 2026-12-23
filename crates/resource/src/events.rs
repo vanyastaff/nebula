@@ -77,10 +77,11 @@ pub enum ResourceEvent {
     /// A checkout failed: no free lease, or a topology or provider hook
     /// failed.
     ///
-    /// An acquire refused before its checkout (credential suspension, phase,
-    /// recovery gate, rate limit, removed row) publishes nothing here: it
-    /// counts in the acquire-error metric, and its cause has published an
-    /// event of its own.
+    /// An acquire that found its row but was refused before the checkout
+    /// (credential suspension, phase, recovery gate, rate limit) publishes
+    /// nothing here and counts in the acquire-error metric only. One that found
+    /// no usable row (not registered, revoked, manager shutting down) counts
+    /// nowhere; its caller has the typed error.
     AcquireFailed {
         /// The key of the resource that failed to acquire.
         key: ResourceKey,
@@ -127,8 +128,8 @@ pub enum ResourceEvent {
         /// Human-readable description of the error that triggered the retry.
         error: String,
     },
-    /// An acquire found no free lease, or a managed-call unit waited for one
-    /// until its deadline.
+    /// An acquire found no free lease or its hooks did not finish within its
+    /// deadline, or a managed-call unit waited for a lease until its deadline.
     BackpressureDetected {
         /// The key of the resource under pressure.
         key: ResourceKey,
@@ -225,8 +226,8 @@ pub enum ResourceEvent {
         message: SecretFreeMessage,
     },
     /// A background pool-maintenance sweep evicted idle-timed-out,
-    /// max-lifetime-exceeded, stale-fingerprint, or revoked idle instances.
-    /// Emitted only when at least one instance was evicted.
+    /// max-lifetime-exceeded, stale-fingerprint, or revoked idle instances, or
+    /// ones that failed the background health check. Emitted only when at least one instance was evicted.
     MaintenanceEvicted {
         /// The key of the pool whose idle instances were evicted.
         key: ResourceKey,

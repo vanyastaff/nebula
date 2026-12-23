@@ -775,7 +775,8 @@ pub const NEBULA_RESOURCE_CLEANUP_TOTAL: &str = "nebula_resource_cleanup_total";
 /// Counter: resource rows retired by replacement, removal, shutdown or
 /// manager drop. Registered minus retired rows are the live ones.
 pub const NEBULA_RESOURCE_DESTROY_TOTAL: &str = "nebula_resource_destroy_total";
-/// Counter: resource acquires that failed or were refused.
+/// Counter: resource acquires that found their row and then failed or were
+/// refused.
 pub const NEBULA_RESOURCE_ACQUIRE_ERROR_TOTAL: &str = "nebula_resource_acquire_error_total";
 /// Counter: resource errors.
 pub const NEBULA_RESOURCE_ERROR_TOTAL: &str = "nebula_resource_error_total";

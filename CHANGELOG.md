@@ -15,10 +15,10 @@ changes are expected between minor releases — call them out here.
   resident instance was never replaced by age. Delete the override; report a
   dead instance from `is_alive_sync` and set `recreate_on_failure`.
 - **`Manager::reload_config` and `Manager::get_row` take the row at exactly the
-  scope they are given.** They used to climb to the nearest parent scope, so a
-  reload addressed to a workspace could change the organization's row. For a
-  scope without a row of its own, `reload_config` now returns `NotFound` and
-  `get_row` returns `None`.
+  scope they are given.** They used to fall back to the global row, so a reload
+  addressed to one workspace could change the row everyone uses. For a scope
+  without a row of its own, `reload_config` now returns `NotFound` and `get_row`
+  returns `None`.
 
 - **A resource provider is a `Component`.** `Provider` now has
   `Component<Kind = kind::Resource, Config: ResourceConfig>` as its supertrait
@@ -329,11 +329,15 @@ changes are expected between minor releases — call them out here.
 ### Fixed
 
 - **Resources keep their limits across a reload or a replacement.**
-  - Leases of a replaced row count against its successor, for every topology.
-    A replacement used to start from zero, so a pool of ten could open twenty
-    connections, and the queue of a `ResourceHandle` kept the old pool size.
+  - Leases of a replaced `Bounded` row count against its successor, as a pool's
+    already did. A license with ten seats could be used twenty times. A custom
+    topology opts in through `Topology::inherit_from`; an unbounded row counts
+    no leases and passes none on.
+  - The queue of a `ResourceHandle` moves to the successor with them, so its
+    units wait for the displaced row's leases instead of being refused.
   - An exclusive resource (`Bounded::exclusive`) never has two sessions open:
-    the next one is created after the previous one is destroyed.
+    an acquire that finds the previous one still closing waits for it, up to its
+    deadline. A custom topology gets the same with `Topology::single_instance`.
   - An instance created while the config was being replaced is no longer
     pooled as if it had the new config.
 - **A dead backend costs less.**
@@ -342,12 +346,17 @@ changes are expected between minor releases — call them out here.
   - A `check` on checkout gets five seconds, and an acquire that spent five
     seconds on rejected idle instances creates a new one instead of trying the
     rest of the pool.
-  - Acquires waiting for a resident `create` that fails share its error
-    instead of each repeating it in turn.
+  - Acquires waiting for a resident `create` that fails with a transient or
+    exhausted error share that error instead of each repeating it in turn.
+  - The refill of a pool's minimum gives a create the pool's own
+    `create_timeout`. It used to cut every create after 30 seconds, so a pool
+    with slower instances never reached its minimum.
   - Maintenance probes every idle instance of a LIFO pool. It used to probe the
     most recently used one again and again.
-- **Resource metrics count refusals.** An acquire refused before its checkout
-  counts in `nebula_resource_acquire_error_total`, a unit that found its row
+- **Resource metrics count refusals.** An acquire that found its row but was
+  refused before the checkout (suspension, phase, recovery gate, rate limit)
+  counts in `nebula_resource_acquire_error_total`, and `Manager::acquire_any`
+  reports a full topology like every other acquire. A unit that found its row
   full until the deadline publishes `BackpressureDetected`, and the acquire
   wait includes the time spent in the row's queue. A retired row counts once as
   destroyed.

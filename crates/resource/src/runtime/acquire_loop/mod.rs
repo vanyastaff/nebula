@@ -256,9 +256,9 @@ where
     /// waits until the previous instance is gone (see
     /// [`sole_instance`](crate::runtime::sole_instance)).
     ///
-    /// Rejected idle entries may cost the acquire [`IDLE_REJECTION_BUDGET`] in
-    /// total. After that it creates: when one connection of a pool does not
-    /// answer, its idle siblings rarely do.
+    /// An acquire that spent [`IDLE_REJECTION_BUDGET`] on idle entries it
+    /// rejected creates instead of trying the next one: when one connection of
+    /// a pool does not answer, its idle siblings rarely do.
     ///
     /// Complexity: O(stale + 1) idle pops per call (average and worst case);
     /// bounded by the store's idle capacity.
@@ -1278,8 +1278,9 @@ where
     }
 }
 
-/// Most time one acquire spends on idle entries it then rejects before it
-/// stops looking at the idle queue and creates.
+/// Once an acquire spent this long on idle entries it rejected, it tries no
+/// further one and creates. The entry that crosses the line is still judged to
+/// its end, so the total can reach this plus one more check.
 const IDLE_REJECTION_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Backstop for one create of the maintenance refill.

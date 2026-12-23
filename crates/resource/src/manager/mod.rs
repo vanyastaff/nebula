@@ -272,8 +272,8 @@
 //!
 //!   **Per-unit checkout.** An attempt of a managed row facade
 //!   (`ResourceHandle`) holds no lease between attempts: it books its quota and
-//!   waits for the row gate (one permit per checkout, sized to the store's
-//!   capacity) with nothing checked out, reads (R1) outside every lock, then
+//!   waits for the row gate (one permit per checkout, sized to the topology's
+//!   lease capacity) with nothing checked out, reads (R1) outside every lock, then
 //!   runs the acquire pipeline's own admission — the in-flight count and
 //!   lock #1 above, through `AcquireLink::acquire_admitted` — and checks
 //!   out. A checkout that created its instance on a strict row is read again

@@ -55,8 +55,8 @@ const ERR_MAINTENANCE_INTERVAL_TOO_LONG: &str = "Pooled: config.maintenance_inte
      maintenance timer)";
 
 /// Longest a `test_on_checkout` check may take before the instance counts as
-/// dead. A half-open connection never answers, and without a bound of its own
-/// one check would use up the caller's whole deadline.
+/// dead. A half-open connection never answers; with this bound an acquire whose
+/// deadline is clearly longer still has time to create a new instance.
 const CHECKOUT_CHECK_BUDGET: Duration = Duration::from_secs(5);
 
 /// The create-semaphore was closed (pool is shutting down).

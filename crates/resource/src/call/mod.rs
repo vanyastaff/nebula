@@ -249,10 +249,10 @@
 //!   and row-gate waits, so a unit waiting for quota holds no connection
 //!   (QUOTA-DX.md:41, :43). Holding one instance across several units is
 //!   out of scope until a qualified explicit-session profile exists.
-//! - The row gate of a [`ResourceHandle`] is sized to the topology's capacity
-//!   at its first use and ignores a reload that resizes the pool; a pool
-//!   saturated by plain leases refuses a row attempt `Backpressure` (the
-//!   booked cost is forfeited).
+//! - The row gate of a [`ResourceHandle`] is sized to the topology's lease
+//!   capacity at its first use; a same-identity replacement takes it over and
+//!   resizes it. A pool saturated by plain leases refuses a row attempt
+//!   `Backpressure` (the booked cost is forfeited).
 //! - A row attempt refuses a suspended row without reading it; the next
 //!   acquire or activation reopens it.
 //! - Sessions are `Pooled`-only; the unit deadline cap also bounds a

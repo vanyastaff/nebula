@@ -27,8 +27,7 @@ credential-bound routes):
    `PoolConfig::strategy`).
 3. If `test_on_checkout` is `true`, run `Provider::check`; discard on `Err`
    or after five seconds without an answer. An acquire that spent five
-   seconds on instances it discarded stops looking at the idle queue and
-   creates.
+   seconds on instances it discarded tries no further one and creates.
 4. If no idle instance survived, call `Provider::create` — bounded by
    `max_concurrent_creates` so a burst of concurrent acquires cannot fan out
    into unbounded parallel creates against a fragile backend.
@@ -111,8 +110,8 @@ count regardless of the chosen strategy.
 
 `test_on_checkout: true` runs `Provider::check` on every checkout and
 discards+recreates on `Err`. A check gets five seconds (or `create_timeout`
-when that is shorter), so a half-open connection cannot use up the caller's
-deadline. Costs one round-trip per acquire; use it when
+when that is shorter), so with a half-open connection in the pool an acquire
+whose deadline is clearly longer still has time to create a new one. Costs one round-trip per acquire; use it when
 `PoolProvider::is_broken` (sync, no I/O) cannot detect TCP-half-open or
 server-side timeouts cheaply, or when the cost of a failed downstream call
 is much higher than a connection-test ping. For most adapters, prefer

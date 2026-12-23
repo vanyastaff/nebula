@@ -759,7 +759,7 @@ impl AcquireWaitSnapshot {
 pub struct ResourceOpsSnapshot {
     /// Total successful acquires.
     pub acquire_total: u64,
-    /// Acquires that failed or were refused before their checkout started.
+    /// Acquires that found their row and then failed or were refused.
     pub acquire_errors: u64,
     /// Total releases (handle drops).
     pub release_total: u64,
