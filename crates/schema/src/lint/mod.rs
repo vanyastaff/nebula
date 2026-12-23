@@ -938,12 +938,9 @@ fn lint_unique_by(list: &ListField, path: &FieldPath, report: &mut ValidationRep
     let declares = |key: &str| match list.item.as_deref() {
         Some(Property::Object(item)) => item.fields.iter().any(|field| field.key().as_str() == key),
         Some(
-            Property::String(_)
-            | Property::Number(_)
-            | Property::Boolean(_)
-            | Property::Code(_)
-            | Property::File(_),
+            Property::String(_) | Property::Number(_) | Property::Boolean(_) | Property::Code(_),
         ) => false,
+        Some(Property::File(file)) => file.multiple,
         // A list of secrets already refuses the rule when it is resolved.
         _ => true,
     };
