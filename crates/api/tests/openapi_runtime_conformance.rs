@@ -1208,25 +1208,16 @@ mod probe_credential {
 
 #[tokio::test]
 async fn credential_test_and_revoke_capabilities_round_trip() {
-    use nebula_credential::{
-        CredentialRegistry, DispatchOps, ErasedPendingStore, register_revocable_ops,
-        register_runtime_ops, register_testable_ops,
-    };
+    use nebula_credential::CredentialRegistry;
     use probe_credential::ProbeCredential;
 
     let mut registry = CredentialRegistry::new();
-    registry
-        .register(ProbeCredential, "nebula-api-test")
-        .unwrap();
-    let mut ops = DispatchOps::<ErasedPendingStore>::new();
-    register_runtime_ops::<ProbeCredential, ErasedPendingStore>(&mut ops).unwrap();
-    register_testable_ops::<ProbeCredential, ErasedPendingStore>(&mut ops).unwrap();
-    register_revocable_ops::<ProbeCredential, ErasedPendingStore>(&mut ops).unwrap();
+    registry.register(&ProbeCredential).unwrap();
     let key = Arc::new(
         nebula_storage::credential::EnvKeyProvider::from_base64(common::TEST_CRED_KEY_B64).unwrap(),
     );
     let service =
-        nebula_api::ports::credential_service_factory::with_memory_store_parts(key, registry, ops)
+        nebula_api::ports::credential_service_factory::with_memory_store_parts(key, registry)
             .await
             .unwrap();
     let (state, _queue) = create_state_with_queue().await;

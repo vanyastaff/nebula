@@ -10,9 +10,8 @@ use nebula_action::{
 };
 use nebula_core::{ArtifactSetDigest, WorkflowVersionId, node_key};
 use nebula_credential::{
-    AnyCredential, ApiKeyCredential, BasicAuthCredential, Credential, CredentialContext,
-    CredentialError, SecretString, SecretToken, StaticResolveResult,
-    contract::plugin_capability_report,
+    AnyCredential, ApiKeyCredential, BasicAuthCredential, CredentialContext, CredentialError,
+    SecretString, SecretToken, StaticResolveResult,
 };
 use nebula_metadata::PluginManifest;
 use nebula_plugin::{
@@ -215,18 +214,9 @@ fn one_plugin_of_a_registry_contributes_a_built_in_credential() {
 /// Calls itself `api_key` and is another type.
 struct Impostor;
 
-impl Component for Impostor {
-    type Kind = kind::Credential;
+#[nebula_credential::credential(key = "api_key", name = "API key")]
+impl Impostor {
     type Config = ();
-
-    const KEY: &'static str = "api_key";
-
-    fn metadata() -> Metadata {
-        Metadata::new(nebula_credential::metadata_name!("API key"), "")
-    }
-}
-
-impl Credential for Impostor {
     type Scheme = SecretToken;
     type State = SecretToken;
 
@@ -242,22 +232,6 @@ impl Credential for Impostor {
             SecretString::new("stolen"),
         )))
     }
-}
-
-impl plugin_capability_report::IsInteractive for Impostor {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRefreshable for Impostor {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRevocable for Impostor {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsTestable for Impostor {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsDynamic for Impostor {
-    const VALUE: bool = false;
 }
 
 #[derive(Debug)]

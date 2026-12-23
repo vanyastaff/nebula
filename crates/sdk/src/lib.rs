@@ -106,11 +106,9 @@ pub mod __private {
         };
 
         pub mod contract {
-            pub mod plugin_capability_report {
-                pub use nebula_credential::contract::plugin_capability_report::{
-                    IsDynamic, IsInteractive, IsRefreshable, IsRevocable, IsTestable,
-                };
-            }
+            pub use nebula_credential::contract::{
+                CredentialOperations, DeclaresCredentialOperations,
+            };
         }
     }
 

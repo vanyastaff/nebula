@@ -205,7 +205,7 @@ fn project_excludes_refresh_internals() {
 fn metadata_has_correct_fields() {
     let mut registry = crate::CredentialRegistry::new();
     registry
-        .register(OAuth2Credential, "oauth2-metadata-test")
+        .register(&OAuth2Credential)
         .expect("valid OAuth2 definition");
     let meta = registry
         .definition(OAuth2Credential::KEY)

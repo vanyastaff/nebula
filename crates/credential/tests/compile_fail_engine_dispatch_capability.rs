@@ -1,8 +1,9 @@
-//! A dispatcher bound on `Refreshable` rejects a non-`Refreshable` credential
-//! at the dispatch site (`E0277`).
+//! A credential type that does not implement `Refreshable` cannot declare a
+//! refresh (`E0277`).
 //!
-//! `register_refreshable_ops` is the production dispatcher with this bound; the
-//! probe calls it directly.
+//! The registry runs what a type declares, so the bound has to hold where the
+//! operation is declared. `#[credential]` writes the declaration; the probe
+//! writes a wrong one by hand.
 
 #[test]
 fn compile_fail_engine_dispatch_capability() {

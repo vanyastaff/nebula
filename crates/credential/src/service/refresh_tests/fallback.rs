@@ -45,7 +45,7 @@ async fn an_outage_before_dispatch_serves_usable_material_without_calling_it_ref
         let store = Arc::new(store);
         let claims = Arc::new(claims);
         let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-        let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+        let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
         let report = replica
             .refresh()
@@ -71,7 +71,7 @@ async fn an_outage_before_dispatch_is_reported_once_the_material_has_expired() {
         let store = Arc::new(store);
         let claims = Arc::new(claims);
         let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
-        let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+        let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
         let Err(error) = replica.refresh().await else {
             panic!("{outage}: expired material must not be served");
@@ -127,7 +127,7 @@ async fn usable_material_never_hides_a_failure_after_dispatch() {
         let claims = Arc::new(ScriptedClaims::default());
         let provider = Arc::new(ScriptedProvider::new(answer));
 
-        let Err(error) = Replica::new(OAuth2Credential, &store, &claims, &provider)
+        let Err(error) = Replica::new(&OAuth2Credential, &store, &claims, &provider)
             .refresh()
             .await
         else {
@@ -145,7 +145,7 @@ async fn a_caller_that_times_out_during_dispatch_is_told_the_outcome_is_unknown(
     let store = Arc::new(ScriptedStore::new(usable_oauth2_row()));
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(HeldProvider::default());
-    let replica = Replica::new(OAuth2Credential, &store, &claims, &provider);
+    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
 
     let error = replica
         .refresh()
@@ -189,7 +189,7 @@ async fn an_unreconciled_claim_blocks_the_refresh_and_is_reported() {
         )));
         let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
 
-        let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+        let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
             .refresh()
             .await
             .expect_err("an earlier operation still waits to be reconciled");
@@ -209,7 +209,7 @@ async fn a_row_gone_before_the_claim_is_not_served_from_the_earlier_read() {
     let claims = Arc::new(ScriptedClaims::refusing(ClaimRefusal::RowGone));
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
 
-    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("the credential is gone");
@@ -234,7 +234,7 @@ async fn a_row_found_corrupt_under_the_claim_is_reported() {
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
 
-    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("a corrupt row cannot be refreshed");
@@ -259,7 +259,7 @@ async fn an_outage_while_reloading_under_the_claim_releases_it() {
     let claims = Arc::new(ScriptedClaims::default());
     let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::Success));
 
-    let error = Replica::new(OAuth2Credential, &store, &claims, &provider)
+    let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
         .refresh()
         .await
         .expect_err("the material to refresh cannot be read");

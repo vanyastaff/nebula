@@ -1,26 +1,17 @@
-//! Registry capability detection coverage (Tech Spec §15.8).
+//! What `CredentialRegistry` reports about the types it holds.
 //!
-//! Per Tech Spec §15.8 (closes security-lead N6) capability discovery
-//! reads the bitflag set computed by `compute_capabilities::<C>()` from
-//! per-credential `plugin_capability_report::IsX::VALUE` constants. This
-//! integration probe registers a static credential and a richly-capable
-//! one, then asserts:
-//!
-//! 1. `capabilities_of(key)` returns the exact bitflag set declared by the type's IsX impls — no
-//!    self-attestation surface.
-//! 2. `iter_compatible(required)` filters by `bitflags::contains` semantics — empty set yields
-//!    every entry; multi-flag set ANDs.
-//! 3. Filtered iterator excludes entries that miss at least one required flag — load-bearing for
-//!    operator-UI / discovery code that picks "which credentials can refresh + revoke".
+//! 1. `capabilities_of(key)` is exactly the set of operations the type implements.
+//! 2. `iter_compatible(required)` returns the types that have **every** required
+//!    capability; an empty set returns all of them. An operator UI that asks
+//!    "which credentials can refresh and revoke" relies on it.
 
 use nebula_core::auth::{
     AuthPattern, AuthScheme, EgressShape, RefreshStrategyKind, SchemeFamily, SensitiveScheme,
 };
 use nebula_credential::{
-    Capabilities, Component, Credential, CredentialContext, CredentialRegistry, CredentialState,
-    Metadata, RefreshAttempt, RefreshReport, Refreshable, Revocable, SecretString,
-    contract::plugin_capability_report, error::CredentialError, kind, resolve::StaticResolveResult,
-    scheme::SecretToken,
+    Capabilities, CredentialContext, CredentialRegistry, CredentialState, RefreshAttempt,
+    RefreshExecutionMode, RefreshReport, SecretString, StateWireFingerprint,
+    error::CredentialError, resolve::StaticResolveResult, scheme::SecretToken,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,21 +19,9 @@ use serde::{Deserialize, Serialize};
 
 pub struct StaticProbe;
 
-impl Component for StaticProbe {
-    type Kind = kind::Credential;
+#[nebula_credential::credential(key = "probe.static", name = "StaticProbe")]
+impl StaticProbe {
     type Config = ();
-
-    const KEY: &'static str = "probe.static";
-
-    fn metadata() -> Metadata {
-        Metadata::new(
-            nebula_credential::metadata_name!("StaticProbe"),
-            "zero-capability probe credential",
-        )
-    }
-}
-
-impl Credential for StaticProbe {
     type Scheme = SecretToken;
     type State = SecretToken;
 
@@ -58,22 +37,6 @@ impl Credential for StaticProbe {
             SecretString::new("static-probe"),
         )))
     }
-}
-
-impl plugin_capability_report::IsInteractive for StaticProbe {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRefreshable for StaticProbe {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRevocable for StaticProbe {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsTestable for StaticProbe {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsDynamic for StaticProbe {
-    const VALUE: bool = false;
 }
 
 // ── Active-refresh probe scheme + family ────────────────────────────
@@ -95,8 +58,12 @@ impl SchemeFamily for ProbeRefreshFamily {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
-pub struct ProbeToken(String);
+#[derive(
+    Clone, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop, StateWireFingerprint,
+)]
+pub struct ProbeToken {
+    token: String,
+}
 
 impl AuthScheme for ProbeToken {
     type Family = ProbeRefreshFamily;
@@ -116,23 +83,13 @@ impl CredentialState for ProbeToken {
 
 pub struct RefreshableProbe;
 
-impl Component for RefreshableProbe {
-    type Kind = kind::Credential;
+#[nebula_credential::credential(key = "probe.refreshable", name = "RefreshableProbe")]
+impl RefreshableProbe {
     type Config = ();
-
-    const KEY: &'static str = "probe.refreshable";
-
-    fn metadata() -> Metadata {
-        Metadata::new(
-            nebula_credential::metadata_name!("RefreshableProbe"),
-            "refreshable + revocable probe credential",
-        )
-    }
-}
-
-impl Credential for RefreshableProbe {
     type Scheme = ProbeToken;
     type State = ProbeToken;
+
+    const REFRESH_EXECUTION_MODE: RefreshExecutionMode = RefreshExecutionMode::Local;
 
     fn project(state: &ProbeToken) -> ProbeToken {
         state.clone()
@@ -142,22 +99,15 @@ impl Credential for RefreshableProbe {
         _properties: &(),
         _ctx: &CredentialContext,
     ) -> Result<StaticResolveResult<ProbeToken>, CredentialError> {
-        Ok(StaticResolveResult::Complete(ProbeToken(
-            "refreshable-probe".to_owned(),
-        )))
+        Ok(StaticResolveResult::Complete(ProbeToken {
+            token: "refreshable-probe".to_owned(),
+        }))
     }
-}
-
-impl Refreshable for RefreshableProbe {
-    const REFRESH_EXECUTION_MODE: nebula_credential::RefreshExecutionMode =
-        nebula_credential::RefreshExecutionMode::Local;
 
     async fn refresh(_state: &mut ProbeToken, attempt: RefreshAttempt<'_>) -> RefreshReport {
         attempt.local_refresh_completed()
     }
-}
 
-impl Revocable for RefreshableProbe {
     async fn revoke(
         _state: &mut ProbeToken,
         _ctx: &CredentialContext,
@@ -166,99 +116,13 @@ impl Revocable for RefreshableProbe {
     }
 }
 
-impl plugin_capability_report::IsInteractive for RefreshableProbe {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRefreshable for RefreshableProbe {
-    const VALUE: bool = true;
-    const POLICY: Option<nebula_credential::RefreshPolicy> =
-        Some(<Self as Refreshable>::REFRESH_POLICY);
-}
-impl plugin_capability_report::IsRevocable for RefreshableProbe {
-    const VALUE: bool = true;
-}
-impl plugin_capability_report::IsTestable for RefreshableProbe {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsDynamic for RefreshableProbe {
-    const VALUE: bool = false;
-}
-
-/// Hand-written refreshable whose report omits the implementation policy.
-/// This models the pre-fix path where registry admission silently substituted
-/// `RefreshPolicy::DEFAULT` for a potentially different actual policy.
-pub struct UnreportedRefreshPolicyProbe;
-
-impl Component for UnreportedRefreshPolicyProbe {
-    type Kind = kind::Credential;
-    type Config = ();
-
-    const KEY: &'static str = "probe.unreported_refresh_policy";
-
-    fn metadata() -> Metadata {
-        Metadata::new(
-            nebula_credential::metadata_name!("UnreportedRefreshPolicyProbe"),
-            "hand-written refresh policy report probe",
-        )
-    }
-}
-
-impl Credential for UnreportedRefreshPolicyProbe {
-    type Scheme = ProbeToken;
-    type State = ProbeToken;
-
-    fn project(state: &ProbeToken) -> ProbeToken {
-        state.clone()
-    }
-
-    async fn resolve(
-        _properties: &(),
-        _ctx: &CredentialContext,
-    ) -> Result<StaticResolveResult<ProbeToken>, CredentialError> {
-        Ok(StaticResolveResult::Complete(ProbeToken(
-            "unreported-policy-probe".to_owned(),
-        )))
-    }
-}
-
-impl Refreshable for UnreportedRefreshPolicyProbe {
-    const REFRESH_EXECUTION_MODE: nebula_credential::RefreshExecutionMode =
-        nebula_credential::RefreshExecutionMode::Local;
-    const REFRESH_POLICY: nebula_credential::RefreshPolicy = nebula_credential::RefreshPolicy {
-        early_refresh: std::time::Duration::from_mins(5),
-        min_retry_backoff: std::time::Duration::from_secs(nebula_credential::RetryDelay::MAX_SECS)
-            .saturating_add(std::time::Duration::from_nanos(1)),
-        jitter: std::time::Duration::from_secs(30),
-    };
-
-    async fn refresh(_state: &mut ProbeToken, attempt: RefreshAttempt<'_>) -> RefreshReport {
-        attempt.local_refresh_completed()
-    }
-}
-
-impl plugin_capability_report::IsInteractive for UnreportedRefreshPolicyProbe {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRefreshable for UnreportedRefreshPolicyProbe {
-    const VALUE: bool = true;
-}
-impl plugin_capability_report::IsRevocable for UnreportedRefreshPolicyProbe {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsTestable for UnreportedRefreshPolicyProbe {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsDynamic for UnreportedRefreshPolicyProbe {
-    const VALUE: bool = false;
-}
-
 // ── Probe assertions ────────────────────────────────────────────────
 
 #[test]
 fn capabilities_of_reports_static_probe_as_empty() {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(StaticProbe, env!("CARGO_CRATE_NAME"))
+        .register(&StaticProbe)
         .expect("static-probe registration must succeed");
 
     let caps = registry
@@ -275,7 +139,7 @@ fn capabilities_of_reports_static_probe_as_empty() {
 fn capabilities_of_reports_refreshable_probe_as_refreshable_plus_revocable() {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(RefreshableProbe, env!("CARGO_CRATE_NAME"))
+        .register(&RefreshableProbe)
         .expect("refreshable-probe registration must succeed");
 
     let caps = registry
@@ -289,25 +153,6 @@ fn capabilities_of_reports_refreshable_probe_as_refreshable_plus_revocable() {
 }
 
 #[test]
-fn registration_rejects_handwritten_refreshable_without_policy_report() {
-    let mut registry = CredentialRegistry::new();
-    let error = registry
-        .register(UnreportedRefreshPolicyProbe, env!("CARGO_CRATE_NAME"))
-        .expect_err("missing hand-written policy report must fail admission");
-
-    assert!(
-        registry.is_empty(),
-        "failed admission must not mutate registry"
-    );
-    assert!(matches!(
-        error,
-        nebula_credential::RegisterError::MissingRefreshPolicyReport {
-            key: "probe.unreported_refresh_policy"
-        }
-    ));
-}
-
-#[test]
 fn capabilities_of_returns_none_for_unknown_key() {
     let registry = CredentialRegistry::new();
     assert!(registry.capabilities_of("nonexistent.key").is_none());
@@ -317,10 +162,10 @@ fn capabilities_of_returns_none_for_unknown_key() {
 fn iter_compatible_with_empty_filter_returns_every_entry() {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(StaticProbe, env!("CARGO_CRATE_NAME"))
+        .register(&StaticProbe)
         .expect("static registration");
     registry
-        .register(RefreshableProbe, env!("CARGO_CRATE_NAME"))
+        .register(&RefreshableProbe)
         .expect("refreshable registration");
 
     let mut keys: Vec<&str> = registry
@@ -335,10 +180,10 @@ fn iter_compatible_with_empty_filter_returns_every_entry() {
 fn iter_compatible_with_refreshable_filter_excludes_static_probe() {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(StaticProbe, env!("CARGO_CRATE_NAME"))
+        .register(&StaticProbe)
         .expect("static registration");
     registry
-        .register(RefreshableProbe, env!("CARGO_CRATE_NAME"))
+        .register(&RefreshableProbe)
         .expect("refreshable registration");
 
     let matched: Vec<&str> = registry
@@ -357,10 +202,10 @@ fn iter_compatible_with_refreshable_filter_excludes_static_probe() {
 fn iter_compatible_with_anded_filter_requires_every_flag() {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(StaticProbe, env!("CARGO_CRATE_NAME"))
+        .register(&StaticProbe)
         .expect("static registration");
     registry
-        .register(RefreshableProbe, env!("CARGO_CRATE_NAME"))
+        .register(&RefreshableProbe)
         .expect("refreshable registration");
 
     // RefreshableProbe declares REFRESHABLE + REVOCABLE; the filter

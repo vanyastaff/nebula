@@ -8,8 +8,8 @@ use nebula_action::{
 };
 use nebula_core::{ActionKey, CredentialKey, Dependencies, ResourceKey};
 use nebula_credential::{
-    AnyCredential, Component, Credential, CredentialContext, Metadata, SecretString, SecretToken,
-    contract::plugin_capability_report, error::CredentialError, kind, resolve::StaticResolveResult,
+    AnyCredential, Component, CredentialContext, Metadata, SecretString, SecretToken,
+    error::CredentialError, kind, resolve::StaticResolveResult,
 };
 use nebula_metadata::PluginManifest;
 use nebula_plugin::{ComponentKind, Plugin, PluginError, ResolvedPlugin};
@@ -154,18 +154,9 @@ macro_rules! credential_fixture {
     ($type:ident, $key:literal) => {
         struct $type;
 
-        impl Component for $type {
-            type Kind = kind::Credential;
+        #[nebula_credential::credential(key = $key, name = "Stub", description = "stub credential")]
+        impl $type {
             type Config = ();
-
-            const KEY: &'static str = $key;
-
-            fn metadata() -> Metadata {
-                Metadata::new(nebula_credential::metadata_name!("Stub"), "stub credential")
-            }
-        }
-
-        impl Credential for $type {
             type Scheme = SecretToken;
             type State = SecretToken;
 
@@ -181,22 +172,6 @@ macro_rules! credential_fixture {
                     SecretString::new("fixture"),
                 )))
             }
-        }
-
-        impl plugin_capability_report::IsInteractive for $type {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsRefreshable for $type {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsRevocable for $type {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsTestable for $type {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsDynamic for $type {
-            const VALUE: bool = false;
         }
     };
 }

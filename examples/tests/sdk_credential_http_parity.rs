@@ -15,10 +15,8 @@ use nebula_api::{
 };
 use nebula_core::{OrgId, OrgRole, Principal, UserId, WorkspaceId};
 use nebula_credential::{
-    CredentialContext, CredentialRegistry, DispatchOps, ErasedPendingStore, PendingState,
-    SecretString,
+    CredentialContext, CredentialRegistry, PendingState, SecretString,
     error::CredentialError,
-    register_interactive_ops, register_runtime_ops,
     resolve::{InteractionRequest, ResolveResult, StaticResolveResult, UserInput},
     scheme::SecretToken,
 };
@@ -182,23 +180,17 @@ impl Server {
         let bearer = token_for(&config, user, 3_600);
         let second_bearer = token_for(&config, user, 3_601);
         let mut registry = CredentialRegistry::new();
-        registry
-            .register(SdkInteractiveCredential, "sdk parity")
-            .unwrap();
-        let mut ops = DispatchOps::new();
-        register_runtime_ops::<SdkInteractiveCredential, ErasedPendingStore>(&mut ops).unwrap();
-        register_interactive_ops::<SdkInteractiveCredential, ErasedPendingStore>(&mut ops).unwrap();
+        registry.register(&SdkInteractiveCredential).unwrap();
         let key = Arc::new(
             nebula_storage::credential::EnvKeyProvider::from_base64(
                 "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
             )
             .unwrap(),
         );
-        let service = nebula_api::ports::credential_service_factory::with_memory_store_parts(
-            key, registry, ops,
-        )
-        .await
-        .unwrap();
+        let service =
+            nebula_api::ports::credential_service_factory::with_memory_store_parts(key, registry)
+                .await
+                .unwrap();
         (
             Self::start_with_service(config, user, bearer, service).await,
             second_bearer,

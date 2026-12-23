@@ -9,8 +9,8 @@
 
 | Task | Steps |
 |------|-------|
-| Add a credential or scheme | Implement the scheme's `AuthScheme`/sensitivity contract; define a `Credential` whose `Scheme` projects it. `CredentialRegistry::register` registers credential instances, not bare schemes. |
-| Add a new capability | Add sub-trait in `src/contract/` — capabilities are sub-trait membership, never const flags. Duplicate-KEY `register` is fatal. |
+| Add a credential or scheme | Implement the scheme's `AuthScheme`/sensitivity contract; define the type with `#[credential]` and contribute it from a plugin (`Plugin::credentials`; built-ins from `nebula-plugin-core`). That is the only registration: `PluginRegistry::freeze` fills the `CredentialRegistry` the server and the worker run. Never list types in a composition root. |
+| Add a new capability | Add sub-trait in `src/contract/` and its operation in `src/service/ops.rs` — capabilities are sub-trait membership, never const flags; the bits come from the operations a type declares. Duplicate-KEY `register` is fatal. |
 | Add external secret provider | Extend `ExternalProvider` chain in `src/provider/` (ADR-0051). Error-discriminated fallback: only `NotFound` falls through. |
 
 ## Commands

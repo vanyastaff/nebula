@@ -1,14 +1,14 @@
 //! Built-in credential type implementations.
 //!
-//! Each type implements [`Credential`] using
-//! the v2 unified trait. Static credentials (API key, basic auth) use
+//! Static credentials (API key, basic auth) use
 //! [`identity_state!`](crate::identity_state) so that `State = Scheme`.
 //!
-//! Per Phase 5 of the M6 dependency redesign each credential ships a
-//! `<Name>Properties` companion struct (`#[derive(Schema, Deserialize)]`)
-//! that owns the setup-form schema; `Component::Config` points at
-//! it and the engine reads the schema via
-//! `nebula_schema::schema_of::<C::Config>()` (schema-of properties).
+//! Each credential ships a `<Name>Properties` companion struct
+//! (`#[derive(Schema, Deserialize)]`) that owns the setup-form schema;
+//! `Component::Config` points at it.
+//!
+//! Nothing here registers a type. The `core` plugin contributes the ones a
+//! deployment offers, the way any plugin contributes its own.
 
 pub mod api_key;
 pub mod basic_auth;
@@ -30,33 +30,6 @@ pub use signing_key::{SigningKeyCredential, SigningKeyProperties};
 
 // `AuthStyle` is owned by the scheme contract layer — import it from
 // `crate::scheme::oauth2` (or the crate root re-export), not from here.
-
-/// Register the first-party **reference** credentials — `bearer_token`,
-/// `shared_key`, and `signing_key` — into `registry`.
-///
-/// The richer contract types (`api_key`, `basic_auth`, `oauth2`) are not
-/// auto-registered here; a composition root opts those in explicitly.
-///
-/// Fail-closed on duplicate KEY (Tech Spec §15.6): if a KEY is already
-/// present the second registration is **rejected** with
-/// [`crate::RegisterError::DuplicateKey`], the first registration remains
-/// authoritative, and `registry` is left unchanged for the rejected entry.
-/// This is not silent "first-wins" — the collision surfaces as an error
-/// the caller must handle.
-///
-/// # Errors
-///
-/// Returns [`crate::RegisterError::DuplicateKey`] if any reference KEY is
-/// already present in `registry` (e.g. a plugin shipped a colliding KEY).
-pub fn register_builtins(
-    registry: &mut crate::CredentialRegistry,
-) -> Result<(), crate::RegisterError> {
-    let crate_name = env!("CARGO_CRATE_NAME");
-    registry.register(BearerTokenCredential, crate_name)?;
-    registry.register(SharedKeyCredential, crate_name)?;
-    registry.register(SigningKeyCredential, crate_name)?;
-    Ok(())
-}
 
 /// Whether `credential` is one of the credential types this crate ships.
 ///

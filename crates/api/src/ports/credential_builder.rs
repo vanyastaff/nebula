@@ -20,8 +20,8 @@ use nebula_credential::runtime::{
     RefreshCoordinator, RefreshTransport,
 };
 use nebula_credential::{
-    Capabilities, CredentialObserver, CredentialRegistry, CredentialService,
-    CredentialServiceError, DispatchOps, ErasedPendingStore, StateSource,
+    CredentialObserver, CredentialRegistry, CredentialService, CredentialServiceError,
+    ErasedPendingStore, StateSource,
 };
 use nebula_storage::credential::{AuditLayer, AuditSink, EncryptionLayer, KeyProvider};
 use nebula_storage_port::{
@@ -41,7 +41,6 @@ pub(crate) struct CredentialServiceBuilder<B: CredentialPersistence + 'static> {
     audit_sink: Arc<dyn AuditSink>,
     pending_store: ErasedPendingStore,
     registry: Arc<CredentialRegistry>,
-    ops: Arc<DispatchOps<ErasedPendingStore>>,
     refresh_transport: Arc<dyn RefreshTransport>,
     acquisition_transport: Arc<dyn AcquisitionTransport>,
     observer: Arc<dyn CredentialObserver>,
@@ -64,7 +63,6 @@ impl<B: CredentialPersistence + 'static> CredentialServiceBuilder<B> {
         audit_sink: Arc<dyn AuditSink>,
         pending_store: ErasedPendingStore,
         registry: Arc<CredentialRegistry>,
-        ops: Arc<DispatchOps<ErasedPendingStore>>,
         refresh_transport: Arc<dyn RefreshTransport>,
         acquisition_transport: Arc<dyn AcquisitionTransport>,
         observer: Arc<dyn CredentialObserver>,
@@ -78,7 +76,6 @@ impl<B: CredentialPersistence + 'static> CredentialServiceBuilder<B> {
             audit_sink,
             pending_store,
             registry,
-            ops,
             refresh_transport,
             acquisition_transport,
             observer,
@@ -114,40 +111,11 @@ impl<B: CredentialPersistence + 'static> CredentialServiceBuilder<B> {
     /// Compose the secure layered store, refresh coordinator and lease lifecycle
     /// and return the service.
     ///
-    /// Runs a startup invariant first: every capability the registry
-    /// advertises (in the four ops-modeled capabilities) must have a
-    /// registered operation closure, so discovery and dispatch cannot
-    /// advertise a capability that would fail at first call.
-    ///
     /// # Errors
     ///
-    /// [`CredentialServiceError::CapabilityWithoutOps`] when a registered
-    /// credential type advertises `refresh` / `test` / `revoke` /
-    /// `interactive` but its matching `register_*_ops` call was skipped at
-    /// the composition root.
+    /// [`CredentialServiceError::Internal`] when the refresh coordinator
+    /// refuses its configuration.
     pub(crate) fn build(self) -> Result<CredentialService, CredentialServiceError> {
-        // registry-advertised capabilities ⊆ ops-registered closures, per
-        // credential key. DYNAMIC is a lease concern with no ops closure, so
-        // the subset is scoped to the four ops-modeled capabilities.
-        let ops_modeled = Capabilities::REFRESHABLE
-            | Capabilities::TESTABLE
-            | Capabilities::REVOCABLE
-            | Capabilities::INTERACTIVE;
-        for key in self.registry.iter_keys() {
-            let advertised = self
-                .registry
-                .capabilities_of(key)
-                .unwrap_or_default()
-                .intersection(ops_modeled);
-            let missing = advertised.difference(self.ops.capabilities_of(key));
-            if !missing.is_empty() {
-                return Err(CredentialServiceError::CapabilityWithoutOps {
-                    capability: first_missing_capability(missing).to_owned(),
-                    key: key.to_owned(),
-                });
-            }
-        }
-
         let encrypted = EncryptionLayer::new(self.raw_store, self.key_provider);
         let persistence: Arc<dyn CredentialPersistence> = Arc::new(encrypted);
         let layered = AuditLayer::new(Arc::clone(&persistence), self.audit_sink);
@@ -175,27 +143,9 @@ impl<B: CredentialPersistence + 'static> CredentialServiceBuilder<B> {
             lease,
             self.pending_store,
             self.registry,
-            self.ops,
             self.observer,
             self.acquisition_transport,
             self.external,
         ))
-    }
-}
-
-/// Name the first ops-modeled capability present in `missing`, for the
-/// [`CredentialServiceError::CapabilityWithoutOps`] message. `missing` is
-/// always non-empty at the call site.
-fn first_missing_capability(missing: Capabilities) -> &'static str {
-    if missing.contains(Capabilities::REFRESHABLE) {
-        "refresh"
-    } else if missing.contains(Capabilities::TESTABLE) {
-        "test"
-    } else if missing.contains(Capabilities::REVOCABLE) {
-        "revoke"
-    } else if missing.contains(Capabilities::INTERACTIVE) {
-        "interactive"
-    } else {
-        "unknown"
     }
 }

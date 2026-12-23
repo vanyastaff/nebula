@@ -99,16 +99,6 @@ pub(crate) enum AcquisitionExpectation {
     },
 }
 
-impl AcquisitionExpectation {
-    pub(crate) fn credential_key(&self) -> &str {
-        match self {
-            Self::Create { credential_key } | Self::ReauthorizeExisting { credential_key, .. } => {
-                credential_key
-            },
-        }
-    }
-}
-
 pub(crate) struct AcquisitionPending<P: Zeroize> {
     intent: Option<AcquisitionIntent>,
     protocol: P,

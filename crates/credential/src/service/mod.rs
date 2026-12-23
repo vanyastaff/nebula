@@ -43,7 +43,3 @@ pub use facade::{
 };
 pub use head::CredentialHead;
 pub use observer::{CredentialObserver, EventMetricObserver, NoopObserver};
-pub use ops::{
-    DispatchError, DispatchOps, register_all_builtin_ops, register_interactive_ops,
-    register_refreshable_ops, register_revocable_ops, register_runtime_ops, register_testable_ops,
-};

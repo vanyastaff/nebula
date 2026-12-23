@@ -7,6 +7,7 @@ use std::{
 
 use nebula_core::ArtifactSetDigest;
 use nebula_core::PluginKey;
+use nebula_credential::{CredentialRegistry, RegisterError};
 
 use crate::{
     ComponentKind, PluginError, ResolvedPlugin,
@@ -75,6 +76,15 @@ pub enum RegistryFreezeError {
         /// Another owning plugin of the same key.
         second: PluginKey,
     },
+    /// A plugin contributes a credential type that could not run.
+    #[error("plugin `{plugin}` contributes an unusable credential type: {source}")]
+    Credential {
+        /// The plugin that contributes the type.
+        plugin: PluginKey,
+        /// Why the credential registry refused it.
+        #[source]
+        source: RegisterError,
+    },
     /// The registered dependency graph is incomplete, incompatible, or cyclic.
     #[error(transparent)]
     Dependency(#[from] PluginDependencyError),
@@ -95,6 +105,7 @@ pub enum RegistryFreezeError {
 /// removal, or clearing operations.
 pub struct FrozenPluginRegistry {
     registry: PluginRegistry,
+    credentials: Arc<CredentialRegistry>,
     load_order: Vec<PluginKey>,
     plugin_set: PluginSet,
     revision: WorkerFlavorRevision,
@@ -248,7 +259,8 @@ impl PluginRegistry {
     ///
     /// Returns [`RegistryFreezeError::EmptyRegistry`] for an empty registry,
     /// [`RegistryFreezeError::DuplicateComponentKey`] when distinct plugins
-    /// expose one component key, or
+    /// expose one component key, [`RegistryFreezeError::Credential`] when a
+    /// contributed credential type is refused by the [`CredentialRegistry`],
     /// [`RegistryFreezeError::Dependency`] when dependency validation fails,
     /// or [`RegistryFreezeError::UnsupportedVersionRequirement`] when a
     /// requirement contains a semver operator this fingerprint version does
@@ -270,30 +282,42 @@ impl PluginRegistry {
         artifact_set_digest: ArtifactSetDigest,
         runtime_contract_version: RuntimeContractVersion,
     ) -> Result<FrozenPluginRegistry, RegistryFreezeError> {
+        let frozen = self.validate(artifact_set_digest, runtime_contract_version);
+        let span = tracing::Span::current();
+        match &frozen {
+            Ok(frozen) => {
+                span.record("outcome", "success");
+                span.record(
+                    "plugin_set_id",
+                    tracing::field::display(frozen.plugin_set.id()),
+                );
+                span.record(
+                    "worker_flavor_revision_id",
+                    tracing::field::display(frozen.revision.id()),
+                );
+            },
+            Err(error) => {
+                span.record("outcome", "error");
+                span.record("error_code", nebula_error::Classify::code(error).as_str());
+            },
+        }
+        frozen
+    }
+
+    fn validate(
+        self,
+        artifact_set_digest: ArtifactSetDigest,
+        runtime_contract_version: RuntimeContractVersion,
+    ) -> Result<FrozenPluginRegistry, RegistryFreezeError> {
         if self.plugins.is_empty() {
-            let span = tracing::Span::current();
-            span.record("outcome", "error");
-            span.record("error_code", "PLUGIN_FREEZE:EMPTY_REGISTRY");
             return Err(RegistryFreezeError::EmptyRegistry);
         }
-
         if let Some(error) = self.duplicate_component_key() {
-            let span = tracing::Span::current();
-            span.record("outcome", "error");
-            span.record("error_code", nebula_error::Classify::code(&error).as_str());
             return Err(error);
         }
-
-        let load_order = match self.resolve_load_order() {
-            Ok(load_order) => load_order,
-            Err(source) => {
-                let span = tracing::Span::current();
-                span.record("outcome", "error");
-                span.record("error_code", nebula_error::Classify::code(&source).as_str());
-                return Err(RegistryFreezeError::Dependency(source));
-            },
-        };
-        let descriptors = match self
+        let credentials = self.credential_registry()?;
+        let load_order = self.resolve_load_order()?;
+        let descriptors = self
             .plugins
             .values()
             .map(|plugin| {
@@ -304,47 +328,49 @@ impl PluginRegistry {
                     }
                 })
             })
-            .collect::<Result<Vec<_>, _>>()
-        {
-            Ok(descriptors) => descriptors,
-            Err(error) => {
-                let span = tracing::Span::current();
-                span.record("outcome", "error");
-                span.record("error_code", nebula_error::Classify::code(&error).as_str());
-                return Err(error);
-            },
-        };
-        let plugin_set = match PluginSet::derive(descriptors) {
-            Ok(plugin_set) => plugin_set,
-            Err((plugin, dependency)) => {
-                let error =
-                    RegistryFreezeError::UnsupportedVersionRequirement { plugin, dependency };
-                let span = tracing::Span::current();
-                span.record("outcome", "error");
-                span.record("error_code", nebula_error::Classify::code(&error).as_str());
-                return Err(error);
-            },
-        };
+            .collect::<Result<Vec<_>, _>>()?;
+        let plugin_set = PluginSet::derive(descriptors).map_err(|(plugin, dependency)| {
+            RegistryFreezeError::UnsupportedVersionRequirement { plugin, dependency }
+        })?;
         let revision = WorkerFlavorRevision::derive(
             plugin_set.id(),
             runtime_contract_version,
             artifact_set_digest,
         );
 
-        let span = tracing::Span::current();
-        span.record("outcome", "success");
-        span.record("plugin_set_id", tracing::field::display(plugin_set.id()));
-        span.record(
-            "worker_flavor_revision_id",
-            tracing::field::display(revision.id()),
-        );
-
         Ok(FrozenPluginRegistry {
             registry: self,
+            credentials: Arc::new(credentials),
             load_order,
             plugin_set,
             revision,
         })
+    }
+
+    /// Admits every contributed credential type, in key order, so the first
+    /// refusal is the same on every start.
+    fn credential_registry(&self) -> Result<CredentialRegistry, RegistryFreezeError> {
+        let mut contributed: Vec<_> = self
+            .plugins
+            .iter()
+            .flat_map(|(plugin, resolved)| {
+                resolved
+                    .credentials()
+                    .map(move |(key, credential)| (key, plugin, credential))
+            })
+            .collect();
+        contributed.sort_by_key(|(key, ..)| *key);
+
+        let mut registry = CredentialRegistry::new();
+        for (_, plugin, credential) in contributed {
+            registry.register(credential.as_ref()).map_err(|source| {
+                RegistryFreezeError::Credential {
+                    plugin: plugin.clone(),
+                    source,
+                }
+            })?;
+        }
+        Ok(registry)
     }
 
     /// Finds a component key exposed by more than one registered plugin.
@@ -474,6 +500,15 @@ impl FrozenPluginRegistry {
         self.registry.resolve_resource(full)
     }
 
+    /// Every credential type the plugins contribute, ready to run.
+    ///
+    /// The credential service and the slot projection of a process take their
+    /// types from here and from nowhere else, so a contributed type works
+    /// without a second registration.
+    pub const fn credential_registry(&self) -> &Arc<CredentialRegistry> {
+        &self.credentials
+    }
+
     /// Deterministic dependency-first plugin load order.
     pub fn load_order(&self) -> &[PluginKey] {
         &self.load_order
@@ -495,6 +530,7 @@ impl nebula_error::Classify for RegistryFreezeError {
         match self {
             Self::EmptyRegistry
             | Self::DuplicateComponentKey { .. }
+            | Self::Credential { .. }
             | Self::UnsupportedVersionRequirement { .. } => nebula_error::ErrorCategory::Validation,
             Self::Dependency(source) => nebula_error::Classify::category(source),
         }
@@ -505,6 +541,9 @@ impl nebula_error::Classify for RegistryFreezeError {
             Self::EmptyRegistry => nebula_error::ErrorCode::new("PLUGIN_FREEZE:EMPTY_REGISTRY"),
             Self::DuplicateComponentKey { .. } => {
                 nebula_error::ErrorCode::new("PLUGIN_FREEZE:DUPLICATE_COMPONENT_KEY")
+            },
+            Self::Credential { .. } => {
+                nebula_error::ErrorCode::new("PLUGIN_FREEZE:CREDENTIAL_ADMISSION")
             },
             Self::Dependency(source) => nebula_error::Classify::code(source),
             Self::UnsupportedVersionRequirement { .. } => {

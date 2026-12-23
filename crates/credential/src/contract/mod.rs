@@ -8,16 +8,15 @@
 //! This submodule is `pub` for escape hatches. Prefer flat root re-exports:
 //! `use nebula_credential::Credential;` (not `nebula_credential::contract::Credential`).
 
-mod any;
-/// Capability bitflag set + registration-time detection per Tech Spec §15.8.
-pub mod capability_report;
+pub(crate) mod any;
+mod capabilities;
 mod credential;
 mod dynamic;
 mod interactive;
 mod pending;
 mod refresh_attempt;
 mod refreshable;
-/// KEY-keyed `CredentialRegistry` + `RegisterError` (Tech Spec §15.6 fatal duplicate-KEY).
+/// Credential types by key: `CredentialRegistry` and its errors.
 pub mod registry;
 /// Resolve result types: interaction, refresh, test.
 pub mod resolve;
@@ -26,7 +25,7 @@ mod state;
 mod testable;
 
 pub use any::AnyCredential;
-pub use capability_report::{Capabilities, compute_capabilities, plugin_capability_report};
+pub use capabilities::Capabilities;
 pub use credential::Credential;
 pub use dynamic::Dynamic;
 pub use interactive::Interactive;
@@ -44,3 +43,7 @@ pub use resolve::{
 pub use revocable::Revocable;
 pub use state::{CredentialState, StateWireFingerprint};
 pub use testable::Testable;
+
+// Written by `#[credential]`; not an authoring surface.
+#[doc(hidden)]
+pub use crate::service::ops::{CredentialOperations, DeclaresCredentialOperations};

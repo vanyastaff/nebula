@@ -53,7 +53,7 @@ pub trait MyService: Credential {}
 pub trait MyServiceBearer: MyService {}
 
 // State carrier (must impl ZeroizeOnDrop per Stage 2).
-#[derive(Clone, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+#[derive(Clone, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop, nebula_credential::StateWireFingerprint)]
 struct WrongState {
     user: String,
     pass: String,

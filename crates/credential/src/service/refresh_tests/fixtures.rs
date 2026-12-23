@@ -26,7 +26,6 @@ use zeroize::Zeroizing;
 
 use super::credentials::{RevocableCredential, TestState};
 use super::store::ScriptedStore;
-use crate::contract::plugin_capability_report;
 use crate::provider::LeaseEvent;
 use crate::runtime::refresh::{RefreshCoordConfig, RefreshCoordinator};
 use crate::runtime::{
@@ -34,13 +33,12 @@ use crate::runtime::{
     RefreshTransport, RefreshTransportError, TokenPostRequest, TokenPostResponse,
 };
 use crate::{
-    AuthStyle, Capabilities, Component, Credential, CredentialEvent, CredentialId,
+    AnyCredential, AuthStyle, Capabilities, Component, Credential, CredentialEvent, CredentialId,
     CredentialObserver, CredentialRegistry, CredentialService, CredentialServiceError,
-    CredentialSlotResolveError, CredentialSlotResolver, CredentialState, DispatchOps,
-    DynPendingStateStore, ErasedCredentialGuard, ErasedPendingStore, ManagementRefreshReport,
-    NoopObserver, OAuth2Credential, OAuth2State, PendingStoreError, PendingToken, Refreshable,
-    SecretString, StateSource, StateWireFingerprint, TenantScope, key_of, register_refreshable_ops,
-    register_revocable_ops, register_runtime_ops,
+    CredentialSlotResolveError, CredentialSlotResolver, CredentialState, DynPendingStateStore,
+    ErasedCredentialGuard, ErasedPendingStore, ManagementRefreshReport, NoopObserver,
+    OAuth2Credential, OAuth2State, PendingStoreError, PendingToken, SecretString, StateSource,
+    StateWireFingerprint, TenantScope, key_of,
 };
 
 // ── Service under test ─────────────────────────────────────────────
@@ -55,32 +53,14 @@ pub(super) struct Replica {
 }
 
 impl Replica {
-    pub(super) fn new<C>(
-        credential: C,
+    pub(super) fn new(
+        credential: &dyn AnyCredential,
         store: &Arc<ScriptedStore>,
         claims: &Arc<ScriptedClaims>,
         transport: &Arc<impl RefreshTransport + 'static>,
-    ) -> Self
-    where
-        C: Refreshable
-            + plugin_capability_report::IsInteractive
-            + plugin_capability_report::IsRefreshable
-            + plugin_capability_report::IsRevocable
-            + plugin_capability_report::IsTestable
-            + plugin_capability_report::IsDynamic,
-        C::Scheme: Clone + zeroize::Zeroize,
-        C::State: StateWireFingerprint,
-    {
-        let mut ops = DispatchOps::new();
-        register_runtime_ops::<C, ErasedPendingStore>(&mut ops).expect("base ops register");
-        register_refreshable_ops::<C, ErasedPendingStore>(&mut ops).expect("refresh ops register");
-        let mut registry = CredentialRegistry::new();
-        registry
-            .register(credential, "nebula-credential-test")
-            .expect("the only registry entry is unique");
+    ) -> Self {
         Self::assemble(
-            registry,
-            ops,
+            credential,
             store,
             claims,
             Arc::clone(transport) as Arc<dyn RefreshTransport>,
@@ -94,18 +74,8 @@ impl Replica {
         claims: &Arc<ScriptedClaims>,
         provider: &Arc<ScriptedProvider>,
     ) -> Self {
-        let mut ops = DispatchOps::new();
-        register_runtime_ops::<RevocableCredential, ErasedPendingStore>(&mut ops)
-            .expect("base ops register");
-        register_revocable_ops::<RevocableCredential, ErasedPendingStore>(&mut ops)
-            .expect("revoke ops register");
-        let mut registry = CredentialRegistry::new();
-        registry
-            .register(RevocableCredential, "nebula-credential-test")
-            .expect("the only registry entry is unique");
         Self::assemble(
-            registry,
-            ops,
+            &RevocableCredential,
             store,
             claims,
             Arc::clone(provider) as Arc<dyn RefreshTransport>,
@@ -114,13 +84,16 @@ impl Replica {
     }
 
     fn assemble(
-        registry: CredentialRegistry,
-        ops: DispatchOps<ErasedPendingStore>,
+        credential: &dyn AnyCredential,
         store: &Arc<ScriptedStore>,
         claims: &Arc<ScriptedClaims>,
         refresh_transport: Arc<dyn RefreshTransport>,
         acquisition_transport: Arc<dyn AcquisitionTransport>,
     ) -> Self {
+        let mut registry = CredentialRegistry::new();
+        registry
+            .register(credential)
+            .expect("the test credential is admitted");
         let coordinator = Arc::new(
             RefreshCoordinator::new_with(
                 Arc::clone(claims) as Arc<dyn RefreshClaimStore>,
@@ -144,7 +117,6 @@ impl Replica {
             ),
             ErasedPendingStore::new(Arc::new(UnusedPendingStore)),
             Arc::new(registry),
-            Arc::new(ops),
             Arc::clone(&announcements) as Arc<dyn CredentialObserver>,
             acquisition_transport,
             StateSource::LocalEncrypted,

@@ -12,8 +12,9 @@ use nebula_core::{
     WorkflowVersionId, node_key,
 };
 use nebula_credential::{
-    AnyCredential, Component, Credential, CredentialContext, Metadata, SecretString, SecretToken,
-    contract::plugin_capability_report, error::CredentialError, kind, resolve::StaticResolveResult,
+    AnyCredential, Component, CredentialContext, Metadata, RefreshAttempt, RefreshReport,
+    RegisterError, SecretString, SecretToken, error::CredentialError, kind,
+    resolve::StaticResolveResult,
 };
 use nebula_error::Classify;
 use nebula_metadata::{PluginDependency, PluginManifest};
@@ -198,21 +199,9 @@ macro_rules! credential_fixture {
     ($type:ident, $key:literal) => {
         struct $type;
 
-        impl Component for $type {
-            type Kind = kind::Credential;
+        #[nebula_credential::credential(key = $key, name = "Test credential", description = "test credential")]
+        impl $type {
             type Config = ();
-
-            const KEY: &'static str = $key;
-
-            fn metadata() -> Metadata {
-                Metadata::new(
-                    nebula_credential::metadata_name!("Test credential"),
-                    "test credential",
-                )
-            }
-        }
-
-        impl Credential for $type {
             type Scheme = SecretToken;
             type State = SecretToken;
 
@@ -228,22 +217,6 @@ macro_rules! credential_fixture {
                     SecretString::new("fixture"),
                 )))
             }
-        }
-
-        impl plugin_capability_report::IsInteractive for $type {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsRefreshable for $type {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsRevocable for $type {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsTestable for $type {
-            const VALUE: bool = false;
-        }
-        impl plugin_capability_report::IsDynamic for $type {
-            const VALUE: bool = false;
         }
     };
 }
@@ -771,6 +744,77 @@ fn frozen_registry_matches_mutable_read_surface_for_every_component_kind() {
         &frozen.resolve_resource(&resource_key).unwrap()
     ));
     assert_eq!(frozen.revision().plugin_set_id(), frozen.plugin_set().id());
+}
+
+/// Says it can be refreshed, though its scheme is a static secret.
+struct UnsoundCredential;
+
+#[nebula_credential::credential(key = "alpha.unsound", name = "Unsound")]
+impl UnsoundCredential {
+    type Config = ();
+    type Scheme = SecretToken;
+    type State = SecretToken;
+
+    fn project(state: &SecretToken) -> SecretToken {
+        state.clone()
+    }
+
+    async fn resolve(
+        _properties: &(),
+        _context: &CredentialContext,
+    ) -> Result<StaticResolveResult<SecretToken>, CredentialError> {
+        Ok(StaticResolveResult::Complete(SecretToken::new(
+            SecretString::new("fixture"),
+        )))
+    }
+
+    async fn refresh(_state: &mut SecretToken, attempt: RefreshAttempt<'_>) -> RefreshReport {
+        attempt.local_refresh_completed()
+    }
+}
+
+#[test]
+fn a_frozen_registry_holds_every_contributed_credential_type_ready_to_run() {
+    let mut registry = PluginRegistry::new();
+    for (plugin, credential) in [
+        ("alpha", "alpha.auth"),
+        ("acme.storage", "acme.storage.auth"),
+    ] {
+        let mut plugin = empty_plugin(plugin, "1.0.0");
+        plugin.credentials.push(test_credential(credential));
+        register(&mut registry, plugin);
+    }
+
+    let frozen = freeze(registry, 1, "1.0.0");
+
+    let mut keys: Vec<_> = frozen.credential_registry().iter_keys().collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["acme.storage.auth", "alpha.auth"]);
+}
+
+#[test]
+fn a_credential_type_that_cannot_run_stops_the_freeze() {
+    let mut plugin = empty_plugin("alpha", "1.0.0");
+    plugin.credentials = vec![test_credential("alpha.auth"), Arc::new(UnsoundCredential)];
+    let mut registry = PluginRegistry::new();
+    register(&mut registry, plugin);
+
+    let error = registry
+        .freeze(
+            ArtifactSetDigest::from_bytes([0x71; 32]),
+            "1.0.0".parse().unwrap(),
+        )
+        .expect_err("a refresh the scheme cannot have must not reach a running process");
+
+    std::assert_matches!(
+        &error,
+        RegistryFreezeError::Credential {
+            plugin,
+            source: RegisterError::UnsoundFamily { key, .. },
+        } if plugin.as_str() == "alpha" && key.as_str() == "alpha.unsound"
+    );
+    assert_eq!(error.code().as_str(), "PLUGIN_FREEZE:CREDENTIAL_ADMISSION");
+    assert_eq!(error.category(), nebula_error::ErrorCategory::Validation);
 }
 
 #[test]

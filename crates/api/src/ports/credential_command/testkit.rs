@@ -539,7 +539,6 @@ fn map_service_error(error: CredentialServiceError) -> CredentialGatewayError {
         },
         CredentialServiceError::Store
         | CredentialServiceError::SessionRequired { .. }
-        | CredentialServiceError::CapabilityWithoutOps { .. }
         | CredentialServiceError::Internal(_)
         | CredentialServiceError::Cancelled
         | CredentialServiceError::ScopeViolation { .. } => CredentialGatewayError::Internal,

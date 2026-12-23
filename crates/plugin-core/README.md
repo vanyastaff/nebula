@@ -35,8 +35,8 @@ compare integers **exactly** — large 64-bit IDs are not collapsed through `f64
 
 `core` contributes the types `nebula-credential` ships and a deployment can
 store: `api_key`, `basic_auth`, `bearer_token`, `oauth2` and `signing_key`. The
-server and the worker register the same set, and a test in each of them compares
-the two.
+server and the worker run the types their frozen plugin set contributes, so these
+are registered here and nowhere else.
 
 A workflow plan finds a credential type through the plugin that contributes it.
 A plugin whose action or resource declares a slot of one of these types depends

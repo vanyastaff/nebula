@@ -7,7 +7,6 @@
 use std::{future::Future, pin::Pin};
 
 use tokio_util::sync::CancellationToken;
-use zeroize::Zeroize;
 
 use crate::runtime::projection::slot::{
     CredentialSlotResolveError, CredentialSlotResolver, ErasedCredentialGuard,
@@ -37,7 +36,6 @@ impl CredentialService {
         resolve_slot_with(
             self.store.as_ref(),
             self.registry.as_ref(),
-            self.ops.as_ref(),
             &self.source,
             SlotResolutionRequest {
                 scope,
@@ -160,7 +158,6 @@ impl CredentialService {
     ) -> Result<CredentialGuard<C::Scheme>, CredentialServiceError>
     where
         C: Credential,
-        C::Scheme: Zeroize,
     {
         let credential_id = binding.credential_id();
         let expected_key = crate::key_of::<C>();

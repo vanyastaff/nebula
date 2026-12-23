@@ -1,71 +1,51 @@
-//! Object-safe credential contract used by plugin registration.
+//! Object-safe view of a credential type, for plugins and the registry.
 
 use std::any::Any;
 
-use super::capability_report::{
-    Capabilities, compute_capabilities,
-    plugin_capability_report::{IsDynamic, IsInteractive, IsRefreshable, IsRevocable, IsTestable},
-};
+use super::Capabilities;
 use crate::CredentialDefinition;
+use crate::service::ops::DeclaresCredentialOperations;
 
-mod sealed {
-    use super::{IsDynamic, IsInteractive, IsRefreshable, IsRevocable, IsTestable};
+pub(crate) mod sealed {
+    use crate::service::ops::{DeclaresCredentialOperations, ErasedOperations};
 
-    pub trait Sealed {}
+    pub trait Sealed {
+        /// The operations the type declares, for [`CredentialRegistry`].
+        ///
+        /// [`CredentialRegistry`]: crate::CredentialRegistry
+        fn erased_operations(&self) -> ErasedOperations;
+    }
 
-    impl<C> Sealed for C where
-        C: crate::Credential
-            + IsInteractive
-            + IsRefreshable
-            + IsRevocable
-            + IsTestable
-            + IsDynamic
-            + 'static
-    {
+    impl<C: DeclaresCredentialOperations + 'static> Sealed for C {
+        fn erased_operations(&self) -> ErasedOperations {
+            C::operations().erase()
+        }
     }
 }
 
-/// Object-safe credential projection for plugin registration and discovery.
+/// A credential type without its static type.
 ///
-/// Plugin implementations contribute credentials as `Arc<dyn AnyCredential>`
-/// values. Resource and action dependency contracts carry typed key and
-/// [`std::any::TypeId`] facts that activation can compare with this erased
-/// registry projection.
+/// A plugin contributes its credential types as `Arc<dyn AnyCredential>`, and
+/// [`CredentialRegistry::register`](crate::CredentialRegistry::register) takes
+/// from one everything it needs to list the type and to run it.
 ///
-/// The blanket implementation projects [`Capabilities`] with
-/// [`compute_capabilities`], so erased discovery observes the same five
-/// report traits as [`crate::CredentialRegistry`]. [`Capabilities::empty`]
-/// is therefore exact for a credential whose five reports are all false.
-/// This trait is sealed and automatically implemented for typed
-/// [`crate::Credential`] implementations that supply all five capability
-/// reports. Integrations cannot self-attest erased keys, metadata,
-/// capabilities, or downcast identity.
+/// Every type written with `#[credential]` implements this trait. It is sealed:
+/// an integration cannot claim a key, a definition or a capability its type
+/// does not have.
 pub trait AnyCredential: sealed::Sealed + Any + Send + Sync + 'static {
     /// The typed key of this credential type, [`key_of::<C>()`](crate::key_of).
     fn key(&self) -> nebula_core::CredentialKey;
     /// The admitted integration-catalog definition of this credential type.
     fn definition(&self) -> Result<CredentialDefinition, crate::CredentialAdmissionError>;
-    /// Capabilities computed from the credential's five report traits.
+    /// The capabilities whose operations this type declares.
     fn capabilities(&self) -> Capabilities;
-    /// Type-erased `self` for downcast — required by the KEY-keyed
-    /// `CredentialRegistry` (Tech Spec §3.1) to return concrete
-    /// `&C` references via `Any::downcast_ref` after registry lookup.
+    /// `self` as `Any`, to ask which type it is.
     ///
     /// Implementations must return `self`, not another `Any` value.
     fn as_any(&self) -> &dyn Any;
 }
 
-/// Blanket impl: every `Credential` is automatically an `AnyCredential`.
-impl<C> AnyCredential for C
-where
-    C: crate::Credential
-        + IsInteractive
-        + IsRefreshable
-        + IsRevocable
-        + IsTestable
-        + IsDynamic
-        + 'static,
-{
+impl<C: DeclaresCredentialOperations + 'static> AnyCredential for C {
     fn key(&self) -> nebula_core::CredentialKey {
         crate::key_of::<C>()
     }
@@ -75,7 +55,7 @@ where
     }
 
     fn capabilities(&self) -> Capabilities {
-        compute_capabilities::<C>()
+        C::operations().erase().capabilities()
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -25,7 +25,11 @@ Actions, Resources, and Credentials need a versioned distribution unit — one t
 - `PluginRegistry` — in-memory `PluginKey → Arc<ResolvedPlugin>` registry. Accessors: `all_actions()` / `all_credentials()` / `all_resources()` flat iterators across every registered plugin; `resolve_action()` / `resolve_credential()` / `resolve_resource()` lookups by full key.
 - `PluginRegistry::freeze` — default-public activation boundary that consumes mutable assembly,
   re-validates dependencies, refuses a component key exposed by more than one plugin
-  (overlapping plugin namespaces), and returns an immutable `FrozenPluginRegistry`.
+  (overlapping plugin namespaces) and a credential type that cannot run, and returns an immutable
+  `FrozenPluginRegistry`.
+- `FrozenPluginRegistry::credential_registry` — the `CredentialRegistry` with every credential type
+  the set contributes, built-in and third-party alike. Server and worker run credentials from it;
+  there is no second registration.
 - `PluginSet` / `PluginContractDescriptor` — normalized registered-surface descriptor. Identity includes sorted plugin keys, component keys, dependency keys and normalized semver requirements; prerelease is logical identity while build metadata is excluded.
 - `WorkerFlavorRevision` — combines the logical plugin-set identity with trusted artifact-set provenance and the logical runtime contract version.
 - `RecordedWorkerFlavorRevisionV1` / `WorkerFlavorIntegrityError` — closed persisted flavor

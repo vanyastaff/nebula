@@ -95,7 +95,7 @@ fn draft() -> Metadata {
 
 fn register(registry: &mut CredentialRegistry, draft: Metadata) -> Result<(), RegisterError> {
     AUTHORED.set(Some(draft));
-    registry.register(CatalogCredential, "catalog-foundation")
+    registry.register(&CatalogCredential)
 }
 
 fn admit(draft: Metadata) -> CredentialDefinition {
@@ -168,7 +168,7 @@ fn shared_admission_rejects_before_insertion_without_error_or_trace_payloads() {
         }
         register(&mut registry, draft()).expect("failed admission leaves key available");
         let error = registry
-            .register(RejectedSchemaCredential, "catalog-foundation")
+            .register(&RejectedSchemaCredential)
             .expect_err("invalid properties schema must not install dispatch");
         std::assert_matches!(
             error,

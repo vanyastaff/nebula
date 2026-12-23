@@ -1,16 +1,14 @@
 //! Request-signing-key credential — static, non-interactive.
 //!
 //! Resolves a secret key + algorithm id into [`SigningKey`]. `State =
-//! Scheme` (identity projection). Reference impl mirroring the contract
-//! crate's `BasicAuthCredential` shape.
+//! Scheme` (identity projection).
 
 use nebula_schema::Schema;
 use serde::Deserialize;
 
-use crate::{Component, kind};
 use crate::{
-    Credential, CredentialContext, CredentialError, Metadata, SecretString,
-    contract::plugin_capability_report, contract::resolve::StaticResolveResult, scheme::SigningKey,
+    CredentialContext, CredentialError, Metadata, SecretString, resolve::StaticResolveResult,
+    scheme::SigningKey,
 };
 
 /// Setup-form shape for the `signing_key` credential.
@@ -28,11 +26,11 @@ pub struct SigningKeyProperties {
 /// + algorithm) directly as the auth scheme.
 pub struct SigningKeyCredential;
 
-impl Component for SigningKeyCredential {
-    type Kind = kind::Credential;
+#[nebula_credential::credential(key = "signing_key")]
+impl SigningKeyCredential {
     type Config = SigningKeyProperties;
-
-    const KEY: &'static str = "signing_key";
+    type Scheme = SigningKey;
+    type State = SigningKey;
 
     fn metadata() -> Metadata {
         Metadata::new(
@@ -41,11 +39,6 @@ impl Component for SigningKeyCredential {
         )
         .with_icon(nebula_metadata::Icon::inline("key"))
     }
-}
-
-impl Credential for SigningKeyCredential {
-    type Scheme = SigningKey;
-    type State = SigningKey;
 
     fn project(state: &SigningKey) -> SigningKey {
         state.clone()
@@ -62,26 +55,10 @@ impl Credential for SigningKeyCredential {
     }
 }
 
-impl plugin_capability_report::IsInteractive for SigningKeyCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRefreshable for SigningKeyCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsRevocable for SigningKeyCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsTestable for SigningKeyCredential {
-    const VALUE: bool = false;
-}
-impl plugin_capability_report::IsDynamic for SigningKeyCredential {
-    const VALUE: bool = false;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CredentialContext, credentials::resolve_properties};
+    use crate::{Component, Credential, CredentialContext, credentials::resolve_properties};
 
     #[test]
     fn key_is_signing_key() {

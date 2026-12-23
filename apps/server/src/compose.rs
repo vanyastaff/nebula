@@ -464,6 +464,7 @@ impl ServerRuntime {
             .map_err(TransportInitError::from)?;
             let mut credential_runtime = compose_first_party_runtime(
                 &execution_bundle.deployment_database,
+                Arc::clone(registry.credential_registry()),
                 keyring.current(),
                 keyring.credential_legacy(),
                 Arc::clone(&metrics_registry),

@@ -177,9 +177,9 @@ impl<T: DynPendingStateStore + ?Sized> PendingStateStore for T {
 ///
 /// Wraps an `Arc<dyn DynPendingStateStore>` and forwards the typed
 /// generic methods to the blanket impl on `dyn DynPendingStateStore`
-/// (which performs the serde round-trip). This is the fixed `PS` type the
-/// facade and `DispatchOps` are monomorphized over, so the pending backend
-/// can be swapped without re-typing any consumer.
+/// (which performs the serde round-trip). The service and the registered
+/// credential operations take this type, so the pending backend can be swapped
+/// without re-typing any consumer.
 #[derive(Clone)]
 pub struct ErasedPendingStore(Arc<dyn DynPendingStateStore>);
 

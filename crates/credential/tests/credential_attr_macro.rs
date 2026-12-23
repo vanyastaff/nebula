@@ -1,13 +1,12 @@
 //! Integration coverage for the `#[nebula_credential::credential]` attribute
-//! macro (ADR-0088 D1).
+//! macro.
 //!
 //! The built-in credentials (api_key / basic_auth / oauth2) are dogfooded onto
 //! the macro and their own suites are the primary oracle, but they only
 //! exercise the `StaticSecret` and `RefreshPair` shapes. These synthetic
 //! credentials cover the paths the built-ins do not:
 //!
-//! - capability **inference from method presence** for every sub-trait, folded
-//!   through [`compute_capabilities`],
+//! - capability **inference from method presence** for every sub-trait,
 //! - the **synthesized** `metadata()` (the built-ins all hand-write theirs).
 //!
 //! Every state is `SecretToken` (itself a `CredentialState` via
@@ -16,10 +15,10 @@
 use std::time::Duration;
 
 use nebula_credential::{
-    AuthPattern, AuthScheme, Capabilities, Component, Credential, CredentialContext,
+    AnyCredential, AuthPattern, AuthScheme, Capabilities, Component, Credential, CredentialContext,
     CredentialRegistry, EgressShape, InstanceBinding, PendingState, RefreshAttempt,
     RefreshExecutionMode, RefreshPolicy, RefreshReport, RefreshStrategyKind, RegisterError,
-    RetryDelay, SchemeFamily, SecretString, compute_capabilities,
+    RetryDelay, SchemeFamily, SecretString,
     error::CredentialError,
     resolve::{InteractionRequest, ResolveResult, StaticResolveResult, TestResult, UserInput},
     scheme::{OAuth2Token, SecretToken},
@@ -60,7 +59,7 @@ impl MetadataOnly {
 fn synthesized_metadata_uses_curated_inline_icon() {
     let mut registry = CredentialRegistry::new();
     registry
-        .register(MetadataOnly, "credential-attribute-metadata-test")
+        .register(&MetadataOnly)
         .expect("the synthesized static credential metadata is valid");
     let metadata = registry
         .definition(MetadataOnly::KEY)
@@ -114,7 +113,7 @@ impl RefreshOnly {
 #[test]
 fn refresh_only_infers_refreshable() {
     assert_eq!(
-        compute_capabilities::<RefreshOnly>(),
+        RefreshOnly.capabilities(),
         Capabilities::REFRESHABLE,
         "only `fn refresh` is present, so only REFRESHABLE should be reported"
     );
@@ -122,7 +121,7 @@ fn refresh_only_infers_refreshable() {
 
 #[test]
 fn erased_credential_exposes_exact_computed_capabilities() {
-    let credential: &dyn nebula_credential::AnyCredential = &RefreshOnly;
+    let credential: &dyn AnyCredential = &RefreshOnly;
 
     assert_eq!(credential.capabilities(), Capabilities::REFRESHABLE);
 }
@@ -172,7 +171,7 @@ impl LeasedThing {
 #[test]
 fn release_infers_dynamic() {
     assert_eq!(
-        compute_capabilities::<LeasedThing>(),
+        LeasedThing.capabilities(),
         Capabilities::DYNAMIC,
         "only `fn release` is present, so only DYNAMIC should be reported"
     );
@@ -217,7 +216,7 @@ impl RevTest {
 #[test]
 fn revoke_and_test_infer_both_flags() {
     assert_eq!(
-        compute_capabilities::<RevTest>(),
+        RevTest.capabilities(),
         Capabilities::REVOCABLE | Capabilities::TESTABLE,
         "`fn revoke` + `fn test` present, neither refresh nor release"
     );
@@ -284,7 +283,7 @@ impl InteractiveThing {
 #[test]
 fn continue_resolve_with_pending_infers_interactive() {
     assert_eq!(
-        compute_capabilities::<InteractiveThing>(),
+        InteractiveThing.capabilities(),
         Capabilities::INTERACTIVE,
         "`fn continue_resolve` + `type Pending` present, no other capability methods"
     );
@@ -301,11 +300,11 @@ fn register_rejects_refreshable_on_static_only_family() {
     // registration rather than ship a credential whose refresh is unsound.
     let mut registry = CredentialRegistry::new();
     let err = registry
-        .register(RefreshOnly, "test_crate")
+        .register(&RefreshOnly)
         .expect_err("Refreshable on a Static-only family must be rejected");
     match err {
         RegisterError::UnsoundFamily { key, .. } => {
-            assert_eq!(key, "test_refresh_only");
+            assert_eq!(key.as_str(), "test_refresh_only");
         },
         other => panic!("expected UnsoundFamily, got {other:?}"),
     }
@@ -318,7 +317,7 @@ fn register_accepts_non_refreshable_on_static_family() {
     // sound and registers cleanly.
     let mut registry = CredentialRegistry::new();
     registry
-        .register(RevTest, "test_crate")
+        .register(&RevTest)
         .expect("non-Refreshable credential on a Static family is sound");
 }
 
@@ -367,7 +366,7 @@ impl SchemeFamily for LocalMintFamily {
     }
 }
 
-#[derive(AuthScheme)]
+#[derive(AuthScheme, zeroize::Zeroize)]
 #[auth_scheme(pattern = Custom, family = LocalMintFamily, public)]
 struct LocalMintAssertion {
     audience: String,
@@ -404,7 +403,7 @@ impl ReMintOnly {
 #[test]
 fn register_accepts_refreshable_on_reacquire_only_family() {
     CredentialRegistry::new()
-        .register(ReAcquireOnly, "test_crate")
+        .register(&ReAcquireOnly)
         .expect("Refreshable credential on a ReAcquire family is sound");
 }
 
@@ -415,7 +414,7 @@ fn register_accepts_refreshable_on_remint_local_only_family() {
         "https://example.test"
     );
     CredentialRegistry::new()
-        .register(ReMintOnly, "test_crate")
+        .register(&ReMintOnly)
         .expect("Refreshable credential on a ReMintLocal family is sound");
 }
 
@@ -454,7 +453,7 @@ impl InvalidRetryFloor {
 fn registration_rejects_retry_floor_above_durable_limit() {
     let mut registry = CredentialRegistry::new();
     let error = registry
-        .register(InvalidRetryFloor, "invalid-retry-floor-test")
+        .register(&InvalidRetryFloor)
         .expect_err("an unrepresentable retry floor must fail startup admission");
 
     assert!(
@@ -464,8 +463,8 @@ fn registration_rejects_retry_floor_above_durable_limit() {
     assert!(matches!(
         error,
         RegisterError::InvalidRefreshRetryBackoff {
-            key: "test_invalid_retry_floor",
+            key,
             source: nebula_credential::RetryDelayError::TooLong,
-        }
+        } if key.as_str() == "test_invalid_retry_floor"
     ));
 }

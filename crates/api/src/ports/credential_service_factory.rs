@@ -15,12 +15,7 @@ use nebula_credential::runtime::{
     RefreshTransportError, TokenPostRequest, TokenPostResponse,
 };
 use nebula_credential::{
-    ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, ErasedPendingStore,
-    OAuth2Credential, SigningKeyCredential,
-};
-use nebula_credential::{
-    CredentialRegistry, CredentialService, CredentialServiceError, DispatchError, DispatchOps,
-    NoopObserver, register_interactive_ops, register_refreshable_ops, register_runtime_ops,
+    CredentialRegistry, CredentialService, CredentialServiceError, ErasedPendingStore, NoopObserver,
 };
 
 use super::credential_builder::CredentialServiceBuilder;
@@ -326,12 +321,7 @@ pub enum CredentialServiceFactoryError {
     /// unique, so this is unreachable in practice).
     #[error("credential registry registration failed")]
     Registry(#[from] nebula_credential::RegisterError),
-    /// A capability dispatch op failed to register (e.g. a duplicate KEY
-    /// across two registrars).
-    #[error("credential dispatch-ops registration failed")]
-    Dispatch(#[from] DispatchError),
-    /// The service builder rejected the composed parts — most often a
-    /// registry capability advertised without a matching registered op.
+    /// The service builder rejected the composed parts.
     #[error("credential service build failed")]
     Build(#[from] CredentialServiceError),
     /// The isolated SQLite test store could not be opened or migrated.
@@ -355,8 +345,8 @@ pub enum CredentialServiceFactoryError {
 /// # Errors
 ///
 /// Returns [`CredentialServiceFactoryError`] if the in-memory store cannot be
-/// opened/migrated, or if registry registration, dispatch-ops registration, or
-/// the final service build fails.
+/// opened/migrated, or if registry registration or the final service build
+/// fails.
 #[cfg(any(test, feature = "test-util"))]
 pub async fn with_memory_store(
     key_provider: Arc<dyn KeyProvider>,
@@ -380,45 +370,25 @@ async fn memory_store() -> Result<TenantProvisionedStore, CredentialServiceFacto
 /// [`TenantProvisionedStore`]). This API-only fixture deliberately keeps pending state in
 /// `InMemoryPendingStore`; the supported server composition injects the
 /// admitted backend's encrypted durable pending-state adapter.
-/// Registers the first-party type set (shared with the schema port via
-/// `credential_schema_registry::default_registry`) and the matching dispatch
-/// ops; the advertised capabilities MUST match the ops table.
+/// Registers the type set the schema port also lists
+/// (`credential_schema_registry::default_registry`).
 ///
 /// # Errors
 ///
-/// Returns [`CredentialServiceFactoryError`] if registry registration,
-/// dispatch-ops registration, or the final service build fails.
+/// Returns [`CredentialServiceFactoryError`] if registry registration or the
+/// final service build fails.
 pub fn with_store(
     raw_store: TenantProvisionedStore,
     key_provider: Arc<dyn KeyProvider>,
 ) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
     let registry = super::credential_schema_registry::default_registry()?;
-
-    // Dispatch ops, fixed to the erased pending store so the runtime resolver
-    // and `DispatchOps` need no further monomorphization. Every default type
-    // is static and receives base ops only. This set MUST match the registry's
-    // advertised caps or `build()` returns `CapabilityWithoutOps`.
-    let mut ops = DispatchOps::<ErasedPendingStore>::new();
-    register_runtime_ops::<ApiKeyCredential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<BasicAuthCredential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<BearerTokenCredential, ErasedPendingStore>(&mut ops)?;
-    register_runtime_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
-    register_interactive_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
-    register_refreshable_ops::<OAuth2Credential, ErasedPendingStore>(&mut ops)?;
-    // signing_key: static non-interactive credential (HMAC webhook secret).
-    // No capability ops beyond base runtime ops — it carries no
-    // INTERACTIVE/REFRESHABLE/REVOCABLE/TESTABLE caps in the registry.
-    register_runtime_ops::<SigningKeyCredential, ErasedPendingStore>(&mut ops)?;
-
     let claims = Arc::new(raw_store.inner().refresh_claim_repo());
-    compose_credential_service(raw_store, claims, key_provider, registry, ops, None)
+    compose_credential_service(raw_store, claims, key_provider, registry, None)
 }
 
 /// Compose a [`CredentialService`] over `raw_store` with a **caller-supplied
-/// registry + dispatch ops**, wrapping the shared secure stack (audit /
-/// encryption / in-memory pending / lease lifecycle). The registry's advertised
-/// capabilities MUST match the ops table or [`CredentialServiceBuilder::build`]
-/// returns [`CredentialServiceError::CapabilityWithoutOps`].
+/// registry**, wrapping the shared secure stack (audit / encryption / in-memory
+/// pending / lease lifecycle).
 ///
 /// Both [`with_store`] (first-party set) and the test factory variants funnel
 /// through here so the secure-stack composition lives in exactly one place.
@@ -426,13 +396,12 @@ pub fn with_store(
 /// # Errors
 ///
 /// Returns [`CredentialServiceFactoryError::Build`] if the builder rejects the
-/// composed parts (capability/ops mismatch).
+/// composed parts.
 fn compose_credential_service<S: CredentialPersistence + 'static>(
     raw_store: S,
     claims: Arc<dyn RefreshClaimStore>,
     key_provider: Arc<dyn KeyProvider>,
     registry: CredentialRegistry,
-    ops: DispatchOps<ErasedPendingStore>,
     external_provider: Option<Arc<dyn ExternalProvider>>,
 ) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
     tracing::warn!(
@@ -458,7 +427,6 @@ fn compose_credential_service<S: CredentialPersistence + 'static>(
         audit_sink,
         pending,
         Arc::new(registry),
-        Arc::new(ops),
         transport.clone(),
         transport,
         observer,
@@ -478,29 +446,28 @@ fn compose_credential_service<S: CredentialPersistence + 'static>(
 }
 
 /// Build a [`CredentialService`] over a unique in-memory SQLite database with a
-/// **caller-supplied registry + dispatch ops** — the test fixture for exercising
+/// **caller-supplied registry** — the test fixture for exercising
 /// the facade against credential types the first-party set lacks (e.g. a
 /// non-interactive *and* Revocable type; every default type is static and
 /// advertises no lifecycle capability).
 ///
 /// Gated by `cfg(test)` / the `test-util` feature and not enabled by the
 /// first-party release composition; unsupported for production (ADR-0023).
-/// Mirrors [`with_memory_store`] but takes the registry/ops the caller composed
+/// Mirrors [`with_memory_store`] but takes the registry the caller composed
 /// instead of the first-party set.
 ///
 /// # Errors
 ///
 /// Returns [`CredentialServiceFactoryError`] if the in-memory store cannot be
-/// opened/migrated or the final service build fails (capability/ops mismatch).
+/// opened/migrated or the final service build fails.
 #[cfg(any(test, feature = "test-util"))]
 pub async fn with_memory_store_parts(
     key_provider: Arc<dyn KeyProvider>,
     registry: CredentialRegistry,
-    ops: DispatchOps<ErasedPendingStore>,
 ) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
     let store = memory_store().await?;
     let claims = Arc::new(store.inner().refresh_claim_repo());
-    compose_credential_service(store, claims, key_provider, registry, ops, None)
+    compose_credential_service(store, claims, key_provider, registry, None)
 }
 
 /// Like [`with_memory_store_parts`], but the refresh-claim store is
@@ -515,22 +482,14 @@ pub async fn with_memory_store_parts(
 /// # Errors
 ///
 /// Returns [`CredentialServiceFactoryError`] if the in-memory store cannot be
-/// opened/migrated or the final service build fails (capability/ops mismatch).
+/// opened/migrated or the final service build fails.
 #[cfg(any(test, feature = "test-util"))]
 pub async fn with_memory_store_and_claims(
     key_provider: Arc<dyn KeyProvider>,
     registry: CredentialRegistry,
-    ops: DispatchOps<ErasedPendingStore>,
     claims: Arc<dyn RefreshClaimStore>,
 ) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
-    compose_credential_service(
-        memory_store().await?,
-        claims,
-        key_provider,
-        registry,
-        ops,
-        None,
-    )
+    compose_credential_service(memory_store().await?, claims, key_provider, registry, None)
 }
 
 /// Build a [`CredentialService`] over an in-memory store but with an **external
@@ -549,10 +508,9 @@ pub async fn with_memory_store_and_claims(
 pub async fn with_memory_store_external(
     key_provider: Arc<dyn KeyProvider>,
     registry: CredentialRegistry,
-    ops: DispatchOps<ErasedPendingStore>,
     provider: Arc<dyn ExternalProvider>,
 ) -> Result<Arc<CredentialService>, CredentialServiceFactoryError> {
     let store = memory_store().await?;
     let claims = Arc::new(store.inner().refresh_claim_repo());
-    compose_credential_service(store, claims, key_provider, registry, ops, Some(provider))
+    compose_credential_service(store, claims, key_provider, registry, Some(provider))
 }

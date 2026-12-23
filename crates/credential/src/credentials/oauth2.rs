@@ -328,10 +328,6 @@ pub struct OAuth2ClientCredentialsProperties {
     pub auth_style: AuthStyle,
 }
 
-// ADR-0088 D1: the full OAuth2 credential surface in one `impl` block.
-// `#[credential]` sees `begin` + `continue_resolve` (+ `type Pending`) and
-// `refresh`, and emits only the implemented `Interactive` + `Refreshable`
-// capability impls.
 // The `initiate_authorization_code` building block stays in its own inherent
 // `impl` block below. It is not part of the credential contract and does not
 // imply a public provider-specific HTTP kickoff surface.

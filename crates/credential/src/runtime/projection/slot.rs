@@ -16,9 +16,10 @@ use crate::runtime::availability::{
 };
 use crate::runtime::state_source::StateSource;
 use crate::service::error::CredentialServiceError;
+use crate::service::ops::StoredState;
 use crate::{
     Capabilities, CredentialGuard, CredentialId, CredentialKey, CredentialPersistenceError,
-    ErasedPendingStore, StoredCredential, TenantScope,
+    StoredCredential, TenantScope,
 };
 
 pub(crate) struct SlotResolutionRequest<'a> {
@@ -32,7 +33,6 @@ pub(crate) struct SlotResolutionRequest<'a> {
 pub(crate) async fn resolve_slot_with(
     store: &dyn crate::CredentialPersistence,
     registry: &crate::CredentialRegistry,
-    ops: &crate::DispatchOps<ErasedPendingStore>,
     source: &StateSource,
     request: SlotResolutionRequest<'_>,
 ) -> Result<ErasedCredentialGuard, CredentialSlotResolveError> {
@@ -51,7 +51,7 @@ pub(crate) async fn resolve_slot_with(
     loop {
         let attempt = request
             .cancel
-            .run_until_cancelled(project_once(store, registry, ops, &request))
+            .run_until_cancelled(project_once(store, registry, &request))
             .await
             .ok_or(CredentialSlotResolveError::Cancelled)??;
         match attempt {
@@ -110,7 +110,6 @@ fn denied(denial: CredentialUseDenial) -> CredentialSlotResolveError {
 async fn project_once(
     store: &dyn crate::CredentialPersistence,
     registry: &crate::CredentialRegistry,
-    ops: &crate::DispatchOps<ErasedPendingStore>,
     request: &SlotResolutionRequest<'_>,
 ) -> Result<SlotAttempt, CredentialSlotResolveError> {
     // Ownership is the first row-dependent decision. Until this
@@ -156,10 +155,14 @@ async fn project_once(
         return Err(CredentialSlotResolveError::WrongCredentialKey);
     }
 
-    let capabilities = registry
-        .capabilities_of(actual_key.as_str())
-        .ok_or(CredentialSlotResolveError::InvalidState)?;
-    if !capabilities.contains(request.required_capabilities) {
+    let operations = &registry
+        .get(actual_key.as_str())
+        .ok_or(CredentialSlotResolveError::InvalidState)?
+        .operations;
+    if !operations
+        .capabilities()
+        .contains(request.required_capabilities)
+    {
         return Err(CredentialSlotResolveError::MissingCapabilities);
     }
     match classify_use(operational_head.status()) {
@@ -237,21 +240,14 @@ async fn project_once(
         CredentialUseAvailability::Denied(denial) => return Err(denied(denial)),
     };
 
-    let inner = ops
-        .project_guard(
-            actual_key.as_str(),
-            stored.data(),
-            stored.state_kind(),
-            stored.state_version(),
-        )
-        .map_err(|error| match error {
-            // Envelope refusals keep their distinct, secret-free
-            // classification — never collapsed into `InvalidState`.
-            CredentialServiceError::StateEnvelopeRefused(envelope) => {
-                CredentialSlotResolveError::StoredStateRefused(envelope)
-            },
-            _ => CredentialSlotResolveError::InvalidState,
-        })?;
+    let inner = (operations.project)(StoredState::from(&stored)).map_err(|error| match error {
+        // Envelope refusals keep their distinct, secret-free
+        // classification — never collapsed into `InvalidState`.
+        CredentialServiceError::StateEnvelopeRefused(envelope) => {
+            CredentialSlotResolveError::StoredStateRefused(envelope)
+        },
+        _ => CredentialSlotResolveError::InvalidState,
+    })?;
     let metadata = CredentialGuardMetadata {
         credential_id: request.credential_id,
         credential_key: actual_key,

@@ -7,15 +7,16 @@ use sha2::{Digest, Sha256};
 use crate::{CredentialLifecycleState, RetryAdvice, TenantScope};
 
 use super::{CredentialService, CredentialServiceError};
+use crate::contract::registry::RegisteredCredential;
 use crate::runtime::refresh::{ScheduledRefreshDisposition, ScheduledRefreshExecutor};
 
 #[async_trait]
 impl ScheduledRefreshExecutor for CredentialService {
     async fn refresh_due(&self, candidate: DueCredentialRefresh) -> ScheduledRefreshDisposition {
-        if !self.registry.is_refreshable(candidate.credential_key()) {
-            return ScheduledRefreshDisposition::Unsupported;
-        }
-        let Some(policy) = self.registry.refresh_policy(candidate.credential_key()) else {
+        let Ok(operation) = self
+            .registered(candidate.credential_key())
+            .and_then(RegisteredCredential::refresh)
+        else {
             return ScheduledRefreshDisposition::Unsupported;
         };
 
@@ -34,7 +35,7 @@ impl ScheduledRefreshExecutor for CredentialService {
         {
             return ScheduledRefreshDisposition::NoLongerDue;
         }
-        if !is_due_with_policy(&candidate, policy) {
+        if !is_due_with_policy(&candidate, operation.policy) {
             return ScheduledRefreshDisposition::NoLongerDue;
         }
         match current.lifecycle {
