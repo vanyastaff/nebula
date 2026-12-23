@@ -400,3 +400,24 @@ fn action_display_name_is_delay() {
         "Delay"
     );
 }
+
+#[test]
+fn the_schema_refuses_an_instant_that_the_node_could_not_read() {
+    let schema = DelayInput::schema().unwrap();
+    let check = |datetime: &str| {
+        let wire = json!({"mode": "until", "datetime": datetime});
+        schema
+            .validate(schema_values(wire))
+            .map(drop)
+            .map_err(|report| {
+                let error = report.errors().next().unwrap();
+                format!("{} {}", error.code(), error.path())
+            })
+    };
+    assert_eq!(check("2026-06-19T00:00:00Z"), Ok(()));
+    assert!(parse_until_utc("2026-06-19T00:00:00Z").is_ok());
+    for wrong in ["tomorrow", "2026-06-19", "2026-06-19T00:00:00"] {
+        assert_eq!(check(wrong), Err("invalid_format /datetime".to_owned()));
+        assert!(parse_until_utc(wrong).is_err(), "{wrong}");
+    }
+}

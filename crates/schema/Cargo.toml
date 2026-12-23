@@ -24,6 +24,8 @@ nebula-validator = { path = "../validator" }
 nebula-expression = { path = "../expression" }
 nebula-schema-macros = { path = "macros" }
 thiserror = { workspace = true }
+# `NaiveDate`, `NaiveTime` and `DateTime` members of a derived schema.
+chrono = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 indexmap = { workspace = true }

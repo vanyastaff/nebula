@@ -61,6 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Rule::max_bytes` limit a text in bytes of UTF-8. The form gets
   `constraints.max_bytes` and the JSON Schema `x-nebula-max-bytes`.
 - `#[property(validate(each(..)))]` sets rules for each item of a list.
+- `#[property(validate(format = ..))]` and `StringField::format` require one
+  strict spelling: `date`, `time`, `date_time`, `duration`, `decimal`, `int64` or
+  `uuid`. The form gets `constraints.format` and the matching input, the JSON
+  Schema `format`, with a `pattern` where generic validators need one.
+- `chrono::NaiveDate`, `NaiveTime`, `DateTime<Utc>` and `DateTime<FixedOffset>`
+  can be members of a derived schema, also inside `Option` and `Vec`, and bring
+  their format. More generally, a member may be of any type whose own schema is a
+  text; before, it failed with `derive.unsupported_nested_root`.
 - Schema construction reports two mistakes that built before: a condition that
   compares a field with a value the field never holds (`rule.impossible_value`),
   and two options of a select with one value (`option.duplicate`).

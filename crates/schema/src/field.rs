@@ -4,7 +4,7 @@
 //! - Date-like fields → `StringField` with `hint: InputHint::{Date, DateTime, Time, Color}`.
 //! - "Hidden" role → any field with `visible: VisibilityMode::Never`.
 
-use nebula_validator::Rule;
+use nebula_validator::{Rule, TextFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
@@ -451,6 +451,20 @@ impl StringField {
     #[must_use]
     pub fn max_bytes(mut self, max: usize) -> Self {
         self.rules.push(Rule::max_bytes(max));
+        self
+    }
+
+    /// Require the spelling of a date, a time, an exact number and so on.
+    ///
+    /// The form shows the matching input, unless [`Self::hint`] names another.
+    #[must_use]
+    pub fn format(mut self, format: TextFormat) -> Self {
+        self.rules.push(Rule::format(format));
+        if self.hint == InputHint::Text
+            && let Some(hint) = InputHint::for_format(format)
+        {
+            self.hint = hint;
+        }
         self
     }
 

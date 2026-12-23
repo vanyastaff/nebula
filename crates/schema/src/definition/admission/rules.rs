@@ -86,6 +86,7 @@ fn value_rule_applies(rule: &ValueRule, target: &Body) -> bool {
             ValueRule::MinLength(_)
             | ValueRule::MaxLength(_)
             | ValueRule::MaxBytes(_)
+            | ValueRule::Format(_)
             | ValueRule::Pattern(_)
             | ValueRule::Email
             | ValueRule::Url,

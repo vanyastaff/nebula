@@ -550,7 +550,7 @@ fn macro_private_surface_matches_the_explicit_allowlist() {
                     HasSchema, HasSelectOptions, InputCodec, InputHint, ListWidget, LoaderRegistry,
                     NumberWidget, ObjectWidget, OutputCodec, Property, RootShape, Rule, ScalarKind, ScalarSchema, Schema,
                     SchemaDirection, SchemaTypeBuilder, SchemaTypeUse, SecretInput, SecretWidget,
-                    SelectOption, SelectWidget, SerdeTagging, StringWidget, ValidSchema,
+                    SelectOption, SelectWidget, SerdeTagging, StringWidget, TextFormat, ValidSchema,
                     ValidationError, ValidationReport, VisibilityMode,
                 };
                 pub mod error {
@@ -558,7 +558,8 @@ fn macro_private_surface_matches_the_explicit_allowlist() {
                 }
                 pub mod __private {
                     pub use nebula_schema::__private::{
-                        LiteralFieldKey, embedded_record_fields, embedded_union, field_key_from_validated_literal,
+                        LiteralFieldKey, embedded_record_fields, embedded_text, embedded_union,
+                        field_key_from_validated_literal,
                         list_item_fields, list_item_union, serde, serde_json, tracing, union_newtype_payload,
                         union_payload_fields, validator,
                     };

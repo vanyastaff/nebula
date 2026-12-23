@@ -3,6 +3,7 @@
 use std::any::TypeId;
 use std::collections::BTreeMap;
 
+use nebula_validator::TextFormat;
 use serde_json::{Value, json};
 
 use crate::{
@@ -426,7 +427,15 @@ primitive_codec!(
     u64 => json!({"kind": "integer", "minimum": 0, "maximum": u64::MAX}),
     f32 => json!({"kind": "number", "minimum": f32::MIN, "maximum": f32::MAX}),
     f64 => json!({"kind": "number", "minimum": f64::MIN, "maximum": f64::MAX}),
+    chrono::NaiveDate => text_body(TextFormat::Date),
+    chrono::NaiveTime => text_body(TextFormat::Time),
+    chrono::DateTime<chrono::Utc> => text_body(TextFormat::DateTime),
+    chrono::DateTime<chrono::FixedOffset> => text_body(TextFormat::DateTime),
 );
+
+fn text_body(format: TextFormat) -> Value {
+    json!({"kind": "string", "intrinsic_rules": [{"format": format}]})
+}
 
 impl PropertyType for () {
     fn define_schema_type(

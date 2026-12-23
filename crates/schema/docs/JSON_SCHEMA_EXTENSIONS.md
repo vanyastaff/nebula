@@ -81,6 +81,13 @@ of a successful export remain outside this guard. Successful projection shapes
 and their writer version are unchanged; resource rejection grants no validation
 authority and invokes no loaders, expression engines, or other runtime callbacks.
 
+A text format becomes the standard `format`, by its name in JSON Schema or in the
+OpenAPI format registry: `date`, `time-local`, `date-time`, `duration`, `decimal`,
+`int64`, `uuid`. Generic validators ignore names they do not know and often treat
+`format` as a comment, so `time-local`, `duration`, `decimal` and `int64` come with
+a `pattern` as well. The pattern does not state the range of `int64` or the 28
+digits of `decimal`; runtime checks both.
+
 Labels and descriptions become `title` and `description`, never replacement
 validation keywords. Placeholder, group, hint, and widget data are not emitted by
 this exporter. A password widget is not secret protection. The standard `default`

@@ -133,7 +133,8 @@ when the current node is a list.
   value fields. `display(...)` maps labels, descriptions, placeholders, hints,
   groups, widgets and hidden-state annotations; `input(...)` maps requiredness,
   expression policy and secret protection; `validate(...)` maps non-empty,
-  length, range, pattern, URL and email rules, plus `items(min = ..., max = ...)`,
+  length, range, pattern, URL and email rules, `format = date` and the other
+  [text formats](docs/FORM_SCHEMA.md#dates-times-and-exact-numbers), plus `items(min = ..., max = ...)`,
   `unique` and `unique_by(key)` for lists, and
   `file(accept = ..., max_size = ...)` for files, and `each(...)` for the items of a list. `max_bytes = ...`
   limits a text in bytes. Primitive numeric fields and list items retain their
@@ -293,14 +294,14 @@ every family already has complete derive support.
 
 | Family | Current contract |
 |---|---|
-| Text | String shape, checked patterns, length, URL and email rules. Markdown, rich text and temporal input hints do not add format validation. |
+| Text | String shape, checked patterns, length, URL and email rules, and the text formats date, time, date and time, duration, decimal, 64-bit integer and UUID. An input hint alone, a temporal one included, checks nothing. |
 | Numbers and boolean | Integer/number/boolean shapes and checked numeric bounds. Currency and step-oriented widgets carry no financial semantics. |
 | Choice and modes | Static single/multiple selection, mode payloads, root externally/adjacently tagged unions. An enum field of a derived struct is a mode when the enum is tagged with `#[serde(tag = "mode", content = "value")]`; another tagging fails construction. An enum inside a newtype variant is still refused. |
 | Collections | Property-level lists, item rules, uniqueness and nested objects. `#[property(validate(items(min = 1, max = 8), unique))]` constrains supplied lists without changing optional absence. Graph documents describe arrays and typed dictionaries; unsupported lowering rejects them. Root arrays never acquire synthetic wrapper fields. |
 | Secrets | Protected value storage, redacted diagnostics, explicit trusted decoding through `SecretInput`. A password widget alone provides no protection. |
 | Defaults and conditions | Existing defaults are annotations, not automatic input materialization; construction checks cover only supported field kinds and literal rules. Conditions use checked validator rules; `#[property]` declares them with `visible_when` and `required_when` on `Option<T>` fields of the same record. |
 | Files | A `FileField` holds a [`File`](src/file.rs): a name, a content type, and up to 512 KiB of content or an `http(s)` URL. `#[derive(Schema)]` makes one from a `File` member. A plain URL string is accepted; a path is not. `accept` and `max_size`, in a derived schema `validate(file(accept = ".pdf,image/*", max_size = 65_536))`, limit the type and the size. A file that passes as a PNG, JPEG, GIF, WebP, PDF, ZIP, gzip or Office document has to begin like one; other formats are taken at their word. Nothing reads the content behind a URL. There is no storage for larger files yet. |
-| Domain references | Temporal, identity, resource and network contracts beyond the existing URL/email rules need explicit admitted types. Input hints and unknown kind names never substitute for them. |
+| Domain references | Identity, resource and network contracts beyond the existing URL/email rules need explicit admitted types. Input hints and unknown kind names never substitute for them. |
 
 ## Non-goals
 

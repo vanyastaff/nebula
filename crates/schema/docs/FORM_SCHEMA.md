@@ -119,6 +119,40 @@ struct Issue {
 - `length` counts characters and `max_bytes` counts bytes of UTF-8, as many
   services do: a Cyrillic letter takes two and an emoji four.
 
+### Dates, times and exact numbers
+
+JSON has neither dates nor exact numbers, so they travel as text with one strict
+spelling. A date type of `chrono` brings its format along, and `format` names it
+for a `String`:
+
+```rust
+#[derive(Schema, Deserialize)]
+struct Invoice {
+    due: NaiveDate,
+    remind: Option<DateTime<Utc>>,
+    #[property(validate(format = decimal))]
+    total: String,
+}
+```
+
+| `format` | Accepted | Refused | From the type |
+|---|---|---|---|
+| `date` | `2026-12-23` | `23.12.2026`, `2026-02-31` | `NaiveDate` |
+| `time` | `09:30:00`, `09:30:00.5` | `09:30`, `09:30:00Z` | `NaiveTime` |
+| `date_time` | `2026-12-23T09:30:00+03:00`, `..Z` | a text without the offset | `DateTime<Utc>`, `DateTime<FixedOffset>` |
+| `duration` | `P2W`, `P1DT12H`, `PT30S` | `P1Y`, `P1M`, `PT0.5S` | |
+| `decimal` | `-12.50`, up to 28 digits | `12,5`, `1e3`, `+1`, `007` | |
+| `int64` | `9007199254740993` | `1.0`, a number outside 64 bits | |
+| `uuid` | `67437565-9b2e-4065-a038-4494cfe4a47a` | a text without hyphens | |
+
+- The server checks the format, and the error is `invalid_format` at the address
+  of the text. An expression is checked by its result.
+- A JSON number is refused where the format is `decimal` or `int64`: a browser
+  has already rounded it by then.
+- The input of the form follows the format. `hint` names another one. A hint
+  without a format checks nothing.
+- `format` also works inside `each(..)`, for the items of a `Vec<String>`.
+
 A file says which types and sizes it takes:
 
 ```rust
@@ -339,7 +373,12 @@ and `.../resource-types/{key}/fields` for a resource configuration:
    rejected, so show the server's field errors.
 6. `constraints.format` is a server check, not a hint. `url` is narrower than
    URL syntax: it takes `http://` or `https://` and needs a dot in the host, so
-   `http://localhost` is refused. `email` takes `name@host`.
+   `http://localhost` is refused. `email` takes `name@host`. The other names are
+   [text formats](#dates-times-and-exact-numbers), and the value is always a
+   string. HTML inputs write some of them shorter: add `:00` to the value of
+   `time` and `datetime-local` when it has no seconds, and the offset to the
+   latter. Treat a name you do not know as plain text and leave the check to the
+   server.
 7. Offer an expression editor only where `expression` is `allowed` or
    `required`. The API serves credential and resource forms through
    `FormSchema::literal_only()`: both store literal data, so an expression typed

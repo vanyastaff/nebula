@@ -16,7 +16,7 @@
 use std::cmp::Ordering;
 
 use nebula_validator::{
-    DeferredRule, DiagnosticDisclosure, Predicate, RuleRef, RuleView, ValueRule,
+    DeferredRule, DiagnosticDisclosure, Predicate, RuleRef, RuleView, TextFormat, ValueRule,
     foundation::FieldPath as DataPath,
 };
 use serde::{Deserialize, Serialize};
@@ -253,6 +253,35 @@ pub enum FormFormat {
     /// An `http://` or `https://` address whose host contains a dot, so
     /// `http://localhost` is refused.
     Url,
+    /// A calendar date: `2026-12-23`.
+    Date,
+    /// A time of day without a zone: `09:30:00`. The seconds are required.
+    Time,
+    /// An instant with its offset: `2026-12-23T09:30:00+03:00`.
+    DateTime,
+    /// A length of time: `P2W`, `P1DT12H`, `PT30S`.
+    Duration,
+    /// An exact decimal number: `-12.50`.
+    Decimal,
+    /// A whole number that fits 64 bits.
+    Int64,
+    /// A hyphenated UUID.
+    Uuid,
+}
+
+impl FormFormat {
+    const fn of(format: TextFormat) -> Option<Self> {
+        Some(match format {
+            TextFormat::Date => Self::Date,
+            TextFormat::Time => Self::Time,
+            TextFormat::DateTime => Self::DateTime,
+            TextFormat::Duration => Self::Duration,
+            TextFormat::Decimal => Self::Decimal,
+            TextFormat::Int64 => Self::Int64,
+            TextFormat::Uuid => Self::Uuid,
+            _ => return None,
+        })
+    }
 }
 
 /// The kind of input that edits a field.
@@ -934,6 +963,9 @@ impl FormConstraints {
             ValueRule::Pattern(pattern) => set_once(&mut self.pattern, pattern.as_str().to_owned()),
             ValueRule::Email => set_once(&mut self.format, FormFormat::Email),
             ValueRule::Url => set_once(&mut self.format, FormFormat::Url),
+            ValueRule::Format(format) => {
+                FormFormat::of(*format).is_some_and(|format| set_once(&mut self.format, format))
+            },
             ValueRule::OneOf(values) => set_once(&mut self.one_of, values.clone()),
             _ => false,
         }

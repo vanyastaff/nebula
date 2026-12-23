@@ -139,6 +139,7 @@ impl<'de> Visitor<'de> for RuleVisitor<'_> {
             RuleKey::MinLength => Rule::min_length(map.next_value()?),
             RuleKey::MaxLength => Rule::max_length(map.next_value()?),
             RuleKey::MaxBytes => Rule::max_bytes(map.next_value()?),
+            RuleKey::Format => Rule::format(map.next_value()?),
             RuleKey::Pattern => {
                 let pattern = map.next_value_seed(BoundedTextSeed { budget })?;
                 let pattern = RulePattern::new(&pattern).map_err(de::Error::custom)?;
@@ -251,6 +252,7 @@ enum RuleKey {
     MinLength,
     MaxLength,
     MaxBytes,
+    Format,
     Pattern,
     Min,
     Max,
@@ -306,6 +308,7 @@ impl Visitor<'_> for RuleKeyVisitor {
             "min_length" => RuleKey::MinLength,
             "max_length" => RuleKey::MaxLength,
             "max_bytes" => RuleKey::MaxBytes,
+            "format" => RuleKey::Format,
             "pattern" => RuleKey::Pattern,
             "min" => RuleKey::Min,
             "max" => RuleKey::Max,
