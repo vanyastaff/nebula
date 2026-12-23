@@ -766,10 +766,9 @@ async fn a_workflow_sends_a_request_to_a_stored_api() {
     let base_url = format!("http://{}/v1", api.local_addr().expect("address"));
     let provider = tokio::spawn(answer_once(api, r#"{"id":42}"#));
 
-    let (status, answer) = send_request(&base_url, AddressPolicy::Any).await;
-
-    assert_eq!(status, ExecutionStatus::Completed, "{answer:?}");
-    let answer = answer.expect("the node has a result");
+    let answer = send_request(&base_url, AddressPolicy::Any)
+        .await
+        .expect("the execution completes");
     let answer = &answer["output"]["data"];
     assert_eq!(answer["status"], 201);
     assert_eq!(answer["body"], json!({"id": 42}));
@@ -784,8 +783,13 @@ async fn a_workflow_sends_a_request_to_a_stored_api() {
         .await
         .expect("binds");
     let base_url = format!("http://{}", unreached.local_addr().expect("address"));
-    let (status, _) = send_request(&base_url, AddressPolicy::PublicOnly).await;
-    assert_eq!(status, ExecutionStatus::Failed);
+    let reason = send_request(&base_url, AddressPolicy::PublicOnly)
+        .await
+        .expect_err("the execution fails");
+    assert!(
+        reason.contains("http base_url names an address this deployment may not connect to"),
+        "the record says why: {reason}"
+    );
     tokio::time::timeout(Duration::from_millis(50), unreached.accept())
         .await
         .expect_err("nothing connected");
@@ -808,11 +812,12 @@ async fn answer_once(listener: tokio::net::TcpListener, body: &str) -> String {
 }
 
 /// Runs a workflow of one `http.request` node on an `http.api` row at
-/// `base_url`, by a worker with this address policy.
+/// `base_url`, by a worker with this address policy. Returns the node's stored
+/// result, or what its record says when the execution failed.
 async fn send_request(
     base_url: &str,
     addresses: AddressPolicy,
-) -> (ExecutionStatus, Option<serde_json::Value>) {
+) -> Result<serde_json::Value, String> {
     let stores = TestStores::new();
     let resource_id = nebula_core::ResourceId::new().to_string();
     stores
@@ -884,13 +889,23 @@ async fn send_request(
         .await
         .expect("worker task must not panic")
         .expect("every supervised worker component must stop cleanly");
-    let result = stores
-        .node_results
-        .load_node_result(&scope(), &execution_id.to_string(), "step")
+    let id = execution_id.to_string();
+    if finished.expect("the execution finishes") == ExecutionStatus::Completed {
+        let result = stores
+            .node_results
+            .load_node_result(&scope(), &id, "step")
+            .await
+            .expect("node result loads")
+            .expect("the node has a result");
+        return Ok(result.json);
+    }
+    let execution = stores
+        .execution
+        .get(&scope(), &id)
         .await
-        .expect("node result loads")
-        .map(|record| record.json);
-    (finished.expect("the execution finishes"), result)
+        .expect("execution loads")
+        .expect("execution exists");
+    Err(execution.state["node_states"]["step"]["error_message"].to_string())
 }
 
 /// The evidence-only builder must retain the exact supplied clock and event

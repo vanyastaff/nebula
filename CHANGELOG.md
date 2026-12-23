@@ -336,6 +336,8 @@ changes are expected between minor releases — call them out here.
 - `#[credential(optional)]` on a `CredentialSlot` field: a stored resource may
   leave the slot unbound. A slot that was bound and lost its credential is still
   refused.
+- `Error::with_detail` of `nebula-resource`: a static text for whoever runs the
+  workflow, next to the message, which is for logs.
 - `KindActivator::with_one_credential`: the credential slots of the kind are
   alternatives, such as a token or a login, and a stored resource that binds two
   is refused when it is saved.
@@ -476,6 +478,17 @@ changes are expected between minor releases — call them out here.
   `5.0`, and a node with such a field passed validation and then failed to read
   its parameters. The value is now taken as `5`.
 
+- **A failed node says what its resource failed it with.** Its record said only
+  `ACTION:FATAL` and "fatal action failure", for a `404` as for a revoked
+  credential.
+  - The record now carries the error of the managed call, `404 Not Found`, or why
+    the stored resource could not be used, and its code in `source_codes`. An
+    `OnError` branch and the execution events get the same text.
+  - Text that may quote a provider still stays out. A provider's author adds one
+    that cannot with `Error::with_detail`. The API also gives it when a kind
+    refuses a config that is being saved.
+  - A `4xx` or `5xx` in the HTTP adapter of `nebula-sdk` names its status in the
+    error's detail: `404 Not Found`, not `Not Found`.
 - **A workflow that uses a stored resource can start.** Every such start was
   refused with `WORKFLOW_START:UNSUPPORTED_BINDINGS`: the check dates from before
   the worker could activate a stored resource, and stayed after it could.

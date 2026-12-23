@@ -158,27 +158,27 @@ impl HttpConfig {
     /// The parsed base URL, checked as the type docs say.
     fn base(&self) -> Result<Url, Error> {
         let base = Url::parse(&self.base_url)
-            .map_err(|_| Error::permanent("http base_url is not a valid absolute URL"))?;
+            .map_err(|_| refused("http base_url is not a valid absolute URL"))?;
         if base.cannot_be_a_base() || base.host_str().is_none() {
-            return Err(Error::permanent("http base_url has no host"));
+            return Err(refused("http base_url has no host"));
         }
         if !base.username().is_empty() || base.password().is_some() {
-            return Err(Error::permanent(
+            return Err(refused(
                 "http base_url must not carry userinfo; credentials come from credential slots",
             ));
         }
         if base.query().is_some() || base.fragment().is_some() {
-            return Err(Error::permanent(
+            return Err(refused(
                 "http base_url must not carry a query or a fragment",
             ));
         }
         match base.scheme() {
             "https" => Ok(base),
             "http" if is_loopback(&base) => Ok(base),
-            "http" => Err(Error::permanent(
+            "http" => Err(refused(
                 "http base_url must use https unless its host is loopback",
             )),
-            _ => Err(Error::permanent("http base_url must use https")),
+            _ => Err(refused("http base_url must use https")),
         }
     }
 
@@ -187,11 +187,9 @@ impl HttpConfig {
         let mut roots = Vec::new();
         for pem in &self.extra_root_certificates_pem {
             let certificates = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
-                .map_err(|_| Error::permanent("an extra root certificate is not valid PEM"))?;
+                .map_err(|_| refused("an extra root certificate is not valid PEM"))?;
             if certificates.is_empty() {
-                return Err(Error::permanent(
-                    "an extra root certificate holds no certificate",
-                ));
+                return Err(refused("an extra root certificate holds no certificate"));
             }
             roots.extend(certificates);
         }
@@ -203,7 +201,7 @@ impl HttpConfig {
             .as_deref()
             .map(|agent| {
                 HeaderValue::from_str(agent)
-                    .map_err(|_| Error::permanent("http user_agent is not a valid header value"))
+                    .map_err(|_| refused("http user_agent is not a valid header value"))
             })
             .transpose()
     }
@@ -256,7 +254,7 @@ impl ResourceConfig for HttpConfig {
             ),
         ] {
             if value == 0 {
-                return Err(Error::permanent(what));
+                return Err(refused(what));
             }
         }
         self.extra_roots()?;
@@ -299,6 +297,12 @@ impl HttpConfig {
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A permanent refusal of the configuration. Its text is static, so a failed
+/// node's record repeats it.
+fn refused(detail: &'static str) -> Error {
+    Error::permanent(detail).with_detail(detail)
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -366,7 +370,7 @@ impl HttpTransport {
         config.validate()?;
         let base = config.base()?;
         if literal_address(&base).is_some_and(|address| !policy.allows(address)) {
-            return Err(Error::permanent(
+            return Err(refused(
                 "http base_url names an address this deployment may not connect to",
             ));
         }
@@ -387,7 +391,7 @@ impl HttpTransport {
         }
         let client = builder
             .build()
-            .map_err(|_| Error::permanent("the HTTP client could not be built"))?;
+            .map_err(|_| refused("the HTTP client could not be built"))?;
         Ok(Self {
             inner: Arc::new(TransportInner {
                 client,
@@ -411,7 +415,7 @@ impl HttpTransport {
     /// A permanent [`Error`] when `name` is no header name.
     pub fn with_api_key_header(mut self, name: &str) -> Result<Self, Error> {
         self.api_key_header = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| Error::permanent("the api key header is not a valid header name"))?;
+            .map_err(|_| refused("the api key header is not a valid header name"))?;
         Ok(self)
     }
 

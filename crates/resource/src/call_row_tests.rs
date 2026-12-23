@@ -352,6 +352,38 @@ fn the_row_facade_and_its_units_cross_threads() {
     send::<super::super::Submission<()>>();
 }
 
+// ── what the error of a unit says ────────────────────────────────────────
+
+/// The message of a provider that could not be opened may quote it, so the
+/// caller gets the detail its author gave, or the kind alone.
+#[test]
+fn a_failed_checkout_gives_the_detail_and_never_the_message() {
+    let failed = || Error::permanent("password `hunter2` refused");
+    let silent = super::checkout_refusal(failed());
+    assert_eq!(silent.detail(), "row checkout failed");
+    assert_eq!(*silent.kind(), ErrorKind::Permanent);
+
+    let told = failed().with_detail("the server refused the login");
+    let told = super::checkout_refusal(told.duplicate());
+    assert_eq!(told.detail(), "the server refused the login");
+    assert!(!told.to_string().contains("hunter2"));
+}
+
+#[test]
+fn an_error_is_classified_as_its_unit_settled() {
+    use nebula_error::Classify;
+
+    let key = crate::key_of::<PlainPool>();
+    let lost =
+        |effect| OperationError::interrupted("reset").settled(SentState::MaybeSent, effect, &key);
+    let read = lost(Effect::Read);
+    assert_eq!(read.code().as_str(), "RESOURCE:TRANSIENT");
+    assert!(Classify::is_retryable(&read));
+    let write = lost(Effect::Write);
+    assert_eq!(write.code().as_str(), "RESOURCE:OUTCOME_UNKNOWN");
+    assert!(!Classify::is_retryable(&write));
+}
+
 // ── R1: a unit waiting for quota holds no connection ─────────────────────
 
 #[tokio::test(start_paused = true)]

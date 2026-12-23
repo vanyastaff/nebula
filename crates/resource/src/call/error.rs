@@ -4,6 +4,7 @@
 use std::{fmt, time::Duration};
 
 use nebula_core::ResourceKey;
+use nebula_error::{Classify, ErrorCategory, ErrorCode, RetryHint};
 
 use super::cost::{Effect, SentState};
 use crate::{
@@ -312,6 +313,14 @@ impl OperationError {
             || (self.kind_error().is_retryable() && !self.is_retryable())
     }
 
+    fn settled_kind(&self) -> &ErrorKind {
+        if self.is_outcome_unknown() {
+            &ErrorKind::OutcomeUnknown
+        } else {
+            &self.kind
+        }
+    }
+
     /// A bare resource error of this kind, for the kind's classification.
     fn kind_error(&self) -> Error {
         Error::new(self.kind.clone(), String::new())
@@ -319,12 +328,13 @@ impl OperationError {
 }
 
 impl From<Error> for OperationError {
-    /// Keeps the kind and the resource key; drops the message and source,
-    /// which may carry provider or request data.
+    /// Keeps the kind, the resource key and the
+    /// [detail](Error::with_detail); drops the message and source, which may
+    /// carry provider or request data.
     fn from(error: Error) -> Self {
         Self {
             kind: error.kind().clone(),
-            detail: "resource error",
+            detail: error.detail().unwrap_or("resource error"),
             sent: SentState::NotSent,
             effect: Effect::Write,
             resource_key: error.resource_key().cloned(),
@@ -375,3 +385,23 @@ impl fmt::Display for OperationError {
 }
 
 impl std::error::Error for OperationError {}
+
+/// The classification of the settled unit: an effect that may have been
+/// applied is an unknown outcome, whatever kind of error left it open.
+impl Classify for OperationError {
+    fn category(&self) -> ErrorCategory {
+        self.settled_kind().classification().0
+    }
+
+    fn code(&self) -> ErrorCode {
+        ErrorCode::new(self.settled_kind().classification().1)
+    }
+
+    fn is_retryable(&self) -> bool {
+        Self::is_retryable(self)
+    }
+
+    fn retry_hint(&self) -> Option<RetryHint> {
+        self.retry_after().map(RetryHint::after)
+    }
+}
