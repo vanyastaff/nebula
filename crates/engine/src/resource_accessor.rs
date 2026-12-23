@@ -17,6 +17,8 @@ use nebula_resource::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::resource::RowRefusal;
+
 /// Engine-side implementation of [`ResourceAccessor`].
 ///
 /// Wraps an [`Arc<nebula_resource::Manager>`] and resolves rows using the
@@ -38,6 +40,9 @@ pub struct EngineResourceAccessor {
     scope: Scope,
     cancel: CancellationToken,
     slot_identities: Arc<HashMap<ResourceKey, SlotIdentity>>,
+    /// Kinds the node binds a stored row of but cannot get, and why. Asked
+    /// first: no other row of such a kind may stand in.
+    refused: Arc<HashMap<ResourceKey, RowRefusal>>,
     /// The execution deadline bounding every managed row unit; `None` when
     /// the execution has no wall-clock budget.
     deadline: Option<std::time::Instant>,
@@ -64,6 +69,7 @@ impl EngineResourceAccessor {
             scope,
             cancel,
             slot_identities: Arc::new(HashMap::new()),
+            refused: Arc::new(HashMap::new()),
             deadline: None,
             effects: HandleEffects::ReadOnly(None),
         }
@@ -115,6 +121,22 @@ impl EngineResourceAccessor {
     ) -> Self {
         self.slot_identities = slot_identities;
         self
+    }
+
+    /// Refuses the kinds in `refused` with their reason, whatever rows the
+    /// manager has.
+    #[must_use]
+    pub(crate) fn with_refused_rows(mut self, refused: HashMap<ResourceKey, RowRefusal>) -> Self {
+        self.refused = Arc::new(refused);
+        self
+    }
+
+    /// Fails with the reason when the node cannot get the row it binds.
+    fn check_refused(&self, key: &ResourceKey) -> Result<(), CoreError> {
+        match self.refused.get(key) {
+            Some(refusal) => Err(refusal.to_core_error(key)),
+            None => Ok(()),
+        }
     }
 
     /// The resolved structural slot identity recorded for `key` at
@@ -180,17 +202,19 @@ impl fmt::Debug for EngineResourceAccessor {
 
 impl ResourceAccessor for EngineResourceAccessor {
     fn has(&self, key: &ResourceKey) -> bool {
-        self.manager.has_registered_for_scope_identity(
-            key,
-            &self.scope,
-            &self.slot_identity_for(key),
-        )
+        !self.refused.contains_key(key)
+            && self.manager.has_registered_for_scope_identity(
+                key,
+                &self.scope,
+                &self.slot_identity_for(key),
+            )
     }
 
     fn resource_handle_any(
         &self,
         key: &ResourceKey,
     ) -> Result<Box<dyn Any + Send + Sync>, CoreError> {
+        self.check_refused(key)?;
         self.handle(key).map_err(|e| Self::map_err(key, e))
     }
 
@@ -198,6 +222,7 @@ impl ResourceAccessor for EngineResourceAccessor {
         &self,
         key: &ResourceKey,
     ) -> Result<Option<Box<dyn Any + Send + Sync>>, CoreError> {
+        self.check_refused(key)?;
         match self.handle(key) {
             Ok(row) => Ok(Some(row)),
             Err(error) if matches!(error.kind(), ErrorKind::NotFound) => Ok(None),
@@ -362,6 +387,44 @@ mod tests {
         let accessor = make_accessor(Arc::clone(&manager));
         let row = row_of(&accessor);
         assert_eq!(row.submit(Read).await.expect("a read runs"), 42);
+    }
+
+    /// A kind the node binds but cannot get is refused with its reason, also
+    /// to an action that can do without it, and although another row of the
+    /// kind is right there.
+    #[tokio::test]
+    async fn a_refused_kind_is_never_absent_nor_served_by_another_row() {
+        let manager = Arc::new(Manager::new());
+        manager
+            .register(RegistrationSpec {
+                resource: AccResource,
+                config: AccConfig,
+                scope: ScopeLevel::Global,
+                slot_identity: SlotIdentity::Unbound,
+                topology: Resident::<AccResource>::new(ResidentConfig::default()),
+                recovery_gate: None,
+                rate_limit: None,
+            })
+            .expect("register");
+        let key = nebula_resource::key_of::<AccResource>();
+        assert!(make_accessor(Arc::clone(&manager)).has(&key));
+
+        let refused = HashMap::from([(key.clone(), RowRefusal::several_rows())]);
+        let accessor = make_accessor(manager).with_refused_rows(refused);
+        assert!(!accessor.has(&key));
+        for error in [
+            accessor.resource_handle_any(&key).err(),
+            accessor.try_resource_handle_any(&key).err(),
+        ] {
+            let Some(CoreError::ResourceUnavailable {
+                detail, retryable, ..
+            }) = error
+            else {
+                panic!("expected the refusal, got {error:?}");
+            };
+            assert!(detail.contains("several stored resources"), "{detail}");
+            assert!(!retryable);
+        }
     }
 
     #[tokio::test]

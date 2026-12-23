@@ -898,6 +898,35 @@ async fn a_row_activates_once_per_version_even_under_concurrency() {
     );
 }
 
+/// Renaming a resource gives it a new stored version, and nothing else about it
+/// changed: the calls other turns have open go on.
+#[tokio::test]
+async fn a_rename_keeps_the_registration() {
+    let fixture = Fixture::new();
+    let mut events = fixture.manager.subscribe_events();
+    let (resource_id, key) = fixture.store_row("activation.plain", "a", &[]).await;
+    let first = fixture.activate(resource_id, &key).await.unwrap();
+    assert_eq!(drain(&mut events), (1, 0));
+
+    let mut row = fixture
+        .store
+        .get(&fixture.scope, &resource_id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    row.display_name = "Production database".to_owned();
+    row.version = 1;
+    fixture.store.update(&fixture.scope, row, 0).await.unwrap();
+    assert_eq!(fixture.activate(resource_id, &key).await.unwrap(), first);
+    assert_eq!(drain(&mut events), (0, 0), "nothing registers or closes");
+    let active = fixture.activator.active_rows();
+    assert_eq!(
+        active.iter().map(|row| row.version).collect::<Vec<_>>(),
+        [1],
+        "the status names the version that is served"
+    );
+}
+
 /// A retired row leaves the credential-rotation index too — the manager
 /// prunes the index attached to it — so a later refresh of its credentials
 /// is not dispatched to a row that is gone.
@@ -1267,11 +1296,7 @@ async fn a_pushed_back_retirement_is_retried_by_the_sweep() {
         .remove(&(fixture.scope.clone(), stale_id));
     let pending = |row: ResourceId, activated: &ActivatedResource| PendingRetirement {
         row: (fixture.scope.clone(), row),
-        stale: ActiveRow {
-            version: 0,
-            activated: activated.clone(),
-            bindings: Vec::new(),
-        },
+        stale: activated.clone(),
     };
     fixture
         .activator

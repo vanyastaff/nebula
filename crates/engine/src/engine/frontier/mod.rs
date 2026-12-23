@@ -230,7 +230,11 @@ impl WorkflowEngine {
         loop {
             // Phase 0: drain due retries from the retry_heap into the
             // ready_queue (frontier/heaps.rs).
-            self.drain_due_retries(&mut ctx, execution_id);
+            let due = self.drain_due_retries(&mut ctx, execution_id);
+            if !due.is_empty() {
+                self.reactivate_refused_rows(execution_id, scope, &due, cancel_token)
+                    .await;
+            }
 
             // Phase 0b: drain due timer-wakes from `wait_heap`
             // (frontier/heaps.rs). On `Ok(Some(..))` the timeout fail-path's

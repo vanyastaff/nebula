@@ -65,7 +65,7 @@ use crate::{
     error::EngineError,
     event::{ExecutionEvent, NodeFailedDetails},
     resolver::ParamResolver,
-    resource::ResourceActivatorRegistry,
+    resource::{BoundRow, NodeResourceRows, ResourceActivatorRegistry, RowRefusal},
     result::ExecutionResult,
     runtime::ActionRuntime,
 };
@@ -93,21 +93,8 @@ pub enum ResourceReconciliationStartupError {
     Driver(#[from] nebula_resource::ResourceFanoutSpawnError),
 }
 
-/// Stored-resource registry rows a durable execution binds, per node.
-type NodeResourceRows = HashMap<NodeKey, HashMap<ResourceKey, nebula_resource::SlotIdentity>>;
-
 /// Stored resource rows one execution activates at once.
 const MAX_CONCURRENT_ACTIVATIONS: usize = 8;
-
-/// An identity no registry row carries: stored-row identities are derived
-/// from `res_<ULID>` ids, and this one is not. A node pinned to it fails its
-/// acquire as not-found instead of reaching another row of the same kind.
-fn unavailable_row_identity() -> nebula_resource::SlotIdentity {
-    nebula_resource::SlotIdentity::from_row_bindings(
-        Some("unavailable-stored-resource"),
-        std::iter::empty::<(&str, &str)>(),
-    )
-}
 
 /// Activation-time slot identities: registration scope → resource key → identity.
 type SlotIdentitiesByScope =
@@ -1218,13 +1205,13 @@ impl WorkflowEngine {
     }
 
     /// Activate every stored resource `manifest` binds and remember, per
-    /// node, which registry row each of its resource keys resolves to.
+    /// node, which registry row each of its resource kinds resolves to.
     ///
-    /// A row that fails to activate is logged and left out: the node's
-    /// acquire of that key then fails as not-found, while other rows and
-    /// other nodes proceed. A node that binds two different rows of one kind
-    /// cannot be served by a key-addressed acquire, so that key is left out
-    /// for the node rather than silently picking one row.
+    /// A row that fails to activate does not fail the turn: the node that asks
+    /// for it gets the reason, and other rows and other nodes proceed. A node
+    /// that binds two different rows of one kind cannot be served by a lookup
+    /// by kind, so that kind is refused for the node rather than silently
+    /// picking one row.
     async fn activate_bound_resources(
         &self,
         execution_id: ExecutionId,
@@ -1232,6 +1219,74 @@ impl WorkflowEngine {
         manifest: &nebula_execution::ExecutionBindingManifestV2,
         cancel: &CancellationToken,
     ) {
+        let rows = self
+            .resolve_bound_rows(execution_id, scope, manifest, |_| true, cancel)
+            .await;
+        if !rows.is_empty() {
+            self.resource_rows_by_execution
+                .insert(execution_id, Arc::new(rows));
+        }
+    }
+
+    /// Activates again what `nodes`, about to be retried, could not get for a
+    /// reason that passes: a storage outage, a credential being refreshed.
+    /// Otherwise a retry in the same turn would only repeat the refusal.
+    async fn reactivate_refused_rows(
+        &self,
+        execution_id: ExecutionId,
+        scope: &Scope,
+        nodes: &[NodeKey],
+        cancel: &CancellationToken,
+    ) {
+        let Some(rows) = self
+            .resource_rows_by_execution
+            .get(&execution_id)
+            .map(|rows| Arc::clone(rows.value()))
+        else {
+            return;
+        };
+        let refused: HashSet<&NodeKey> = nodes
+            .iter()
+            .filter(|node| {
+                rows.get(*node).is_some_and(|kinds| {
+                    kinds.values().any(
+                        |row| matches!(row, BoundRow::Refused(refusal) if refusal.is_retryable()),
+                    )
+                })
+            })
+            .collect();
+        let manifest = self
+            .credential_bindings_by_execution
+            .get(&execution_id)
+            .map(|manifest| Arc::clone(manifest.value()));
+        let Some(manifest) = manifest.filter(|_| !refused.is_empty()) else {
+            return;
+        };
+        let again = self
+            .resolve_bound_rows(
+                execution_id,
+                scope,
+                &manifest,
+                |node| refused.contains(node),
+                cancel,
+            )
+            .await;
+        let mut rows = Arc::unwrap_or_clone(rows);
+        rows.extend(again);
+        self.resource_rows_by_execution
+            .insert(execution_id, Arc::new(rows));
+    }
+
+    /// Activates the stored rows `manifest` binds to the nodes `wanted`
+    /// selects, and says what each of their resource kinds resolves to.
+    async fn resolve_bound_rows(
+        &self,
+        execution_id: ExecutionId,
+        scope: &Scope,
+        manifest: &nebula_execution::ExecutionBindingManifestV2,
+        wanted: impl Fn(&NodeKey) -> bool,
+        cancel: &CancellationToken,
+    ) -> NodeResourceRows {
         let bound: Vec<_> = manifest
             .entries()
             .iter()
@@ -1242,12 +1297,13 @@ impl WorkflowEngine {
                         resource_id,
                         contract,
                     },
-                ) => Some((node.clone(), *resource_id, contract.key().clone())),
+                ) if wanted(node) => Some((node.clone(), *resource_id, contract.key().clone())),
                 _ => None,
             })
             .collect();
+        let mut rows = NodeResourceRows::new();
         if bound.is_empty() {
-            return;
+            return rows;
         }
         let (Some(activator), Some(manager)) = (&self.stored_resources, &self.resource_manager)
         else {
@@ -1257,19 +1313,12 @@ impl WorkflowEngine {
                 bound_resources = bound.len(),
                 "execution binds stored resources but no activator/manager is configured"
             );
-            // Pinned unavailable rather than left out: left out, a node's
-            // acquire would fall through to the scope snapshot and could
-            // reach another row of the same kind than its manifest names.
-            let unavailable = unavailable_row_identity();
-            let mut rows = NodeResourceRows::new();
             for (node, _, key) in bound {
                 rows.entry(node)
                     .or_default()
-                    .insert(key, unavailable.clone());
+                    .insert(key, BoundRow::Refused(RowRefusal::no_activator()));
             }
-            self.resource_rows_by_execution
-                .insert(execution_id, Arc::new(rows));
-            return;
+            return rows;
         };
         let context = crate::resource::ActivationContext {
             registrars: &self.resource_registrars,
@@ -1307,59 +1356,49 @@ impl WorkflowEngine {
         };
         let mut activated = HashMap::new();
         for (resource_id, outcome) in activations {
-            match outcome {
-                Ok(row) => {
-                    activated.insert(resource_id, row);
-                },
-                Err(error) => tracing::warn!(
-                    target: "nebula_engine::resource_activation",
-                    error_code = "ENGINE:RESOURCE_ACTIVATION_FAILED",
-                    %execution_id,
-                    %resource_id,
-                    error = %error,
-                    "stored resource could not be activated; nodes binding it cannot acquire it"
-                ),
-            }
-        }
-
-        // A key the node cannot be served exactly is pinned to an identity no
-        // registry row carries, never left out: left out, the node's acquire
-        // would fall through to the scope snapshot and could reach a
-        // different row of the same kind than its manifest names.
-        let unavailable = unavailable_row_identity();
-        let mut rows = NodeResourceRows::new();
-        let mut refused = HashSet::new();
-        for (node, resource_id, key) in bound {
-            let node_rows = rows.entry(node.clone()).or_default();
-            let Some(row) = activated.get(&resource_id) else {
-                node_rows.insert(key.clone(), unavailable.clone());
-                refused.insert((node, key));
-                continue;
-            };
-            match node_rows.get(&key) {
-                Some(existing) if existing != &row.slot_identity => {
+            let row = match outcome {
+                Ok(row) => BoundRow::Registered(row.slot_identity),
+                Err(error) => {
                     tracing::warn!(
                         target: "nebula_engine::resource_activation",
+                        error_code = "ENGINE:RESOURCE_ACTIVATION_FAILED",
                         %execution_id,
-                        node = %node,
-                        resource_key = %key,
-                        "node binds several stored resources of one kind; key-addressed acquire refused"
+                        %resource_id,
+                        error = %error,
+                        "stored resource could not be activated; nodes binding it cannot acquire it"
                     );
-                    refused.insert((node, key));
+                    BoundRow::Refused(RowRefusal::activation_failed(&error))
                 },
-                _ if refused.contains(&(node, key.clone())) => {},
-                _ => {
-                    node_rows.insert(key, row.slot_identity.clone());
-                },
-            }
+            };
+            activated.insert(resource_id, row);
         }
-        for (node, key) in refused {
-            if let Some(node_rows) = rows.get_mut(&node) {
-                node_rows.insert(key, unavailable.clone());
-            }
+
+        let mut kinds: HashMap<(NodeKey, ResourceKey), HashSet<nebula_core::ResourceId>> =
+            HashMap::new();
+        for (node, resource_id, key) in bound {
+            kinds.entry((node, key)).or_default().insert(resource_id);
         }
-        self.resource_rows_by_execution
-            .insert(execution_id, Arc::new(rows));
+        for ((node, key), resource_ids) in kinds {
+            let mut resource_ids = resource_ids.into_iter();
+            let row = if let (Some(resource_id), None) = (resource_ids.next(), resource_ids.next())
+            {
+                activated.get(&resource_id).cloned()
+            } else {
+                tracing::warn!(
+                    target: "nebula_engine::resource_activation",
+                    %execution_id,
+                    node = %node,
+                    resource_key = %key,
+                    "node binds several stored resources of one kind; lookup by kind refused"
+                );
+                Some(BoundRow::Refused(RowRefusal::several_rows()))
+            };
+            // Every distinct row was activated above, so `None` cannot happen;
+            // it would refuse, never fall through to another row of the kind.
+            let row = row.unwrap_or(BoundRow::Refused(RowRefusal::no_activator()));
+            rows.entry(node).or_default().insert(key, row);
+        }
+        rows
     }
 
     /// Current status of every stored resource row this engine has

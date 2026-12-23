@@ -347,6 +347,19 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **A stored resource that cannot be used says why.**
+  - An action used to get `RESOURCE_NOT_FOUND`, or an empty optional slot, when
+    the resource its workflow binds could not be activated. It now gets
+    `RESOURCE_UNAVAILABLE` with the reason: a slot without a credential, a
+    credential that needs reauthentication, a storage outage.
+  - The error is retryable when the reason passes, and a retried node activates
+    the resource again. It used to meet the same refusal until the end of the
+    turn.
+  - Renaming a resource no longer registers it again, which cancelled the calls
+    that were using it.
+  - A config that its author's `ResourceConfig::validate` refuses is refused when
+    it is saved, not when the first workflow needs it.
+
 - **A credential refresh no longer interrupts running work.**
   - Activating a stored resource whose credential was refreshed puts the new
     secret into the running row. It used to register the row again, which

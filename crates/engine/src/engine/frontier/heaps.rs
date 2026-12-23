@@ -41,8 +41,15 @@ impl WorkflowEngine {
     /// falls through when the heap's next entry is not yet due. No early
     /// returns — every drained entry either re-dispatches, is skipped
     /// defensively, or leaves the heap exhausted.
-    pub(super) fn drain_due_retries(&self, ctx: &mut FrontierCtx<'_>, execution_id: ExecutionId) {
+    ///
+    /// Returns the nodes it promoted.
+    pub(super) fn drain_due_retries(
+        &self,
+        ctx: &mut FrontierCtx<'_>,
+        execution_id: ExecutionId,
+    ) -> Vec<NodeKey> {
         let now_drain = self.clock.now();
+        let mut promoted = Vec::new();
         while let Some(Reverse((when, _))) = ctx.retry_heap.peek() {
             if *when > now_drain {
                 break;
@@ -79,6 +86,7 @@ impl WorkflowEngine {
                             %node_key,
                             "retry attempt re-dispatched after backoff"
                         );
+                        promoted.push(node_key);
                     },
                     Err(err) => {
                         // WaitingRetry → Ready is in the canonical
@@ -103,6 +111,7 @@ impl WorkflowEngine {
                 );
             }
         }
+        promoted
     }
 
     /// Drain due timer-wakes from `ctx.wait_heap` (Phase 0b of the

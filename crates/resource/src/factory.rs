@@ -492,12 +492,13 @@ pub trait ResourceFactory: private::Sealed + Send + Sync + 'static {
     /// Admission checked that they cover every source the schema names.
     fn loaders(&self) -> nebula_schema::LoaderRegistry;
 
-    /// Validate `config_json` against this resource's `R::Config` schema
-    /// **without registering anything**.
+    /// Validate `config_json` for this resource **without registering
+    /// anything**.
     ///
     /// Runs the same schema pass + closed-set guard + `R::Config` deserialize
     /// as the live `register` path (shared through the same private manager helper),
-    /// but performs **no** `Manager` mutation, constructs **no** `resource: R`
+    /// and the author's own [`ResourceConfig::validate`](crate::ResourceConfig::validate),
+    /// so a config accepted here is not refused at its first use. It performs **no** `Manager` mutation, constructs **no** `resource: R`
     /// or `R::Topology`, and resolves **no** `{{ … }}` templates.
     ///
     /// Synchronous: validation is pure (schema + serde, no I/O).
@@ -505,7 +506,8 @@ pub trait ResourceFactory: private::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns [`crate::Error`] verbatim if the config fails the `R::Config`
-    /// schema, carries an undeclared field, or fails to deserialize.
+    /// schema, carries an undeclared field, fails to deserialize, or its author
+    /// refuses it. The author's text may restate submitted values.
     fn validate(&self, config_json: serde_json::Value) -> Result<(), crate::Error>;
 
     /// Validate operator topology settings for this kind **without
@@ -825,15 +827,17 @@ where
 
     fn validate(&self, config_json: serde_json::Value) -> Result<(), crate::Error> {
         // No resource_factory / topology_factory invoked: validation is purely
-        // a function of the config JSON and the monomorphized `R::Config`
-        // schema — exactly the live path's pre-register checks, minus template
+        // a function of the config JSON and the monomorphized `R::Config` —
+        // exactly the live path's pre-register checks, minus template
         // resolution and typed-runtime construction.
         let definition = self.definition().map_err(|source| {
             crate::Error::permanent("resource factory definition admission failed")
                 .with_source(source)
         })?;
-        Manager::validate_config_value_against::<R>(definition.base().schema(), config_json)
-            .map(|_| ())
+        let config =
+            Manager::validate_config_value_against::<R>(definition.base().schema(), config_json)?;
+        crate::ResourceConfig::validate(&config)
+            .map_err(|error| error.with_resource_key(crate::key_of::<R>()))
     }
 
     fn validate_topology(&self, settings: Option<&serde_json::Value>) -> Result<(), crate::Error> {
@@ -1313,13 +1317,14 @@ impl ResourceActivatorRegistry {
     ///
     /// The config-CRUD seam: a writer persisting a resource definition validates
     /// the config here *before* the row is stored. Validation is live-register
-    /// equivalent (schema + deserialize) but mutates no `Manager` and resolves
-    /// no templates.
+    /// equivalent (schema, deserialize and the author's own check) but mutates
+    /// no `Manager` and resolves no templates.
     ///
     /// # Errors
     ///
     /// - [`RegistrarError::UnknownKind`] — not in allowlist; non-retryable client conflict.
-    /// - [`RegistrarError::Register`] — config fails schema / deserialize.
+    /// - [`RegistrarError::Register`] — config fails schema / deserialize, or
+    ///   its author refuses it.
     pub fn validate(
         &self,
         kind: &str,
