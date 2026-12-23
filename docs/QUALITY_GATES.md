@@ -86,9 +86,10 @@ test-weight = 7
 ```
 
 `test-weight` is the package's share of a shard, in units of about ten seconds
-of building and running its tests in CI; without it the weight is 1. Each shard
-job prints how long every package took. Update a weight when a shard becomes
-clearly slower than the others; a stale weight costs time, never coverage.
+of building and running its tests in CI on cached dependencies; without it the
+weight is 1. Each shard job prints how long every package took. Update a weight
+when a shard becomes clearly slower than the others; a stale weight costs time,
+never coverage.
 
 The `metadata.nebula.ci` table is a strict policy object: unknown keys, values
 of the wrong type, and a zero weight are errors. The selector also rejects

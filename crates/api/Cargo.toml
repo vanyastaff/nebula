@@ -198,7 +198,7 @@ postgres = ["nebula-storage/postgres"]
 all-features = true
 
 [package.metadata.nebula.ci]
-test-weight = 15
+test-weight = 12
 
 [lints]
 workspace = true

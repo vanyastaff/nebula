@@ -92,7 +92,7 @@ chrono = { workspace = true }
 tempfile = { workspace = true }
 
 [package.metadata.nebula.ci]
-test-weight = 4
+test-weight = 3
 
 [lints]
 workspace = true

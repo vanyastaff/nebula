@@ -31,8 +31,5 @@ insta = { workspace = true }
 pretty_assertions = { workspace = true }
 rstest = { workspace = true }
 
-[package.metadata.nebula.ci]
-test-weight = 2
-
 [lints]
 workspace = true

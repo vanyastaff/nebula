@@ -84,7 +84,7 @@ name = "workflow_batch_etl"
 path = "examples/workflow_batch_etl.rs"
 
 [package.metadata.nebula.ci]
-test-weight = 7
+test-weight = 6
 
 [lints]
 workspace = true

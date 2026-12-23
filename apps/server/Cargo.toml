@@ -119,7 +119,7 @@ tokio-rustls = { workspace = true }
 sha2 = { workspace = true }
 
 [package.metadata.nebula.ci]
-test-weight = 10
+test-weight = 9
 
 [lints]
 workspace = true

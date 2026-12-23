@@ -43,7 +43,7 @@ async-trait = { workspace = true }
 doctest = false
 
 [package.metadata.nebula.ci]
-test-weight = 6
+test-weight = 4
 
 [lints]
 workspace = true

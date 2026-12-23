@@ -96,7 +96,7 @@ all-features = true
 [package.metadata.nebula.ci]
 # Without it the credential fan-out and its tests are never built by the test job.
 test-features = ["rotation"]
-test-weight = 13
+test-weight = 11
 
 [lints]
 workspace = true
