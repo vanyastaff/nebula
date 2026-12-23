@@ -35,5 +35,8 @@ nebula-storage-port = { path = "../storage-port" }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
+[package.metadata.nebula.ci]
+test-weight = 4
+
 [lints]
 workspace = true

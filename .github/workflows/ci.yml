@@ -40,15 +40,36 @@ env:
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
   RUST_BACKTRACE: short
+  # Must equal the channel in rust-toolchain.toml (checked by the xtask tests).
+  # Naming it here stops rustup from downloading a second toolchain, with
+  # rust-src and rust-analyzer, on the first cargo call of every job.
+  RUSTUP_TOOLCHAIN: 1.100.0
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# How this workflow stays fast. Under load a job waits for a free runner far
+# longer than it runs, so the number of jobs and the length of `needs` chains
+# decide how long a push takes:
+#   * checks that take seconds share one runner (`lint`);
+#   * no job waits for another one, because every `needs` hop goes to the back of
+#     the queue again; only the `required` aggregator depends on the rest, and
+#     it does not outlive a cancelled run, which would hold back the next one;
+#   * only complete caches from main are saved. `cache-on-failure` would also
+#     store what a cancelled run left behind, and a cache is never overwritten,
+#     so every later run would restore the partial one.
+#   * `cargo clean --workspace` ends every job that saves a cache. A checkout
+#     makes every source file newer than the cache, so the crates of this
+#     workspace are rebuilt anyway. They were about half of each cache, and all
+#     caches of the repository together must stay below GitHub's 10 GB, or they
+#     evict each other.
 jobs:
-  # ── Formatting (parallel, non-blocking gate) ──────────────────────────────
-  fmt:
-    name: Formatting
+  # ── Checks that take seconds ──────────────────────────────────────────────
+  # One runner for all of them. Every check runs even when an earlier one
+  # failed, so one push reports everything there is to fix.
+  lint:
+    name: Lint (fmt, deny, layers, links)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -57,15 +78,48 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
-          toolchain: "1.100"
+          toolchain: 1.100.0
           components: rustfmt
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@481c34c1cf3a84c68b5e46f4eccfc82af798415a # v2.75.23
+        with:
+          tool: cargo-deny
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Run cargo deny
+        if: ${{ !cancelled() }}
+        run: cargo deny check
+      # cargo deny only enforces the wrappers it is given; this keeps the
+      # AGENTS.md layer map and every crate's wrapper list in step with the graph.
+      - name: Check the layer map
+        if: ${{ !cancelled() }}
+        run: cargo xtask layer-map
+      # Relative links in tracked Markdown must resolve to a file or directory.
+      - name: Check Markdown links
+        if: ${{ !cancelled() }}
+        run: cargo xtask doc-links
+      # Test-dep leak gate (reth pattern, ENGINEERING_2026 §2.3). Test-only
+      # crates must never reach the release binaries' normal dependency graph:
+      # they inflate the binary and widen the supply-chain surface. `-e normal`
+      # excludes dev-dependencies, so a hit means a test-only crate is wired as
+      # a real dependency somewhere in the tree.
+      - name: Assert test-only crates absent from binary dep trees
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          for bin in nebula-server nebula-worker-bin; do
+            tree=$(cargo tree -p "$bin" -e normal --all-features)
+            if grep -E '\b(proptest|arbitrary|rstest|mockall|wiremock|criterion|insta|loom|quickcheck|fake)\b' <<< "$tree"; then
+              echo "::error::test-only crate found in $bin normal dependency tree"
+              exit 1
+            fi
+          done
 
   # ── Check + Lint (merged — clippy subsumes type-check) ────────────────────
   # Running clippy with the same flags as `cargo check` avoids a second full
   # workspace compilation. Feature-gated checks run afterwards on the warm
-  # incremental cache.
+  # cache. This job is also the MSRV gate: the pinned toolchain is the declared
+  # `rust-version`, and an xtask test fails when the two stop matching.
   check:
     name: Check + Clippy
     runs-on: ubuntu-latest
@@ -76,14 +130,14 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
-          toolchain: "1.100"
+          toolchain: 1.100.0
           components: clippy
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           shared-key: ci-check
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
       - name: Clippy (workspace, all features, all targets)
         run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       # Feature-matrix clippy (ENGINEERING_2026 C4): an all-features pass cannot
@@ -92,10 +146,16 @@ jobs:
       # spot in #951. `feature-hygiene` below runs `cargo hack check` per
       # feature (type errors), these two runs add the *lint* dimension for the
       # workspace-level default / no-default configurations on the warm cache.
+      # `build.warnings = deny` (Cargo 1.97) also fails on Cargo's own lints and
+      # on warnings that rustc raises outside clippy's `-D warnings`.
       - name: Clippy (workspace, default features)
+        env:
+          CARGO_BUILD_WARNINGS: deny
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (workspace, no default features)
         run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   # ── Feature hygiene (the standalone-crate / modularity promise) ────────────
   # Modularity gate: each optional feature must build in isolation. cargo-hack
@@ -116,17 +176,17 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
-          toolchain: "1.100"
+          toolchain: 1.100.0
       - name: Install cargo-hack
         uses: taiki-e/install-action@16b05812d776ae1dfaabc8277e421fb6d2506419 # v2.82.7
         with:
           tool: cargo-hack
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           shared-key: ci-feature-hygiene
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
       # `build.warnings = deny` (Cargo 1.97) turns a rustc lint warning into a
       # build error for local packages. The clippy job only covers the
       # workspace-level all / default / no-default configurations, so a
@@ -143,106 +203,49 @@ jobs:
         env:
           CARGO_BUILD_WARNINGS: deny
         run: cargo hack check --each-feature --no-dev-deps --workspace
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
-  # ── Doctests (workspace-wide, off the critical path) ──────────────────────
+  # ── Documentation and doctests ─────────────────────────────────────────────
   # Tier 2: skipped on draft PRs — re-runs on `ready_for_review`.
-  doctests:
-    name: Doctests
-    needs: [check]
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.draft != true ||
-      contains(github.event.pull_request.labels.*.name, 'run-full-ci')
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: "1.100"
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
-        with:
-          shared-key: ci-doctests
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - name: Run doctests
-        run: cargo test --workspace --doc
-
-  # ── MSRV ───────────────────────────────────────────────────────────────────
-  # Tier 2: skipped on draft PRs.
-  msrv:
-    name: MSRV (1.100)
-    needs: [check]
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.draft != true ||
-      contains(github.event.pull_request.labels.*.name, 'run-full-ci')
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - name: Install Rust 1.100
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: "1.100"
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
-        with:
-          shared-key: ci-msrv
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      # A deprecation or future-compat warning that only the MSRV toolchain
-      # emits is a real signal; `build.warnings = deny` (Cargo 1.97) makes it
-      # fail the job instead of scrolling past in the log.
-      - name: Run cargo check
-        env:
-          CARGO_BUILD_WARNINGS: deny
-        run: cargo check --workspace --all-targets
-
-  # ── Documentation ──────────────────────────────────────────────────────────
-  # Tier 2: skipped on draft PRs.
   doc:
     name: Documentation
-    needs: [check]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.draft != true ||
       contains(github.event.pull_request.labels.*.name, 'run-full-ci')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      RUSTDOCFLAGS: -D warnings
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
-          toolchain: "1.100"
+          toolchain: 1.100.0
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           shared-key: ci-doc
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
       - name: Build documentation
         # `--document-private-items` so internal intra-doc links (private fns,
         # pub(crate) types, module docs) are link-checked too — broken internal
         # links rot silently otherwise and degrade `cargo doc` for contributors.
+        env:
+          RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --workspace --document-private-items
-      - name: Check Markdown links
-        # Relative links in tracked Markdown must resolve to a file or directory.
-        run: cargo xtask doc-links
+      - name: Run doctests
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --doc
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   # ── Benchmarks ─────────────────────────────────────────────────────────────
   bench:
     name: Benchmark Thresholds
     if: github.event_name != 'pull_request'
-    needs: [check]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -251,70 +254,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
-          toolchain: "1.100"
+          toolchain: 1.100.0
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           shared-key: ci-bench
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
       - name: Run benchmarks
         run: cargo bench -p nebula-log --bench log_hot_path
-
-  # ── Supply-chain audit ─────────────────────────────────────────────────────
-  # Tier 2: skipped on draft PRs.
-  deny:
-    name: Supply-chain audit (cargo deny)
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.draft != true ||
-      contains(github.event.pull_request.labels.*.name, 'run-full-ci')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: "1.100"
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@481c34c1cf3a84c68b5e46f4eccfc82af798415a # v2.75.23
-        with:
-          tool: cargo-deny
-      - name: Run cargo deny
-        run: cargo deny check
-      # cargo deny only enforces the wrappers it is given; this keeps the
-      # AGENTS.md layer map and every crate's wrapper list in step with the graph.
-      - name: Check the layer map
-        run: cargo xtask layer-map
-
-  # ── Test-dep leak gate (reth pattern, ENGINEERING_2026 §2.3) ──────────────
-  # Test-only crates must never reach the release binaries' normal dependency
-  # graph — they inflate the binary and widen the supply-chain surface.
-  # `-e normal` excludes dev-dependencies, so a hit means a test-only crate is
-  # wired as a real dependency somewhere in the tree.
-  test-dep-leak:
-    name: No test deps in release binaries
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: "1.100"
-      - name: Assert test-only crates absent from binary dep trees
-        run: |
-          set -euo pipefail
-          for bin in nebula-server nebula-worker-bin; do
-            if cargo tree -p "$bin" -e normal --all-features \
-               | grep -E '\b(proptest|arbitrary|rstest|mockall|wiremock|criterion|insta|loom|quickcheck|fake)\b'; then
-              echo "::error::test-only crate found in $bin normal dependency tree"
-              exit 1
-            fi
-          done
 
   # ── Public API surface gate (ENGINEERING_2026 Tier 1 §4; iroh/wasmtime) ───
   # `cargo-check-external-types` asserts the API-boundary crates (`sdk`, `api`,
@@ -345,6 +293,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
+      RUSTUP_TOOLCHAIN: nightly-2026-04-20
       NEBULA_NIGHTLY_FEATURES: bool_to_result,trim_prefix_suffix,vec_from_fn,result_option_map_or_default,string_from_utf8_lossy_owned,drop_guard
       RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/external-types-rustc-wrapper.sh
       RUSTDOCFLAGS: -Aunused_features -Zcrate-attr=feature(bool_to_result,trim_prefix_suffix,vec_from_fn,result_option_map_or_default,string_from_utf8_lossy_owned,drop_guard)
@@ -364,11 +313,11 @@ jobs:
         # the MSRV. Local to this job's checkout, never committed.
         run: sed -i 's/^rust-version = ".*"$/rust-version = "1.97"/' Cargo.toml
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           shared-key: ci-external-types
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
       - name: Check sdk public surface
         working-directory: crates/sdk
         run: cargo +nightly-2026-04-20 check-external-types --all-features
@@ -378,6 +327,8 @@ jobs:
       - name: Check api-contract public surface
         working-directory: crates/api-contract
         run: cargo +nightly-2026-04-20 check-external-types --all-features
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   # ── OpenAPI runtime conformance (NS15 producer) ───────────────────────────
   # Runs, with response observation enabled, only the nebula-api test binaries
@@ -390,7 +341,6 @@ jobs:
   # Tier 2: skipped on draft PRs.
   openapi-runtime-conformance:
     name: OpenAPI runtime conformance
-    needs: [check]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.draft != true ||
@@ -405,17 +355,17 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
-          toolchain: "1.100"
+          toolchain: 1.100.0
       - name: Install cargo-nextest
         uses: taiki-e/install-action@481c34c1cf3a84c68b5e46f4eccfc82af798415a # v2.75.23
         with:
           tool: cargo-nextest@0.9.143
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           shared-key: ci-openapi-runtime
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
       - name: Produce openapi-runtime-compatibility
         shell: bash
         run: |
@@ -449,35 +399,37 @@ jobs:
           path: target/openapi-runtime/openapi-runtime-compatibility.json
           if-no-files-found: error
           retention-days: 14
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   # ── Required aggregator ───────────────────────────────────────────────────
   # Single required check for branch protection. Treats `skipped` (draft-gated
   # tier 2 jobs) as success, but `failure`/`cancelled` fails the whole suite.
+  # `!cancelled()`, not `always()`: a new push cancels this run, and `always()`
+  # would still queue this job for a runner. The new run cannot start until the
+  # old one ends, so every push to a busy PR waited for that runner first. In a
+  # cancelled run the job ends as `cancelled`, which does not satisfy the check.
   required:
     name: CI
-    if: always()
-    needs: [fmt, check, feature-hygiene, doctests, msrv, doc, deny, test-dep-leak, external-types, openapi-runtime-conformance]
+    if: ${{ !cancelled() }}
+    needs: [lint, check, feature-hygiene, doc, external-types, openapi-runtime-conformance]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Verify required jobs
         env:
-          FMT: ${{ needs.fmt.result }}
+          LINT: ${{ needs.lint.result }}
           CHECK: ${{ needs.check.result }}
           FEATURE_HYGIENE: ${{ needs.feature-hygiene.result }}
-          DOCTESTS: ${{ needs.doctests.result }}
-          MSRV: ${{ needs.msrv.result }}
           DOC: ${{ needs.doc.result }}
-          DENY: ${{ needs.deny.result }}
-          TEST_DEP_LEAK: ${{ needs.test-dep-leak.result }}
           EXTERNAL_TYPES: ${{ needs.external-types.result }}
           OPENAPI_RUNTIME: ${{ needs.openapi-runtime-conformance.result }}
         run: |
           set -euo pipefail
           fail=0
-          for pair in "fmt=$FMT" "check=$CHECK" "feature-hygiene=$FEATURE_HYGIENE" \
-                     "doctests=$DOCTESTS" "msrv=$MSRV" "doc=$DOC" "deny=$DENY" \
-                     "test-dep-leak=$TEST_DEP_LEAK" "external-types=$EXTERNAL_TYPES" \
+          for pair in "lint=$LINT" "check=$CHECK" \
+                     "feature-hygiene=$FEATURE_HYGIENE" "doc=$DOC" \
+                     "external-types=$EXTERNAL_TYPES" \
                      "openapi-runtime-conformance=$OPENAPI_RUNTIME"; do
             name="${pair%%=*}"
             result="${pair#*=}"

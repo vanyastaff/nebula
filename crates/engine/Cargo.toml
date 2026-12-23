@@ -100,6 +100,7 @@ all-features = true
 
 [package.metadata.nebula.ci]
 test-features = ["rotation"]
+test-weight = 9
 
 [lints]
 workspace = true

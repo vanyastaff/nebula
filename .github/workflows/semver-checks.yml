@@ -153,7 +153,8 @@ jobs:
   aggregate:
     name: cargo-semver-checks
     needs: [select, semver]
-    if: always()
+    # `!cancelled()`, not `always()`: see the `required` job in ci.yml.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

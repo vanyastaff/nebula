@@ -26,7 +26,7 @@ project studied. Divergence from these needs a written reason.
 | C1 | `[workspace.lints]` in root Cargo.toml; every crate `[lints] workspace = true`; **every allow/deny decision listed with a comment, never silent** | all five | ✅ done |
 | C2 | Restriction lints promoted: `print_stdout`, `print_stderr`, `dbg_macro` warn/deny — all output flows through one sink (`tracing` / a `Printer`) | uv, rust-analyzer, iroh | ✅ done (2026-07-06) |
 | C3 | `#[expect(..., reason)]` over `#[allow]`; stale suppressions fail the gate | uv (AGENTS.md), Nebula | ✅ done (2026-07-06) |
-| C4 | **Lint the feature matrix, not just `--all-features`**: clippy on default + `--no-default-features` + all-features, or `cargo hack` | iroh (3 configs), reth (hack, sharded), omicron (`xtask check-features`) | ✅ done (2026-07-07): workspace clippy on default + no-default in `check`, cargo-hack each-feature. Extended 2026-07-25: the cargo-hack and MSRV jobs run under `CARGO_BUILD_WARNINGS=deny` (Cargo 1.97 `build.warnings`), so the 118 per-feature configs are gated on rustc lints, not just type errors |
+| C4 | **Lint the feature matrix, not just `--all-features`**: clippy on default + `--no-default-features` + all-features, or `cargo hack` | iroh (3 configs), reth (hack, sharded), omicron (`xtask check-features`) | ✅ done (2026-07-07): workspace clippy on default + no-default in `check`, cargo-hack each-feature. Extended 2026-07-25: the cargo-hack and MSRV jobs run under `CARGO_BUILD_WARNINGS=deny` (Cargo 1.97 `build.warnings`), so the 118 per-feature configs are gated on rustc lints, not just type errors. Since 2026-12-23 there is no separate MSRV job: the pinned toolchain is the MSRV, so `check` covers it, and an xtask test fails when the two differ |
 | C5 | Rustdoc is a hard gate: `RUSTDOCFLAGS="-D warnings"` on the workspace | reth, omicron, iroh | ✅ already in place (`doc` job runs `RUSTDOCFLAGS=-D warnings`) |
 | C6 | Unused-dependency control is mechanized: `unused_crate_dependencies` warn per crate + udeps/machete/shear in CI | reth (all three layers), uv (shear) | ✅ done (2026-07-07): per-crate `unused_crate_dependencies` + udeps weekly + machete; 15 dead deps purged on adoption |
 | C7 | Generated artifacts are committed and CI re-generates + `git diff --exit-code` | rust-analyzer (`codegen --check`), uv (`check-generated-files`), omicron (openapi), reth (CLI docs) | ❌ not yet needed at scale; adopt with schema export |
@@ -253,7 +253,8 @@ The blueprint for making durable execution deterministically testable:
    (incl. the whole never-implemented `redis`/`s3` storage features, which
    machete had been told to ignore) — all purged. Feature-conditional deps
    (`loom`, `smallvec`, `uuid`) became properly optional or cfg-anchored.
-   Plus reth's no-test-deps-in-release `cargo tree` gate (`test-dep-leak` job).
+   Plus reth's no-test-deps-in-release `cargo tree` gate (a step of the
+   `lint` job).
 4. ✅ **`cargo-check-external-types`** on `sdk` and `api` with per-crate
    allowlists (`external-types` job, nightly-2026-04-20 ↔ tool 0.5.0).
 5. ✅ **Aggregator + workflow security**: aggregator (`required` job) and

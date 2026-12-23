@@ -118,5 +118,8 @@ tokio-rustls = { workspace = true }
 # the dev-dependency edge in the lockfile under this package.
 sha2 = { workspace = true }
 
+[package.metadata.nebula.ci]
+test-weight = 9
+
 [lints]
 workspace = true

@@ -8,6 +8,7 @@ mod packaging;
 mod pre_commit;
 mod runtime_repair_red;
 mod semver;
+mod shard;
 mod workspace;
 
 pub use layer_map::LayerMapError;
@@ -96,7 +97,10 @@ enum PackagingCommand {
 #[derive(Debug, Subcommand)]
 enum CiPlanCommand {
     /// Select every Cargo workspace member.
-    Full,
+    Full {
+        #[command(flatten)]
+        sharding: ShardingArgs,
+    },
     /// Select changed packages and every reverse workspace dependent.
     Diff {
         /// Base Git revision. An empty or omitted value selects the full workspace.
@@ -108,6 +112,8 @@ enum CiPlanCommand {
         /// Whether to compare from the merge base or directly between tips.
         #[arg(long, value_enum, default_value_t = ComparisonArg::MergeBase)]
         comparison: ComparisonArg,
+        #[command(flatten)]
+        sharding: ShardingArgs,
     },
     /// Select changed publishable libraries for cargo-semver-checks.
     Semver {
@@ -124,6 +130,14 @@ enum CiPlanCommand {
         #[arg(long)]
         supported_surface: bool,
     },
+}
+
+#[derive(Debug, clap::Args)]
+struct ShardingArgs {
+    /// Group the selected packages into at most this many balanced test jobs.
+    /// Omitted, the plan lists one entry per package.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=16))]
+    shards: Option<u8>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -266,14 +280,17 @@ fn execute_in(cwd: &std::path::Path, cli: Cli) -> Result<Vec<u8>, XtaskError> {
         TopLevelCommand::PreCommitPlan { paths } => pre_commit::plan(cwd, &paths),
         TopLevelCommand::CiPlan { command } => {
             let workspace = Workspace::load(cwd)?;
-            let plan = match command {
-                CiPlanCommand::Full => Plan::full(&workspace, "full-request")?,
+            let (plan, sharding) = match command {
+                CiPlanCommand::Full { sharding } => {
+                    (Plan::full(&workspace, "full-request")?, sharding)
+                },
                 CiPlanCommand::Diff {
                     base,
                     head,
                     comparison,
+                    sharding,
                 } => {
-                    if base.trim().is_empty() || head.trim().is_empty() {
+                    let plan = if base.trim().is_empty() || head.trim().is_empty() {
                         Plan::full(&workspace, "missing-diff-sha")?
                     } else {
                         let changes = changes::git_diff(
@@ -283,7 +300,8 @@ fn execute_in(cwd: &std::path::Path, cli: Cli) -> Result<Vec<u8>, XtaskError> {
                             comparison.into(),
                         )?;
                         Plan::from_changes(&workspace, changes)?
-                    }
+                    };
+                    (plan, sharding)
                 },
                 CiPlanCommand::Semver {
                     base,
@@ -300,7 +318,12 @@ fn execute_in(cwd: &std::path::Path, cli: Cli) -> Result<Vec<u8>, XtaskError> {
                     );
                 },
             };
-            plan.to_json_line()
+            match sharding.shards {
+                Some(max_shards) => plan
+                    .into_sharded(&workspace, usize::from(max_shards))
+                    .to_json_line(),
+                None => plan.to_json_line(),
+            }
         },
         TopLevelCommand::NorthStarGates {
             command: NorthStarGatesCommand::Validate,

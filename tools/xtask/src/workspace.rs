@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
@@ -48,6 +49,7 @@ pub(crate) struct PackageInfo {
     pub(crate) manifest_directory: PathBuf,
     pub(crate) test_targets: BTreeSet<String>,
     test_features: Vec<String>,
+    test_weight: NonZeroU32,
     is_semver_eligible: bool,
 }
 
@@ -99,7 +101,10 @@ impl Workspace {
                 })?
                 .as_std_path()
                 .to_path_buf();
-            let test_features = test_features(package)?;
+            let CiPolicy {
+                test_features,
+                test_weight,
+            } = ci_policy(package)?;
             let is_semver_eligible = package
                 .publish
                 .as_ref()
@@ -120,6 +125,7 @@ impl Workspace {
                         .map(|target| target.name.clone())
                         .collect(),
                     test_features,
+                    test_weight,
                     is_semver_eligible,
                 },
             );
@@ -189,6 +195,14 @@ impl Workspace {
         Ok(entries)
     }
 
+    /// Every workspace package name with its declared relative test cost.
+    pub(crate) fn test_weights(&self) -> BTreeMap<&str, u32> {
+        self.packages
+            .values()
+            .map(|package| (package.name.as_str(), package.test_weight.get()))
+            .collect()
+    }
+
     pub(crate) fn selected_package_ids(
         &self,
         roots: impl IntoIterator<Item = PackageId>,
@@ -250,23 +264,32 @@ impl Workspace {
     }
 }
 
+/// The `[package.metadata.nebula.ci]` table exactly as a manifest declares it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct CiMetadata {
     test_features: Vec<String>,
+    test_weight: Option<NonZeroU32>,
 }
 
-fn test_features(package: &cargo_metadata::Package) -> Result<Vec<String>, XtaskError> {
-    let Some(value) = package.metadata.pointer("/nebula/ci") else {
-        return Ok(Vec::new());
+/// The validated CI policy of one package.
+#[derive(Debug)]
+struct CiPolicy {
+    test_features: Vec<String>,
+    test_weight: NonZeroU32,
+}
+
+fn ci_policy(package: &cargo_metadata::Package) -> Result<CiPolicy, XtaskError> {
+    let declared = match package.metadata.pointer("/nebula/ci") {
+        None => CiMetadata::default(),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            XtaskError::InvalidCiMetadata {
+                package: package.name.to_string(),
+                detail: error.to_string(),
+            }
+        })?,
     };
-    let policy = serde_json::from_value::<CiMetadata>(value.clone()).map_err(|error| {
-        XtaskError::InvalidCiMetadata {
-            package: package.name.to_string(),
-            detail: error.to_string(),
-        }
-    })?;
-    let features = policy.test_features.into_iter().collect::<BTreeSet<_>>();
+    let features = declared.test_features.into_iter().collect::<BTreeSet<_>>();
     for feature in &features {
         if !package.features.contains_key(feature) {
             return Err(XtaskError::UnknownTestFeature {
@@ -275,7 +298,10 @@ fn test_features(package: &cargo_metadata::Package) -> Result<Vec<String>, Xtask
             });
         }
     }
-    Ok(features.into_iter().collect())
+    Ok(CiPolicy {
+        test_features: features.into_iter().collect(),
+        test_weight: declared.test_weight.unwrap_or(NonZeroU32::MIN),
+    })
 }
 
 fn reverse_closure<T>(

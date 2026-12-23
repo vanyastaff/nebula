@@ -22,6 +22,14 @@ env:
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
   RUST_BACKTRACE: short
+  # Must equal the channel in rust-toolchain.toml (checked by the xtask tests).
+  # Naming it here stops rustup from adding rust-src and rust-analyzer on the
+  # first cargo call of every job.
+  RUSTUP_TOOLCHAIN: 1.100.0
+  # A shard links the test binaries of a dozen packages. Panic messages keep
+  # their file and line without debug info; dropping it halves the target
+  # directory and shortens every link.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -63,6 +71,9 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Every job waits in the queue for its own runner, so a run with one
+          # job per package spends most of its time waiting. The planner packs
+          # the selection into a few balanced jobs instead.
           plan_args=(ci-plan full)
           if [[ "$EVENT" == "pull_request" ]]; then
             plan_args=(
@@ -79,6 +90,7 @@ jobs:
               --comparison direct
             )
           fi
+          plan_args+=(--shards 3)
 
           plan_file="$RUNNER_TEMP/nebula-ci-plan.json"
           cargo xtask "${plan_args[@]}" > "$plan_file"
@@ -90,28 +102,41 @@ jobs:
           fi
 
           jq -e '
-            ((keys | sort) == ["count", "include", "reason", "schema_version", "scope"]) and
+            ((keys | sort) ==
+              ["count", "include", "reason", "schema_version", "scope", "shard_count"]) and
             (.schema_version == 1) and
             (.scope == "full" or .scope == "diff") and
             ((.reason | type) == "string") and
             ((.count | type) == "number") and
             (.count >= 0 and .count <= 256 and .count == (.count | floor)) and
             ((.include | type) == "array") and
-            (.count == (.include | length)) and
-            ([.include[].package] == ([.include[].package] | sort | unique)) and
+            (.shard_count == (.include | length)) and
+            (.shard_count <= 3) and
+            ([.include[].shard] == ([.include[].shard] | sort | unique)) and
             all(.include[];
-              ((keys | sort) == ["package", "test_features"]) and
-              ((.package | type) == "string") and
-              (.package | length) > 0 and
-              ((.test_features | type) == "array") and
-              (.test_features == (.test_features | sort | unique)) and
-              all(.test_features[]; type == "string")
+              ((keys | sort) == ["packages", "shard"]) and
+              ((.shard | type) == "number") and
+              ((.packages | type) == "array") and
+              (.packages | length) > 0 and
+              ([.packages[].package] == ([.packages[].package] | sort | unique))
+            ) and
+            ([.include[].packages[]] as $entries |
+              (.count == ($entries | length)) and
+              (([$entries[].package] | unique | length) == ($entries | length)) and
+              all($entries[];
+                ((keys | sort) == ["package", "test_features"]) and
+                ((.package | type) == "string") and
+                (.package | length) > 0 and
+                ((.test_features | type) == "array") and
+                (.test_features == (.test_features | sort | unique)) and
+                all(.test_features[]; type == "string")
+              )
             )
           ' "$plan_file" > /dev/null
 
           matrix=$(jq -c '{include: .include}' "$plan_file")
           count=$(jq -r '.count' "$plan_file")
-          storage_selected=$(jq -r 'any(.include[]; .package == "nebula-storage")' "$plan_file")
+          storage_selected=$(jq -r 'any(.include[].packages[]; .package == "nebula-storage")' "$plan_file")
           {
             echo "matrix=$matrix"
             echo "count=$count"
@@ -119,14 +144,13 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   test-crates:
-    name: Test ${{ matrix.package }}
+    name: Test crates (shard ${{ matrix.shard }})
     needs: [select-matrix]
     if: needs.select-matrix.outputs.count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
-      max-parallel: 8
       matrix: ${{ fromJSON(needs.select-matrix.outputs.matrix) }}
     steps:
       - name: Checkout repository
@@ -138,36 +162,80 @@ jobs:
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
           toolchain: 1.100.0
+          # The SDK contract tests run clippy on their fixtures.
+          components: rustfmt, clippy
 
+      # A package never changes shard between a full and a diff plan, so the
+      # cache a shard saves on main holds what the same shard needs on a PR.
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.package }}
+          prefix-key: v1-rust
+          shared-key: test-shard-${{ matrix.shard }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@481c34c1cf3a84c68b5e46f4eccfc82af798415a # v2.75.23
         with:
           tool: cargo-nextest@0.9.143
 
-      - name: Run tests for ${{ matrix.package }}
+      # One nextest run per package, never one for the whole shard: Cargo unifies
+      # features across every `-p` of a command, which would hide a package that
+      # only compiles with a feature its neighbour turns on. A failing package
+      # does not stop the ones after it.
+      - name: Test each package on its own
         shell: bash
         env:
-          PKG: ${{ matrix.package }}
-          TEST_FEATURES: ${{ join(matrix.test_features, ',') }}
+          PACKAGES: ${{ toJSON(matrix.packages) }}
         run: |
           set -euo pipefail
-          if [[ "$PKG" == "nebula-api" ]]; then
-            mkdir -p target/activation-diagnostics
-            export NEBULA_ACTIVATION_DIAGNOSTICS_OBSERVATIONS_PATH="$GITHUB_WORKSPACE"/target/activation-diagnostics/report.json
+          results="$GITHUB_WORKSPACE"/target/test-results
+          mkdir -p "$results"
+          mapfile -t entries < <(jq -c '.[]' <<< "$PACKAGES")
+          if (( ${#entries[@]} == 0 )); then
+            echo "::error::the shard has no packages"
+            exit 1
           fi
-          command=(cargo nextest run -p "$PKG")
-          if [[ -n "$TEST_FEATURES" ]]; then
-            command+=(--features "$TEST_FEATURES")
+
+          failed=()
+          for entry in "${entries[@]}"; do
+            package=$(jq -r '.package' <<< "$entry")
+            features=$(jq -r '.test_features | join(",")' <<< "$entry")
+            command=(cargo nextest run -p "$package")
+            if [[ -n "$features" ]]; then
+              command+=(--features "$features")
+            fi
+            command+=(--profile ci --no-tests=pass)
+            if [[ "$package" == "nebula-api" ]]; then
+              mkdir -p target/activation-diagnostics
+              command=(
+                env "NEBULA_ACTIVATION_DIAGNOSTICS_OBSERVATIONS_PATH=$GITHUB_WORKSPACE/target/activation-diagnostics/report.json"
+                "${command[@]}"
+              )
+            fi
+
+            # A package that does not build writes no report; remove the last
+            # one so its neighbour's results are not reported twice.
+            rm -f target/nextest/ci/junit.xml
+            echo "::group::$package"
+            started=$SECONDS
+            status=0
+            "${command[@]}" || status=$?
+            echo "::endgroup::"
+            echo "$package: exit $status after $(( SECONDS - started ))s"
+            if [[ -f target/nextest/ci/junit.xml ]]; then
+              mv target/nextest/ci/junit.xml "$results/$package.xml"
+            fi
+            if (( status != 0 )); then
+              echo "::error title=$package::cargo nextest run -p $package failed with exit code $status"
+              failed+=("$package")
+            fi
+          done
+
+          if (( ${#failed[@]} > 0 )); then
+            echo "Failed packages: ${failed[*]}"
+            exit 1
           fi
-          command+=(--profile ci --no-tests=pass)
-          "${command[@]}"
 
       - name: Test summary
         if: always()
@@ -175,14 +243,14 @@ jobs:
         env:
           FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
         with:
-          paths: target/nextest/ci/junit.xml
+          paths: target/test-results/*.xml
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: test-results-${{ matrix.package }}
-          path: target/nextest/ci/junit.xml
+          name: test-results-shard-${{ matrix.shard }}
+          path: target/test-results
           if-no-files-found: ignore
           retention-days: 3
 
@@ -190,13 +258,20 @@ jobs:
       # fields. A green exit code proves the suite ran; the report is what says
       # what it found, so it is retained rather than re-derived.
       - name: Upload activation-diagnostic contract report
-        if: always() && matrix.package == 'nebula-api'
+        if: always() && contains(matrix.packages.*.package, 'nebula-api')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: activation-diagnostic-contract
           path: target/activation-diagnostics/report.json
           if-no-files-found: error
           retention-days: 14
+
+      # Why: see the comment above the jobs in ci.yml. The SDK contract tests
+      # build the workspace crates again in target directories of their own.
+      - name: Drop workspace crates from the cache
+        run: |
+          cargo clean --workspace
+          rm -rf target/sdk-external-contract/*/debug/build/nebula-*
 
   postgres-conformance:
     name: PostgreSQL storage conformance
@@ -233,11 +308,11 @@ jobs:
           toolchain: 1.100.0
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@8cbdedb5103daa674dcf46d3590fe06a76645684 # v2.9.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: nebula-storage-postgres-conformance
+          prefix-key: v1-rust
+          shared-key: postgres-conformance
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@481c34c1cf3a84c68b5e46f4eccfc82af798415a # v2.75.23
@@ -447,6 +522,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
+
   runtime-authority:
     name: Runtime authority evidence
     needs: [postgres-conformance]
@@ -499,11 +577,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Branch protection points at this stable required check.
+  # Branch protection points at this stable required check. `!cancelled()`, not
+  # `always()`: see the `required` job in ci.yml.
   tests:
     name: Tests
     needs: [select-matrix, test-crates, postgres-conformance, runtime-authority]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
