@@ -652,6 +652,7 @@ async fn a_rotation_hook_in_progress_holds_back_an_acquire() {
 #[derive(Clone, Default)]
 struct RefusingResident {
     is_up: Arc<AtomicBool>,
+    is_permanent: Arc<AtomicBool>,
     create_count: Arc<AtomicU32>,
 }
 
@@ -679,6 +680,9 @@ impl Provider for RefusingResident {
             return Ok(count);
         }
         tokio::time::sleep(REFUSES_AFTER).await;
+        if self.is_permanent.load(Ordering::SeqCst) {
+            return Err(Error::permanent("this caller may not"));
+        }
         Err(Error::exhausted("no route to host", Some(REFUSES_AFTER)))
     }
 
@@ -733,6 +737,26 @@ async fn acquires_waiting_for_a_failed_create_share_its_error() {
         .await
         .expect("the backend is back");
     assert_eq!(**entry.entry(), 1);
+}
+
+/// A permanent error may be about the caller that got it, so the next one asks
+/// for itself.
+#[tokio::test(start_paused = true)]
+async fn a_permanent_create_error_is_not_shared() {
+    let resource = RefusingResident::default();
+    resource.is_permanent.store(true, Ordering::SeqCst);
+    let runtime = Resident::<RefusingResident>::new(Config::default());
+    let retained = crate::RetainedStore::for_test();
+    let ctx = test_ctx();
+    let (first, second) = tokio::join!(
+        runtime.clone_or_create(&resource, &true, &ctx, &retained),
+        runtime.clone_or_create(&resource, &true, &ctx, &retained),
+    );
+    for outcome in [first, second] {
+        let error = outcome.map(drop).expect_err("refused for good");
+        assert_eq!(*error.kind(), ErrorKind::Permanent);
+    }
+    assert_eq!(resource.create_count.load(Ordering::SeqCst), 2);
 }
 
 /// The failure belongs to the config it was built from.

@@ -613,14 +613,20 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     /// Whether at most one instance may exist at a time: a serial port, a
     /// device that accepts one session.
     ///
-    /// When `true`, the framework creates an instance only after the previous
-    /// one is destroyed, also across a config reload and a same-identity
-    /// replacement, and the lease seat stays taken until then. When `false`
-    /// (the default), a stale instance is closed in the background while its
-    /// successor already serves.
+    /// When `true`, the framework creates an instance only after `destroy` of
+    /// the previous one ended, on every path that creates one: acquire, warmup
+    /// and refill, also after a config reload and for a same-identity
+    /// replacement. An acquire that comes in between waits for it, up to its
+    /// deadline. An instance whose `destroy` failed or ran out of time counts
+    /// as gone. When `false` (the default), a stale instance is closed in the
+    /// background while its successor already serves.
     ///
-    /// Meaningful only for a topology that [`pools`](Topology::pools) its
-    /// instance and admits one lease.
+    /// The rule covers instances created while it is `true`: a row that was
+    /// registered with a topology returning `false` before is not waited for.
+    /// It does not limit leases; a topology with one instance to hand out
+    /// admits one lease in [`try_reserve`](Topology::try_reserve). Not for a
+    /// topology whose leases share an instance the
+    /// [`RetainedStore`](crate::RetainedStore) keeps.
     fn single_instance(&self) -> bool {
         false
     }

@@ -30,6 +30,9 @@ pub(crate) struct LeaseBudget {
     /// Permits still out that a shrink owes; each is forgotten as it returns.
     debt: AtomicUsize,
     resize: std::sync::Mutex<()>,
+    /// The queue of [`acquire`](Self::acquire). Only its head waits at the
+    /// semaphore, so a permit that pays debt does not cost it its place.
+    queue: tokio::sync::Mutex<()>,
 }
 
 impl LeaseBudget {
@@ -42,6 +45,7 @@ impl LeaseBudget {
             target: AtomicUsize::new(size),
             debt: AtomicUsize::new(0),
             resize: std::sync::Mutex::new(()),
+            queue: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -72,11 +76,11 @@ impl LeaseBudget {
         }
     }
 
-    /// Waits for a permit, first come first served; only a caller whose
-    /// permit paid a shrink's debt queues again.
+    /// Waits for a permit, first come first served.
     ///
     /// Cancel-safe: a dropped wait gives up its place and holds nothing.
     pub(crate) async fn acquire(&self) -> Result<OwnedSemaphorePermit, AcquireError> {
+        let _head = self.queue.lock().await;
         loop {
             let permit = Arc::clone(&self.permits).acquire_owned().await?;
             if let Some(permit) = self.settle_debt(permit) {

@@ -371,7 +371,7 @@ impl Manager {
             maintenance_sweeps: AtomicU64::new(0),
             credential_reads,
             row_gate: std::sync::OnceLock::new(),
-            teardown_seat: std::sync::Mutex::new(None),
+            sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
             maintenance: crate::runtime::managed::Maintenance::new(self.cancel.child_token()),
         });
 
@@ -618,16 +618,15 @@ impl Manager {
                 }
                 // Min-idle refill: top the idle queue back up to `warmup_target` after
                 // eviction, gated on the recovery gate being `Idle` (or
-                // absent) inside `refill_min_idle` itself. Also skip if
-                // shutdown landed between the eviction sweep above and here —
-                // creating fresh instances while `graceful_shutdown` is
-                // draining the resource would race the drain with brand-new
-                // in-flight creates for no benefit (the reaper task is about
-                // to be cancelled anyway).
-                if cancel.is_cancelled() {
-                    break;
+                // absent) inside `refill_min_idle` itself. A row that closes
+                // needs no more instances, and its teardown waits for this
+                // task: drop the refill then, also in the middle of a create
+                // (it is cancel-safe).
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break,
+                    _refilled = managed.refill_min_idle(&refill_ctx).instrument(span) => {}
                 }
-                let _refilled = managed.refill_min_idle(&refill_ctx).instrument(span).await;
             }
         });
         managed.maintenance.set_task(task);
@@ -1136,9 +1135,12 @@ impl Manager {
             }
 
             // #387: visible `Reloading` phase for operators polling health
-            // mid-swap.
+            // mid-swap. It accepts acquires, so a row that is held back never
+            // shows it: whoever waits for the row to accept would go on.
             let previous_phase = managed.status().phase;
-            managed.set_phase(crate::state::ResourcePhase::Reloading);
+            if previous_phase.is_accepting() {
+                managed.set_phase(crate::state::ResourcePhase::Reloading);
+            }
 
             // Atomically swap the config.
             managed.config.store(Arc::new(new_config));

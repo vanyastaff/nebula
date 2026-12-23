@@ -356,10 +356,7 @@ impl<R: Provider> RowShared<R> {
             ));
         }
         if self.managed.store.is_closed() {
-            return Err(OperationError::new(
-                ErrorKind::Cancelled,
-                "resource removed or replaced; new attempts refused",
-            ));
+            return Err(row_closed_refusal());
         }
         if let Some(suspension) = self.managed.admission.suspension() {
             return Err(OperationError::new(
@@ -377,6 +374,14 @@ impl<R: Provider> RowShared<R> {
         }
         Ok(())
     }
+}
+
+/// The refusal of an attempt on a row that was removed or replaced.
+fn row_closed_refusal() -> OperationError {
+    OperationError::new(
+        ErrorKind::Cancelled,
+        "resource removed or replaced; new attempts refused",
+    )
 }
 
 /// Completes when `cancel` fires; never without one.
@@ -435,6 +440,13 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                 },
             }),
         };
+
+        // A replacement closes the row without ending the wait above, and its
+        // units queue at the same gate: refuse now, not after a credential
+        // read that they would all wait for.
+        if managed.store.is_closed() {
+            return Err(row_closed_refusal());
+        }
 
         // 5. R1, outside every lock (zero reads for a row that reads nothing).
         let first = read_credentials(managed, generation, self.deadline, cancel).await?;

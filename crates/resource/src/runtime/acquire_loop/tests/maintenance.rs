@@ -103,6 +103,40 @@ async fn one_sweep_probes_every_idle_entry_once_and_keeps_the_order() {
     }
 }
 
+/// Callers may lease the entries the sweep has not reached yet. What is left
+/// was checked already and is not checked again in the same sweep.
+#[tokio::test(start_paused = true)]
+async fn a_sweep_does_not_check_an_entry_twice_when_leases_take_the_rest() {
+    for strategy in [crate::PoolStrategy::Lifo, crate::PoolStrategy::Fifo] {
+        let mut managed = managed(Mock::new(), PoolConfig::default());
+        let store = managed.store.clone().with_strategy(strategy);
+        Arc::get_mut(&mut managed).unwrap().store = store;
+        seed_idle(&managed, PROBE_CONCURRENCY + 2).await;
+        managed.resource.park_in_check.store(true, Ordering::SeqCst);
+
+        let mut probe = Box::pin(managed.probe_idle_entries());
+        tokio::select! {
+            () = managed.resource.check_started.notified() => {},
+            _ = &mut probe => panic!("check must remain parked"),
+        }
+        let leased: Vec<_> = managed.store.lock_idle().await.drain(..).collect();
+        assert_eq!(leased.len(), 2);
+        managed
+            .resource
+            .park_in_check
+            .store(false, Ordering::SeqCst);
+        managed.resource.release_check.notify_waiters();
+        assert!(probe.await.is_empty());
+
+        assert_eq!(
+            managed.resource.checked.lock().unwrap().len(),
+            PROBE_CONCURRENCY,
+            "{strategy:?}"
+        );
+        assert_eq!(managed.store.len().await, PROBE_CONCURRENCY);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancelling_probe_waiting_to_return_keeps_entry_cleanup_owned() {
     let managed = managed(Mock::new(), PoolConfig::default());

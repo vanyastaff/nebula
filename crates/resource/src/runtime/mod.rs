@@ -25,4 +25,5 @@ pub(crate) mod managed;
 pub(crate) mod pool;
 pub(crate) mod resident;
 pub(crate) mod retained_store;
+pub(crate) mod sole_instance;
 pub(crate) mod teardown;

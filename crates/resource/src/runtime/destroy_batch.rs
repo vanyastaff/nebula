@@ -9,8 +9,10 @@ use crate::{
     release_queue::{ReleaseQueue, TaskLoss},
 };
 
+use super::acquire_loop::OwnedEntry;
 use super::managed::{EntryOf, ManagedResource};
 use super::retained_store::TrackedRetained;
+use super::sole_instance::InstanceClaim;
 
 /// Entries of one batch torn down at once.
 ///
@@ -33,6 +35,9 @@ pub(crate) struct DestroyBatch<R: Provider> {
     entries: VecDeque<BatchEntry<EntryOf<R>>>,
     losses: TaskLoss,
     reason: TeardownReason,
+    /// The claim of a single-instance row's entry, if it is in this batch;
+    /// dropped with the batch, after its last destroy.
+    claim: InstanceClaim,
 }
 
 impl<R: Provider> DestroyBatch<R> {
@@ -47,6 +52,7 @@ impl<R: Provider> DestroyBatch<R> {
             entries: entries.into_iter().map(BatchEntry::Fresh).collect(),
             losses,
             reason,
+            claim: InstanceClaim::default(),
         }
     }
 
@@ -61,14 +67,21 @@ impl<R: Provider> DestroyBatch<R> {
             .extend(entries.into_iter().map(BatchEntry::Retained));
     }
 
-    pub(crate) fn push(&mut self, entry: EntryOf<R>) {
+    pub(crate) fn push_owned(&mut self, (entry, claim): OwnedEntry<R>) {
         self.losses.add(1);
         self.entries.push_back(BatchEntry::Fresh(entry));
+        self.hold(claim);
+    }
+
+    /// Keeps `claim` until the batch is done.
+    pub(crate) fn hold(&mut self, claim: InstanceClaim) {
+        self.claim.join(claim);
     }
 
     pub(crate) fn append(&mut self, mut other: Self) {
         self.entries.append(&mut other.entries);
         self.losses.absorb(other.losses);
+        self.claim.join(other.claim);
     }
 
     #[cfg(test)]

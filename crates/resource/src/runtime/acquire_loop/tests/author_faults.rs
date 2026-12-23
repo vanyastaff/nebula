@@ -1,5 +1,7 @@
 //! Author hooks that hang or panic must cost one instance, not the row.
 
+use std::time::Duration;
+
 use super::*;
 
 /// Seeds the idle queue with `count` fresh instances numbered from zero.
@@ -55,6 +57,28 @@ async fn an_acquire_stops_checking_idle_instances_once_a_check_hangs() {
         "instances nobody checked stay for the health probe to judge"
     );
     drop(lease);
+    managed.release_queue.close();
+}
+
+/// A pool may allow its instances longer to open than the framework allows an
+/// ordinary hook. The refill keeps to the pool's own limit.
+#[tokio::test(start_paused = true)]
+async fn the_refill_waits_as_long_as_the_pool_lets_a_create_take() {
+    let managed = managed(
+        Mock::new(),
+        PoolConfig {
+            min_size: 1,
+            create_timeout: Duration::from_mins(1),
+            ..PoolConfig::default()
+        },
+    );
+    managed.resource.park_create.store(true, Ordering::SeqCst);
+    let ctx = test_ctx();
+    let (refilled, ()) = tokio::join!(managed.refill_min_idle(&ctx), async {
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        managed.resource.release_create.notify_one();
+    });
+    assert_eq!(refilled, 1);
     managed.release_queue.close();
 }
 

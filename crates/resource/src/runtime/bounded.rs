@@ -48,9 +48,9 @@ pub struct Bounded<R: Provider> {
     seats: Option<arc_swap::ArcSwap<LeaseBudget>>,
     /// The live `R::Config` fingerprint, updated by
     /// [`set_fingerprint`](Topology::set_fingerprint) on `Manager::reload_config`.
-    /// Seeded on the first [`create_entry`](Topology::create_entry) from the
-    /// registered config (so it starts equal to the built instance's
-    /// fingerprint and `accept` does not spuriously evict before any reload).
+    /// The manager sets it at registration and at each reload;
+    /// [`create_entry`](Topology::create_entry) seeds it only for a topology
+    /// driven without a manager.
     /// Only consulted for [`BoundedMode::Exclusive`], the one mode that pools
     /// (reuses) its instance; `Capped`/`Unbounded` build fresh per acquire.
     current_fingerprint: AtomicU64,
@@ -195,12 +195,11 @@ where
             .admitted_config_fingerprint()
             .unwrap_or_else(|| config.fingerprint());
         let instance = resource.create(config, ctx).await?;
-        // Stamp the config fingerprint this instance was built against, and
-        // seed the live fingerprint on the very first build. A reload updates
-        // `current_fingerprint` via `set_fingerprint`, so a later rebuild's
-        // `compare_exchange` is a no-op that does not clobber the reloaded
-        // value. Relevant only to `Exclusive` (the reused instance); harmless
-        // for `Capped`/`Unbounded`, which never reach `accept`.
+        // Stamp the config fingerprint this instance was built against. The
+        // live one was set at registration; the `compare_exchange` seeds it
+        // only for a topology driven without a manager. Relevant only to
+        // `Exclusive` (the reused instance); harmless for
+        // `Capped`/`Unbounded`, which never reach `accept`.
         self.built_fingerprint.store(fp, Ordering::Release);
         let _ =
             self.current_fingerprint
@@ -226,9 +225,9 @@ where
     /// `create_entry`. The check compares the built-against vs live config
     /// fingerprint; `Manager::reload_config` bumps the live one through
     /// [`set_fingerprint`](Self::set_fingerprint), so the stale instance is
-    /// rebuilt. Normal reuse (unchanged config) matches — the fingerprint is
-    /// seeded at first build. `Capped`/`Unbounded` never pool, so `accept` is
-    /// not reached for them. This mirrors the pool's stale-fingerprint eviction
+    /// rebuilt. Normal reuse (unchanged config) matches — the live
+    /// fingerprint is set at registration. `Capped`/`Unbounded` never pool, so
+    /// `accept` is not reached for them. This mirrors the pool's stale-fingerprint eviction
     /// and the resident's master rebuild.
     async fn accept(
         &self,
@@ -291,8 +290,9 @@ where
     }
 
     fn inherit_from(&self, previous: &Self) {
-        // Seats the displaced registration's leases hold stay spent. A row
-        // that was unbounded counted none, so there is nothing to take over.
+        // Seats the displaced registration's leases hold stay spent. An
+        // unbounded row counts no leases and hands nothing on: its live leases,
+        // and those of a capped row before it, are not counted by a successor.
         if let (Some(seats), Some(previous)) = (&self.seats, &previous.seats) {
             let cap = seats.load().target();
             let shared = previous.load_full();

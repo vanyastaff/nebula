@@ -336,11 +336,6 @@ impl<S: Send + 'static> InstanceStore<S> {
         }
     }
 
-    /// Whether an entry was idle a moment ago, without taking the idle lock.
-    pub(crate) fn has_idle(&self) -> bool {
-        self.inner.idle_len.load(Ordering::Acquire) != 0
-    }
-
     /// Whether retirement has begun. This state never transitions back to open.
     pub(crate) fn is_closed(&self) -> bool {
         self.inner.closed.load(Ordering::Acquire)
@@ -538,8 +533,9 @@ impl<S: Send + 'static> InstanceStore<S> {
     /// front, so the sweep walks from the back over the survivors it already
     /// placed there. FIFO keeps them at the front and pushes returns to the
     /// back, so the sweep rotates the queue. Either way ordinary returns land
-    /// on the side the sweep reaches last and cannot make it visit an entry
-    /// twice.
+    /// on the side the sweep reaches last. The survivors are never taken again
+    /// while they make up the rest of the queue; one that a lease took and
+    /// brought back between two batches may be.
     ///
     /// Complexity: O(`max` + `probed`) worst case for LIFO, O(`max`) for FIFO.
     pub(crate) fn take_unprobed_locked(
@@ -549,7 +545,7 @@ impl<S: Send + 'static> InstanceStore<S> {
         probed: usize,
     ) -> Vec<StoreEntry<S>> {
         let range = match self.strategy {
-            PoolStrategy::Fifo => 0..max.min(idle.len()),
+            PoolStrategy::Fifo => 0..max.min(idle.len().saturating_sub(probed)),
             PoolStrategy::Lifo => {
                 let end = idle.len().saturating_sub(probed);
                 end.saturating_sub(max)..end

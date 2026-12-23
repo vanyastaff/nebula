@@ -13,7 +13,10 @@ use std::{
 
 use nebula_core::{ScopeLevel, resource_key, scope::Scope};
 use nebula_metrics::MetricsRegistry;
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, Semaphore},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -24,7 +27,7 @@ use crate::{
     AcquireOptions, Bounded, Component, CredentialUnavailableReason, Error, ErrorKind, Manager,
     ManagerConfig, Metadata, PoolConfig, Pooled, Provider, RateLimitProfile, RegistrationSpec,
     Resident, ResidentConfig, ResourceConfig, ResourceContext, ResourceEvent, ResourceGuard,
-    SlotCell, SlotIdentity, kind,
+    SlotCell, SlotIdentity, TeardownCx, kind,
     rate_limit::{Rate, ResiliencePolicy, RowLimit},
     resource::HasCredentialSlots,
     runtime::managed::ManagedResource,
@@ -61,6 +64,9 @@ macro_rules! facade_row {
         struct $ty {
             token: Arc<SlotCell<String>>,
             creates: Arc<AtomicU64>,
+            /// Closing an instance takes the permit for that long; a test that
+            /// holds it keeps the close from ending.
+            closes: Arc<Semaphore>,
         }
 
         impl $ty {
@@ -68,6 +74,7 @@ macro_rules! facade_row {
                 Self {
                     token: Arc::new(SlotCell::empty()),
                     creates: Arc::default(),
+                    closes: Arc::new(Semaphore::new(1)),
                 }
             }
         }
@@ -94,6 +101,11 @@ macro_rules! facade_row {
 
             async fn create(&self, _: &Config, _: &ResourceContext) -> Result<u64, Error> {
                 Ok(self.creates.fetch_add(1, Ordering::SeqCst))
+            }
+
+            async fn destroy(&self, _: u64, _: TeardownCx) -> Result<(), Error> {
+                let _permit = self.closes.acquire().await;
+                Ok(())
             }
         }
 
@@ -1429,6 +1441,63 @@ async fn units_of_a_replacement_wait_for_the_displaced_rows_checkouts() {
     second_gate.entered.notified().await;
     second_gate.release.notify_one();
     second.await.expect("task").expect("second");
+}
+
+/// A unit that still queues on a row when that row is replaced is refused once
+/// its turn comes: it was submitted to a resource that no longer exists.
+#[tokio::test(start_paused = true)]
+async fn a_unit_queued_on_a_displaced_row_is_refused() {
+    let manager = Manager::new();
+    let seats = || Bounded::capped(1).expect("cap >= 1");
+    register(&manager, SeatApi::new(), seats(), None);
+    let displaced = handle::<SeatApi>(&manager);
+    let (first, first_gate) = gated();
+    let first = tokio::spawn(displaced.submit(first));
+    first_gate.entered.notified().await;
+    let queued = tokio::spawn(displaced.submit(Once::sent(Cost::FREE)));
+    settle_tasks().await;
+    assert!(!queued.is_finished());
+
+    register(&manager, SeatApi::new(), seats(), None);
+    first_gate.release.notify_one();
+    first
+        .await
+        .expect("task")
+        .expect("a running unit completes on the displaced row");
+    let error = queued.await.expect("task").expect_err("the row is gone");
+    assert_eq!(*error.kind(), ErrorKind::Cancelled);
+    assert_eq!(error.sent(), SentState::NotSent);
+}
+
+/// The first unit after a reload of an exclusive row waits for the old
+/// instance to close. When it gives up, the units behind it still get the new
+/// one, and only after that close.
+#[tokio::test(start_paused = true)]
+async fn units_behind_one_that_gave_up_on_a_close_are_served() {
+    let manager = Manager::new();
+    let seat = register(&manager, SeatApi::new(), Bounded::exclusive(), None);
+    let facade = handle::<SeatApi>(&manager);
+    facade.submit(Once::sent(Cost::FREE)).await.expect("opens");
+    let closes = seat.closes.acquire().await.expect("open");
+    manager
+        .reload_config::<SeatApi>(Config { version: 2 }, &ScopeLevel::Global)
+        .expect("reload");
+
+    let gives_up = tokio::spawn(
+        facade
+            .submit(Once::sent(Cost::FREE))
+            .with_deadline(in_one(Duration::from_secs(1))),
+    );
+    settle_tasks().await;
+    let behind = tokio::spawn(facade.submit(Once::sent(Cost::FREE)));
+    let error = gives_up.await.expect("task").expect_err("still closing");
+    assert_eq!(*error.kind(), ErrorKind::Backpressure);
+    settle_tasks().await;
+    assert_eq!(seat.creates.load(Ordering::SeqCst), 1);
+
+    drop(closes);
+    behind.await.expect("task").expect("served");
+    assert_eq!(seat.creates.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test(start_paused = true)]

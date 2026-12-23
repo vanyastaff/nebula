@@ -71,7 +71,9 @@ struct ResidentState {
 ///
 /// Without it each of them would ask the same backend again in turn, and the
 /// last one would wait for every create before it. An acquire that arrives
-/// after the failure makes its own attempt.
+/// after the failure makes its own attempt. Only a failure of the backend is
+/// kept: `create` sees the caller's context, so any other error may be about
+/// the caller alone.
 struct FailedCreate {
     /// The value of `failed_creates` this failure brought it to.
     seq: u64,
@@ -395,9 +397,10 @@ where
         let instance = match created {
             Ok(instance) => instance,
             Err(error) => {
-                // A cancellation is this caller's own and says nothing to the
-                // others.
-                if !matches!(error.kind(), ErrorKind::Cancelled) {
+                if matches!(
+                    error.kind(),
+                    ErrorKind::Transient | ErrorKind::Exhausted { .. }
+                ) {
                     state.last_failure = Some(FailedCreate {
                         seq: self.failed_creates.fetch_add(1, Ordering::AcqRel) + 1,
                         fingerprint: config_fingerprint,

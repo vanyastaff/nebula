@@ -21,7 +21,7 @@ async fn destroy_batch_timeout_continues_error_and_success_siblings() {
         entries.push(entry);
     }
     let result = managed
-        .queue_destroy_batch(entries, TeardownReason::Evicted)
+        .queue_destroy_batch(entries, InstanceClaim::default(), TeardownReason::Evicted)
         .unwrap()
         .unwrap()
         .wait()
@@ -64,7 +64,7 @@ async fn rejected_large_destroy_batch_accounts_every_unpolled_entry() {
     let entries = batch_entries(&managed, 10_000).await;
     managed.release_queue.close();
     let result = managed
-        .queue_destroy_batch(entries, TeardownReason::Evicted)
+        .queue_destroy_batch(entries, InstanceClaim::default(), TeardownReason::Evicted)
         .unwrap()
         .unwrap_err();
     assert_eq!(*result.kind(), crate::ErrorKind::Cancelled);
@@ -78,7 +78,7 @@ async fn large_destroy_batch_uses_one_queue_message_and_completes_all_entries() 
     let entries = batch_entries(&managed, 10_000).await;
     assert_eq!(
         managed
-            .queue_destroy_batch(entries, TeardownReason::Evicted)
+            .queue_destroy_batch(entries, InstanceClaim::default(), TeardownReason::Evicted)
             .unwrap()
             .unwrap()
             .wait()
@@ -107,7 +107,7 @@ async fn cancelled_destroy_batch_accounts_running_and_untouched_entries() {
     let total = DESTROY_CONCURRENCY + 2;
     let entries = batch_entries(&managed, total).await;
     let receipt = managed
-        .queue_destroy_batch(entries, TeardownReason::Evicted)
+        .queue_destroy_batch(entries, InstanceClaim::default(), TeardownReason::Evicted)
         .unwrap()
         .unwrap();
     managed.release_queue.close();
@@ -164,7 +164,7 @@ async fn destroy_batch_member_panic_does_not_discard_success_sibling() {
     let managed = managed(resource, PoolConfig::default());
     let entries = batch_entries(&managed, 2).await;
     let error = managed
-        .queue_destroy_batch(entries, TeardownReason::Evicted)
+        .queue_destroy_batch(entries, InstanceClaim::default(), TeardownReason::Evicted)
         .unwrap()
         .unwrap()
         .wait()
