@@ -67,9 +67,10 @@ impl ScheduledRefreshExecutor for CredentialService {
             Ok(_) | Err(CredentialServiceError::NotFound { .. }) => {
                 ScheduledRefreshDisposition::NoLongerDue
             },
-            Err(CredentialServiceError::CapabilityUnsupported { .. }) => {
-                ScheduledRefreshDisposition::Unsupported
-            },
+            Err(
+                CredentialServiceError::CapabilityUnsupported { .. }
+                | CredentialServiceError::ExternalSourceNotWired { .. },
+            ) => ScheduledRefreshDisposition::Unsupported,
             Err(CredentialServiceError::RefreshNotApplied(context)) => match context.retry() {
                 RetryAdvice::After(_) => ScheduledRefreshDisposition::Deferred,
                 RetryAdvice::Never => ScheduledRefreshDisposition::Blocked,

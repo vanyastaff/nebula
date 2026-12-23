@@ -64,9 +64,6 @@ extern crate self as nebula_credential;
 pub mod contract;
 /// Built-in credential type implementations.
 pub mod credentials;
-/// Credential lifecycle policy types — `CredentialPolicy` / `RefreshStrategy` /
-/// `RevokeStrategy` (ADR-0088 D2). The routing model is cut; the capability
-/// sub-traits govern.
 pub(crate) mod lifecycle;
 /// Credential operation metrics — counter names and label helpers.
 pub(crate) mod metrics;
@@ -95,15 +92,11 @@ mod context;
 mod credential_ref;
 /// Per-instance credential display metadata — `CredentialDisplay` (name / description / tags).
 mod display;
-/// Typed credential handle — CredentialHandle (ArcSwap-backed).
-mod handle;
 /// Authored credential metadata, admitted definition, recorded evidence, and compatibility.
 mod metadata;
 /// The shared component contract a credential is built on.
 pub use nebula_component::{Component, key_of, kind};
 pub use nebula_metadata::{Metadata, MetadataError, MetadataName, metadata_name};
-/// `NoCredential` opt-out type — for resources without an authenticated binding (credential isolation).
-mod no_credential;
 /// Credential record — runtime operational state (timestamps, version, tags).
 mod record;
 /// Shared tenant identity and interactive authentication binding.
@@ -161,7 +154,6 @@ pub use credentials::{
     OAuth2Properties, OAuth2State, SharedKeyCredential, SharedKeyProperties, SigningKeyCredential,
     SigningKeyProperties, register_builtins,
 };
-pub use handle::CredentialHandle;
 pub use metrics::CredentialMetrics;
 /// Re-export core's [`CredentialAccessor`] trait as the canonical accessor trait.
 pub use nebula_core::accessor::CredentialAccessor;
@@ -177,10 +169,6 @@ pub use nebula_schema::schema_of;
 // (The legacy `#[derive(Credential)]` was removed — the attribute macro covers
 // every case and infers capabilities from method presence.)
 pub use nebula_credential_macros::{AuthScheme, StateWireFingerprint, credential};
-// Opt-out built-in (lives at root, not under credentials::, because it has
-// no Input form and is never registered in CredentialRegistry — it's a
-// Resource-side type marker per credential isolation).
-pub use no_credential::{NoCredential, NoCredentialState};
 // Pending-state operations are generic and retain a byte-core dyn bridge.
 // Credential persistence itself is directly object-safe in storage-port.
 pub use erased::{DynPendingStateStore, ErasedPendingStore};
@@ -211,29 +199,21 @@ pub use scheme::{
     PublicScheme, SchemeFamily, SecretToken, SecretTokenFamily, SensitiveScheme, SharedKey,
     SharedKeyFamily, SigningKey, SigningKeyFamily,
 };
-// credential secrecy secret-handling primitives — crypto, guard, zeroizing wrappers,
-// scheme-guard refresh surface (§15.7). The refresh-notification hook
-// itself lives on `nebula_resource::resource::Provider::on_credential_refresh`
-// per credential isolation; the previously-defined parallel `OnCredentialRefresh<C>`
-// trait was removed in nebula-resource П2.
+// credential secrecy secret-handling primitives — crypto, guard, zeroizing wrappers.
+// The refresh-notification hook lives on
+// `nebula_resource::resource::Provider::on_credential_refresh`.
 //
 // AES-256-GCM primitives moved to `nebula-crypto` (ADR-0088); import them from
 // there. PKCE/state helpers + secret wrappers stay here.
 pub use secrets::{
-    CredentialGuard, ExposeSecret, ExposeSecretMut, RedactedSecret, SchemeFactory, SchemeGuard,
-    SecretBox, SecretString, generate_code_challenge, generate_pkce_verifier,
-    generate_random_state, secret_from_string,
+    CredentialGuard, ExposeSecret, ExposeSecretMut, SecretBox, SecretString,
+    generate_code_challenge, generate_pkce_verifier, generate_random_state,
 };
-// Lifecycle policy types (ADR-0088 D2). The routing model is cut; the capability sub-traits still
-// govern, and these types remain the authoring surface.
+// Public lifecycle status of a stored credential.
 pub use lifecycle::{
-    CredentialIncidentRef, CredentialLifecycle, CredentialLifecycleOperation,
-    CredentialLifecycleState, CredentialPolicy, Decision, LeaseRef, RefreshStrategy,
-    RefreshStrategyKind, RevokeStrategy, SchemeId,
+    CredentialIncidentRef, CredentialLifecycleOperation, CredentialLifecycleState,
+    RefreshStrategyKind,
 };
-// `#[credential]` expansion support (synthesized `fn policy`); not an authoring surface.
-#[doc(hidden)]
-pub use lifecycle::synthesized_refresh_strategy;
 // Audit contract — trait + value types (decorator AuditLayer stays in nebula_storage::credential)
 pub use audit::{AuditEvent, AuditOperation, AuditResult, AuditSink};
 pub use nebula_metadata::{DeprecationNotice, Icon, MaturityLevel};
@@ -246,9 +226,8 @@ pub use crate::{
     error::{
         CredentialAccessError, CredentialError, CryptoError, ProviderErrorContext,
         ProviderErrorKind, RefreshDiagnosticCode, RefreshDiagnosticCodeError, RefreshErrorKind,
-        RefreshFailureSpec, RefreshNotAppliedContext, RefreshNotAppliedPhase, ResolutionStage,
-        RetryAdvice, RetryDelay, RetryDelayError, SchemeMismatch, SecretFreeMessage,
-        ValidationError,
+        RefreshFailureSpec, RefreshNotAppliedContext, RefreshNotAppliedPhase, RetryAdvice,
+        RetryDelay, RetryDelayError, SchemeMismatch, SecretFreeMessage, ValidationError,
     },
     event::CredentialEvent,
     metadata::{
@@ -292,25 +271,6 @@ pub use runtime::state_source::StateSource;
 pub use scope::{
     CredentialAuthenticationBinding, CredentialAuthenticationBindingError, TenantScope,
 };
-
-// ── Prelude ───────────────────────────────────────────────────────────────────
-
-/// Prelude — import this for the most common credential types.
-///
-/// ```rust
-/// use nebula_credential::prelude::*;
-/// ```
-pub mod prelude {
-    pub use crate::{
-        AuthPattern, AuthScheme, Credential, CredentialContext, CredentialContextBuilder,
-        CredentialDefinition, CredentialError, CredentialGuard, CredentialHandle, CredentialId,
-        CredentialKey, CredentialPolicy, CredentialRecord, CredentialRegistry, CredentialService,
-        CredentialState, DeprecationNotice, Dynamic, ExternalScheme, Icon, Interactive,
-        MaturityLevel, Metadata, PublicScheme, RefreshAttempt, RefreshExecutionMode, RefreshReport,
-        Refreshable, Revocable, SecretString, SensitiveScheme, StateWireFingerprint, Testable,
-        credential, credential_key, schema_of,
-    };
-}
 
 // Internal imports of the Core-tier persistence contract. These names are not
 // re-exported from the credential product surface; adapters and composition

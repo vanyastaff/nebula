@@ -1,8 +1,8 @@
 //! Whether a new use of a credential may be admitted.
 //!
-//! One credential-owned decision, shared by every path that hands material to a
-//! consumer (the resolver and slot projection), so they cannot drift apart on
-//! what a durable operation means for new use:
+//! One credential-owned decision, shared by slot projection and the
+//! availability observer, so they cannot drift apart on what a durable
+//! operation means for new use:
 //!
 //! | Operation status | New use |
 //! |---|---|
@@ -25,9 +25,9 @@ use nebula_storage_port::store::{
 /// How long a new use waits for a refresh already crossing the provider
 /// boundary before it is answered as busy.
 ///
-/// Public so every consumer that joins a refresh (slot projection, the
-/// resolver, a resource manager's per-acquire availability read) waits the
-/// same bounded time.
+/// Public so every consumer that joins a refresh (slot projection, a
+/// resource manager's per-acquire availability read) waits the same bounded
+/// time.
 pub const REFRESH_JOIN_WAIT: Duration = Duration::from_secs(5);
 /// First re-check of a joined refresh; later re-checks back off to
 /// [`REFRESH_JOIN_MAX_PAUSE`].

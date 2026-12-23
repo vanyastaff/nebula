@@ -320,7 +320,7 @@ pub use mode::{ExpressionMode, RequiredMode, VisibilityMode};
 pub use nebula_schema_macros::{EnumSelect, Schema, field_key};
 /// Re-exported for `#[derive(Schema)]` expansion and schema authors who build
 /// [`Rule`] / [`Predicate`] without importing `nebula-validator` directly.
-pub use nebula_validator::{Predicate, Rule, TextFormat};
+pub use nebula_validator::{DeferredReason, Predicate, Rule, TextFormat};
 pub use option::SelectOption;
 pub use path::{FieldPath, PathSegment};
 pub use schema::{Schema, SchemaBuilder};

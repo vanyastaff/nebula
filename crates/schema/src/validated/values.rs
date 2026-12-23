@@ -187,6 +187,13 @@ pub(super) fn validate_input(
     })
 }
 
+pub(super) fn prepare_data(
+    schema: &ValidSchema,
+    data: Value,
+) -> Result<ResolvedValue, ValidationError> {
+    preparation::prepare_result(Scope::Root(schema.properties()), data, &ValuePath::root())
+}
+
 pub(super) fn validate_output(
     schema: ValidSchema,
     data: Value,

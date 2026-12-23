@@ -51,7 +51,7 @@ storage, engine, validation) парсил бы и переинтерпретир
 | `SlotBinding` (`ResourceId(String)` \| `CredentialId(String)`) + helpers `with_*_binding` / `*_binding` | `node.rs:219 / :119 / :131 / :147 / :159` |
 | `ParamValue` (`Literal` \| `Expression` \| `Template` \| `Reference`) — НЕ резолвится здесь | `node.rs:230` |
 | `RateLimit` | `node.rs:71` |
-| `Connection` (from_node, to_node, from_port, to_port — «чистый провод»); `effective_from_port()` → `"main"` | `connection.rs:45 / :98` |
+| `Connection` (from_node, to_node, from_port, to_port — «чистый провод»); `effective_from_port()` → `"out"` | `connection.rs:45 / :98` |
 | `DependencyGraph`: `from_definition` / `topological_sort` / `compute_levels` (Kahn) / `entry_nodes` / `exit_nodes` / `validate` | `graph.rs:24 / :63 / :75 / :148 / :163 / :203` |
 | `WorkflowBuilder`: `connect_via` (port-driven, замена `connect_with_condition`) / `build()` (fail-fast) | `builder.rs:94 / :174` |
 | `validate_workflow(&WorkflowDefinition) -> Vec<WorkflowError>` | `validate.rs:52` |

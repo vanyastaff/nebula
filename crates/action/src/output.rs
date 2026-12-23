@@ -401,7 +401,9 @@ impl<T> OutputEnvelope<T> {
 /// A `Value` as it is, a `Binary` as a [`File`](nebula_schema::File), and a
 /// `Collection` as an array of these. The engine does not wait for a `Deferred`
 /// and does not read the storage behind a `Reference` yet: a node that reads one
-/// fails with `ENGINE:OUTPUT_WITHHELD`.
+/// fails with `ENGINE:OUTPUT_WITHHELD`. The same happens after a port of
+/// [`ActionResult::MultiOutput`](crate::ActionResult::MultiOutput), other than
+/// `out`, whose output is not the one the engine hands on.
 ///
 /// ## Stream kind
 ///

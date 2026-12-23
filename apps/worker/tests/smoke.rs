@@ -27,7 +27,7 @@ use std::{
 use chrono::Utc;
 #[cfg(feature = "runtime-repair-red")]
 use nebula_core::accessor::Clock;
-use nebula_core::{WorkflowId, id::ExecutionId, node_key};
+use nebula_core::{WorkflowId, id::ExecutionId, node_key, port_key};
 use nebula_execution::{
     BindingContractVersion, ExecutionBindingEntryV2, ExecutionBindingManifestV2,
     ExecutionBindingSiteV2, ExecutionBindingTargetV2, ExecutionStatus, ResourceBindingContractV2,
@@ -241,9 +241,23 @@ impl TestStores {
 /// Plugin key for the first-party core plugin.
 const CORE_PLUGIN_KEY: &str = "core";
 
-fn set_fields_node(id: nebula_core::NodeKey) -> NodeDefinition {
-    NodeDefinition::new(id, "Step", CORE_PLUGIN_KEY, "core.set_fields")
+fn core_node(id: nebula_core::NodeKey, action: &str) -> NodeDefinition {
+    NodeDefinition::new(id, "Step", CORE_PLUGIN_KEY, action)
         .expect("NodeDefinition must build for a valid action key")
+}
+
+fn set_fields_node(id: nebula_core::NodeKey) -> NodeDefinition {
+    core_node(id, "core.set_fields")
+}
+
+/// A `core.set_fields` that adds `name: true` to what it receives.
+fn mark_node(id: nebula_core::NodeKey, name: &str) -> NodeDefinition {
+    set_fields_node(id)
+        .with_parameter("data", ParamValue::expression("{{ $input }}"))
+        .with_parameter(
+            "assignments",
+            ParamValue::literal(json!([{"name": name, "value": true}])),
+        )
 }
 
 async fn activate_workflow(
@@ -408,6 +422,16 @@ fn release_registry() -> Arc<nebula_plugin::FrozenPluginRegistry> {
 /// Start `workflow_id` through its owner and let a core-flavor worker drive the
 /// execution to `Completed`.
 async fn run_to_completion(stores: &TestStores, workflow_id: WorkflowId) -> ExecutionId {
+    run_until(stores, workflow_id, ExecutionStatus::Completed).await
+}
+
+/// Start `workflow_id` through its owner and let a core-flavor worker drive the
+/// execution to `expected`.
+async fn run_until(
+    stores: &TestStores,
+    workflow_id: WorkflowId,
+    expected: ExecutionStatus,
+) -> ExecutionId {
     // Build the core-flavor runtime builder. `build_core_flavor_runtime` wires
     // every plugin of the release via `engine.with_plugin` and returns a
     // pre-configured `WorkerRuntimeBuilder` and the shared `MetricsRegistry`.
@@ -433,13 +457,13 @@ async fn run_to_completion(stores: &TestStores, workflow_id: WorkflowId) -> Exec
     let cancel = CancellationToken::new();
     let handle = runtime.spawn(cancel.clone());
 
-    // Bounded poll loop: yield + advance virtual time until `Completed` or budget exhausted.
+    // Bounded poll loop: yield + advance virtual time until `expected` or budget exhausted.
     // 200 iterations × 10 ms virtual = 2 s virtual time. A worker that never ticks fails here.
-    let mut completed = false;
+    let mut status = None;
     for _ in 0..200 {
         tokio::task::yield_now().await;
-        if read_status(stores, execution_id).await == Some(ExecutionStatus::Completed) {
-            completed = true;
+        status = read_status(stores, execution_id).await;
+        if status == Some(expected) {
             break;
         }
         tokio::time::advance(Duration::from_millis(10)).await;
@@ -451,12 +475,40 @@ async fn run_to_completion(stores: &TestStores, workflow_id: WorkflowId) -> Exec
         .expect("worker task must not panic")
         .expect("every supervised worker component must stop cleanly");
 
-    assert!(
-        completed,
-        "core-flavor worker did not drive the execution to Completed within the poll budget; \
+    assert_eq!(
+        status,
+        Some(expected),
+        "core-flavor worker did not drive the execution there within the poll budget; \
          ensure build_core_flavor_runtime calls engine.with_plugin(core_plugin)"
     );
     execution_id
+}
+
+/// The stored result of `node`. Only a node that succeeded has one.
+async fn node_result(
+    stores: &TestStores,
+    execution_id: ExecutionId,
+    node: &str,
+) -> Option<nebula_storage_port::dto::NodeResultRecord> {
+    stores
+        .node_results
+        .load_node_result(&scope(), &execution_id.to_string(), node)
+        .await
+        .expect("load_node_result must not fail")
+}
+
+/// The code of the error that failed `node`.
+async fn node_error_code(stores: &TestStores, execution_id: ExecutionId, node: &str) -> String {
+    let record = stores
+        .execution
+        .get(&scope(), &execution_id.to_string())
+        .await
+        .expect("get execution must succeed")
+        .expect("the execution must exist");
+    record.state["node_states"][node]["error_message"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("`{node}` must have failed: {}", record.state))
+        .to_owned()
 }
 
 /// The value `node` returned.
@@ -469,11 +521,8 @@ async fn node_output(
     execution_id: ExecutionId,
     node: &str,
 ) -> serde_json::Value {
-    stores
-        .node_results
-        .load_node_result(&scope(), &execution_id.to_string(), node)
+    node_result(stores, execution_id, node)
         .await
-        .expect("load_node_result must not fail")
         .unwrap_or_else(|| panic!("node result for `{node}` must be present after Completed"))
         .json
         .get("output")
@@ -555,6 +604,130 @@ async fn connected_nodes_activate_and_pass_the_output_on() {
         json!({"greeting": "hello", "seen": true}),
         "the second node must read the output of the first as `$input`"
     );
+}
+
+/// The nodes behind `core.switch` run only on the port it takes, and behind
+/// `core.if` two branches may meet again. Both conditions are plain literals.
+#[tokio::test(start_paused = true)]
+async fn branches_run_only_on_the_port_their_source_takes() {
+    let stores = TestStores::new();
+    let order = set_fields_node(node_key!("order")).with_parameter(
+        "assignments",
+        ParamValue::literal(
+            json!([{"name": "total", "value": 40}, {"name": "kind", "value": "book"}]),
+        ),
+    );
+    let by_kind = core_node(node_key!("by_kind"), "core.switch")
+        .with_parameter("data", ParamValue::expression("{{ $input }}"))
+        .with_parameter(
+            "cases",
+            ParamValue::literal(json!([
+                {"condition": {"field": "kind", "op": "eq", "value": "film"}, "port": "film"},
+                {"condition": {"field": "kind", "op": "eq", "value": "book"}, "port": "book"},
+            ])),
+        );
+    let is_large = core_node(node_key!("is_large"), "core.if")
+        .with_parameter("data", ParamValue::expression("{{ $input }}"))
+        .with_parameter(
+            "condition",
+            ParamValue::literal(json!({"field": "total", "op": "gte", "value": 100})),
+        );
+    let from = |source: nebula_core::NodeKey, port, target| {
+        Connection::new(source, target).with_from_port(port)
+    };
+    let workflow_id = activate_workflow(
+        &stores,
+        vec![
+            order,
+            by_kind,
+            mark_node(node_key!("film"), "film"),
+            mark_node(node_key!("other"), "other"),
+            is_large,
+            mark_node(node_key!("review"), "reviewed"),
+            mark_node(node_key!("ship"), "shipped"),
+        ],
+        vec![
+            Connection::new(node_key!("order"), node_key!("by_kind")),
+            from(node_key!("by_kind"), port_key!("film"), node_key!("film")),
+            from(
+                node_key!("by_kind"),
+                port_key!("default"),
+                node_key!("other"),
+            ),
+            from(
+                node_key!("by_kind"),
+                port_key!("book"),
+                node_key!("is_large"),
+            ),
+            from(
+                node_key!("is_large"),
+                port_key!("true"),
+                node_key!("review"),
+            ),
+            Connection::new(node_key!("review"), node_key!("ship")),
+            from(node_key!("is_large"), port_key!("false"), node_key!("ship")),
+        ],
+    )
+    .await;
+    let execution_id = run_to_completion(&stores, workflow_id).await;
+
+    assert_eq!(
+        node_output(&stores, execution_id, "ship").await["shipped"],
+        json!(true)
+    );
+    for skipped in ["film", "other", "review"] {
+        assert!(
+            node_result(&stores, execution_id, skipped).await.is_none(),
+            "`{skipped}` is behind a port that was not taken"
+        );
+    }
+}
+
+/// `core.sort` requires a list. Nobody knows before the run what an expression
+/// gives, so the workflow is activated and the engine checks the list.
+#[tokio::test(start_paused = true)]
+async fn a_node_that_needs_a_list_takes_it_from_the_node_before() {
+    for (name, rows, expected) in [
+        (
+            "list",
+            json!([{"n": 1}, {"n": 3}, {"n": 2}]),
+            ExecutionStatus::Completed,
+        ),
+        ("object", json!({"n": 1}), ExecutionStatus::Failed),
+        ("null", json!(null), ExecutionStatus::Failed),
+    ] {
+        let stores = TestStores::new();
+        let source = set_fields_node(node_key!("source")).with_parameter(
+            "assignments",
+            ParamValue::literal(json!([{"name": "rows", "value": rows}])),
+        );
+        let sort = core_node(node_key!("sort"), "core.sort")
+            .with_parameter("data", ParamValue::expression("{{ $input.rows }}"))
+            .with_parameter(
+                "keys",
+                ParamValue::literal(json!([{"field": "n", "order": "desc"}])),
+            );
+        let workflow_id = activate_workflow(
+            &stores,
+            vec![source, sort],
+            vec![Connection::new(node_key!("source"), node_key!("sort"))],
+        )
+        .await;
+        let execution_id = run_until(&stores, workflow_id, expected).await;
+        if expected == ExecutionStatus::Completed {
+            assert_eq!(
+                node_output(&stores, execution_id, "sort").await,
+                json!([{"n": 3}, {"n": 2}, {"n": 1}]),
+                "{name}"
+            );
+        } else {
+            assert_eq!(
+                node_error_code(&stores, execution_id, "sort").await,
+                "ENGINE:PARAM_RESOLUTION",
+                "{name}: the engine must refuse the input before the action runs"
+            );
+        }
+    }
 }
 
 #[tokio::test]

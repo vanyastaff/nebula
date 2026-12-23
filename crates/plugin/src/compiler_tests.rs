@@ -1045,7 +1045,7 @@ fn a_node_without_parameters_must_fit_the_output_it_follows() {
         assert!(
             diagnostic
                 .remediation()
-                .starts_with("set parameters on the target node"),
+                .contains("set parameters on the target node when its input has fields"),
             "{}",
             diagnostic.remediation()
         );

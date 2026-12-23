@@ -19,7 +19,7 @@
   "scenarios": [
     {
       "scenario": "missing_action",
-      "input_sha256": "152ff686fe445b8ded31b4fcd3eee843f7fee4cd3352da1eb31a678c4cc9b8d4",
+      "input_sha256": "af3fc3aa7c3a01bb65c90077488fea4212037d13f1f862ae3ea7e2b2571f6e40",
       "events": [
         {
           "sequence": 0,
@@ -47,7 +47,7 @@
     },
     {
       "scenario": "missing_plugin",
-      "input_sha256": "901e17ec6e1aa56e8a31bceee449851a03d60f7fe9608c3a5c2ab4817140a7ad",
+      "input_sha256": "a393022defc5ed26688c8537de444f6cd6bb665566be91350abbacb0e7a0d547",
       "events": [
         {
           "sequence": 0,
@@ -75,7 +75,7 @@
     },
     {
       "scenario": "unsupported_schema",
-      "input_sha256": "30b2a1e83a91e1d87aacd5ac242c91acd5f86dc77c3cf6caf7347ffcd19baaea",
+      "input_sha256": "9bec78c77cc3f6ed2609526399ff53f0c58cffdfd205e19255000afe90616f2a",
       "events": [
         {
           "sequence": 0,
@@ -103,7 +103,7 @@
     },
     {
       "scenario": "duplicate_node",
-      "input_sha256": "d33cb38f294bc8b7ca9ea79e1878293c69bb77e5164cf32b2432f0f609105f8b",
+      "input_sha256": "fd758dbf8f72cbc3e0d7da03bba42a3ab97aacead00023ffd837c5c524a7cbe6",
       "events": [
         {
           "sequence": 0,
@@ -131,7 +131,7 @@
     },
     {
       "scenario": "missing_endpoint",
-      "input_sha256": "b5b5984be486f0e50403129141cf8726a77c0b337dc1d15c4948d8c15fd951ab",
+      "input_sha256": "ce362e9ba8cf219f819133a263e3f3c6daa4d7f20b59b7bdb99addf6acc97d03",
       "events": [
         {
           "sequence": 0,
@@ -159,7 +159,7 @@
     },
     {
       "scenario": "duplicate_connection",
-      "input_sha256": "193a7f77837c4e496887b25515d506679e7b214313cd9eb8194c2f0a346e36b2",
+      "input_sha256": "f2be73ff54fcfde94465208ecf3e1af17289713e9889de2b8138e139a7b84175",
       "events": [
         {
           "sequence": 0,
@@ -187,7 +187,7 @@
     },
     {
       "scenario": "graph_cycle",
-      "input_sha256": "3417a5b38c05d03ab9f30a76f733183a3c71e0faf92b1e58ab57bdaeedf299e6",
+      "input_sha256": "ed53add082df55e5937f5516855ed23b9b80c9c507d9db8960a3492212ac556f",
       "events": [
         {
           "sequence": 0,
@@ -215,7 +215,7 @@
     },
     {
       "scenario": "unsupported_node_kind",
-      "input_sha256": "244dde84e8f55aa085ed0164961fe77beeda96ebd1ee0736b52a32dadacd411d",
+      "input_sha256": "77346fca70635f134b75f4a9269f7b0dd3833faebf0456f1b07becb62c5cf4a6",
       "events": [
         {
           "sequence": 0,
@@ -243,7 +243,7 @@
     },
     {
       "scenario": "action_version_mismatch",
-      "input_sha256": "12c9f9faf57f3a28e9d3034edbc32b2bd46d2b8f5d0dd878081152cde03ddbe8",
+      "input_sha256": "45d60e1cb1f9c8e3439be0764e168425062e384208cc224ca23cd242260b2692",
       "events": [
         {
           "sequence": 0,
@@ -271,7 +271,7 @@
     },
     {
       "scenario": "disabled_node_edge",
-      "input_sha256": "2fba37c2b6fd8ca511262d59c59d9d855c4d53e48cee139a7bf3ea3bd6abd74a",
+      "input_sha256": "1cd77790b3f3df05205efada259f22796af1c42513995d9b80aa525ba80915c8",
       "events": [
         {
           "sequence": 0,
@@ -299,7 +299,7 @@
     },
     {
       "scenario": "unsupported_source_port",
-      "input_sha256": "6b9246c9e2189fdd904ca99cf09b1e0aeed2380b382efe5c05a7b146dc4bed1d",
+      "input_sha256": "977e58a091145d46a3bc68ed8a0e14bfb25a9b4aa20b659488c94ae87deee617",
       "events": [
         {
           "sequence": 0,
@@ -308,9 +308,9 @@
           "http_status": null,
           "code": "PLUGIN_PLAN_GRAPH_V1:UNSUPPORTED_SOURCE_PORT",
           "path": "/connections/step_a/absent/step_b/<default>/from_port",
-          "expected": "main:out",
+          "expected": "<output-port-of-the-source-node>",
           "actual": "<missing>",
-          "remediation": "connect from the main out port in Graph-v1"
+          "remediation": "connect from a port the source action declares, or from a port of its list when that list is a literal parameter"
         },
         {
           "sequence": 1,
@@ -319,15 +319,15 @@
           "http_status": 422,
           "code": "PLUGIN_PLAN_GRAPH_V1:UNSUPPORTED_SOURCE_PORT",
           "path": "/connections/step_a/absent/step_b/<default>/from_port",
-          "expected": "main:out",
+          "expected": "<output-port-of-the-source-node>",
           "actual": "<missing>",
-          "remediation": "connect from the main out port in Graph-v1"
+          "remediation": "connect from a port the source action declares, or from a port of its list when that list is a literal parameter"
         }
       ]
     },
     {
       "scenario": "unsupported_target_port",
-      "input_sha256": "7c1624cb9702ba4e4e5f2d3e9ee44db14a837b9bba7ede9d178a22e991d6064b",
+      "input_sha256": "a0b6e6580f5ec8bc8905c2da125874f5feff30de76e31938e98d3cd3b3f14194",
       "events": [
         {
           "sequence": 0,
@@ -355,7 +355,7 @@
     },
     {
       "scenario": "trigger_kind_mismatch",
-      "input_sha256": "6fe190174ea5ae81d846b75de9cab8e3c93392536e4a5ec0641b1dea541e0cc1",
+      "input_sha256": "919eed2bd4f02b2b019dafdaee5e34c14303a479a5b4de5acc88187048f55aad",
       "events": [
         {
           "sequence": 0,
@@ -383,7 +383,7 @@
     },
     {
       "scenario": "duplicate_trigger",
-      "input_sha256": "c6d2b07a34ee2e9ad24e767b3112dfda7e04b2e62eed7af9f93efa4e218e41b7",
+      "input_sha256": "b39f7f296fba80f1c47f65e942a57cb1cc7682ab74ad7e7fcec8225fa8e83b4c",
       "events": [
         {
           "sequence": 0,
@@ -433,7 +433,7 @@
     },
     {
       "scenario": "unknown_slot_override",
-      "input_sha256": "cfb493d5e0622326c0f417182592f3db5193104c7e9d53e3e7ca3642f3e61fb9",
+      "input_sha256": "56b8b83c799a459a4526fe2ebcf91c0de9523e88e95cea6dcc70d8840910397b",
       "events": [
         {
           "sequence": 0,
@@ -461,7 +461,7 @@
     },
     {
       "scenario": "invalid_parameter_contract",
-      "input_sha256": "708ed1611300d8b2c07ddb92d253c4185008ff8410e363f8b731759fc0c2c8a5",
+      "input_sha256": "bdc1e2fd5ff2caac222b878f4b6a055e3c2c8c13b49a3964286baf2a669ed5df",
       "events": [
         {
           "sequence": 0,
@@ -489,7 +489,7 @@
     },
     {
       "scenario": "invalid_reference_contract",
-      "input_sha256": "32309439df6016e2c1169c456ebec9f0b4b0dd97ebbbf775ef89687f2db917dd",
+      "input_sha256": "c29430334a3f4901d9399082dc1b97dde2e045be533701b1fc0594c342dcf1fa",
       "events": [
         {
           "sequence": 0,
@@ -517,7 +517,7 @@
     },
     {
       "scenario": "invalid_trigger_configuration",
-      "input_sha256": "741c96c94e0853ed95bde64a91f17959f891c2b7db4d7ecc140a7222f51db7a7",
+      "input_sha256": "13c557760ad6f78b96040af17b1ac5f2fddd1b18c5bcd9dc1b1a1c04289a9333",
       "events": [
         {
           "sequence": 0,
@@ -545,7 +545,7 @@
     },
     {
       "scenario": "missing_resource_contract",
-      "input_sha256": "77771d6dd9a29088fbb5a4bd2123c97cfd68f8a12c44de59b8605c9ac775e6d8",
+      "input_sha256": "a7beb8d16f1e2ae1b130f8ae7dd04fb55d59d2862345f602ceeaca5a23398a72",
       "events": [
         {
           "sequence": 0,
@@ -595,7 +595,7 @@
     },
     {
       "scenario": "missing_credential_contract",
-      "input_sha256": "6ccab5434fdc34ce73ee32139e7e8a9c9a0b1264f98425609284500ad7d79a36",
+      "input_sha256": "85192a82f656a69953c0ae8b92da87a20966eb349bd089995aca1599368712cb",
       "events": [
         {
           "sequence": 0,
@@ -645,7 +645,7 @@
     },
     {
       "scenario": "empty_selector",
-      "input_sha256": "c18703abd62547cc912264d81f0da6b7d9d8b615c5c1d181c420fb8992ec6e3c",
+      "input_sha256": "dbc8a715ad2719e9bb3e331bbebd1244de0f121cd38bb031949ac3b977c1d1b4",
       "events": [
         {
           "sequence": 0,
@@ -695,7 +695,7 @@
     },
     {
       "scenario": "slot_kind_mismatch",
-      "input_sha256": "b8fe9977ab067ad461a6659534d0ad4698e7f862627f1b080fccc92579a9f854",
+      "input_sha256": "6f6076dd2f61bf35512cc387cb73023d23ae69c6ea5662c9723acee33a0046b9",
       "events": [
         {
           "sequence": 0,
@@ -745,7 +745,7 @@
     },
     {
       "scenario": "tag_filter",
-      "input_sha256": "e7a1831ddf73f9226a380a3ced90a38360e19105a02895ead33aaf1fd001ae64",
+      "input_sha256": "13de917dc62cdafd02684caa53d20898bc9c353c52c9d579a5b2c1f254be7007",
       "events": [
         {
           "sequence": 0,
@@ -773,7 +773,7 @@
     },
     {
       "scenario": "node_filter",
-      "input_sha256": "4ebe505c8da9cd5a2643aa5c91a71f801e91f28b2d77b5cd980053b6ff607ede",
+      "input_sha256": "315ba1d671495d3d60b99ea3ace73e2f415eb9952113ba620ab3b749b8cc3433",
       "events": [
         {
           "sequence": 0,
@@ -801,7 +801,7 @@
     },
     {
       "scenario": "support_required",
-      "input_sha256": "927450fc8bc28a62350f4cdb49f23813bc2c66e1b96851b727fe9e7b3cfb3e19",
+      "input_sha256": "75aeccecfa973ac4df3c4ff07866bed0782683d165a8c430e4c15cabe5f194a3",
       "events": [
         {
           "sequence": 0,
@@ -829,7 +829,7 @@
     },
     {
       "scenario": "invalid_projection",
-      "input_sha256": "1e6bd0589cf1b6b300e825c2f5f8a30aa071e3fc2c27b9155543c3b4382c2935",
+      "input_sha256": "c5527495dab705d7591d0ce333818ca80dfb82d27d2b63de8055842747259679",
       "events": [
         {
           "sequence": 0,
@@ -857,7 +857,7 @@
     },
     {
       "scenario": "wrong_dependency_type",
-      "input_sha256": "56de2ef233e3b44f8b02068a04b3c3bc03f247d77e8eeb9c8068781269055d49",
+      "input_sha256": "5f7222a8ab8d261fe644c6c1dc35492e4d60a34e7abbe21ffc145d265d8bf709",
       "events": [
         {
           "sequence": 0,
@@ -885,7 +885,7 @@
     },
     {
       "scenario": "undeclared_dependency",
-      "input_sha256": "ce104770b0114913ce0c611a484ea86e00f6a375b961712b81d41fff5d590292",
+      "input_sha256": "9e23a391f1979e6084c545a8d210c1e9b5053151657b6577c043547c9d63c937",
       "events": [
         {
           "sequence": 0,
@@ -913,7 +913,7 @@
     },
     {
       "scenario": "schema_incompatible",
-      "input_sha256": "5389ddb22009ed0b50f07d97d6c90e7ef95e7bf790a8adf1157257c7a8cd0fcf",
+      "input_sha256": "415ad825383cb71bed15a7de8c8a90bb54f0fddf804c39d04657b7a92b91a5cf",
       "events": [
         {
           "sequence": 0,
@@ -924,7 +924,7 @@
           "path": "/connections/step_a/error/step_b/<default>",
           "expected": "<assignability-yes>",
           "actual": "<assignability-no-or-unknown>",
-          "remediation": "set parameters on the target node, or align producer output and consumer input schemas"
+          "remediation": "align producer output and consumer input schemas, or set parameters on the target node when its input has fields"
         },
         {
           "sequence": 1,
@@ -935,13 +935,13 @@
           "path": "/connections/step_a/error/step_b/<default>",
           "expected": "<assignability-yes>",
           "actual": "<assignability-no-or-unknown>",
-          "remediation": "set parameters on the target node, or align producer output and consumer input schemas"
+          "remediation": "align producer output and consumer input schemas, or set parameters on the target node when its input has fields"
         }
       ]
     },
     {
       "scenario": "compiled_record_depth",
-      "input_sha256": "5c4415264d751eb21c38546a82620dbcf55d18f4c6cdcaa47c0abf14e86972d7",
+      "input_sha256": "676966fa4701f6755b746b8427bf68d89d555ed40f845f57a6063704cfca0ea2",
       "events": [
         {
           "sequence": 0,
@@ -969,7 +969,7 @@
     },
     {
       "scenario": "plan_integrity.legacy_compiler_1",
-      "input_sha256": "ac4e701eafc282c6f1bb21745ac0b1380e239c20f9663d30f2aba902b178d84e",
+      "input_sha256": "1e53bf9f9eeb329ef80b4ab0a201033e0d6deee590a0282d26086d6d96a1b5f2",
       "events": [
         {
           "sequence": 0,
@@ -986,7 +986,7 @@
     },
     {
       "scenario": "plan_integrity.unsupported_compiler_2",
-      "input_sha256": "8eadd0999552b31a58ea5f2ed9b4bfc2e640942cd11fa2b01ecc048dc8a5cd43",
+      "input_sha256": "bd49eff38edcf7a3a92c8d2031fc64707401590aee01a4f21629fe3af3aaac2b",
       "events": [
         {
           "sequence": 0,
@@ -1003,7 +1003,7 @@
     },
     {
       "scenario": "registry_compatibility.plugin_set_mismatch",
-      "input_sha256": "d62d4d0e14f47c2a6de29d5f8618b2795377df9810cf1093196f2c7c21f9881d",
+      "input_sha256": "f1aeafc4305587c6ed6d58b45416ddb06aaccd3b3caaae4cf97c40f2db65eee8",
       "events": [
         {
           "sequence": 0,
@@ -1020,7 +1020,7 @@
     },
     {
       "scenario": "registry_compatibility.worker_flavor_mismatch",
-      "input_sha256": "ff68c06bdb3a3805166556bc059f175734741d5458bc02533f7353fa781ec1fc",
+      "input_sha256": "13165fb46726491fb2b04458c2569d66adf81524a9b5077875e32c6ebe3d9a3c",
       "events": [
         {
           "sequence": 0,
@@ -1037,7 +1037,7 @@
     },
     {
       "scenario": "registry_compatibility.contract_mismatch",
-      "input_sha256": "4d6b221d0f306e01b81136ba4ae1a0e2724d69bfca53b3efdd6630957dbc873d",
+      "input_sha256": "814056088fd88d3014b9f6bc0da3bedcbc4349fd297453156ead0d6bd9ca5775",
       "events": [
         {
           "sequence": 0,
@@ -1054,7 +1054,7 @@
     },
     {
       "scenario": "plan_integrity.unsupported_format",
-      "input_sha256": "3eef566ee282dc5850b541cc396b404585a1dac48352af4622924661fa962748",
+      "input_sha256": "9b5abac95cf19c84af0058a01fe91980c9d260f6b655b496f38c065d34dcdc7f",
       "events": [
         {
           "sequence": 0,
@@ -1071,7 +1071,7 @@
     },
     {
       "scenario": "plan_integrity.noncanonical",
-      "input_sha256": "71eeb57ab23a82c8baae1fa9a3c33e5ae6e2f8849f5c3bd725ad7602e32c9e36",
+      "input_sha256": "c3404e3013e780073ae27f09ed5fd0dff5eeff773ff97afc77064ae6b65aacce",
       "events": [
         {
           "sequence": 0,
@@ -1088,7 +1088,7 @@
     },
     {
       "scenario": "plan_integrity.converters_unsupported",
-      "input_sha256": "de3928693a26aecebe0ea751564b21600f5c130b0b2219243f642efd11fa9858",
+      "input_sha256": "bc9d3fb688a0e49c480e50b4d023ac714f5eaeeb81c92a74a0b24195178688b3",
       "events": [
         {
           "sequence": 0,
@@ -1105,7 +1105,7 @@
     },
     {
       "scenario": "plan_integrity.revision_mismatch",
-      "input_sha256": "c886de185063cd64db8192f0e61de9ee8ab0750f7dd45e810530695d5035bcdb",
+      "input_sha256": "713f3faa6186e95403e82db4f579f3260de4244da8b4f38f71ffb7a5c8a565c9",
       "events": [
         {
           "sequence": 0,
@@ -1114,7 +1114,7 @@
           "http_status": null,
           "code": "PLUGIN_PLAN_INTEGRITY:REVISION_ID_MISMATCH",
           "path": "/plan/id",
-          "expected": "783d3bdcd54e2efc929fbbd2f7b5cc0e1feeddbbf2388b1892c899a217896c52",
+          "expected": "561fdf75072fed637c3599718ffb159b16b46fc197b67af100867bb303988909",
           "actual": "9999999999999999999999999999999999999999999999999999999999999999",
           "remediation": "discard the record: its claimed identity does not match its own content"
         }
@@ -1122,7 +1122,7 @@
     },
     {
       "scenario": "plan_integrity.unknown_capability",
-      "input_sha256": "b3a118df7c80e13a3359026add257d2bb099432d34a048e4dd2be8871061f0cc",
+      "input_sha256": "ae62c981578e7851117dbf592dea30e3f7230e3343015e9ebcab720764913ed0",
       "events": [
         {
           "sequence": 0,
@@ -1139,7 +1139,7 @@
     },
     {
       "scenario": "plan_integrity.canonical_encoding_depth",
-      "input_sha256": "2197f3fbe042fcbf00caa095b8afb51d7c7aad2692713ce365eca5ad34ceeb34",
+      "input_sha256": "0bb2e4ebaa3e95374ad0efaaadfe01088f53300f0eb8f00ef775626c719f6065",
       "events": [
         {
           "sequence": 0,
@@ -1207,7 +1207,7 @@
     },
     {
       "scenario": "workflow_validation.empty_name",
-      "input_sha256": "0ab1290482acd41ca935a3372e0fa734655f1c2841e1a723dd7bdc22caec4508",
+      "input_sha256": "03efcf8be8a94bca8d59d9dcfdbcf365512eb342a57a563b4c90ed184b8297ee",
       "events": [
         {
           "sequence": 0,
@@ -1224,7 +1224,7 @@
     },
     {
       "scenario": "workflow_validation.no_nodes",
-      "input_sha256": "3e60377c56e4e1ccbeed5b47f01bca6f2bca2487ec99092262bac75767549b1a",
+      "input_sha256": "73d72efeaa7c4580a441982358e14990abf7bd658a9bb67c23cec1f584afdac0",
       "events": [
         {
           "sequence": 0,
@@ -1241,7 +1241,7 @@
     },
     {
       "scenario": "workflow_validation.self_loop",
-      "input_sha256": "9a9f699d3174d63d74127caa9a63c77bad4e5bb74914d28559b5962b16930498",
+      "input_sha256": "c3fb77d62dc2152b10f57e34e043f3400292955b25cfd8c357489329e56c2127",
       "events": [
         {
           "sequence": 0,
@@ -1269,7 +1269,7 @@
     },
     {
       "scenario": "workflow_validation.duplicate_node",
-      "input_sha256": "35bc2fe0869c2698d3e27794d6aa128c589e12629c84b844d25306b06938f166",
+      "input_sha256": "de44c468f724ede6ac0b9fd03a714a9dbe95cf055853890dc946c07def7744c9",
       "events": [
         {
           "sequence": 0,
@@ -1297,7 +1297,7 @@
     },
     {
       "scenario": "workflow_validation.missing_endpoint",
-      "input_sha256": "af58bcf3c1559c3c76e2b66d26d7ff2253c3eb5a820971ef15a06b6b6557ed7d",
+      "input_sha256": "e044d479dfeaae4b63b69b65825403e43198207f68ee2bfb87e0b7c354605a15",
       "events": [
         {
           "sequence": 0,
@@ -1325,7 +1325,7 @@
     },
     {
       "scenario": "workflow_validation.duplicate_connection",
-      "input_sha256": "27e150336a9b8e57e38a225a53da962eacbc7f248067447c593379e6665335d0",
+      "input_sha256": "4edde7a26a487fc692b545d885b0c65e38204815322b14d2421d2152b8c6c5b1",
       "events": [
         {
           "sequence": 0,
@@ -1342,7 +1342,7 @@
     },
     {
       "scenario": "workflow_validation.graph_cycle",
-      "input_sha256": "600682098b9bd83601213a115701c30b070f97217349ff1fe515198813ccbdca",
+      "input_sha256": "30820e980a75ad12ec06b9e7e6702af184d7ed662dffffce8bbcca5bdafa2f68",
       "events": [
         {
           "sequence": 0,
@@ -1370,7 +1370,7 @@
     },
     {
       "scenario": "workflow_validation.invalid_reference_contract",
-      "input_sha256": "52b4d1ef644984965bc7df6590fb6738e68f566bc3a1b7e6bfb893f9a6a8f1f6",
+      "input_sha256": "5edb5b8ca0b1e32253cf482ec5e6c68b6db32005d6265bd79518705f55bae99e",
       "events": [
         {
           "sequence": 0,
@@ -1387,7 +1387,7 @@
     },
     {
       "scenario": "workflow_validation.unsupported_schema",
-      "input_sha256": "e1d87b2a33e3498c409e674a1b572e5a1df3a4bf42cb1978af0dc58214ab44d0",
+      "input_sha256": "0e1f90466166b4a6e2ab9e0c5beb32394477d41da90b402e8a2f9d7129ebb09a",
       "events": [
         {
           "sequence": 0,
@@ -1404,7 +1404,7 @@
     },
     {
       "scenario": "workflow_validation.duplicate_trigger",
-      "input_sha256": "870bc0bebaca4fddf0d9783ec14166a6bf1e72006bc6d310c1499f09f35cb3cc",
+      "input_sha256": "cf033e1cb6843deb06c04c749d5e42b3a2f6472e439ba904f1342bc1629b5f52",
       "events": [
         {
           "sequence": 0,
@@ -1421,7 +1421,7 @@
     },
     {
       "scenario": "workflow_validation.reference_without_connection",
-      "input_sha256": "59203195868981a1b467b87de985b87b5b8ec58081352c9a88e5f8b954e2f2e8",
+      "input_sha256": "d11a6162c094e171701845f9f1af6b3c2fcf260c0947710fbafc5b354f9ca77a",
       "events": [
         {
           "sequence": 0,
@@ -1438,7 +1438,7 @@
     },
     {
       "scenario": "workflow_validation.invalid_retry",
-      "input_sha256": "da54cd3ab84ebee32e16c82e6ec9728a17cbecaeb42254e1e04c7a96167c5322",
+      "input_sha256": "e5f3497567fb5249eec6c12dfeb82177af88ccde962f67526e3a8ce36d4b1a15",
       "events": [
         {
           "sequence": 0,
@@ -1506,7 +1506,7 @@
     },
     {
       "scenario": "workflow_validation.port_incompatible",
-      "input_sha256": "4fc9749b96f7ffb22c5a3ceebc38f1b1f407db03cb792eb23f7a91b5782dee8b",
+      "input_sha256": "68bf8ca35925a61a0d4af19b8f06f14e1649a692788dfe241789c3a726e20f13",
       "events": [
         {
           "sequence": 0,
@@ -1517,13 +1517,13 @@
           "path": "/connections/source/target",
           "expected": "an output schema assignable to the consumer's input schema",
           "actual": "field `value` type mismatch: producer has `string`, consumer expects `boolean`",
-          "remediation": "set parameters on the consumer node, or align the producer output with its input"
+          "remediation": "align the producer output with the consumer input, or set parameters on the consumer node when its input has fields"
         }
       ]
     },
     {
       "scenario": "workflow_validation.port_undecidable",
-      "input_sha256": "1032392be04410524275666aebb6efe2c65f02db74b28364805b46c1533db749",
+      "input_sha256": "42dbcf8eb9985bdd59086ada7e006fff01d4e0ef7a390599e6861993543e0ebd",
       "events": [
         {
           "sequence": 0,
@@ -1540,7 +1540,7 @@
     },
     {
       "scenario": "workflow_validation.reference_path",
-      "input_sha256": "e565c51de67d5c7663ceb9f06f9a07cf9d7e1d9d0a8baa5b568a85f5bc6eebad",
+      "input_sha256": "b9cac2f9630bbdd8dccfc1cbc53fed4ebc76075be2467368b24604d1d0174377",
       "events": [
         {
           "sequence": 0,
@@ -1557,7 +1557,7 @@
     },
     {
       "scenario": "workflow_validation.reference_incompatible",
-      "input_sha256": "1a39016c76f9d44a25eb461bf76f35513739b661bafd93c625d9f6f6117ce1ec",
+      "input_sha256": "6ed777d4e04a4096dfdecbed74d43f4fb69cabcee80332cb4bd7120807108f78",
       "events": [
         {
           "sequence": 0,
@@ -1574,7 +1574,7 @@
     },
     {
       "scenario": "workflow_validation.reference_undecidable",
-      "input_sha256": "26469383e0c04ce5c2f256558ae2e5739060199e4c971c16c7781980607efb3e",
+      "input_sha256": "7c81b87e2f3ee7200be12afab036741246682a827dca72f32d4225cf967aa270",
       "events": [
         {
           "sequence": 0,

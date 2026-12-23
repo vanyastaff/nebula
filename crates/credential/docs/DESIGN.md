@@ -129,10 +129,9 @@ unknown outcome, it does not overrule a recorded one.
 
 ### Use admission
 
-Every path that hands material to a consumer (the resolver and slot projection
-for resources and actions) decides a new use through one credential-owned
-classification (`runtime::availability::classify_use`), so the paths cannot
-disagree on what a durable operation means:
+Slot projection and the availability observer decide a new use through one
+credential-owned classification (`runtime::availability::classify_use`), so
+they cannot disagree on what a durable operation means:
 
 | Operation status | New use |
 |---|---|
@@ -219,9 +218,9 @@ reattach to a rejected grant. Refresh fallback to still-valid material is
 permitted only for coordination failures proven to occur before provider
 dispatch.
 
-The resolver cache key includes `CredentialSelector` and output `TypeId`. Encryption binds the
+Encryption binds the
 owner partition and the credential ID as AAD (envelope `aad: 2`), so ciphertext moved to another
-owner's row fails to decrypt, on top of the database predicate and cache identity. Rows sealed
+owner's row fails to decrypt, on top of the database predicate. Rows sealed
 before owner binding carry no `aad` field, are opened with the credential-ID AAD, and are re-sealed
 as version 2 by the next write that installs material. A write that keeps material copies the
 ciphertext as is, so such a row stays bound to its ID alone until its material changes. The AEAD tag
@@ -318,7 +317,7 @@ unit of work, refuses that unit (credentialed egress is no more available than t
 Resolvers expose it through the defaulted `CredentialSlotResolver::as_availability_observer`
 and, as an owned handle a long-lived consumer keeps, `into_availability_observer`. The bounded
 refresh join (`REFRESH_JOIN_*`, `REFRESH_BUSY_RETRY_AFTER`) is public so the resource manager's
-per-acquire read joins a refresh in flight for the same time as slot projection and the resolver.
+per-acquire read joins a refresh in flight for the same time as slot projection.
 
 `CredentialProjectionRuntime::from_secure_parts` is the worker composition surface for that
 boundary. It accepts only an already-secured `CredentialPersistence`, `CredentialRegistry`,
@@ -371,26 +370,16 @@ shared metadata authoring foundation is tracked in the
 Each item carries the ADR's own state as of 2026-06-12, then what the tree shows now.
 
 - **D1 — ADR: "partial"; `#[credential]` attr + `CredentialPolicy` shipped, OAuth2 still a
-  monolithic type, no shared `OAuth2Protocol` module yet.** Now: the derive half is complete in a
-  second sense the ADR did not record, because the `#[credential]` macro synthesizes
-  `CredentialLifecycle::policy` (`crates/credential/macros/src/credential_attr.rs`). The residue the
-  ADR names is unchanged: no `OAuth2Protocol` module, and `OAuth2Credential` remains one `impl` block
-  that hand-writes `policy` because its strategy is state-dependent.
-- **D2 — ADR: "partial"; "runtime does not yet route policy-first in all paths".** Now: it routes
-  policy-first in **no** production path, so the ADR's hedge understates the gap. `C::policy` has one
-  production-code call site (`src/runtime/resolver/mod.rs`), and no in-repo path reaches it: the sole
-  caller of `CredentialResolver::resolve_with_refresh` is `CredentialResolver::scheme_factory`.
-  The unused `CredentialService::scheme_factory` wrapper has been removed; the low-level resolver
-  APIs remain technical APIs with tests, without production slot-refresh wiring. The capability
-  sub-traits plus the durable `reauth_required` bit are the gate (`src/runtime/projection/slot.rs`).
-  **Recorded as a deliberate cut, not pending wiring:** the production seam is type-erased
-  (`CredentialSlotResolver::resolve_slot` returns an `ErasedCredentialGuard`), so routing a policy
-  through it needs a new erased port and red-to-green evidence, which is a design change rather than
-  a documentation one. Capability traits remain the governing production model; the future
-  supported role of the low-level policy-driven resolver requires a separate design decision.
-  The authoring
-  obligation survives the cut: an author must still hand-write `fn policy` where the synthesized
-  value would be wrong.
+  monolithic type, no shared `OAuth2Protocol` module yet.** Now: the attribute macro is the only
+  authoring path. The residue the ADR names is unchanged: no `OAuth2Protocol` module, and
+  `OAuth2Credential` remains one `impl` block.
+- **D2 — ADR: "partial"; "runtime does not yet route policy-first in all paths".** Now: dropped.
+  No production path ever read a policy, so `CredentialPolicy`, `fn policy` and the
+  `CredentialResolver` that consulted it were removed on 2026-12-23 together with the second
+  refresh path they belonged to. The capability sub-traits plus the durable `reauth_required` bit
+  are the gate (`src/runtime/projection/slot.rs`), and `CredentialService` is the only caller of
+  `RefreshCoordinator`. A scheme family still declares its `refresh_classes`, and registration
+  still rejects a `Refreshable` credential on a family without an engine-drivable one.
 - **D6 — ADR: "seam exists, producer is a frontier gap (M12.4)".** Now: split. The credential
   slot-resolution path landed 2026-09-13 with `CredentialSlotResolver` (now in `src/runtime/projection/slot.rs`).
   The crate carries two impls of it, and the one the engine's execution path reaches is

@@ -76,16 +76,6 @@ impl ExposeSecretMut<str> for SecretString {
     }
 }
 
-/// Moves an owned `String` into a `SecretString`.
-///
-/// Prefer [`SecretBox::init_with_mut`] for new code where you want to avoid
-/// a stack copy of the plaintext (builds the value inside the box directly).
-/// Use this helper for the common case where you already hold an owned `String`.
-#[must_use]
-pub fn secret_from_string(s: String) -> SecretString {
-    SecretString::new(s)
-}
-
 impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")

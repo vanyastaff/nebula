@@ -1648,31 +1648,171 @@ fn current_root_rules_are_rechecked_after_resealed_parameter_changes() {
 }
 
 #[test]
+fn a_root_rule_that_waits_for_an_expression_is_left_to_the_engine() {
+    let presence = nebula_schema::Rule::predicate(nebula_schema::Predicate::Set(
+        nebula_schema::ValuePath::root().push("data"),
+    ))
+    .unwrap();
+    for epoch in [PlanEpoch::GraphV5, PlanEpoch::GraphV6, PlanEpoch::GraphV7] {
+        for value in [
+            RecordedParameterValueV1::Expression {
+                expression: "[]".into(),
+            },
+            RecordedParameterValueV1::Template {
+                template: "{{ [] }}".into(),
+            },
+        ] {
+            let record = root_rule_record(epoch, presence.clone(), Some(value));
+            let claimed = record.claimed_id;
+            let checked = ExecutablePlanRevision::try_from(record).unwrap();
+            assert_eq!(checked.id(), claimed);
+        }
+    }
+    // The rule is still broken when a literal already breaks it.
+    let record = root_rule_record(
+        PlanEpoch::CURRENT,
+        presence,
+        Some(RecordedParameterValueV1::Literal { value: Value::Null }),
+    );
+    assert_matches!(
+        ExecutablePlanRevision::try_from(record),
+        Err(ExecutablePlanIntegrityError::NonCanonical {
+            section: "nodes.parameters.schema"
+        })
+    );
+}
+
+/// `core.map` in short: two lists, and a root rule for each of them.
+#[test]
+fn an_expression_does_not_hide_a_root_rule_that_is_already_broken() {
+    let set = |key: &str| {
+        nebula_schema::Rule::predicate(nebula_schema::Predicate::Set(ValuePath::root().push(key)))
+            .unwrap()
+    };
+    let expression = RecordedParameterV1 {
+        key: "data".into(),
+        value: RecordedParameterValueV1::Expression {
+            expression: "$input".into(),
+        },
+    };
+    let operations = RecordedParameterV1 {
+        key: "operations".into(),
+        value: RecordedParameterValueV1::Literal { value: json!([1]) },
+    };
+    for (parameters, admitted) in [
+        (vec![expression.clone(), operations], true),
+        (vec![expression], false),
+    ] {
+        let mut record = fixture_record();
+        record.content.actions[0].input_schema = recorded_schema(
+            Schema::builder()
+                .property(Property::json(field_key!("data")))
+                .property(Property::json(field_key!("operations")))
+                .root_rule(set("data"))
+                .root_rule(set("operations"))
+                .build()
+                .unwrap(),
+        );
+        record.content.nodes[0].parameters = parameters.into_boxed_slice();
+        reseal(&mut record);
+        let checked = ExecutablePlanRevision::try_from(record);
+        if admitted {
+            checked.unwrap();
+        } else {
+            assert_matches!(
+                checked,
+                Err(ExecutablePlanIntegrityError::NonCanonical {
+                    section: "nodes.parameters.schema"
+                })
+            );
+        }
+    }
+}
+
+/// Rules see a secret as absent, in the engine too, so a rule that reads one
+/// would let a broken input through or refuse a good one.
+#[test]
+fn a_root_rule_that_reads_a_computed_secret_is_refused() {
+    for (rule_reads, admitted) in [
+        ("/token", false),
+        ("/account", true),
+        ("/auth", false),
+        ("/auth/password", false),
+        ("/auth/user", true),
+    ] {
+        let mut record = fixture_record();
+        record.content.actions[0].input_schema = recorded_schema(
+            Schema::builder()
+                .property(Property::secret(field_key!("token")))
+                .property(Property::string(field_key!("account")))
+                .property(
+                    Property::object(field_key!("auth"))
+                        .property(Property::string(field_key!("user")))
+                        .property(Property::secret(field_key!("password"))),
+                )
+                .root_rule(
+                    nebula_schema::Rule::predicate(nebula_schema::Predicate::Set(
+                        ValuePath::parse(rule_reads).unwrap(),
+                    ))
+                    .unwrap(),
+                )
+                .build()
+                .unwrap(),
+        );
+        record.content.nodes[0].parameters = vec![
+            RecordedParameterV1 {
+                key: "account".into(),
+                value: RecordedParameterValueV1::Literal { value: json!("a") },
+            },
+            RecordedParameterV1 {
+                key: "auth".into(),
+                value: RecordedParameterValueV1::Expression {
+                    expression: "$input".into(),
+                },
+            },
+            RecordedParameterV1 {
+                key: "token".into(),
+                value: RecordedParameterValueV1::Expression {
+                    expression: "$input".into(),
+                },
+            },
+        ]
+        .into_boxed_slice();
+        reseal(&mut record);
+        let checked = ExecutablePlanRevision::try_from(record);
+        if admitted {
+            checked.unwrap();
+        } else {
+            assert_matches!(
+                checked,
+                Err(ExecutablePlanIntegrityError::NonCanonical {
+                    section: "nodes.parameters.root_rules"
+                })
+            );
+        }
+    }
+}
+
+#[test]
 fn current_root_rules_cannot_discard_unresolved_parameter_obligations() {
     let presence = nebula_schema::Rule::predicate(nebula_schema::Predicate::Set(
         nebula_schema::ValuePath::root().push("data"),
     ))
     .unwrap();
-    for value in [
-        RecordedParameterValueV1::Expression {
-            expression: "[]".into(),
-        },
-        RecordedParameterValueV1::Template {
-            template: "{{ [] }}".into(),
-        },
-        RecordedParameterValueV1::Reference {
+    let reference = root_rule_record(
+        PlanEpoch::CURRENT,
+        presence.clone(),
+        Some(RecordedParameterValueV1::Reference {
             node_key: "fetch".into(),
             output_path: ValuePath::root(),
-        },
-    ] {
-        let record = root_rule_record(PlanEpoch::CURRENT, presence.clone(), Some(value));
-        assert_matches!(
-            ExecutablePlanRevision::try_from(record),
-            Err(ExecutablePlanIntegrityError::NonCanonical {
-                section: "nodes.parameters.root_rules"
-            })
-        );
-    }
+        }),
+    );
+    assert_matches!(
+        ExecutablePlanRevision::try_from(reference),
+        Err(ExecutablePlanIntegrityError::NonCanonical {
+            section: "nodes.parameters.root_rules"
+        })
+    );
     // A scalar passthrough has no payload to prove its root rules against.
     let mut scalar = root_rule_record(
         PlanEpoch::CURRENT,
@@ -1693,6 +1833,29 @@ fn current_root_rules_cannot_discard_unresolved_parameter_obligations() {
             section: "nodes.parameters.root_rules"
         })
     );
+}
+
+/// `unique_by` wants a list, and the input of a node is an object.
+#[test]
+fn a_root_rule_over_the_whole_object_is_refused() {
+    for value in [
+        RecordedParameterValueV1::Literal { value: json!([]) },
+        RecordedParameterValueV1::Expression {
+            expression: "$input".into(),
+        },
+    ] {
+        let rule = nebula_schema::Rule::unique_by("id").unwrap();
+        assert_matches!(
+            ExecutablePlanRevision::try_from(root_rule_record(
+                PlanEpoch::CURRENT,
+                rule,
+                Some(value)
+            )),
+            Err(ExecutablePlanIntegrityError::NonCanonical {
+                section: "nodes.parameters.root_rules"
+            })
+        );
+    }
 }
 
 #[test]
@@ -1805,6 +1968,254 @@ fn only_replayable_connection_contracts_are_certified() {
     ));
 }
 
+/// A `source` with the given outputs and parameters, connected to `target` on
+/// `from_port`.
+fn port_record(
+    epoch: PlanEpoch,
+    outputs: Vec<RecordedOutputPortV1>,
+    parameters: Vec<RecordedParameterV1>,
+    from_port: &str,
+) -> RecordedExecutablePlanRevisionV1 {
+    let mut record = fixture_record();
+    record.compiler_version = epoch.compiler_version();
+    record.canonical_hash_version = epoch.canonical_hash_version();
+    record.content.actions[0].outputs = outputs.into_boxed_slice();
+    record.content.actions[0].input_schema = recorded_schema(
+        Schema::builder()
+            .property(
+                Property::list(field_key!("cases")).item(Property::object(field_key!("case"))),
+            )
+            .property(Property::json(field_key!("nested")))
+            .build()
+            .unwrap(),
+    );
+    record.content.nodes = vec![
+        RecordedNodeV1 {
+            parameters: parameters.into_boxed_slice(),
+            ..minimal_node("source")
+        },
+        minimal_node("target"),
+    ]
+    .into_boxed_slice();
+    record.content.connections = vec![RecordedConnectionV1 {
+        from_node: "source".into(),
+        from_port: from_port.into(),
+        to_node: "target".into(),
+        to_port: None,
+    }]
+    .into_boxed_slice();
+    reseal(&mut record);
+    record
+}
+
+fn assert_port(record: RecordedExecutablePlanRevisionV1, admitted: bool, context: &str) {
+    let claimed = record.claimed_id;
+    match ExecutablePlanRevision::try_from(record) {
+        Ok(plan) => {
+            assert!(
+                admitted,
+                "{context}: admitted a port the node does not have"
+            );
+            assert_eq!(plan.id(), claimed);
+        },
+        Err(ExecutablePlanIntegrityError::NonCanonical {
+            section: "connections.from_port",
+        }) => assert!(!admitted, "{context}: refused a port the node has"),
+        Err(other) => panic!("{context}: {other:?}"),
+    }
+}
+
+#[test]
+fn an_edge_may_leave_any_main_port_the_action_declares() {
+    let declared = || {
+        vec![
+            RecordedOutputPortV1::Flow {
+                key: "broken".into(),
+                flow_kind: RecordedFlowKindV1::Error,
+            },
+            RecordedOutputPortV1::Flow {
+                key: "false".into(),
+                flow_kind: RecordedFlowKindV1::Main,
+            },
+            RecordedOutputPortV1::Flow {
+                key: "true".into(),
+                flow_kind: RecordedFlowKindV1::Main,
+            },
+        ]
+    };
+    for epoch in [PlanEpoch::GraphV5, PlanEpoch::GraphV6, PlanEpoch::GraphV7] {
+        for (port, admitted) in [
+            ("true", true),
+            ("false", true),
+            ("error", true),
+            ("out", false),
+            ("maybe", false),
+            ("broken", false),
+        ] {
+            assert_port(
+                port_record(epoch, declared(), Vec::new(), port),
+                admitted,
+                port,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dynamic_output_has_a_port_for_each_item_of_a_literal_list() {
+    let dynamic = |source_field: &str, label_field: Option<&str>, include_fallback| {
+        vec![RecordedOutputPortV1::Dynamic {
+            key: "case".into(),
+            source_field: source_field.into(),
+            label_field: label_field.map(Into::into),
+            include_fallback,
+        }]
+    };
+    let literal = |key: &str, value: Value| {
+        vec![RecordedParameterV1 {
+            key: key.into(),
+            value: RecordedParameterValueV1::Literal { value },
+        }]
+    };
+    let cases = json!([{"port": "paid"}, {"port": "late"}, {"port": 7}, {}]);
+    let labelled = || dynamic("cases", Some("port"), true);
+    let check = |outputs, parameters, port: &str, admitted| {
+        assert_port(
+            port_record(PlanEpoch::CURRENT, outputs, parameters, port),
+            admitted,
+            port,
+        );
+    };
+
+    for (port, admitted) in [
+        ("paid", true),
+        ("late", true),
+        ("default", true),
+        ("case", false),
+        ("case_0", false),
+        ("7", false),
+        ("unpaid", false),
+    ] {
+        check(labelled(), literal("cases", cases.clone()), port, admitted);
+    }
+    for (port, admitted) in [
+        ("case_0", true),
+        ("case_3", true),
+        ("case_4", false),
+        ("paid", false),
+        ("default", false),
+    ] {
+        check(
+            dynamic("cases", None, false),
+            literal("cases", cases.clone()),
+            port,
+            admitted,
+        );
+    }
+    // The list may sit inside a parameter.
+    check(
+        dynamic("nested.1.rules", Some("port"), false),
+        literal("nested", json!([null, {"rules": cases}])),
+        "late",
+        true,
+    );
+
+    // Before the run nobody can name the ports of a list that an expression
+    // makes. The fallback port does not depend on the list.
+    let expression = || {
+        vec![RecordedParameterV1 {
+            key: "cases".into(),
+            value: RecordedParameterValueV1::Expression {
+                expression: "{{ $input }}".into(),
+            },
+        }]
+    };
+    check(labelled(), expression(), "paid", false);
+    check(labelled(), expression(), "default", true);
+    check(labelled(), Vec::new(), "paid", false);
+}
+
+/// The action routes by the label it gets, after the schema has prepared it.
+#[test]
+fn a_port_is_named_by_the_label_the_action_gets() {
+    for (case, port, admitted) in [
+        (json!({"port": "Paid"}), "paid", true),
+        (json!({"port": "Paid"}), "Paid", false),
+        (json!({"label": "paid"}), "paid", true),
+    ] {
+        let mut record = port_record(
+            PlanEpoch::CURRENT,
+            vec![RecordedOutputPortV1::Dynamic {
+                key: "case".into(),
+                source_field: "cases".into(),
+                label_field: Some("port".into()),
+                include_fallback: false,
+            }],
+            vec![RecordedParameterV1 {
+                key: "cases".into(),
+                value: RecordedParameterValueV1::Literal {
+                    value: json!([case]),
+                },
+            }],
+            port,
+        );
+        record.content.actions[0].input_schema = recorded_schema(
+            Schema::builder()
+                .property(
+                    Property::list(field_key!("cases")).item(
+                        Property::object(field_key!("case")).property(
+                            Property::string(field_key!("port"))
+                                .read_alias("label")
+                                .unwrap()
+                                .with_transformer(nebula_schema::Transformer::Lowercase),
+                        ),
+                    ),
+                )
+                .build()
+                .unwrap(),
+        );
+        reseal(&mut record);
+        assert_port(record, admitted, port);
+    }
+}
+
+#[test]
+fn an_object_that_declares_no_fields_takes_any_key() {
+    let with = |value: Value| {
+        port_record(
+            PlanEpoch::CURRENT,
+            vec![RecordedOutputPortV1::Flow {
+                key: "out".into(),
+                flow_kind: RecordedFlowKindV1::Main,
+            }],
+            vec![RecordedParameterV1 {
+                key: "cases".into(),
+                value: RecordedParameterValueV1::Literal { value },
+            }],
+            "out",
+        )
+    };
+    ExecutablePlanRevision::try_from(with(json!([{"any": {"key": 1}}, {}])))
+        .expect("a row has the keys its author gives it");
+
+    let mut closed = with(json!([{"name": "a", "other": "b"}]));
+    closed.content.actions[0].input_schema = recorded_schema(
+        Schema::builder()
+            .property(Property::list(field_key!("cases")).item(
+                Property::object(field_key!("case")).property(Property::string(field_key!("name"))),
+            ))
+            .build()
+            .unwrap(),
+    );
+    reseal(&mut closed);
+    assert_matches!(
+        ExecutablePlanRevision::try_from(closed),
+        Err(ExecutablePlanIntegrityError::NonCanonical {
+            section: "nodes.parameters.schema"
+        })
+    );
+}
+
 #[test]
 fn a_recorded_flow_edge_must_fit_only_a_target_without_parameters() {
     let mut record = fixture_record();
@@ -1851,6 +2262,45 @@ fn a_recorded_flow_edge_must_fit_only_a_target_without_parameters() {
                 section: "connections.schema"
             })
         );
+    }
+}
+
+#[test]
+fn an_error_edge_carries_the_error_and_not_the_output_of_its_source() {
+    let text = || Property::string(field_key!("error")).into();
+    let number = || Property::number(field_key!("error")).into();
+    let object = |error: Property| Schema::builder().property(error).build().unwrap();
+    // The error payload has its message in `error`; the source returns a number there.
+    for (from_port, input, fits) in [
+        ("error", text(), true),
+        ("error", number(), false),
+        ("out", number(), true),
+        ("out", text(), false),
+    ] {
+        let mut record = fixture_record();
+        record.content.actions[0].input_schema = recorded_schema(object(input));
+        record.content.actions[0].output_schema = recorded_schema(object(number()));
+        record.content.nodes =
+            vec![minimal_node("source"), minimal_node("target")].into_boxed_slice();
+        record.content.connections = vec![RecordedConnectionV1 {
+            from_node: "source".into(),
+            from_port: from_port.into(),
+            to_node: "target".into(),
+            to_port: None,
+        }]
+        .into_boxed_slice();
+        reseal(&mut record);
+        let checked = ExecutablePlanRevision::try_from(record);
+        if fits {
+            checked.expect("the payload of the port fits the input");
+        } else {
+            assert_matches!(
+                checked,
+                Err(ExecutablePlanIntegrityError::NonCanonical {
+                    section: "connections.schema"
+                })
+            );
+        }
     }
 }
 

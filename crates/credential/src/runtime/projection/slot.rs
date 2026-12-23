@@ -43,10 +43,11 @@ pub(crate) async fn resolve_slot_with(
     // A refresh crossing the provider boundary blocks new material only while
     // its call is outstanding. Refusing every projection for that window would
     // make each refresh an outage for the resources and actions using the
-    // credential, so a projection joins it for a bounded wait, as the resolver
-    // does, and then reports busy rather than blocked.
+    // credential, so a projection joins it for a bounded wait and then reports
+    // busy rather than blocked.
     let deadline = tokio::time::Instant::now() + REFRESH_JOIN_WAIT;
     let mut pause = REFRESH_JOIN_FIRST_PAUSE;
+    let mut rereads = 0;
     loop {
         let attempt = request
             .cancel
@@ -68,15 +69,27 @@ pub(crate) async fn resolve_slot_with(
                     retry_after: REFRESH_BUSY_RETRY_AFTER,
                 });
             },
+            SlotAttempt::RowMoved if rereads < MAX_ROW_REREADS => rereads += 1,
+            SlotAttempt::RowMoved => return Err(CredentialSlotResolveError::Unavailable),
         }
     }
 }
 
-/// One projection attempt: a guard, or a refresh still crossing the provider
-/// boundary that the caller may wait for.
+/// How often a projection starts over because the row changed between its
+/// secret-free check and its material read. One write per projection is
+/// ordinary (a rename, a committed refresh); a row that keeps changing is
+/// reported unavailable rather than chased.
+const MAX_ROW_REREADS: u32 = 3;
+
+/// One projection attempt.
 enum SlotAttempt {
+    /// The slot's guard.
     Projected(ErasedCredentialGuard),
+    /// A refresh is still crossing the provider boundary; the caller may wait.
     RefreshCrossing,
+    /// The row changed after its head was checked. Nothing is wrong with it,
+    /// but the checks have to run again on the row that is there now.
+    RowMoved,
 }
 
 /// The error a refused use reports to slot consumers.
@@ -100,174 +113,164 @@ async fn project_once(
     ops: &crate::DispatchOps<ErasedPendingStore>,
     request: &SlotResolutionRequest<'_>,
 ) -> Result<SlotAttempt, CredentialSlotResolveError> {
-    {
-        {
-            // Ownership is the first row-dependent decision. Until this
-            // complete selector succeeds, key, capability, and lifecycle
-            // state remain deliberately unobservable.
-            let selector = request.scope.selector(request.credential_id);
-            let operational_head = match store.get_operational_head(&selector).await {
-                Ok(head) => head,
+    // Ownership is the first row-dependent decision. Until this
+    // complete selector succeeds, key, capability, and lifecycle
+    // state remain deliberately unobservable.
+    let selector = request.scope.selector(request.credential_id);
+    let operational_head = match store.get_operational_head(&selector).await {
+        Ok(head) => head,
+        Err(CredentialPersistenceError::NotFound) => {
+            return match store.get(&selector).await {
+                Ok(StoredCredential::Tombstoned(tombstone)) => {
+                    let actual_key = CredentialKey::new(tombstone.credential_key())
+                        .map_err(|_| CredentialSlotResolveError::InvalidState)?;
+                    if actual_key == request.expected_key {
+                        Err(CredentialSlotResolveError::Revoked)
+                    } else {
+                        Err(CredentialSlotResolveError::WrongCredentialKey)
+                    }
+                },
+                Ok(StoredCredential::Live(_)) => Err(CredentialSlotResolveError::InvalidState),
                 Err(CredentialPersistenceError::NotFound) => {
-                    return match store.get(&selector).await {
-                        Ok(StoredCredential::Tombstoned(tombstone)) => {
-                            let actual_key = CredentialKey::new(tombstone.credential_key())
-                                .map_err(|_| CredentialSlotResolveError::InvalidState)?;
-                            if actual_key == request.expected_key {
-                                Err(CredentialSlotResolveError::Revoked)
-                            } else {
-                                Err(CredentialSlotResolveError::WrongCredentialKey)
-                            }
-                        },
-                        Ok(StoredCredential::Live(_)) => {
-                            Err(CredentialSlotResolveError::InvalidState)
-                        },
-                        Err(CredentialPersistenceError::NotFound) => {
-                            Err(CredentialSlotResolveError::NotFound)
-                        },
-                        Err(
-                            CredentialPersistenceError::Unavailable
-                            | CredentialPersistenceError::OutcomeUnknown,
-                        ) => Err(CredentialSlotResolveError::Unavailable),
-                        Err(_) => Err(CredentialSlotResolveError::InvalidState),
-                    };
+                    Err(CredentialSlotResolveError::NotFound)
                 },
                 Err(
                     CredentialPersistenceError::Unavailable
                     | CredentialPersistenceError::OutcomeUnknown,
-                ) => {
-                    return Err(CredentialSlotResolveError::Unavailable);
-                },
-                Err(_) => return Err(CredentialSlotResolveError::InvalidState),
+                ) => Err(CredentialSlotResolveError::Unavailable),
+                Err(_) => Err(CredentialSlotResolveError::InvalidState),
             };
-            let head = operational_head.head();
+        },
+        Err(
+            CredentialPersistenceError::Unavailable | CredentialPersistenceError::OutcomeUnknown,
+        ) => {
+            return Err(CredentialSlotResolveError::Unavailable);
+        },
+        Err(_) => return Err(CredentialSlotResolveError::InvalidState),
+    };
+    let head = operational_head.head();
 
-            let actual_key = CredentialKey::new(head.credential_key())
+    let actual_key = CredentialKey::new(head.credential_key())
+        .map_err(|_| CredentialSlotResolveError::InvalidState)?;
+    if actual_key != request.expected_key {
+        return Err(CredentialSlotResolveError::WrongCredentialKey);
+    }
+
+    let capabilities = registry
+        .capabilities_of(actual_key.as_str())
+        .ok_or(CredentialSlotResolveError::InvalidState)?;
+    if !capabilities.contains(request.required_capabilities) {
+        return Err(CredentialSlotResolveError::MissingCapabilities);
+    }
+    match classify_use(operational_head.status()) {
+        CredentialUseAvailability::Admit => {},
+        CredentialUseAvailability::RefreshCrossing => {
+            return Ok(SlotAttempt::RefreshCrossing);
+        },
+        CredentialUseAvailability::Denied(denial) => return Err(denied(denial)),
+    }
+    if head.reauth_required() {
+        return Err(CredentialSlotResolveError::ReauthRequired);
+    }
+
+    // Only after the owner-qualified secret-free checks pass may the
+    // layered store decrypt material. Compare the row with the head the
+    // checks ran on, so a concurrent write cannot swap in a value they
+    // never saw; a row that moved is checked again from the start.
+    let (stored, status) = store
+        .get_with_operation_status(&selector)
+        .await
+        .map_err(|error| match error {
+            CredentialPersistenceError::NotFound => CredentialSlotResolveError::NotFound,
+            CredentialPersistenceError::Unavailable
+            | CredentialPersistenceError::OutcomeUnknown => CredentialSlotResolveError::Unavailable,
+            _ => CredentialSlotResolveError::InvalidState,
+        })?;
+    let stored = match stored {
+        StoredCredential::Live(stored) => stored,
+        StoredCredential::Tombstoned(tombstone) => {
+            let actual_key = CredentialKey::new(tombstone.credential_key())
                 .map_err(|_| CredentialSlotResolveError::InvalidState)?;
+            if tombstone.credential_id() != head.credential_id() {
+                return Err(CredentialSlotResolveError::InvalidState);
+            }
             if actual_key != request.expected_key {
                 return Err(CredentialSlotResolveError::WrongCredentialKey);
             }
-
-            let capabilities = registry
-                .capabilities_of(actual_key.as_str())
-                .ok_or(CredentialSlotResolveError::InvalidState)?;
-            if !capabilities.contains(request.required_capabilities) {
-                return Err(CredentialSlotResolveError::MissingCapabilities);
-            }
-            match classify_use(operational_head.status()) {
-                CredentialUseAvailability::Admit => {},
-                CredentialUseAvailability::RefreshCrossing => {
-                    return Ok(SlotAttempt::RefreshCrossing);
-                },
-                CredentialUseAvailability::Denied(denial) => return Err(denied(denial)),
-            }
-            if head.reauth_required() {
-                return Err(CredentialSlotResolveError::ReauthRequired);
-            }
-
-            // Only after the owner-qualified secret-free checks pass may the
-            // layered store decrypt material. Re-check the head identity and
-            // ordering tuple so a concurrent mutation cannot swap the value
-            // validated above for a different projection.
-            let (stored, status) =
-                store
-                    .get_with_operation_status(&selector)
-                    .await
-                    .map_err(|error| match error {
-                        CredentialPersistenceError::NotFound => {
-                            CredentialSlotResolveError::NotFound
-                        },
-                        CredentialPersistenceError::Unavailable
-                        | CredentialPersistenceError::OutcomeUnknown => {
-                            CredentialSlotResolveError::Unavailable
-                        },
-                        _ => CredentialSlotResolveError::InvalidState,
-                    })?;
-            let stored = match stored {
-                StoredCredential::Live(stored) => stored,
-                StoredCredential::Tombstoned(tombstone) => {
-                    let actual_key = CredentialKey::new(tombstone.credential_key())
-                        .map_err(|_| CredentialSlotResolveError::InvalidState)?;
-                    if tombstone.credential_id() != head.credential_id() {
-                        return Err(CredentialSlotResolveError::InvalidState);
-                    }
-                    if actual_key != request.expected_key {
-                        return Err(CredentialSlotResolveError::WrongCredentialKey);
-                    }
-                    return Err(CredentialSlotResolveError::Revoked);
-                },
-            };
-            if stored.credential_id() != head.credential_id()
-                || stored.credential_key() != head.credential_key()
-                || stored.version() != head.version()
-                || stored.material_epoch() != head.material_epoch()
-                || stored.state_kind() != head.state_kind()
-                || stored.state_version() != head.state_version()
-                || stored.reauth_required() != head.reauth_required()
-            {
-                return Err(CredentialSlotResolveError::InvalidState);
-            }
-
-            // The status read with the material is the admission point for a new
-            // projection. It joins claim state with the aggregate in the same
-            // snapshot as the bytes, so even a valid static secret cannot escape
-            // an unresolved provider-side revocation.
-            use nebula_storage_port::store::CredentialOperationStatus;
-            let status = status.ok_or(CredentialSlotResolveError::InvalidState)?;
-            // The projection is admitted at the use revision read with the
-            // bytes — never at the earlier head's.
-            let admission_epoch = match classify_use(status) {
-                CredentialUseAvailability::Admit => match status {
-                    CredentialOperationStatus::Open {
-                        material_epoch,
-                        admission_epoch,
-                        ..
-                    } if material_epoch == stored.material_epoch() => admission_epoch,
-                    _ => return Err(CredentialSlotResolveError::InvalidState),
-                },
-                // A refresh began after the head check: wait for it and re-read.
-                CredentialUseAvailability::RefreshCrossing => {
-                    return Ok(SlotAttempt::RefreshCrossing);
-                },
-                CredentialUseAvailability::Denied(denial) => return Err(denied(denial)),
-            };
-
-            let inner = ops
-                .project_guard(
-                    actual_key.as_str(),
-                    stored.data(),
-                    stored.state_kind(),
-                    stored.state_version(),
-                )
-                .map_err(|error| match error {
-                    // Envelope refusals keep their distinct, secret-free
-                    // classification — never collapsed into `InvalidState`.
-                    CredentialServiceError::StateEnvelopeRefused(envelope) => {
-                        CredentialSlotResolveError::StoredStateRefused(envelope)
-                    },
-                    _ => CredentialSlotResolveError::InvalidState,
-                })?;
-            let metadata = CredentialGuardMetadata {
-                credential_id: request.credential_id,
-                credential_key: actual_key,
-                material_epoch: stored.material_epoch().get() as u64,
-                admission_epoch: admission_epoch.get() as u64,
-                revision: stored.version().get() as u64,
-                scope: Some(request.scope.durable_owner_scope()),
-            };
-
-            tracing::debug!(
-                credential.key = metadata.credential_key().as_str(),
-                credential.material_epoch = metadata.material_epoch(),
-                credential.admission_epoch = metadata.admission_epoch(),
-                credential.revision = metadata.revision(),
-                "credential projected for slot"
-            );
-            Ok(SlotAttempt::Projected(ErasedCredentialGuard::new(
-                inner, metadata,
-            )))
-        }
+            return Err(CredentialSlotResolveError::Revoked);
+        },
+    };
+    if stored.credential_id() != head.credential_id() {
+        return Err(CredentialSlotResolveError::InvalidState);
     }
+    if stored.credential_key() != head.credential_key()
+        || stored.version() != head.version()
+        || stored.material_epoch() != head.material_epoch()
+        || stored.state_kind() != head.state_kind()
+        || stored.state_version() != head.state_version()
+        || stored.reauth_required() != head.reauth_required()
+    {
+        return Ok(SlotAttempt::RowMoved);
+    }
+
+    // The status read with the material is the admission point for a new
+    // projection. It joins claim state with the aggregate in the same
+    // snapshot as the bytes, so even a valid static secret cannot escape
+    // an unresolved provider-side revocation.
+    use nebula_storage_port::store::CredentialOperationStatus;
+    let status = status.ok_or(CredentialSlotResolveError::InvalidState)?;
+    // The projection is admitted at the use revision read with the
+    // bytes — never at the earlier head's.
+    let admission_epoch = match classify_use(status) {
+        CredentialUseAvailability::Admit => match status {
+            CredentialOperationStatus::Open {
+                material_epoch,
+                admission_epoch,
+                ..
+            } if material_epoch == stored.material_epoch() => admission_epoch,
+            _ => return Err(CredentialSlotResolveError::InvalidState),
+        },
+        // A refresh began after the head check: wait for it and re-read.
+        CredentialUseAvailability::RefreshCrossing => {
+            return Ok(SlotAttempt::RefreshCrossing);
+        },
+        CredentialUseAvailability::Denied(denial) => return Err(denied(denial)),
+    };
+
+    let inner = ops
+        .project_guard(
+            actual_key.as_str(),
+            stored.data(),
+            stored.state_kind(),
+            stored.state_version(),
+        )
+        .map_err(|error| match error {
+            // Envelope refusals keep their distinct, secret-free
+            // classification — never collapsed into `InvalidState`.
+            CredentialServiceError::StateEnvelopeRefused(envelope) => {
+                CredentialSlotResolveError::StoredStateRefused(envelope)
+            },
+            _ => CredentialSlotResolveError::InvalidState,
+        })?;
+    let metadata = CredentialGuardMetadata {
+        credential_id: request.credential_id,
+        credential_key: actual_key,
+        material_epoch: stored.material_epoch().get() as u64,
+        admission_epoch: admission_epoch.get() as u64,
+        revision: stored.version().get() as u64,
+        scope: Some(request.scope.durable_owner_scope()),
+    };
+
+    tracing::debug!(
+        credential.key = metadata.credential_key().as_str(),
+        credential.material_epoch = metadata.material_epoch(),
+        credential.admission_epoch = metadata.admission_epoch(),
+        credential.revision = metadata.revision(),
+        "credential projected for slot"
+    );
+    Ok(SlotAttempt::Projected(ErasedCredentialGuard::new(
+        inner, metadata,
+    )))
 }
 
 /// Secret-free ordering metadata attached to a resolved credential guard.

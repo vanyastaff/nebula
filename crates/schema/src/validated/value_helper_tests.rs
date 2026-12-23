@@ -120,6 +120,43 @@ fn undeclared_paths_preserve_empty_and_escaped_keys_across_stages() {
 }
 
 #[test]
+fn an_open_object_takes_any_key_and_a_declared_one_does_not() {
+    let row = || Property::object(field_key!("row"));
+    let schema = Schema::builder()
+        .property(Property::list(field_key!("rows")).item(row()))
+        .property(
+            Property::list(field_key!("keys"))
+                .item(row().property(Property::string(field_key!("field")))),
+        )
+        .build()
+        .unwrap();
+    let first = |data| {
+        let values = AuthoredValue::from_data(data).unwrap();
+        schema
+            .first_undeclared_path_outside_open_objects(&values)
+            .map(|path| path.as_str().to_owned())
+    };
+    assert_eq!(
+        first(json!({"rows": [{"a": {"b": 1}}], "keys": [{"field": "a"}]})),
+        None
+    );
+    assert_eq!(
+        first(json!({"rows": [{"a": 1}], "keys": [{"other": "a"}]})).as_deref(),
+        Some("/keys/0/other")
+    );
+    assert_eq!(first(json!({"row": []})).as_deref(), Some("/row"));
+
+    let any_key = AuthoredValue::from_data(json!({"a": 1})).unwrap();
+    assert_eq!(
+        ValidSchema::empty()
+            .first_undeclared_path_outside_open_objects(&any_key)
+            .unwrap()
+            .as_str(),
+        "/a"
+    );
+}
+
+#[test]
 fn undeclared_paths_walk_list_payloads_and_reject_extra_mode_keys() {
     let schema = Schema::builder()
         .property(Property::list(field_key!("rows")).item(Property::object(field_key!("row"))))

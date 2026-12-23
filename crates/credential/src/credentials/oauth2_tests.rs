@@ -10,11 +10,9 @@ use std::{
 
 use nebula_storage_port::SecretBytes;
 
-// Trait names referenced only by the tests now that `#[credential]`
-// generates the trait impls via absolute paths: `Credential` (KEY /
-// Properties), `CredentialLifecycle` (policy), and the capability
-// sub-traits exercised by `assert_oauth2_capabilities`.
-use crate::{AuthPattern, Component, Credential, CredentialLifecycle, Interactive, Refreshable};
+// Only the tests name these traits: `#[credential]` generates the impls via
+// absolute paths.
+use crate::{AuthPattern, Component, Credential, Interactive, Refreshable};
 
 use super::*;
 
@@ -168,31 +166,6 @@ fn make_state() -> OAuth2State {
 #[test]
 fn key_is_oauth2() {
     assert_eq!(OAuth2Credential::KEY, "oauth2");
-}
-
-#[test]
-fn lifecycle_policy_reflects_refresh_token_presence() {
-    // With a refresh token the runtime can renew non-interactively.
-    let with_token = make_state();
-    let p = OAuth2Credential::policy(&with_token);
-    assert_eq!(p.refresh, RefreshStrategy::RefreshToken);
-    assert_eq!(p.revoke, RevokeStrategy::None);
-    assert!(p.is_auto_renewable());
-    assert!(p.is_expiring());
-
-    // Without a refresh token the credential must re-acquire (the refresh
-    // path would return ReauthRequired).
-    let mut without = make_state();
-    without.refresh_token = None;
-    let p2 = OAuth2Credential::policy(&without);
-    assert_eq!(
-        p2.refresh,
-        RefreshStrategy::ReAcquire {
-            from: None,
-            interactive: true
-        }
-    );
-    assert!(!p2.is_auto_renewable());
 }
 
 // Capability membership names only the implemented provider paths.
@@ -440,10 +413,6 @@ async fn expired_client_credentials_without_refresh_token_repeat_exchange() {
     let projected = OAuth2Credential::project(&state);
     assert!(!format!("{projected:?}").contains("client_credentials.v1"));
     assert!(!format!("{state:?}").contains("client_credentials.v1"));
-    assert_eq!(
-        OAuth2Credential::policy(&state).refresh,
-        RefreshStrategy::RefreshToken
-    );
 
     let saw_saved_material = Arc::new(AtomicBool::new(false));
     let transport = Arc::new(InspectingClientCredentialsRefresh {

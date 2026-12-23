@@ -17,7 +17,7 @@ use crate::{
         resolve_dynamic_loader_key, resolve_dynamic_loader_path, resolve_select_loader_key,
         resolve_select_loader_path,
     },
-    value::{AuthoredValue, ValuePath, ValueTree},
+    value::{AuthoredValue, ResolvedValue, ValuePath, ValueTree},
 };
 
 mod output;
@@ -783,6 +783,17 @@ impl ValidSchema {
         }
     }
 
+    /// The data as its consumer gets it: read aliases folded, transformers
+    /// applied, declared secrets protected. Nothing is validated, so the data may
+    /// be a part of the input.
+    ///
+    /// # Errors
+    /// Returns an error for data deeper than the value limit, or a transformer
+    /// that does not keep a secret a string.
+    pub fn prepare_data(&self, data: serde_json::Value) -> Result<ResolvedValue, ValidationError> {
+        values::prepare_data(self, data)
+    }
+
     /// The path of the first value key that no field of this schema declares —
     /// the closed-set query, walked through nested objects, list
     /// items, and a union's active variant payload (`mode`/`value` are structural
@@ -803,7 +814,21 @@ impl ValidSchema {
     /// that every key is undeclared.
     #[must_use]
     pub fn first_undeclared_path<E>(&self, values: &ValueTree<E>) -> Option<ValuePath> {
-        first_undeclared_in_level(self.properties(), values.as_object()?, &ValuePath::root())
+        first_undeclared_in_level(self.properties(), values.as_object()?, KeySet::Closed)
+    }
+
+    /// Like [`first_undeclared_path`](Self::first_undeclared_path), but an object
+    /// property that declares no fields takes any key.
+    ///
+    /// Such a property describes a record whose keys only its consumer knows, such
+    /// as a row of data, so there is no declared key that an author could have
+    /// misspelled. The top level stays closed even when it declares nothing.
+    #[must_use]
+    pub fn first_undeclared_path_outside_open_objects<E>(
+        &self,
+        values: &ValueTree<E>,
+    ) -> Option<ValuePath> {
+        first_undeclared_in_level(self.properties(), values.as_object()?, KeySet::OpenObjects)
     }
 
     /// Whether this schema is a concrete [`Record`](SchemaKind::Record), the
@@ -1486,17 +1511,26 @@ enum UndeclaredEntry<'a, E> {
     Unknown(ValuePath),
 }
 
+/// How an object property that declares no fields treats its keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeySet {
+    /// Every key is undeclared.
+    Closed,
+    /// Any key is fine.
+    OpenObjects,
+}
+
 /// Iterative depth-first traversal avoids both a recursive stack overflow and
 /// treating a depth cutoff as evidence that all keys were declared.
 fn first_undeclared_in_level<E>(
     fields: &[Property],
     properties: &IndexMap<String, ValueTree<E>>,
-    path: &ValuePath,
+    keys: KeySet,
 ) -> Option<ValuePath> {
     let mut pending = vec![UndeclaredEntry::Level {
         fields,
         properties,
-        path: path.clone(),
+        path: ValuePath::root(),
     }];
     while let Some(entry) = pending.pop() {
         match entry {
@@ -1524,6 +1558,8 @@ fn first_undeclared_in_level<E>(
                 }
             },
             UndeclaredEntry::Property { field, value, path } => match (field, value) {
+                (Property::Object(object), ValueTree::Object(_))
+                    if keys == KeySet::OpenObjects && object.fields.is_empty() => {},
                 (Property::Object(object), ValueTree::Object(properties)) => {
                     pending.push(UndeclaredEntry::Level {
                         fields: &object.fields,

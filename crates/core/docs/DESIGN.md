@@ -87,7 +87,7 @@
 
 Частично затронут, но как **словарь, а не как реализация**. Канонический дом, который consume-ит rewrite:
 
-- `auth.rs` — `AuthScheme`/`AuthPattern`/Sensitive-Public дихотомия, на которой стоит scheme-enum/Protocol-модель, `SchemeFactory` и hot-swap из `nebula-credential` (ADR-0088/0092).
+- `auth.rs` — `AuthScheme`/`AuthPattern`/Sensitive-Public дихотомия, на которой стоят схемы и их семейства в `nebula-credential` (ADR-0088/0092).
 - `dependencies.rs` — `SlotField`/`SlotKind` = словарь slot-bindings и bind-population (M12.4, `nebula-resource`).
 - `accessor.rs` + `guard.rs` — `CredentialAccessor`/`RefreshCoordinator` + guard-трейты = seam для hot-swap handles и framework-owned acquire loop (ADR-0093/topology).
 

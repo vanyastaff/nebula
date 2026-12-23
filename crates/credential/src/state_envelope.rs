@@ -199,8 +199,8 @@ pub enum StateEnvelopeError {
 /// module: only [`decode_state_payload`] produces it and only
 /// [`crate::state_envelope::StateBody::into_state`] consumes it, so typed reinterpretation of
 /// generic state stays confined to the wire-format owner (the architecture
-/// ratchet in `tests/refresh_routing_architecture.rs` forbids the resolver
-/// from round-tripping generic state through a cleartext `serde_json::Value`).
+/// ratchet in `tests/refresh_routing_architecture.rs` forbids the refresh
+/// path from round-tripping generic state through a cleartext `serde_json::Value`).
 pub(crate) struct StateBody<'a>(&'a [u8]);
 
 impl StateBody<'_> {
@@ -351,11 +351,6 @@ mod tests {
             <crate::OAuth2State as StateWireFingerprint>::SCHEMA_FINGERPRINT,
             0x3ef6_0bc8_24fe_22ee,
             "OAuth2State"
-        );
-        assert_eq!(
-            <crate::NoCredentialState as StateWireFingerprint>::SCHEMA_FINGERPRINT,
-            0xcbf2_9ce4_8422_2325,
-            "NoCredentialState"
         );
     }
 

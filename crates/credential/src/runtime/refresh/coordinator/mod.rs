@@ -6,7 +6,7 @@
 //! `RefreshCoordinator` composes:
 //!
 //! - **L1** -- `super::l1::L1RefreshCoalescer` (in-process oneshot coalesce
-//!   + per-credential circuit breaker + global concurrency semaphore).
+//!   + global concurrency semaphore).
 //! - **L2** -- `Arc<dyn nebula_storage_port::store::RefreshClaimStore>` (durable CAS-based claim
 //!   with TTL + heartbeat).
 //!
@@ -40,17 +40,8 @@ use super::{
     metrics::RefreshCoordMetrics,
 };
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "staged landing (#998 link d): the K3 command runtime (link e) dispatches through it"
-    )
-)]
-mod circuit;
 mod config;
 
-pub(crate) use circuit::RefreshDispatchCircuit;
 pub use config::{ConfigError, RefreshCoordConfig};
 mod errors;
 mod lease;
@@ -486,17 +477,12 @@ impl RefreshCoordinator {
 
         // Global rate-limit gate (audit B6 / wave-2 regression).
         //
-        // Wave-2 introduced this typed entry point but silently bypassed
-        // the L1 global concurrency semaphore (`refresh_semaphore`,
-        // default 32 permits). Per-credential L1 coalescing alone does
-        // not bound the case where many *distinct* credentials expire
-        // near-simultaneously -- e.g. on a daily TTL boundary or after
-        // a replica restart with stale tokens -- and a 200-credential
-        // expiry burst would issue 200 concurrent IdP POSTs, recreating
-        // the cascading-429 / refresh-storm pattern the cap is meant to
-        // prevent. Only the legacy `String`-id refresh path in
-        // `resolver/mod.rs` (since deleted) consumed permits, so
-        // typed callers were unprotected.
+        // Take a permit from the L1 global concurrency semaphore
+        // (`refresh_semaphore`, default 32). Per-credential L1 coalescing
+        // alone does not bound the case where many *distinct* credentials
+        // expire near-simultaneously -- e.g. on a daily TTL boundary or after
+        // a replica restart with stale tokens -- and a 200-credential expiry
+        // burst would issue 200 concurrent IdP POSTs.
         //
         // Acquired AFTER `try_refresh` (Winner-only -- Waiters already
         // park on the oneshot above and do not need a permit) and BEFORE
@@ -972,47 +958,6 @@ impl RefreshCoordinator {
                 }
             }
         })
-    }
-
-    /// Record a refresh failure for the resolver-owned L1 circuit breaker.
-    pub(crate) fn record_failure(&self, credential_id: &str) {
-        self.l1.record_failure(credential_id);
-    }
-
-    /// Record a refresh success for the resolver-owned L1 circuit breaker.
-    pub(crate) fn record_success(&self, credential_id: &str) {
-        self.l1.record_success(credential_id);
-    }
-
-    /// Report whether the resolver-owned per-credential circuit is open.
-    pub(crate) fn is_circuit_open(&self, credential_id: &str) -> bool {
-        self.l1.is_circuit_open(credential_id)
-    }
-
-    /// Bind the local transport circuit to one exact tenant-qualified selector.
-    ///
-    /// The key is length-prefixed so no owner/credential pair can alias
-    /// another tenant's circuit.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "staged landing (#998 link d): the K3 command runtime (link e) is the caller"
-        )
-    )]
-    pub(crate) fn dispatch_circuit(
-        &self,
-        selector: &CredentialSelector,
-        min_retry_backoff: Duration,
-    ) -> RefreshDispatchCircuit {
-        let owner = selector.owner().as_str();
-        let key = format!("{}:{owner}:{}", owner.len(), selector.credential_id());
-        RefreshDispatchCircuit::new(
-            self.l1.clone(),
-            key,
-            min_retry_backoff,
-            self.metrics.circuit.clone(),
-        )
     }
 }
 

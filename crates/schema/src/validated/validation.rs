@@ -459,12 +459,28 @@ impl Checks {
         if rules.is_empty() {
             return;
         }
-        if contains_expression(value) {
-            self.result
-                .pending
-                .push(PendingValidation::Value { path: path.clone() });
-            return;
-        }
+        // The context knows which paths wait for an expression, so a rule over
+        // paths may have its answer already. A rule over the whole value has not.
+        let unresolved = contains_expression(value);
+        let contextual: Vec<Rule>;
+        let rules = if unresolved {
+            contextual = rules
+                .iter()
+                .filter(|rule| reads_only_context(rule))
+                .cloned()
+                .collect();
+            if contextual.len() < rules.len() {
+                self.result
+                    .pending
+                    .push(PendingValidation::Value { path: path.clone() });
+            }
+            if contextual.is_empty() {
+                return;
+            }
+            contextual.as_slice()
+        } else {
+            rules
+        };
         // A malformed or inactive secret-bearing subtree may have no Secret
         // tags. Declarations still govern disclosure and diagnostic custody.
         let protected = declarations
@@ -472,7 +488,9 @@ impl Checks {
             .any(crate::context::field_subtree_has_secret)
             || value.first_secret_path().is_some();
         tracing::Span::current().record("protected", protected);
-        let input = if protected {
+        let input = if unresolved {
+            Ok(RuleInput(Value::Null))
+        } else if protected {
             match secret_rule_access(rules, self.mode) {
                 Ok(SecretRuleAccess::ContextOnly) => Ok(RuleInput(Value::Null)),
                 Ok(SecretRuleAccess::Value) => RuleInput::new(value),
@@ -599,6 +617,23 @@ fn absent_for_required<E>(field: &Property, value: Option<&ValueTree<E>>) -> boo
         (Property::List(_), ValueTree::List(items)) => items.is_empty(),
         _ => false,
     }
+}
+
+/// Whether every part of `rule` is a predicate, which reads a path of the context
+/// and never the value the rule is attached to.
+fn reads_only_context(rule: &Rule) -> bool {
+    let mut nodes = vec![rule.root()];
+    while let Some(rule) = nodes.pop() {
+        match rule.view() {
+            nebula_validator::RuleView::Predicate(_) => {},
+            nebula_validator::RuleView::All(children)
+            | nebula_validator::RuleView::Any(children) => nodes.extend(children),
+            nebula_validator::RuleView::Not(inner)
+            | nebula_validator::RuleView::Described { inner, .. } => nodes.push(inner),
+            _ => return false,
+        }
+    }
+    true
 }
 
 pub(super) fn contains_expression<E>(value: &ValueTree<E>) -> bool {

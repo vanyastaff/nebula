@@ -674,7 +674,7 @@ impl nebula_error::ActivationDiagnostics for WorkflowError {
                 connection_path(&details.from_node, &details.to_node),
                 "an output schema assignable to the consumer's input schema".to_owned(),
                 join_or_sentinel(&details.incompatibilities),
-                "set parameters on the consumer node, or align the producer output with its input",
+                "align the producer output with the consumer input, or set parameters on the consumer node when its input has fields",
             ),
             Self::PortSchemaUndecidable(details) => diagnostic(
                 "WORKFLOW:PORT_SCHEMA_UNDECIDABLE",

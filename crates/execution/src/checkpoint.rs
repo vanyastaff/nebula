@@ -81,6 +81,9 @@ pub enum OutputWithheld {
         /// Most bytes a value carries.
         limit: usize,
     },
+    /// The ports of the node carry different outputs, and a node hands on one.
+    #[error("its ports carry different values, and the engine hands on one value of a node")]
+    PortsDiffer,
     /// The output is of a kind this engine does not know.
     #[error("it is of a kind this engine does not support")]
     Unsupported,
@@ -165,6 +168,7 @@ mod tests {
                 actual: 2,
                 limit: 1,
             },
+            OutputWithheld::PortsDiffer,
             OutputWithheld::Unsupported,
         ] {
             let evidence = NodeCheckpoint::TimerCompleted {

@@ -33,9 +33,7 @@ pub struct LeaseLifecycleConfig {
     pub policy: RenewalPolicy,
     /// Hard upper bound on a single `renew` / `revoke` call. Protects
     /// the single scheduler task from a hung backend monopolising the
-    /// loop and starving other due leases. Mirrors the 30s framework
-    /// timeout used elsewhere in `nebula-engine` (see
-    /// `CredentialResolver::perform_refresh`). On elapsed the call is
+    /// loop and starving other due leases. On elapsed the call is
     /// treated as `ProviderError::Unavailable` — the standard backoff
     /// schedule applies.
     pub provider_call_timeout: Duration,

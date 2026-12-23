@@ -93,7 +93,6 @@ tracing-subscriber = { version = "0.3.23", default-features = false }
 
 # Concurrency and synchronization
 dashmap = { version = "6.1.0", default-features = false }
-lru = { version = "0.19.2", default-features = false }
 parking_lot = { version = "0.13.0", default-features = false }
 moka = { version = "0.12", default-features = false }
 arc-swap = "1.9"

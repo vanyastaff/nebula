@@ -692,6 +692,82 @@ fn root_rule_error_path_snapshot() {
     "###);
 }
 
+/// `data` is an expression. A root rule that reads it waits; a rule that reads
+/// only what is written already has its answer.
+#[test]
+fn an_expression_defers_only_the_rules_that_read_it() {
+    let set = |key: &str| Rule::predicate(Predicate::Set(ValuePath::root().push(key))).unwrap();
+    let validate = |rule: Rule, values: serde_json::Value| {
+        let schema = Schema::builder()
+            .property(Property::json(fk("data")))
+            .property(Property::string(fk("name")))
+            .root_rule(rule)
+            .build()
+            .unwrap();
+        schema.validate(AuthoredValue::from_template_json(values).unwrap())
+    };
+    let root_is_pending =
+        |values: &ValidValues| values.pending().iter().any(|check| check.path().is_root());
+
+    let waits = validate(set("data"), json!({"data": "{{ $input }}"})).unwrap();
+    assert!(root_is_pending(&waits));
+    let holds = validate(
+        set("name"),
+        json!({"data": "{{ $input }}", "name": "orders"}),
+    )
+    .unwrap();
+    assert!(!root_is_pending(&holds));
+    let broken = validate(set("name"), json!({"data": "{{ $input }}"})).unwrap_err();
+    assert!(
+        broken
+            .errors()
+            .any(|error| error.path().to_string() == "/name")
+    );
+
+    // A rule of several parts waits only while its answer is open.
+    let either = || Rule::any([set("name"), set("data")]).unwrap();
+    let both = || Rule::all([set("name"), set("data")]).unwrap();
+    let without_name = || json!({"data": "{{ $input }}"});
+    let with_name = || json!({"data": "{{ $input }}", "name": "orders"});
+    assert!(root_is_pending(
+        &validate(either(), without_name()).unwrap()
+    ));
+    assert!(!root_is_pending(&validate(either(), with_name()).unwrap()));
+    assert!(root_is_pending(&validate(both(), with_name()).unwrap()));
+    assert!(validate(both(), without_name()).is_err());
+
+    // A rule over the whole value waits for all of it.
+    let whole = validate(Rule::unique_by("id").unwrap(), with_name()).unwrap();
+    assert!(
+        matches!(whole.pending(), [.., PendingValidation::Value { path }] if path.is_root()),
+        "{:?}",
+        whole.pending()
+    );
+}
+
+#[test]
+fn prepared_data_is_what_the_consumer_gets() {
+    let row = Property::object(fk("row")).property(
+        Property::string(fk("port"))
+            .read_alias("label")
+            .unwrap()
+            .with_transformer(Transformer::Lowercase),
+    );
+    let schema = Schema::builder()
+        .property(Property::list(fk("rules")).item(row))
+        .property(Property::string(fk("name")).required())
+        .build()
+        .unwrap();
+    // `name` is missing: this is not a validation.
+    let prepared = schema
+        .prepare_data(json!({"rules": [{"label": "Paid"}, {"port": "{{ 1 }}"}]}))
+        .unwrap();
+    assert_eq!(
+        prepared.to_json(),
+        json!({"rules": [{"port": "paid"}, {"port": "{{ 1 }}"}]})
+    );
+}
+
 #[test]
 fn nested_required_when_is_enforced_not_fail_open() {
     use nebula_validator::Predicate;
