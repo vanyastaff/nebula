@@ -449,6 +449,9 @@ where
             crate::runtime::admission::SuspendTransition::Suspended { .. }
         ) {
             self.phase_changed.notify_waiters();
+            // As a taint does: an acquire that waits for the previous instance
+            // to close is refused now, not when that close ends.
+            self.sole_instance.wake_waiting();
         }
         transition
     }

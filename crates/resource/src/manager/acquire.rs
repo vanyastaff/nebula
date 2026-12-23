@@ -201,8 +201,12 @@ impl Manager {
                 // typed `Error` kind the engine uses for park/reschedule
                 // decisions (`Backpressure`, `Transient`, `Revoked`). Only the
                 // shutdown guard ran above; a tainted or suspended row is
-                // refused by the acquire itself.
-                if let Err(unavailable) = managed.try_reserve_gate() {
+                // refused by the acquire itself, with its own reason, however
+                // busy the leases it admitted before keep it.
+                if let Err(unavailable) = managed.try_reserve_gate()
+                    && !managed.is_tainted()
+                    && managed.credential_suspension().is_none()
+                {
                     tracing::debug!(
                         target: "nebula.resource",
                         %key,
