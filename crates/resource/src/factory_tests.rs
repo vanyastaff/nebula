@@ -6,7 +6,9 @@ use std::{
     },
 };
 
-use nebula_core::{Dependencies, ResourceKey, ResourceRequirement, resource_key};
+#[cfg(feature = "rotation")]
+use nebula_core::ResourceKey;
+use nebula_core::{Dependencies, ResourceRequirement, resource_key};
 use nebula_error::{Classify, ErrorCategory};
 use nebula_expression::ExpressionEngine;
 

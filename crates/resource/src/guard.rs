@@ -32,9 +32,11 @@ use crate::{
     release_queue::ReleaseSubmission,
     resource::Provider,
     runtime::{
-        acquire_loop::release_entry,
+        acquire_loop::{OwnedEntry, release_entry},
         admission::AdmissionGeneration,
+        lease_budget::QueuedPermit,
         managed::{EntryOf, ManagedResource},
+        sole_instance::InstanceClaim,
     },
     topology::Topology,
     topology_tag::TopologyTag,
@@ -111,6 +113,9 @@ pub(crate) type DrainTrackers = (DrainTracker, DrainTracker);
 pub struct ResourceGuard<R: Provider> {
     // Only consuming release or Drop takes this entry; usable guards are live.
     entry: Option<EntryOf<R>>,
+    /// Goes back with the entry (see
+    /// [`sole_instance`](crate::runtime::sole_instance)).
+    claim: InstanceClaim,
     managed: Arc<ManagedResource<R>>,
     permit: Option<OwnedSemaphorePermit>,
     checkout_epoch: u64,
@@ -131,7 +136,7 @@ pub struct ResourceGuard<R: Provider> {
     created: bool,
     /// The row-gate permit of a managed row attempt's checkout; freed with
     /// the topology permit when the release settles.
-    row_slot: Option<OwnedSemaphorePermit>,
+    row_slot: Option<QueuedPermit>,
 }
 
 /// A cooperative notice that the row a lease came from stopped admitting
@@ -234,7 +239,7 @@ pub(crate) struct GuardIdentity {
 impl<R: Provider> ResourceGuard<R> {
     pub(crate) fn new(
         managed: Arc<ManagedResource<R>>,
-        entry: EntryOf<R>,
+        (entry, claim): OwnedEntry<R>,
         checkout_epoch: u64,
         permit: Option<OwnedSemaphorePermit>,
         generation: u64,
@@ -247,6 +252,7 @@ impl<R: Provider> ResourceGuard<R> {
         Self {
             admission,
             entry: Some(entry),
+            claim,
             managed,
             permit,
             checkout_epoch,
@@ -281,7 +287,7 @@ impl<R: Provider> ResourceGuard<R> {
     /// Hands a managed row attempt's row-gate permit to the lease. The
     /// permit is freed when the release settles, after the topology permit,
     /// so a caller woken by the gate finds the checkout capacity free.
-    pub(crate) fn with_row_slot(mut self, permit: OwnedSemaphorePermit) -> Self {
+    pub(crate) fn with_row_slot(mut self, permit: QueuedPermit) -> Self {
         self.row_slot = Some(permit);
         self
     }
@@ -514,7 +520,7 @@ impl<R: Provider> ResourceGuard<R> {
     }
 
     fn enqueue_release(&mut self) -> Option<Result<ReleaseSubmission, crate::Error>> {
-        let entry = self.entry.take()?;
+        let owned = (self.entry.take()?, std::mem::take(&mut self.claim));
         self.hold_watchdog.take();
         let metrics = self.metrics.take();
         let settlement = ReleaseSettlement {
@@ -536,7 +542,7 @@ impl<R: Provider> ResourceGuard<R> {
                 if let Some(metrics) = &metrics {
                     metrics.record_release();
                 }
-                let outcome = release_entry(managed, entry, checkout_epoch, tainted, metrics).await;
+                let outcome = release_entry(managed, owned, checkout_epoch, tainted, metrics).await;
                 settlement.complete(outcome.is_err());
                 outcome
             })
@@ -573,7 +579,7 @@ where
 struct ReleaseSettlement {
     permit: Option<OwnedSemaphorePermit>,
     /// Freed after `permit` (see [`ResourceGuard::with_row_slot`]).
-    row_slot: Option<OwnedSemaphorePermit>,
+    row_slot: Option<QueuedPermit>,
     drain_counters: Option<DrainTrackers>,
     event_bus: Option<Arc<EventBus<ResourceEvent>>>,
     metrics: Option<ResourceOpsMetrics>,

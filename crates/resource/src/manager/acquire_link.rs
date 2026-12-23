@@ -18,7 +18,7 @@
 
 use std::{sync::Arc, time::Duration, time::Instant};
 
-use nebula_core::context::Context as _;
+use nebula_core::{ResourceKey, context::Context as _};
 
 use super::{
     AdmissionLink, InFlightCounter, Manager, StrictReading,
@@ -34,7 +34,7 @@ use crate::{
     options::AcquireOptions,
     registry::ManagedHandle as _,
     resource::Provider,
-    runtime::managed::ManagedResource,
+    runtime::{admission::AdmissionGeneration, managed::ManagedResource},
     topology::Topology,
 };
 
@@ -99,7 +99,9 @@ impl AcquireLink {
     /// generation. Then the recovery gate, `dispatch` outside every lock,
     /// and the hand-out check against the captured generation (I1–I3, I7 in
     /// the [`manager`](crate::manager) module docs). `started` is when the
-    /// caller's acquire began, for the wait metrics.
+    /// caller's acquire (or row attempt) began, before any wait for a rate
+    /// limit or a free lease: the wait metrics and the slow-acquire log
+    /// measure what the caller waited.
     ///
     /// # Errors
     ///
@@ -124,68 +126,9 @@ impl AcquireLink {
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<ResourceGuard<R>, Error>> + Send,
     {
-        // Pre-count this acquire on both the manager-wide and per-resource
-        // in-flight trackers, from the moment `lookup()` succeeds. RAII
-        // decrements + notifies on every failure / cancel / panic path; on
-        // success the slot is handed off to the resulting `ResourceGuard` and
-        // held continuously until the guard drops. The `AcqRel` increment here
-        // is strictly before the post-taint re-check below. Two-phase-revoke
-        // invariant: see the `manager` module documentation.
-        let (in_flight, admission) = {
-            // Serialize readiness admission with credential demotion and
-            // promotion. Once this counter is installed under the same gate,
-            // a later replacement may demote the row but cannot retroactively
-            // invalidate an acquire admitted against the preceding material.
-            let _admission = self.admission.lock();
-            let in_flight =
-                InFlightCounter::new(self.drain_tracker.clone(), managed.in_flight_tracker());
-            // Post-count re-check — now that this acquire is reflected in the
-            // per-resource counter `revoke_slot` drains *and* the manager-wide
-            // `drain_tracker` `graceful_shutdown` drains, re-observe both revoke
-            // taint (closes the revoke-vs-acquire TOCTOU) and `shutting_down`
-            // (closes the symmetric shutdown-vs-acquire use-after-drain).
-            self.reject_if_tainted_or_shutting_down_post_count::<R>(&managed)?;
-            // Strict credential admission, phase 2: re-check the installed
-            // material and apply what the read saw (reopen, readmit, suspend)
-            // before the suspension check below reads the gate. See
-            // `strict_admission` and invariant I7.
-            if let (Some(reading), Some(reads)) = (reading, managed.credential_reads.as_deref()) {
-                self.admission.apply_strict_reading_under_admission(
-                    &crate::key_of::<R>(),
-                    &*managed,
-                    reading,
-                    reads,
-                )?;
-            }
-            // A bound credential denying use suspends the row: refuse before
-            // the phase check (a suspended row keeps its phase) and before
-            // the recovery gate (suspension is not backend ill health).
-            if let Some(suspension) = managed.admission.suspension() {
-                return Err(Manager::credential_unavailable_error(
-                    &crate::key_of::<R>(),
-                    suspension.reason(),
-                ));
-            }
-            if !managed.phase().is_accepting() {
-                return Err(Error::backpressure(format!(
-                    "{}: resource is {} and cannot accept acquires",
-                    crate::key_of::<R>(),
-                    managed.phase()
-                ))
-                .with_resource_key(crate::key_of::<R>()));
-            }
-            // Capture the admission generation under the same gate that
-            // publishes and retires it: this lease is admitted under exactly
-            // this generation and observes its closing notice. A row with no
-            // current generation was retired after the checks above could
-            // observe why (a removed or dropped-manager row).
-            let admission = managed
-                .admission
-                .current()
-                .ok_or_else(|| Manager::closed_admission_error::<R>(&managed, None))?;
-            (in_flight, admission)
-        };
-        let gate_admission = admit_through_gate(&managed.recovery_gate)?;
+        let (in_flight, admission, gate_admission) = self
+            .admit::<R>(&managed, reading)
+            .inspect_err(|refusal| self.record_refusal::<R>(refusal))?;
 
         // Publish a `RetryAttempt` event when this acquire is the recovery
         // probe (the CAS-claimed single-probe slot that follows a transient
@@ -253,6 +196,108 @@ impl AcquireLink {
         })
     }
 
+    /// The checks an acquire passes before its checkout starts: see
+    /// [`acquire_admitted`](Self::acquire_admitted).
+    ///
+    /// # Errors
+    ///
+    /// The refusal of whichever check refused.
+    fn admit<R: Provider>(
+        &self,
+        managed: &ManagedResource<R>,
+        reading: Option<&StrictReading>,
+    ) -> Result<(InFlightCounter, Arc<AdmissionGeneration>, GateAdmission), Error> {
+        // Pre-count this acquire on both the manager-wide and per-resource
+        // in-flight trackers, from the moment `lookup()` succeeds. RAII
+        // decrements + notifies on every failure / cancel / panic path; on
+        // success the slot is handed off to the resulting `ResourceGuard` and
+        // held continuously until the guard drops. The `AcqRel` increment here
+        // is strictly before the post-taint re-check below. Two-phase-revoke
+        // invariant: see the `manager` module documentation.
+        let (in_flight, admission) = {
+            // Serialize readiness admission with credential demotion and
+            // promotion. Once this counter is installed under the same gate,
+            // a later replacement may demote the row but cannot retroactively
+            // invalidate an acquire admitted against the preceding material.
+            let _admission = self.admission.lock();
+            let in_flight =
+                InFlightCounter::new(self.drain_tracker.clone(), managed.in_flight_tracker());
+            // Post-count re-check — now that this acquire is reflected in the
+            // per-resource counter `revoke_slot` drains *and* the manager-wide
+            // `drain_tracker` `graceful_shutdown` drains, re-observe both revoke
+            // taint (closes the revoke-vs-acquire TOCTOU) and `shutting_down`
+            // (closes the symmetric shutdown-vs-acquire use-after-drain).
+            self.reject_if_tainted_or_shutting_down_post_count::<R>(managed)?;
+            // Strict credential admission, phase 2: re-check the installed
+            // material and apply what the read saw (reopen, readmit, suspend)
+            // before the suspension check below reads the gate. See
+            // `strict_admission` and invariant I7.
+            if let (Some(reading), Some(reads)) = (reading, managed.credential_reads.as_deref()) {
+                self.admission.apply_strict_reading_under_admission(
+                    &crate::key_of::<R>(),
+                    managed,
+                    reading,
+                    reads,
+                )?;
+            }
+            // A bound credential denying use suspends the row: refuse before
+            // the phase check (a suspended row keeps its phase) and before
+            // the recovery gate (suspension is not backend ill health).
+            if let Some(suspension) = managed.admission.suspension() {
+                return Err(Manager::credential_unavailable_error(
+                    &crate::key_of::<R>(),
+                    suspension.reason(),
+                ));
+            }
+            if !managed.phase().is_accepting() {
+                return Err(Error::backpressure(format!(
+                    "{}: resource is {} and cannot accept acquires",
+                    crate::key_of::<R>(),
+                    managed.phase()
+                ))
+                .with_resource_key(crate::key_of::<R>()));
+            }
+            // Capture the admission generation under the same gate that
+            // publishes and retires it: this lease is admitted under exactly
+            // this generation and observes its closing notice. A row with no
+            // current generation was retired after the checks above could
+            // observe why (a removed or dropped-manager row).
+            let admission = managed
+                .admission
+                .current()
+                .ok_or_else(|| Manager::closed_admission_error::<R>(managed, None))?;
+            (in_flight, admission)
+        };
+        let gate_admission = admit_through_gate(&managed.recovery_gate)?;
+        Ok((in_flight, admission, gate_admission))
+    }
+
+    /// Counts an acquire refused before its checkout started.
+    ///
+    /// Only the error counter: a refusal takes no time worth a wait sample
+    /// (thousands of them would pull the histogram down exactly when the
+    /// resource is in trouble), and one event per refused acquire would push
+    /// the event of its cause (a suspension, an opened recovery gate, a paused
+    /// key) out of the bounded event bus.
+    pub(crate) fn record_refusal<R: Provider>(&self, refusal: &Error) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_acquire_error();
+        }
+        tracing::debug!(
+            resource.key = %crate::key_of::<R>(),
+            error.kind = ?refusal.kind(),
+            "acquire refused before checkout"
+        );
+    }
+
+    /// Reports a managed-call attempt that waited for a free lease of a full
+    /// row until its deadline.
+    pub(crate) fn record_full_row<R: Provider>(&self) {
+        self.admission.emit(ResourceEvent::BackpressureDetected {
+            key: crate::key_of::<R>(),
+        });
+    }
+
     /// The framework acquire loop
     /// ([`ManagedResource::run_acquire_loop`]) bounded by `hook_timeout` and
     /// isolated from a panicking topology hook.
@@ -317,6 +362,24 @@ impl AcquireLink {
         self.admission.shutdown_guard()
     }
 
+    /// Reports a failed checkout: the error counter and its events.
+    pub(crate) fn record_failure(&self, key: &ResourceKey, error: &Error) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_acquire_error();
+        }
+        // Pressure publishes both events, so a subscriber that only cares
+        // about pressure gets a typed one.
+        if matches!(error.kind(), crate::error::ErrorKind::Backpressure) {
+            self.admission
+                .emit(ResourceEvent::BackpressureDetected { key: key.clone() });
+        }
+        self.admission.emit(ResourceEvent::AcquireFailed {
+            key: key.clone(),
+            kind: error.kind().clone(),
+            error: error.to_string(),
+        });
+    }
+
     /// Records acquire success/failure in aggregate metrics, the acquire-wait
     /// histogram, and emits the corresponding [`ResourceEvent`]; also checks
     /// the acquire-slow-log threshold.
@@ -340,27 +403,7 @@ impl AcquireLink {
                     duration: elapsed,
                 });
             },
-            Err(e) => {
-                if let Some(m) = &self.metrics {
-                    m.record_acquire_error();
-                }
-                // `BackpressureDetected` is a topology-pressure signal
-                // (semaphore full, max sessions reached). It is a strict
-                // subset of `AcquireFailed` — we emit both so subscribers
-                // that filter on pressure get a typed event without having
-                // to parse error strings, while the unified
-                // `AcquireFailed` stream remains the canonical "acquire
-                // didn't succeed" feed.
-                if matches!(e.kind(), crate::error::ErrorKind::Backpressure) {
-                    self.admission
-                        .emit(ResourceEvent::BackpressureDetected { key: key.clone() });
-                }
-                self.admission.emit(ResourceEvent::AcquireFailed {
-                    key: key.clone(),
-                    kind: e.kind().clone(),
-                    error: e.to_string(),
-                });
-            },
+            Err(error) => self.record_failure(&key, error),
         }
 
         // Acquire wait-time histogram + waited/timed-out counters. A

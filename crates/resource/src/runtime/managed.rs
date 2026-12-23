@@ -27,6 +27,7 @@ use crate::{
     recovery::RecoveryGate,
     release_queue::ReleaseQueue,
     resource::Provider,
+    runtime::lease_budget::LeaseBudget,
     state::{ResourcePhase, ResourceStatus},
     topology::{
         AdmissionPhase, Load, MaintenanceSchedule, Topology, Unavailable, store::InstanceStore,
@@ -279,11 +280,14 @@ pub struct ManagedResource<R: Provider> {
     /// ([`ResourceHandle`](crate::call::ResourceHandle)): one permit per checkout a
     /// row attempt holds, so attempts queue FIFO for the row's capacity with
     /// nothing checked out rather than failing on a full topology. Sized to
-    /// the topology's [`store_capacity`](Topology::store_capacity) at first
-    /// use and shared by every facade of the row; `None` for a topology
-    /// with no capacity. Interim: a reload that resizes the topology does
-    /// not resize the gate.
-    pub(crate) row_gate: std::sync::OnceLock<Option<Arc<tokio::sync::Semaphore>>>,
+    /// the topology's [`lease_capacity`](Topology::lease_capacity) at first
+    /// use, shared by every facade of the row and handed on to a
+    /// same-identity replacement; `None` for a topology that admits any
+    /// number of leases.
+    pub(crate) row_gate: std::sync::OnceLock<Option<Arc<LeaseBudget>>>,
+    /// Keeps a [single-instance](Topology::single_instance) topology to one
+    /// instance across this row and those it replaced.
+    pub(crate) sole_instance: super::sole_instance::SoleInstance,
 }
 
 impl<R: Provider> std::fmt::Debug for ManagedResource<R> {
@@ -322,6 +326,26 @@ impl<R: Provider> ManagedResource<R> {
         self.store.begin_close();
         self.retained.begin_close();
         self.maintenance.cancellation.cancel();
+        // An acquire that waits for the previous instance to close is refused
+        // now, not when that close ends.
+        self.sole_instance.wake_waiting();
+    }
+
+    /// Why an admitted acquire gets no instance of this row any more: it
+    /// closed, or a credential revoke or suspension landed since. `None`
+    /// while it may still get one.
+    pub(crate) fn serving_refusal(&self) -> Option<crate::Error> {
+        if self.is_tainted() {
+            return Some(crate::Manager::tainted_error::<R>());
+        }
+        if self.store.is_closed() {
+            return Some(crate::Error::cancelled().with_resource_key(crate::key_of::<R>()));
+        }
+        let suspension = self.admission.suspension_if_any()?;
+        Some(crate::Manager::credential_unavailable_error(
+            &crate::key_of::<R>(),
+            suspension.reason(),
+        ))
     }
 
     /// Breaks maintenance ownership when a terminal job is abandoned.
@@ -344,11 +368,15 @@ impl<R: Provider> ManagedResource<R> {
     pub(crate) async fn close_retained(self: &Arc<Self>) -> Result<(), crate::Error> {
         self.begin_close();
         let entries = self.store.close_and_drain().await;
+        let has_idle = !entries.is_empty();
         let mut batch = super::destroy_batch::DestroyBatch::new(
             Arc::clone(self),
             entries,
             crate::TeardownReason::Shutdown,
         );
+        if has_idle {
+            batch.hold(self.unpark_claim());
+        }
         let quiesce =
             crate::hook_guard::guard_author_hook(crate::hook_guard::MAX_TEARDOWN_CEILING, async {
                 self.topology.quiesce().await
@@ -474,6 +502,8 @@ impl<R: Provider> ManagedResource<R> {
         self.tainted.store(true, Ordering::Release);
         self.admission.retire();
         self.phase_changed.notify_waiters();
+        // As in `begin_close`: the revoke waits for the acquires in flight.
+        self.sole_instance.wake_waiting();
     }
 
     /// Returns `true` if [`taint`](Self::taint) has been called.
@@ -585,14 +615,32 @@ where
     }
 
     /// The row gate (see the field docs), created at first use.
-    pub(crate) fn row_gate(&self) -> Option<Arc<tokio::sync::Semaphore>> {
+    pub(crate) fn row_gate(&self) -> Option<Arc<LeaseBudget>> {
         self.row_gate
             .get_or_init(|| {
                 self.topology
-                    .store_capacity()
-                    .map(|capacity| Arc::new(tokio::sync::Semaphore::new(capacity)))
+                    .lease_capacity()
+                    .map(|capacity| Arc::new(LeaseBudget::new(capacity)))
             })
             .clone()
+    }
+
+    /// Takes over what the row identity has already spent from `previous`,
+    /// the registration this one replaces: the topology's lease budget, the
+    /// places its attempts hold at the row gate, the provider's "slow down"
+    /// and the one instance a single-instance row may have open. Called before
+    /// this row is published.
+    pub(crate) fn inherit_from(&self, previous: &Self) {
+        self.topology.inherit_from(&previous.topology);
+        self.rate_limiter.inherit_pauses(&previous.rate_limiter);
+        self.sole_instance.inherit_from(&previous.sole_instance);
+        // An attempt that passed a gate of its own would find the shared
+        // budget spent and be refused instead of waiting its turn.
+        if let (Some(gate), Some(capacity)) = (previous.row_gate(), self.topology.lease_capacity())
+        {
+            gate.resize(capacity);
+            let _already_set = self.row_gate.set(Some(gate));
+        }
     }
 
     /// Sync capacity gate from the topology — an **advisory** yes/no pre-check

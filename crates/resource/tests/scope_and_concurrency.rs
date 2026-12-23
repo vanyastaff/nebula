@@ -363,3 +363,54 @@ async fn pool_replacement_shares_the_identitys_budget() {
     );
     drop((admitted, second));
 }
+
+/// The same type and identity at two scopes are two rows, each with its own
+/// budget: registering the narrower one replaces nothing, so it must not take
+/// over and resize the live Global pool.
+#[tokio::test]
+async fn a_narrower_scope_does_not_take_over_the_global_pools_budget() {
+    let pool = |max_size| {
+        Pooled::<PoolTestResource>::new(
+            nebula_resource::topology::pooled::config::Config {
+                max_size,
+                ..Default::default()
+            },
+            0,
+        )
+    };
+    let mgr = Manager::new();
+    register_pool(&mgr, PoolTestResource::new(), test_config(), pool(2));
+    let workspace = nebula_core::WorkspaceId::new();
+    mgr.register(RegistrationSpec {
+        resource: PoolTestResource::new(),
+        config: test_config(),
+        scope: ScopeLevel::Workspace(workspace),
+        slot_identity: SlotIdentity::Unbound,
+        topology: pool(1),
+        recovery_gate: None,
+        rate_limit: None,
+    })
+    .expect("register the workspace row");
+
+    let in_workspace = ResourceContext::minimal(
+        nebula_core::scope::Scope {
+            workspace_id: Some(workspace),
+            ..Default::default()
+        },
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let _workspace_lease = mgr
+        .acquire::<PoolTestResource>(&in_workspace, &AcquireOptions::default())
+        .await
+        .expect("the workspace row admits its one lease");
+
+    let global = test_ctx();
+    let _first = mgr
+        .acquire::<PoolTestResource>(&global, &AcquireOptions::default())
+        .await
+        .expect("the Global row still admits its first lease");
+    let _second = mgr
+        .acquire::<PoolTestResource>(&global, &AcquireOptions::default())
+        .await
+        .expect("the Global row still admits two leases");
+}

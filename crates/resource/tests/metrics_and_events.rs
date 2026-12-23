@@ -502,6 +502,76 @@ async fn metrics_track_acquire_release_create_destroy() {
     assert_eq!(snap.destroy_total, 1, "remove should record destroy");
 }
 
+fn metered() -> Manager {
+    Manager::with_config(
+        ManagerConfig::default()
+            .with_metrics_registry(Arc::new(nebula_metrics::MetricsRegistry::new())),
+    )
+}
+
+fn register_resident(manager: &Manager, scope: ScopeLevel, gate: Option<Arc<RecoveryGate>>) {
+    manager
+        .register(RegistrationSpec {
+            resource: ResidentTestResource::new(),
+            config: test_config(),
+            scope,
+            slot_identity: SlotIdentity::Unbound,
+            topology: Resident::new(ResidentConfig::default()),
+            recovery_gate: gate,
+            rate_limit: None,
+        })
+        .expect("register");
+}
+
+/// A resource that refuses every acquire must not look quiet: the refusals
+/// count as acquire errors. They took no time, so they leave the wait
+/// histogram to the acquires that waited.
+#[tokio::test]
+async fn an_acquire_refused_before_checkout_counts_as_an_error() {
+    let manager = metered();
+    let gate = Arc::new(RecoveryGate::new(RecoveryGateConfig::default()));
+    register_resident(&manager, ScopeLevel::Global, Some(Arc::clone(&gate)));
+    gate.try_begin()
+        .expect("idle gate")
+        .fail_permanent("backend is gone");
+
+    for _ in 0..3 {
+        let _refused = manager
+            .acquire::<ResidentTestResource>(&test_ctx(), &AcquireOptions::default())
+            .await
+            .expect_err("the gate refuses");
+    }
+    let snapshot = manager.metrics().expect("metrics").snapshot();
+    assert_eq!(snapshot.acquire_errors, 3);
+    assert_eq!(snapshot.acquire_total, 0);
+    assert_eq!(
+        snapshot.acquire_wait.bucket_counts().iter().sum::<u64>(),
+        0,
+        "a refusal is not a wait"
+    );
+}
+
+/// Every registered row is retired once, whichever way it goes, so the two
+/// counters differ by the rows that are registered now.
+#[tokio::test]
+async fn retired_rows_balance_registered_rows() {
+    let manager = metered();
+    let workspace = ScopeLevel::Workspace(nebula_core::WorkspaceId::new());
+    register_resident(&manager, ScopeLevel::Global, None);
+    register_resident(&manager, workspace, None);
+    // Replaces the first row.
+    register_resident(&manager, ScopeLevel::Global, None);
+    let live = manager.metrics().expect("metrics").snapshot();
+    assert_eq!((live.create_total, live.destroy_total), (3, 1));
+
+    // Removes both rows of the key.
+    manager
+        .remove(&nebula_resource::key_of::<ResidentTestResource>())
+        .expect("remove");
+    let removed = manager.metrics().expect("metrics").snapshot();
+    assert_eq!((removed.create_total, removed.destroy_total), (3, 3));
+}
+
 // ---------------------------------------------------------------------------
 // Registry-backed metrics tests
 // ---------------------------------------------------------------------------

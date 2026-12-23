@@ -295,14 +295,13 @@ async fn hold_watchdog_emits_when_lease_overruns_deadline() {
 mod checkout {
     use std::sync::Arc;
 
-    use tokio::sync::Semaphore;
-
     use crate::{
         AcquireOptions, Manager, Pooled, ReleaseOutcome, ResourceGuard,
         manager::strict_fixtures::{
             StrictPooled, bind, config, context, credential_id, pool_config, register, tenant,
         },
         resource::ResourceConfig as _,
+        runtime::lease_budget::LeaseBudget,
     };
 
     fn pooled(manager: &Manager) -> StrictPooled {
@@ -382,23 +381,19 @@ mod checkout {
     async fn a_row_slot_is_freed_only_when_the_release_settles() {
         let manager = Manager::new();
         let _resource = pooled(&manager);
-        let gate = Arc::new(Semaphore::new(1));
-        let permit = Arc::clone(&gate).acquire_owned().await.expect("open gate");
+        let gate = Arc::new(LeaseBudget::new(1));
+        let permit = gate.acquire().await.expect("open gate");
         let guard = checkout(&manager).await.with_row_slot(permit);
-        assert_eq!(gate.available_permits(), 0);
+        assert_eq!(gate.available(), 0);
 
         drop(guard);
-        assert_eq!(
-            gate.available_permits(),
-            0,
-            "held until the queued cleanup ran"
-        );
+        assert_eq!(gate.available(), 0, "held until the queued cleanup ran");
         for _ in 0..1_000 {
-            if gate.available_permits() == 1 {
+            if gate.available() == 1 {
                 break;
             }
             tokio::task::yield_now().await;
         }
-        assert_eq!(gate.available_permits(), 1, "freed with the settlement");
+        assert_eq!(gate.available(), 1, "freed with the settlement");
     }
 }

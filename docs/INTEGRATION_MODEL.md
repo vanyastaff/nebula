@@ -448,7 +448,7 @@ Long-lived managed object: connection pool, SDK client, file handle. Resource li
 
 ## `nebula-resource`
 
-**What / why:** typed **Resource** implementations with **engine-owned** lifecycle (acquire, health, release) instead of ad hoc singletons — so connection pools and clients are **scoped and inspectable**.
+**What / why:** typed **Resource** implementations with **engine-owned** lifecycle (acquire, health, release) instead of ad hoc singletons — so many workflow runs **share** one pool or client, its limits hold across those runs, credential rotation reaches it without the action, and connection pools and clients stay **scoped and inspectable**.
 
 **Where to read:** `crates/resource/README.md`, `crates/resource/src/lib.rs`.
 

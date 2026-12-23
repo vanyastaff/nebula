@@ -270,6 +270,18 @@ impl Error {
         }
     }
 
+    /// This error for another caller that waited on the same outcome.
+    ///
+    /// The source is not cloneable and stays with the original.
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            kind: self.kind.clone(),
+            message: self.message.clone(),
+            resource_key: self.resource_key.clone(),
+            source: None,
+        }
+    }
+
     /// Returns the error kind.
     pub fn kind(&self) -> &ErrorKind {
         &self.kind

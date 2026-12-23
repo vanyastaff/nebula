@@ -1,7 +1,5 @@
 //! Resident topology — one retained master at a time, shared by owning lease entries.
 
-use std::time::Duration;
-
 use crate::resource::Provider;
 
 /// Resident provider hooks — one instance shared through framework-owned Arcs.
@@ -21,16 +19,15 @@ use crate::resource::Provider;
 pub trait ResidentProvider: Provider {
     /// Sync O(1) liveness check. NO I/O, NO blocking.
     ///
+    /// Asked on every acquire. An instance that must be rebuilt after some
+    /// time, such as a client holding a short-lived token, reports itself
+    /// dead once that time is near;
+    /// [`recreate_on_failure`](config::Config::recreate_on_failure) then
+    /// builds its successor.
+    ///
     /// The default implementation always reports alive.
     fn is_alive_sync(&self, _instance: &Self::Instance) -> bool {
         true
-    }
-
-    /// How long before the shared instance is considered stale.
-    ///
-    /// Returns `None` for stateless clients that never go stale.
-    fn stale_after(&self) -> Option<Duration> {
-        None
     }
 }
 

@@ -18,11 +18,19 @@ use crate::{
     events::{ResourceEvent, RetirementFailureStage, RetirementOrigin},
     metrics::ResourceOpsMetrics,
     registry::ManagedHandle,
-    release_queue::{ReleaseQueue, SubmissionOutcome},
+    release_queue::{JOBS_PER_WORKER, ReleaseQueue, SubmissionOutcome},
     runtime::managed::LeaseAccountingPoisoned,
 };
 
 use super::shutdown::RetirementSettlement;
+
+/// Rows closed at once.
+///
+/// A row on a dead backend holds its place for its whole teardown budget, so
+/// this is much larger than the number of workers. It stays at half of what
+/// one coordinator worker drives: the same lane carries credential hooks and
+/// evictions, and hung rows must not take all of it.
+pub(super) const RETIREMENT_CONCURRENCY: usize = JOBS_PER_WORKER / 2;
 
 /// Runs bounded row futures in one manager-owned supervisor task.
 pub(super) struct RetirementSupervisor {
@@ -188,90 +196,41 @@ fn record_retirement_completion(
     }
 }
 
-async fn drain_batch(
-    retirements: Vec<PendingRetirement>,
-    active: &mut FuturesUnordered<RetirementFuture>,
-    release_queue: &Arc<ReleaseQueue>,
-    concurrency: usize,
-    first_failure: &mut Option<RetirementFailure>,
-) {
-    let mut pending = VecDeque::from(retirements);
-    loop {
-        while active.len() < concurrency
-            && let Some(retirement) = pending.pop_front()
-        {
-            active.push(Box::pin(retirement.close(Arc::clone(release_queue))));
-        }
-        if pending.is_empty() && active.is_empty() {
-            return;
-        }
-        if let Some(completion) = active.next().await {
-            record_retirement_completion(first_failure, completion);
-        }
-    }
-}
-
+/// Closes up to `concurrency` rows at once, in the order they were retired.
+///
+/// A batch joins the same queue as single rows: one that hangs holds its own
+/// place, never the intake of the commands behind it.
 async fn run_supervisor(
     mut commands: mpsc::Receiver<RetirementCommand>,
     release_queue: Arc<ReleaseQueue>,
     concurrency: usize,
 ) -> Option<RetirementFailure> {
     let mut active: FuturesUnordered<RetirementFuture> = FuturesUnordered::new();
+    let mut waiting: VecDeque<PendingRetirement> = VecDeque::new();
     let mut first_failure = None;
+    let mut is_sealed = false;
 
     loop {
-        while active.len() < concurrency {
-            match commands.try_recv() {
-                Ok(RetirementCommand::Retire(owner)) => {
-                    active.push(Box::pin(owner.close(Arc::clone(&release_queue))));
-                },
-                Ok(RetirementCommand::RetireBatch(retirements)) => {
-                    drain_batch(
-                        retirements,
-                        &mut active,
-                        &release_queue,
-                        concurrency,
-                        &mut first_failure,
-                    )
-                    .await;
-                },
-                Ok(RetirementCommand::Seal) => {
-                    while let Some(completion) = active.next().await {
-                        record_retirement_completion(&mut first_failure, completion);
-                    }
-                    return first_failure;
-                },
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => return first_failure,
-            }
+        while active.len() < concurrency
+            && let Some(row) = waiting.pop_front()
+        {
+            active.push(Box::pin(row.close(Arc::clone(&release_queue))));
         }
-
         tokio::select! {
-            command = commands.recv(), if active.len() < concurrency => match command {
-                Some(RetirementCommand::Retire(owner)) => {
-                    active.push(Box::pin(owner.close(Arc::clone(&release_queue))));
-                },
-                Some(RetirementCommand::RetireBatch(retirements)) => {
-                    drain_batch(
-                        retirements,
-                        &mut active,
-                        &release_queue,
-                        concurrency,
-                        &mut first_failure,
-                    )
-                    .await;
-                },
-                Some(RetirementCommand::Seal) => {
-                    while let Some(completion) = active.next().await {
-                        record_retirement_completion(&mut first_failure, completion);
-                    }
-                    return first_failure;
-                },
-                None => return first_failure,
+            // Rows of an accepted batch go first, so a command is taken only
+            // when it can start; the queue's capacity stays the backpressure.
+            command = commands.recv(), if !is_sealed && active.len() < concurrency => {
+                match command {
+                    Some(RetirementCommand::Retire(row)) => waiting.push_back(row),
+                    Some(RetirementCommand::RetireBatch(rows)) => waiting.extend(rows),
+                    Some(RetirementCommand::Seal) => is_sealed = true,
+                    None => return first_failure,
+                }
             },
             Some(completion) = active.next(), if !active.is_empty() => {
                 record_retirement_completion(&mut first_failure, completion);
             },
+            else => return first_failure,
         }
     }
 }

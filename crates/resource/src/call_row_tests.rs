@@ -124,7 +124,7 @@ fn gate_free(manager: &Manager) -> usize {
     runtime::<StrictPooled>(manager)
         .row_gate()
         .expect("a pooled row has a gate")
-        .available_permits()
+        .available()
 }
 
 /// Yields until the row has `n` leases out (queued releases settle on the

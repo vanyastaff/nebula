@@ -67,7 +67,12 @@ gate directly.
 To share one gate across multiple resources on the same backend (so one
 failure fast-fails acquires for all of them), construct a single
 `Arc::new(RecoveryGate::new(config))` and pass a clone of it in each
-resource's `RegistrationSpec::recovery_gate`.
+resource's `RegistrationSpec::recovery_gate`. The gate's own events
+(`RecoveryGateChanged`) then carry the key of the resource registered first;
+`RetryAttempt` carries the key of the resource that probes.
+
+Rows activated from storage have no gate: the engine registers them with
+`recovery_gate: None`. A gate protects only resources a host registers itself.
 
 ---
 
@@ -78,13 +83,14 @@ The framework maintenance reaper already probes idle pool entries via
 `Provider::check` (see `topology-reference.md`'s "Background health probes"
 section for the `CheckCost`-driven cadence); for anything beyond that, drive
 `Provider::check()` from an application-owned `tokio::spawn` loop. The
-manager publishes `ResourceEvent::HealthChanged` on every observed
-transition, so consumers can react without polling.
+manager does not publish the outcome of a probe: an instance that fails one is
+evicted (`MaintenanceEvicted`), and a backend that is down shows up as failed
+acquires and, with a gate attached, as `RecoveryGateChanged`.
 
 ---
 
 ## See also
 
 - [`pooling.md`](pooling.md) — the pool topology this most commonly guards.
-- [`events.md`](events.md) — `RecoveryGateChanged` and `HealthChanged` events.
+- [`events.md`](events.md) — `RecoveryGateChanged` and the acquire events.
 - The crate-root "Tuning" rustdoc section — the config-knob table incl. `RecoveryGateConfig`.

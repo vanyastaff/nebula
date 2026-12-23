@@ -13,7 +13,10 @@ use std::{
 
 use nebula_core::{ScopeLevel, resource_key, scope::Scope};
 use nebula_metrics::MetricsRegistry;
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, Semaphore},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -21,15 +24,15 @@ use super::{
     PinSlots, ResourceHandle, SentState, Submission,
 };
 use crate::{
-    AcquireOptions, Component, CredentialUnavailableReason, Error, ErrorKind, Manager,
+    AcquireOptions, Bounded, Component, CredentialUnavailableReason, Error, ErrorKind, Manager,
     ManagerConfig, Metadata, PoolConfig, Pooled, Provider, RateLimitProfile, RegistrationSpec,
     Resident, ResidentConfig, ResourceConfig, ResourceContext, ResourceEvent, ResourceGuard,
-    SlotCell, SlotIdentity, kind,
+    SlotCell, SlotIdentity, TeardownCx, kind,
     rate_limit::{Rate, ResiliencePolicy, RowLimit},
     resource::HasCredentialSlots,
     runtime::managed::ManagedResource,
     topology::{
-        PoolProvider, ResidentProvider,
+        BoundedProvider, PoolProvider, ResidentProvider,
         pooled::{RecycleDecision, config::WarmupStrategy},
     },
 };
@@ -61,6 +64,9 @@ macro_rules! facade_row {
         struct $ty {
             token: Arc<SlotCell<String>>,
             creates: Arc<AtomicU64>,
+            /// Closing an instance takes the permit for that long; a test that
+            /// holds it keeps the close from ending.
+            closes: Arc<Semaphore>,
         }
 
         impl $ty {
@@ -68,6 +74,7 @@ macro_rules! facade_row {
                 Self {
                     token: Arc::new(SlotCell::empty()),
                     creates: Arc::default(),
+                    closes: Arc::new(Semaphore::new(1)),
                 }
             }
         }
@@ -95,6 +102,11 @@ macro_rules! facade_row {
             async fn create(&self, _: &Config, _: &ResourceContext) -> Result<u64, Error> {
                 Ok(self.creates.fetch_add(1, Ordering::SeqCst))
             }
+
+            async fn destroy(&self, _: u64, _: TeardownCx) -> Result<(), Error> {
+                let _permit = self.closes.acquire().await;
+                Ok(())
+            }
         }
 
         impl HasCredentialSlots for $ty {
@@ -121,8 +133,11 @@ macro_rules! facade_row {
 
 facade_row!(Api, "call-resident", Resident<Self>);
 facade_row!(PooledApi, "call-pooled", Pooled<Self>);
+facade_row!(SeatApi, "call-seat", Bounded<Self>);
 
 impl ResidentProvider for Api {}
+
+impl BoundedProvider for SeatApi {}
 
 impl PoolProvider for PooledApi {
     async fn recycle(&self, _: &u64, _: &crate::InstanceMetrics) -> Result<RecycleDecision, Error> {
@@ -1359,6 +1374,203 @@ async fn units_beyond_the_pool_capacity_wait_at_the_row_gate() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn units_beyond_a_bounded_cap_wait_at_the_row_gate() {
+    let manager = Manager::new();
+    register(
+        &manager,
+        SeatApi::new(),
+        Bounded::capped(1).expect("cap >= 1"),
+        None,
+    );
+    let facade = handle::<SeatApi>(&manager);
+    let (first, first_gate) = gated();
+    let (second, second_gate) = gated();
+    let first = tokio::spawn(facade.submit(first));
+    first_gate.entered.notified().await;
+    let second = tokio::spawn(facade.submit(second));
+    settle_tasks().await;
+    assert!(
+        !second.is_finished(),
+        "a unit past the cap waits for the seat, it is not refused"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), second_gate.entered.notified())
+            .await
+            .is_err(),
+        "the second unit runs only once the seat is free"
+    );
+
+    first_gate.release.notify_one();
+    first.await.expect("task").expect("first");
+    second_gate.entered.notified().await;
+    second_gate.release.notify_one();
+    second.await.expect("task").expect("second");
+}
+
+/// A replacement draws from the leases its predecessor still holds, so its
+/// units queue behind them at one gate instead of passing a fresh one and
+/// being refused by the spent budget.
+#[tokio::test(start_paused = true)]
+async fn units_of_a_replacement_wait_for_the_displaced_rows_checkouts() {
+    let manager = Manager::new();
+    let seats = || Bounded::capped(1).expect("cap >= 1");
+    register(&manager, SeatApi::new(), seats(), None);
+    let displaced = handle::<SeatApi>(&manager);
+    let (first, first_gate) = gated();
+    let first = tokio::spawn(displaced.submit(first));
+    first_gate.entered.notified().await;
+
+    register(&manager, SeatApi::new(), seats(), None);
+    let successor = handle::<SeatApi>(&manager);
+    let (second, second_gate) = gated();
+    let second = tokio::spawn(successor.submit(second));
+    settle_tasks().await;
+    assert!(
+        !second.is_finished(),
+        "the only seat is still taken by the displaced row"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), second_gate.entered.notified())
+            .await
+            .is_err(),
+        "the second unit runs only once the seat is free"
+    );
+
+    first_gate.release.notify_one();
+    first.await.expect("task").expect("first");
+    second_gate.entered.notified().await;
+    second_gate.release.notify_one();
+    second.await.expect("task").expect("second");
+}
+
+/// A unit that still queues on a row when that row is replaced is refused once
+/// its turn comes, before it reads anything. Its retry finds the successor.
+#[tokio::test(start_paused = true)]
+async fn a_unit_queued_on_a_displaced_row_is_refused() {
+    let manager = Manager::new();
+    let seats = || Bounded::capped(1).expect("cap >= 1");
+    register(&manager, SeatApi::new(), seats(), None);
+    let displaced = handle::<SeatApi>(&manager);
+    let (first, first_gate) = gated();
+    let first = tokio::spawn(displaced.submit(first));
+    first_gate.entered.notified().await;
+    let queued = tokio::spawn(displaced.submit(Once::sent(Cost::FREE)));
+    settle_tasks().await;
+    assert!(!queued.is_finished());
+
+    register(&manager, SeatApi::new(), seats(), None);
+    first_gate.release.notify_one();
+    first
+        .await
+        .expect("task")
+        .expect("a running unit completes on the displaced row");
+    let error = queued.await.expect("task").expect_err("the row is gone");
+    assert_eq!(*error.kind(), ErrorKind::Backpressure);
+    assert_eq!(error.sent(), SentState::NotSent);
+    assert!(error.is_retryable());
+
+    let late = displaced
+        .submit(Once::sent(Cost::FREE))
+        .await
+        .expect_err("the handle is bound to the displaced row");
+    assert_eq!(*late.kind(), ErrorKind::Cancelled);
+}
+
+/// The first unit after a reload of an exclusive row waits for the old
+/// instance to close. When it gives up, the units behind it still get the new
+/// one, and only after that close.
+#[tokio::test(start_paused = true)]
+async fn units_behind_one_that_gave_up_on_a_close_are_served() {
+    let manager = Manager::new();
+    let seat = register(&manager, SeatApi::new(), Bounded::exclusive(), None);
+    let facade = handle::<SeatApi>(&manager);
+    facade.submit(Once::sent(Cost::FREE)).await.expect("opens");
+    let closes = seat.closes.acquire().await.expect("open");
+    manager
+        .reload_config::<SeatApi>(Config { version: 2 }, &ScopeLevel::Global)
+        .expect("reload");
+
+    let gives_up = tokio::spawn(
+        facade
+            .submit(Once::sent(Cost::FREE))
+            .with_deadline(in_one(Duration::from_secs(1))),
+    );
+    settle_tasks().await;
+    let behind = tokio::spawn(facade.submit(Once::sent(Cost::FREE)));
+    let error = gives_up.await.expect("task").expect_err("still closing");
+    assert_eq!(*error.kind(), ErrorKind::Backpressure);
+    settle_tasks().await;
+    assert_eq!(seat.creates.load(Ordering::SeqCst), 1);
+
+    drop(closes);
+    behind.await.expect("task").expect("served");
+    assert_eq!(seat.creates.load(Ordering::SeqCst), 2);
+}
+
+/// An acquire of an exclusive row that waits for the old instance to close,
+/// after `event` hit the row: what it got, how often an instance was created,
+/// and whether it was refused before that close ended.
+async fn acquire_overtaken_by(event: impl FnOnce(&Manager)) -> (Error, u64, bool) {
+    let manager = Arc::new(Manager::new());
+    let seat = register(&manager, SeatApi::new(), Bounded::exclusive(), None);
+    let lease = acquire::<SeatApi>(&manager).await;
+    let _released = lease.release().await.expect("release");
+    let closes = seat.closes.acquire().await.expect("open");
+    manager
+        .reload_config::<SeatApi>(Config { version: 2 }, &ScopeLevel::Global)
+        .expect("reload");
+    let waiting = {
+        let manager = Arc::clone(&manager);
+        tokio::spawn(async move {
+            manager
+                .acquire::<SeatApi>(&context(), &AcquireOptions::default())
+                .await
+                .map(drop)
+        })
+    };
+    settle_tasks().await;
+    assert!(!waiting.is_finished(), "the old instance is still closing");
+
+    event(&manager);
+    settle_tasks().await;
+    let before_the_close = waiting.is_finished();
+    drop(closes);
+    let error = waiting.await.expect("task").expect_err("refused");
+    (error, seat.creates.load(Ordering::SeqCst), before_the_close)
+}
+
+/// Waiting for a close can take as long as a teardown. An event that ends the
+/// row's service meanwhile must not be followed by a new instance, and one that
+/// waits for the acquires in flight must not wait for that close.
+#[tokio::test(start_paused = true)]
+async fn an_acquire_waiting_for_a_close_opens_nothing_on_a_row_that_stopped() {
+    let (revoked, creates, early) = acquire_overtaken_by(|manager| {
+        let _tainted = manager
+            .taint_slot(&crate::key_of::<SeatApi>(), ScopeLevel::Global, "db")
+            .expect("taint");
+    })
+    .await;
+    assert_eq!(*revoked.kind(), ErrorKind::Revoked);
+    assert_eq!((creates, early), (1, true));
+
+    let (removed, creates, early) = acquire_overtaken_by(|manager| {
+        manager.remove(&crate::key_of::<SeatApi>()).expect("remove");
+    })
+    .await;
+    assert_eq!(*removed.kind(), ErrorKind::Cancelled);
+    assert_eq!((creates, early), (1, true));
+
+    let (suspended, creates, _) = acquire_overtaken_by(suspend::<SeatApi>).await;
+    assert_eq!(
+        *suspended.kind(),
+        ErrorKind::CredentialUnavailable {
+            reason: CredentialUnavailableReason::ReauthRequired
+        }
+    );
+    assert_eq!(creates, 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn units_share_a_resident_instance() {
     let manager = Manager::new();
     resident(&manager, None);
@@ -1397,6 +1609,56 @@ async fn a_row_gate_full_until_the_deadline_is_backpressure() {
     second_gate.release.notify_one();
     first.await.expect("task").expect("first");
     second.await.expect("task").expect("second");
+}
+
+/// A row that stays full is visible: a unit that gave up on it reports the
+/// pressure, and one that got a lease reports how long it queued.
+#[tokio::test(start_paused = true)]
+async fn a_full_row_reports_pressure_and_how_long_units_queued() {
+    let manager = Manager::with_config(
+        ManagerConfig::default().with_metrics_registry(Arc::new(MetricsRegistry::new())),
+    );
+    register(
+        &manager,
+        SeatApi::new(),
+        Bounded::capped(1).expect("cap >= 1"),
+        None,
+    );
+    let mut events = manager.subscribe_events();
+    let facade = handle::<SeatApi>(&manager);
+    let (first, gate) = gated();
+    let first = tokio::spawn(facade.submit(first));
+    gate.entered.notified().await;
+    let _refused = facade
+        .submit(Once::sent(Cost::FREE))
+        .with_deadline(in_one(Duration::from_millis(20)))
+        .await
+        .expect_err("the seat stays taken");
+    let mut pressure = 0;
+    while let Some(event) = events.try_recv() {
+        pressure += usize::from(matches!(event, ResourceEvent::BackpressureDetected { .. }));
+    }
+    assert_eq!(pressure, 1);
+
+    // The wait metrics read the real clock, which paused time does not move.
+    let queued = tokio::spawn(facade.submit(Once::sent(Cost::FREE)));
+    settle_tasks().await;
+    std::thread::sleep(Duration::from_millis(30));
+    gate.release.notify_one();
+    first.await.expect("task").expect("first");
+    queued.await.expect("task").expect("queued");
+    let waits = manager
+        .metrics()
+        .expect("metrics")
+        .snapshot()
+        .acquire_wait
+        .bucket_counts()
+        .to_vec();
+    assert!(
+        waits[3..].iter().sum::<u64>() >= 1,
+        "the queued unit waited longer than 10 ms: {waits:?}"
+    );
+    assert_eq!(waits.iter().sum::<u64>(), 2);
 }
 
 #[tokio::test]

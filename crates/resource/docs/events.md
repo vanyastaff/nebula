@@ -31,32 +31,32 @@ need to handle a lag error explicitly.
 
 ## Event Catalog
 
-Eighteen `#[non_exhaustive]` variants; new variants may be added in minor
+`#[non_exhaustive]` variants; new variants may be added in minor
 releases without a major bump. Every variant carries a `ResourceKey` — this
 crate reports strictly per-resource (the per-slot rotation fan-out lives **in
 this crate**, co-located with `Manager` and relocated from `nebula-engine` per
 ADR-0092; it reports per-resource, so there is no aggregate `CredentialRefreshed` /
 `CredentialRevoked` event and no `CredentialId` in any payload).
 
-### Generic lifecycle variants (13)
+### Generic lifecycle variants
 
 | Variant | Emitted when | Key fields |
 |---------|-------------|------------|
 | `Registered` | A resource is registered | `key` |
 | `Removed` | A row is unpublished from the registry; physical teardown may still be running | `key` |
 | `AcquireSuccess` | A handle is acquired | `key`, `duration: Duration` |
-| `AcquireFailed` | Acquire returns an error | `key`, `kind: ErrorKind`, `error: String` |
+| `AcquireFailed` | A checkout fails: no free lease, `create` or `prepare` failed, a topology hook panicked or timed out, or the row stopped serving meanwhile (credential suspension, revoke, removal, shutdown); `kind` tells which. An acquire that found its row but was refused before the checkout (suspension, phase, recovery gate, rate limit) only counts in `nebula_resource_acquire_error_total`. One refused at the lookup (not registered, manager already shutting down, row already revoked) counts nowhere; `acquire_any` finds a revoked row and counts its refusal. A `ResourceHandle` unit refused before its checkout counts as a call attempt with outcome `refused` | `key`, `kind: ErrorKind`, `error: String` |
 | `Released` | Queue-owned cleanup for a released handle completes; rejected or abandoned cleanup emits no success event | `key`, `held: Duration`, `tainted: bool` |
-| `HealthChanged` | Health status transitions | `key`, `healthy: bool` |
+| `HealthChanged` | A shutdown gave up on its drain (`DrainTimeoutPolicy::Abort`) and marked the row failed. Always `healthy: false`; it is not a feed of backend health | `key`, `healthy: bool` |
 | `ConfigReloaded` | Config is hot-reloaded | `key` |
-| `RetryAttempt` | A retry is about to sleep after a transient acquire failure | `key`, `attempt: u32`, `backoff: Duration`, `error: String` |
-| `BackpressureDetected` | Pool backpressure was detected (semaphore full) | `key` |
-| `RecoveryGateChanged` | A recovery gate transitioned | `key`, `state: String` |
-| `MaintenanceEvicted` | A background pool-maintenance sweep evicted idle-timed-out, max-lifetime-exceeded, stale-fingerprint, or revoked idle instances. Emitted only when at least one instance was evicted | `key`, `evicted: usize` |
+| `RetryAttempt` | An acquire goes ahead as the probe of a recovery gate that opened after transient failures. `backoff` is how long the gate stays closed if the probe fails, `error` the previous failure | `key`, `attempt: u32`, `backoff: Duration`, `error: String` |
+| `BackpressureDetected` | An acquire found no free lease or its hooks did not finish within its deadline, or a `ResourceHandle` unit waited for a lease until its deadline | `key` |
+| `RecoveryGateChanged` | A recovery gate transitioned. A gate shared by several resources reports under the key registered first | `key`, `state: String` |
+| `MaintenanceEvicted` | A background pool-maintenance sweep evicted idle-timed-out, max-lifetime-exceeded, stale-fingerprint, or revoked idle instances, or ones that failed the background health check. Emitted only when at least one instance was evicted | `key`, `evicted: usize` |
 | `HoldDeadlineExceeded` | A lease was still held past `Provider::max_hold_duration` (leak/hang detection, warn-only) | `key`, `held: Duration`, `deadline: Duration`, `execution_id: Option<ExecutionId>`, `workflow_id: Option<WorkflowId>`, `span_id: Option<SpanId>` |
 | `ResourceTeardownFailed` | A manager-owned row retirement stage fails after replacement, removal, shutdown, or manager drop | `key`, `origin: RetirementOrigin`, `stage: RetirementFailureStage`, `kind: ErrorKind`, `message: SecretFreeMessage` |
 
-### Slot-rotation variants (5)
+### Slot-rotation variants
 
 Emitted per `(resource, slot)` by the resource-layer rotation fan-out
 (`credential_fanout`, relocated from `nebula-engine` to this crate per ADR-0092)
@@ -84,9 +84,8 @@ owners are still transferred to teardown before that failure is reported.
 cannot await provider cleanup, so applications that require a teardown
 checkpoint must call `Manager::graceful_shutdown` before releasing the manager.
 
-Per-resource revocation failures are also signalled inline as
-`HealthChanged { healthy: false }`, so subscribers that filter slot events
-still see the failure surface.
+A failed revocation is signalled by `SlotRevokeFailed` alone; the row stays
+tainted and refuses acquires until it is replaced.
 
 ---
 
