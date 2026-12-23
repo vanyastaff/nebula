@@ -749,7 +749,7 @@ fn build_field_expr_at(
             field,
             inner,
             field_attr,
-            validate.file.as_ref(),
+            validate,
             &nested_binding,
             crate_path,
         )?
@@ -892,6 +892,11 @@ fn apply_validation_decorators(
             quote! { #property_builder.with_rule(#crate_path::Rule::max_length(#max)) };
     }
 
+    if let Some(max) = validate.max_bytes {
+        property_builder =
+            quote! { #property_builder.with_rule(#crate_path::Rule::max_bytes(#max)) };
+    }
+
     // Range rules apply to Number.
     if let Some(min) = validate.min
         && matches!(
@@ -1019,7 +1024,7 @@ fn base_property_expr(
     }: FieldContext<'_>,
     inner: &FieldKind,
     field_attr: &FieldAttrs,
-    file_limits: Option<&FileLimits>,
+    validate: &ValidateAttrs,
     nested_binding: &Ident,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
@@ -1064,7 +1069,7 @@ fn base_property_expr(
         FieldKind::IntegerNumber(ty) => integer_field_expr(ty, key, crate_path),
         FieldKind::FloatNumber(ty) => float_field_expr(ty, key, crate_path),
         FieldKind::List(item_kind) => {
-            list_field_expr(field_name, key_str, item_kind, file_limits, crate_path)?
+            list_field_expr(field_name, key_str, item_kind, validate, crate_path)?
         },
         FieldKind::Optional(_) => {
             // Cannot nest `Option<Option<T>>`; classify already flattened one layer.
@@ -1306,6 +1311,15 @@ fn ensure_value_rule_applicability(
             "length/non_empty validation applies only to string or secret-string properties",
         ),
         (
+            validate.max_bytes.is_some() && !text,
+            "max_bytes validation applies only to string or secret-string properties",
+        ),
+        (
+            validate.each.is_some()
+                && (field.options.is_some() || !matches!(kind, FieldKind::List(_))),
+            "each validation applies only to list properties",
+        ),
+        (
             (validate.min.is_some() || validate.max.is_some()) && !numeric,
             "range validation applies only to numeric properties",
         ),
@@ -1330,6 +1344,9 @@ fn ensure_value_rule_applicability(
             return Err(syn::Error::new_spanned(field_name, message));
         }
     }
+    if let (Some(each), FieldKind::List(item)) = (&validate.each, kind) {
+        ensure_value_rule_applicability(field_name, item, &FieldAttrs::default(), each)?;
+    }
     Ok(())
 }
 
@@ -1341,6 +1358,7 @@ fn ensure_enum_select_validate_attrs(
 ) -> syn::Result<()> {
     if validate.min_length.is_some()
         || validate.max_length.is_some()
+        || validate.max_bytes.is_some()
         || validate.pattern.is_some()
         || validate.url
         || validate.email
@@ -1406,6 +1424,8 @@ fn ensure_options_applicability(
         url: false,
         email: false,
         file: None,
+        max_bytes: None,
+        each: None,
     } = validate
     else {
         return Err(syn::Error::new_spanned(
@@ -1603,7 +1623,7 @@ fn list_field_expr(
     field_name: &Ident,
     key_str: &str,
     item_kind: &FieldKind,
-    file_limits: Option<&FileLimits>,
+    validate: &ValidateAttrs,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     let item_key_str = format!("{key_str}_item");
@@ -1629,7 +1649,7 @@ fn list_field_expr(
                 &binding,
                 &quote! { #binding.into_property() },
                 NestedPosition::ListItem,
-                file_limits,
+                validate.file.as_ref(),
                 crate_path,
             );
             return Ok(quote! { #crate_path::Property::list(#key).item(#item) });
@@ -1649,6 +1669,17 @@ fn list_field_expr(
                 ),
             ));
         },
+    };
+    let item_expr = match &validate.each {
+        Some(each) => apply_validation_decorators(
+            item_expr,
+            &FieldAttrs::default(),
+            each,
+            item_kind,
+            false,
+            crate_path,
+        ),
+        None => item_expr,
     };
     Ok(quote! {
         #crate_path::Property::list(#key).item(#item_expr.into_property())

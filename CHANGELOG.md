@@ -38,6 +38,12 @@ changes are expected between minor releases — call them out here.
   an expression says so with `.expression_mode(ExpressionMode::Required)`, and
   its value is checked.
 
+- **A form condition that can never hold no longer builds.** A `visible_when`,
+  `required_when` or a rule that compares a select, a number or a switch with a
+  value it never has reports `rule.impossible_value`, and two options of a select
+  with one value report `option.duplicate`. Both built before, and the field
+  never appeared. Correct the value in the condition.
+
 - **A resource provider is a `Component`.** `Provider` now has
   `Component<Kind = kind::Resource, Config: ResourceConfig>` as its supertrait
   and keeps `Instance`, `Topology`, `create` and the lifecycle hooks. The key,

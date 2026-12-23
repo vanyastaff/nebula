@@ -208,6 +208,9 @@ pub struct FormConstraints {
     /// Maximum string length in characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
+    /// Most bytes that the string may take in UTF-8.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<usize>,
     /// Regular expression the string must match.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
@@ -919,6 +922,7 @@ impl FormConstraints {
         match rule {
             ValueRule::MinLength(count) => at_least(&mut self.min_length, *count),
             ValueRule::MaxLength(count) => at_most(&mut self.max_length, *count),
+            ValueRule::MaxBytes(count) => at_most(&mut self.max_bytes, *count),
             ValueRule::MinItems(count) => at_least(&mut self.min_items, *count),
             ValueRule::MaxItems(count) => at_most(&mut self.max_items, *count),
             ValueRule::Min(bound) => tighten(&mut self.min, bound, Ordering::Greater),

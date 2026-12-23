@@ -135,7 +135,8 @@ when the current node is a list.
   expression policy and secret protection; `validate(...)` maps non-empty,
   length, range, pattern, URL and email rules, plus `items(min = ..., max = ...)`,
   `unique` and `unique_by(key)` for lists, and
-  `file(accept = ..., max_size = ...)` for files. Primitive numeric fields and list items retain their
+  `file(accept = ..., max_size = ...)` for files, and `each(...)` for the items of a list. `max_bytes = ...`
+  limits a text in bytes. Primitive numeric fields and list items retain their
   Rust type's bounds before typed decoding. These attributes describe data
   properties only. Slots, bindings, tenant authority, file scanning and runtime
   capability checks remain outside `ValidSchema`.

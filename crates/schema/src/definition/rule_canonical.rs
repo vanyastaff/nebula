@@ -77,6 +77,7 @@ fn write_value_rule(output: &mut Writer, rule: &ValueRule) -> Result<(), Admissi
         ValueRule::MaxItems(value) => write_usize(output, 0x49, *value),
         ValueRule::Email => output.u8(0x4a),
         ValueRule::Url => output.u8(0x4b),
+        ValueRule::MaxBytes(value) => write_usize(output, 0x4c, *value),
         _ => Err(AdmissionIssue::InvalidRule),
     }
 }

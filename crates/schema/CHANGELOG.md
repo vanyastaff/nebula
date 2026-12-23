@@ -55,6 +55,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FormField`s.
 - `serde_json::Map<String, Value>` can be a field of a derived schema.
 
+### Added: Rules
+
+- `#[property(validate(max_bytes = ..))]`, `StringField::max_bytes` and
+  `Rule::max_bytes` limit a text in bytes of UTF-8. The form gets
+  `constraints.max_bytes` and the JSON Schema `x-nebula-max-bytes`.
+- `#[property(validate(each(..)))]` sets rules for each item of a list.
+- Schema construction reports two mistakes that built before: a condition that
+  compares a field with a value the field never holds (`rule.impossible_value`),
+  and two options of a select with one value (`option.duplicate`).
+
 ### Added: Key-Value Lists
 
 - `#[property(display(widget = key_value))]` on a `Vec` selects

@@ -410,6 +410,7 @@ fn account_value_rule(
         },
         ValueRule::MinLength(_)
         | ValueRule::MaxLength(_)
+        | ValueRule::MaxBytes(_)
         | ValueRule::Min(_)
         | ValueRule::Max(_)
         | ValueRule::GreaterThan(_)

@@ -492,7 +492,6 @@ fn all_declared_basic_constraints_remain_conjunctive(
 }
 
 #[rstest]
-#[case::duplicate_option(Property::select(field_key!("value")).option("red", "Red").option("red", "Alternate label").into(), json!("red"), true)]
 #[case::empty_option_set(Property::select(field_key!("value")).into(), json!("anything"), false)]
 #[case::empty_multi_option_set(Property::select(field_key!("value")).multiple().into(), json!(["anything"]), false)]
 #[case::empty_multi_selection(Property::select(field_key!("value")).multiple().into(), json!([]), true)]

@@ -35,6 +35,8 @@ pub enum ValueRule {
     MinLength(usize),
     /// String must be at most `n` characters.
     MaxLength(usize),
+    /// String must take at most `n` bytes in UTF-8.
+    MaxBytes(usize),
     /// String must match the regex.
     Pattern(RulePattern),
     /// Number must be >= bound.
@@ -62,6 +64,7 @@ impl std::fmt::Debug for ValueRule {
         formatter.write_str(match self {
             Self::MinLength(_) => "ValueRule::MinLength(<protected>)",
             Self::MaxLength(_) => "ValueRule::MaxLength(<protected>)",
+            Self::MaxBytes(_) => "ValueRule::MaxBytes(<protected>)",
             Self::Pattern(_) => "ValueRule::Pattern(<protected>)",
             Self::Min(_) => "ValueRule::Min(<protected>)",
             Self::Max(_) => "ValueRule::Max(<protected>)",
@@ -104,7 +107,7 @@ fn type_mismatch(
 impl ValueRule {
     /// Validates a JSON value against this rule.
     ///
-    /// Kind-bound rules (`MinLength`, `MaxLength`, `Pattern`, `Email`, `Url`
+    /// Kind-bound rules (`MinLength`, `MaxLength`, `MaxBytes`, `Pattern`, `Email`, `Url`
     /// → string; `Min`, `Max`, `GreaterThan`, `LessThan` → number;
     /// `MinItems`, `MaxItems` → array) return `ValidationError::type_mismatch`
     /// (code `type_mismatch`, params `expected` / `actual` / `value`) when
@@ -143,6 +146,21 @@ impl ValueRule {
                 max_length(*n).validate(s).map_err(|e| {
                     with_input_value(e.with_param("max", n.to_string()), value, disclosure)
                 })
+            },
+            Self::MaxBytes(n) => {
+                let s = value
+                    .as_str()
+                    .ok_or_else(|| type_mismatch(value, "string", disclosure))?;
+                if s.len() > *n {
+                    return Err(with_input_value(
+                        ValidationError::new("max_bytes", "Must be at most {max} bytes")
+                            .with_param("max", n.to_string())
+                            .with_param("actual", s.len().to_string()),
+                        value,
+                        disclosure,
+                    ));
+                }
+                Ok(())
             },
             Self::Pattern(p) => {
                 let s = value
