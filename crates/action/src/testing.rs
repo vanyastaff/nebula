@@ -1,22 +1,17 @@
 //! Test utilities for action authors.
 #![allow(missing_docs)]
 
-use std::{
-    any::{Any, TypeId},
-    collections::HashMap,
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{any::Any, collections::HashMap, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use nebula_core::{
-    CoreError, CredentialKey, ResourceKey,
+    CoreError, CredentialId, CredentialKey, ResourceKey,
     accessor::{CredentialAccessor, Logger, ResourceAccessor},
     node_key,
     scope::{Principal, Scope},
 };
-use nebula_credential::CredentialSnapshot;
+use nebula_credential::{
+    Credential, CredentialGuard, CredentialGuardMetadata, ErasedCredentialGuard, key_of,
+};
 use nebula_resource::{AcquireOptions, ErrorKind, Manager, ResourceContext, SlotIdentity};
 use tokio_util::sync::CancellationToken;
 
@@ -30,6 +25,9 @@ use crate::{
 
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Builds the guard of one slot, once per resolution, as the engine does.
+type GuardFactory = Arc<dyn Fn() -> ErasedCredentialGuard + Send + Sync>;
+
 // Test contexts are type aliases over the concrete runtime contexts so action
 // authors test against the same `ActionRuntimeContext` / `TriggerRuntimeContext`
 // shapes the engine supplies in production. Duplicating a parallel "test"
@@ -40,6 +38,15 @@ pub type TestTriggerContext = crate::context::TriggerRuntimeContext;
 
 /// Builds a test [`ActionRuntimeContext`](crate::context::ActionRuntimeContext)
 /// (or a trigger context) with in-memory capabilities.
+///
+/// # Credentials
+///
+/// [`with_credential`](Self::with_credential) binds material to a slot under
+/// the slot's key, the way the engine does. The built context then resolves
+/// `#[credential]` fields (and
+/// [`credential_by_slot`](crate::ActionContextExt::credential_by_slot)): a slot
+/// nothing was bound to is an error, or `None` when the slot is optional, and
+/// material of another credential type is refused.
 ///
 /// # Resources
 ///
@@ -59,8 +66,7 @@ pub type TestTriggerContext = crate::context::TriggerRuntimeContext;
 /// and `Write` units of a `Journaled` action and refuses them on a
 /// `ReadOnly` or `Remote` one — so assert effect routing in an engine test.
 pub struct TestContextBuilder {
-    credentials: HashMap<String, CredentialSnapshot>,
-    typed_credentials: HashMap<TypeId, CredentialSnapshot>,
+    credentials: HashMap<String, GuardFactory>,
     resource_manager: Option<Arc<Manager>>,
     input: Option<serde_json::Value>,
     support_inputs: HashMap<nebula_core::PortKey, Vec<serde_json::Value>>,
@@ -72,7 +78,6 @@ impl TestContextBuilder {
     pub fn new() -> Self {
         Self {
             credentials: HashMap::new(),
-            typed_credentials: HashMap::new(),
             resource_manager: None,
             input: None,
             support_inputs: HashMap::new(),
@@ -85,28 +90,22 @@ impl TestContextBuilder {
         Self::new()
     }
 
+    /// Binds `material` of the credential type `C` to the slot `slot` (see the
+    /// [type docs](Self#credentials)).
     #[must_use]
-    pub fn with_credential_snapshot(
-        mut self,
-        key: impl Into<String>,
-        snapshot: CredentialSnapshot,
-    ) -> Self {
-        self.credentials.insert(key.into(), snapshot);
-        self
-    }
-
-    #[must_use]
-    pub fn with_credential<S>(mut self, scheme: S) -> Self
+    pub fn with_credential<C>(mut self, slot: impl Into<String>, material: C::Scheme) -> Self
     where
-        S: nebula_credential::AuthScheme + Clone + Send + Sync + 'static,
+        C: Credential,
+        C::Scheme: Clone,
     {
-        let type_id = TypeId::of::<S>();
-        let snapshot = CredentialSnapshot::new(
-            std::any::type_name::<S>(),
-            nebula_credential::CredentialRecord::new(),
-            scheme,
-        );
-        self.typed_credentials.insert(type_id, snapshot);
+        let id = CredentialId::new();
+        let bind = move || {
+            ErasedCredentialGuard::from_typed(
+                CredentialGuard::new(material.clone()),
+                CredentialGuardMetadata::new(id, key_of::<C>(), 1, 1),
+            )
+        };
+        self.credentials.insert(slot.into(), Arc::new(bind));
         self
     }
 
@@ -168,7 +167,6 @@ impl TestContextBuilder {
         }))
         .with_credentials(Arc::new(TestCredentialAccessor {
             credentials: self.credentials,
-            typed_credentials: self.typed_credentials,
         }))
         .with_logger(self.logs)
         .with_support_inputs(crate::SupportInputs::new(self.support_inputs))
@@ -201,7 +199,6 @@ impl TestContextBuilder {
                 }))
                 .with_credentials(Arc::new(TestCredentialAccessor {
                     credentials: self.credentials,
-                    typed_credentials: self.typed_credentials,
                 }))
                 .with_logger(self.logs)
                 .with_scheduler(Arc::clone(&scheduler) as Arc<dyn TriggerScheduler>)
@@ -294,63 +291,42 @@ impl Logger for SpyLogger {
     }
 }
 
+/// Serves the material bound with [`TestContextBuilder::with_credential`].
 struct TestCredentialAccessor {
-    credentials: HashMap<String, CredentialSnapshot>,
-    typed_credentials: HashMap<TypeId, CredentialSnapshot>,
+    credentials: HashMap<String, GuardFactory>,
+}
+
+impl TestCredentialAccessor {
+    fn bound(&self, slot: &CredentialKey) -> Option<Box<dyn Any + Send + Sync>> {
+        let bind = self.credentials.get(slot.as_str())?;
+        Some(Box::new(bind()))
+    }
 }
 
 impl CredentialAccessor for TestCredentialAccessor {
-    fn has(&self, key: &CredentialKey) -> bool {
-        self.credentials.contains_key(key.as_str())
-            || self.typed_credentials.values().any(|snapshot| {
-                let scheme_lower = snapshot.scheme_pattern().to_lowercase();
-                key.as_str() == scheme_lower
-            })
+    fn has(&self, slot: &CredentialKey) -> bool {
+        self.credentials.contains_key(slot.as_str())
     }
 
     fn resolve_any(
         &self,
-        key: &CredentialKey,
+        slot: &CredentialKey,
     ) -> BoxFut<'_, Result<Box<dyn Any + Send + Sync>, CoreError>> {
-        let key_str = key.as_str();
-        if let Some(snapshot) = self.credentials.get(key_str) {
-            let snapshot = snapshot.clone();
-            return Box::pin(async move { Ok(Box::new(snapshot) as Box<dyn Any + Send + Sync>) });
-        }
-        for snapshot in self.typed_credentials.values() {
-            let scheme_lower = snapshot.scheme_pattern().to_lowercase();
-            if key_str == scheme_lower || key_str.ends_with(&scheme_lower) {
-                let snapshot = snapshot.clone();
-                return Box::pin(
-                    async move { Ok(Box::new(snapshot) as Box<dyn Any + Send + Sync>) },
-                );
-            }
-        }
-        let missing_key = key.clone();
-        Box::pin(async move { Err(CoreError::credential_not_found(missing_key)) })
+        let bound = self
+            .bound(slot)
+            .ok_or_else(|| CoreError::CredentialAccessDenied {
+                capability: slot.as_str().to_owned(),
+                action_id: "test".to_owned(),
+            });
+        Box::pin(async move { bound })
     }
 
     fn try_resolve_any(
         &self,
-        key: &CredentialKey,
+        slot: &CredentialKey,
     ) -> BoxFut<'_, Result<Option<Box<dyn Any + Send + Sync>>, CoreError>> {
-        let key_str = key.as_str();
-        if let Some(snapshot) = self.credentials.get(key_str) {
-            let snapshot = snapshot.clone();
-            return Box::pin(
-                async move { Ok(Some(Box::new(snapshot) as Box<dyn Any + Send + Sync>)) },
-            );
-        }
-        for snapshot in self.typed_credentials.values() {
-            let scheme_lower = snapshot.scheme_pattern().to_lowercase();
-            if key_str == scheme_lower || key_str.ends_with(&scheme_lower) {
-                let snapshot = snapshot.clone();
-                return Box::pin(async move {
-                    Ok(Some(Box::new(snapshot) as Box<dyn Any + Send + Sync>))
-                });
-            }
-        }
-        Box::pin(async { Ok(None) })
+        let bound = self.bound(slot);
+        Box::pin(async move { Ok(bound) })
     }
 }
 

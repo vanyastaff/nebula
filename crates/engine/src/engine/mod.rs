@@ -4326,7 +4326,9 @@ fn mark_node_failed(
 /// rendering that chain is exactly how provider text, and any secret the
 /// provider chose to quote, reached `executions.state`, the journal, API
 /// bodies, and every log line that re-read them. A cause the engine *can* name
-/// survives as a typed code in `source_codes` instead of as prose.
+/// survives as a typed code in `source_codes` instead of as prose. A credential
+/// slot that could not be filled is the one cause whose text joins the message
+/// ([`failed_credential_slot`]).
 ///
 /// Bounding and control-character escaping are [`ErrorEnvelope`]'s job, so a
 /// message that arrives here oversized or containing a newline cannot forge a
@@ -4342,7 +4344,7 @@ fn mark_node_failed(
 /// The frontier constructs `TaskPanicked` with engine-authored text, never a
 /// formatted `JoinError` or its foreign panic payload.
 fn durable_error_envelope(error: &EngineError) -> ErrorEnvelope {
-    // `source_codes` is deliberately left empty. `EngineError::Action` and
+    // `source_codes` names a failed credential slot and nothing else. `EngineError::Action` and
     // `EngineError::Execution` do delegate `Classify::code` straight to their
     // inner error's code, so echoing it as a source would duplicate the
     // record's own code and tell a reader nothing. The remaining typed causes
@@ -4370,7 +4372,20 @@ fn durable_error_envelope(error: &EngineError) -> ErrorEnvelope {
             nebula_error::Classify::is_retryable(error),
         ),
     };
-    ErrorEnvelope::new(code, category, retryable).with_redacted_message(error.to_string())
+    let envelope = ErrorEnvelope::new(code, category, retryable);
+    match error.as_action_error().and_then(failed_credential_slot) {
+        Some(slot) => envelope
+            .with_redacted_message(format!("{error}: {slot}"))
+            .with_source_codes([slot.code().clone()]),
+        None => envelope.with_redacted_message(error.to_string()),
+    }
+}
+
+/// The credential slot that failed the action, if one did. Its text is a slot
+/// key and a static reason, so unlike an action's own text it cannot quote a
+/// provider and may go on the record.
+fn failed_credential_slot(error: &ActionError) -> Option<&nebula_action::CredentialSlotError> {
+    std::error::Error::source(error)?.downcast_ref()
 }
 
 /// Failure record for a setup condition the frontier recognised itself.

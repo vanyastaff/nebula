@@ -6,8 +6,7 @@
 //! [`CredentialDefinition`], which describes the
 //! credential *kind*.
 //!
-//! It is carried on [`CredentialSnapshot`] and
-//! persisted by the credential runtime under a reserved `metadata["display"]`
+//! It is persisted by the credential runtime under a reserved `metadata["display"]`
 //! sub-object on the stored credential (a single-writer key, sibling to the
 //! tenancy `owner_id` key). The API contract forbids secret material here, but
 //! `Debug` still redacts user-controlled strings defensively.

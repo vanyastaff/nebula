@@ -87,9 +87,9 @@
 // Action traits and types
 pub use nebula_action::{
     Action, ActionContext, ActionEffectContract, ActionError, ActionMetadata, ActionResult,
-    IsolationLevel, JournalProtocol, RemoteDestinationGuarantee, RemoteEffectDescriptor,
-    RemoteEffectPolicy, RemoteEffectPolicyBuilder, RemoteEffectPolicyError, Schema,
-    StatelessAction, StreamAction, TriggerContext, TriggerEvent, TriggerEventOutcome,
+    CredentialHandle, IsolationLevel, JournalProtocol, RemoteDestinationGuarantee,
+    RemoteEffectDescriptor, RemoteEffectPolicy, RemoteEffectPolicyBuilder, RemoteEffectPolicyError,
+    Schema, StatelessAction, StreamAction, TriggerContext, TriggerEvent, TriggerEventOutcome,
     TriggerHealthSnapshot, WebhookRequest, field_key,
     poll::{DeduplicatingCursor, PollAction, PollConfig, PollCursor, PollResult},
     port::{InputPort, OutputPort},
@@ -120,8 +120,6 @@ pub use nebula_credential::{
     BearerTokenCredential,
     Credential,
     CredentialError,
-    // Typed credential access
-    CredentialSnapshot,
     CredentialState,
     // Auth schemes (universal types)
     IdentityPassword,
@@ -129,7 +127,6 @@ pub use nebula_credential::{
     OAuth2Token,
     SecretString,
     SecretToken,
-    SnapshotError,
 };
 pub use nebula_credential::{AuthScheme, credential};
 pub use nebula_credential::{CredentialContext, CredentialId};

@@ -25,7 +25,6 @@
 //! ```
 //!
 
-use compact_str::CompactString;
 use thiserror::Error;
 
 /// Branded credential-surface name for the canonical storage-port retry delay.
@@ -64,54 +63,6 @@ impl SecretFreeMessage {
 impl std::fmt::Display for SecretFreeMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-// ── Scheme classification ────────────────────────────────────────────────────
-
-/// Scheme mismatch between what a consumer expects and what is actually
-/// present, identified by auth-scheme **name**.
-///
-/// The materialization boundary
-/// ([`CredentialSnapshot::into_project`](crate::snapshot::CredentialSnapshot::into_project))
-/// knows schemes only by their pattern name, so both sides are carried as
-/// names. The canonical scheme taxonomy is
-/// [`nebula_core::auth::AuthPattern`](crate::AuthPattern); this type deliberately
-/// does **not** duplicate it — the earlier `SchemeKind` enum mirrored
-/// `AuthPattern` variant-for-variant yet was never populated on the live path.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct SchemeMismatch {
-    expected: CompactString,
-    actual: CompactString,
-}
-
-impl SchemeMismatch {
-    /// Construct from auth-scheme pattern names — the names the snapshot layer
-    /// carries, for first-party and plugin schemes alike.
-    pub fn by_name(expected: impl Into<CompactString>, actual: impl Into<CompactString>) -> Self {
-        Self {
-            expected: expected.into(),
-            actual: actual.into(),
-        }
-    }
-
-    /// The scheme the consumer expected.
-    #[must_use]
-    pub fn expected(&self) -> &str {
-        self.expected.as_str()
-    }
-
-    /// The scheme that was actually present.
-    #[must_use]
-    pub fn actual(&self) -> &str {
-        self.actual.as_str()
-    }
-}
-
-impl std::fmt::Display for SchemeMismatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "expected {}, got {}", self.expected, self.actual)
     }
 }
 
@@ -336,48 +287,6 @@ impl std::fmt::Display for RefreshNotAppliedContext {
     }
 }
 
-// ── Revoke failure ───────────────────────────────────────────────────────────
-
-// ── Access errors ─────────────────────────────────────────────────────────────
-
-/// Error type for credential access operations.
-///
-/// Returned by [`CredentialAccessor`](crate::CredentialAccessor) trait methods.
-/// Each variant represents a distinct failure mode during credential access.
-///
-/// # Examples
-///
-/// ```
-/// use nebula_credential::CredentialAccessError;
-///
-/// let err = CredentialAccessError::NotFound("api_key".to_owned());
-/// assert!(err.to_string().contains("api_key"));
-/// ```
-#[derive(Debug, Clone, thiserror::Error)]
-#[non_exhaustive]
-pub enum CredentialAccessError {
-    /// Credential not found.
-    #[error("credential not found: {0}")]
-    NotFound(String),
-
-    /// Credential type mismatch (scheme projection failed).
-    #[error("credential type mismatch: {0}")]
-    TypeMismatch(String),
-
-    /// Access to undeclared credential type (capability violation).
-    #[error("credential access denied: {capability} for action `{action_id}`")]
-    AccessDenied {
-        /// The capability that was denied.
-        capability: String,
-        /// The action that requested the capability.
-        action_id: String,
-    },
-
-    /// Accessor not configured.
-    #[error("credential accessor not configured: {0}")]
-    NotConfigured(String),
-}
-
 // ── Top-level error ──────────────────────────────────────────────────────────
 
 /// Top-level credential error.
@@ -393,7 +302,6 @@ pub enum CredentialAccessError {
 ///   [`ProviderErrorContext::new`] + accessors.
 /// - `RefreshNotApplied(Box<RefreshNotAppliedContext>)` — proof-bearing
 ///   replay-safe refresh failure.
-/// - `SchemeMismatch(Box<SchemeMismatch>)` — boxed; carries two scheme-name strings.
 /// - `NotInteractive` — unit variant.
 /// - `OutcomeUnknown` — unit variant; a provider side effect or durable
 ///   mutation may have completed without exact acknowledgement, so callers
@@ -469,12 +377,6 @@ pub enum CredentialError {
     )]
     PostProviderPersistence,
 
-    /// Scheme type mismatch between credential and resource. Boxed because
-    /// the inner `SchemeMismatch` carries two [`CompactString`] scheme names —
-    /// keeping it inline would push the enum past the 32-byte cap.
-    #[error("credential scheme mismatch")]
-    SchemeMismatch(Box<SchemeMismatch>),
-
     /// Invalid input from user (parameter values).
     #[error("credential input is invalid")]
     InvalidInput,
@@ -509,7 +411,6 @@ impl std::fmt::Debug for CredentialError {
             Self::OutcomeUnknown => "OutcomeUnknown",
             Self::RefreshFinalization => "RefreshFinalization",
             Self::PostProviderPersistence => "PostProviderPersistence",
-            Self::SchemeMismatch(_) => "SchemeMismatch",
             Self::InvalidInput => "InvalidInput",
             Self::Resolution(_) => "Resolution",
             Self::OperationBlocked => "OperationBlocked",
@@ -549,7 +450,6 @@ impl nebula_error::Classify for CredentialError {
             Self::AcquisitionTransportUnavailable => nebula_error::ErrorCategory::Internal,
             Self::InteractiveRequired => nebula_error::ErrorCategory::Unsupported,
             Self::RefreshNotApplied(_) => nebula_error::ErrorCategory::External,
-            Self::SchemeMismatch(_) => nebula_error::ErrorCategory::Validation,
             Self::InvalidInput => nebula_error::ErrorCategory::Validation,
             Self::Resolution(s) => nebula_error::Classify::category(s.as_ref()),
             Self::OperationBlocked => nebula_error::ErrorCategory::Internal,
@@ -578,7 +478,6 @@ impl nebula_error::Classify for CredentialError {
             Self::RefreshNotApplied(_) => {
                 nebula_error::ErrorCode::new("CREDENTIAL:REFRESH_NOT_APPLIED")
             },
-            Self::SchemeMismatch(_) => nebula_error::ErrorCode::new("CREDENTIAL:SCHEME_MISMATCH"),
             Self::InvalidInput => nebula_error::ErrorCode::new("CREDENTIAL:INVALID_INPUT"),
             Self::Resolution(_) => nebula_error::ErrorCode::new("CREDENTIAL:RESOLUTION_FAILED"),
             Self::OperationBlocked => nebula_error::ErrorCode::new("CREDENTIAL:OPERATION_BLOCKED"),
@@ -657,9 +556,6 @@ pub type Result<T> = std::result::Result<T, CredentialError>;
 //   Provider(Box<ProviderErrorContext>) — 8B pointer
 //   RefreshNotApplied(Box<RefreshNotAppliedContext>) — 8B pointer
 //   NotInteractive                   — 0B payload
-//   SchemeMismatch(Box<SchemeMismatch>) — 8B pointer
-//      (boxed: `SchemeMismatch` carries two `CompactString` scheme names,
-//      so the inline form would push the enum past 32B).
 //   Resolution(Box<CoreError>)       — 8B pointer
 //
 // Every payload is boxed; with the discriminant the enum remains within 32B.
@@ -732,19 +628,6 @@ mod tests {
                 if ctx.kind() == RefreshErrorKind::ProtocolError
         ));
         assert!(err.to_string().contains("not applied"));
-    }
-
-    #[test]
-    fn scheme_mismatch_error() {
-        let err = CredentialError::SchemeMismatch(Box::new(SchemeMismatch::by_name(
-            "SecretToken",
-            "ConnectionUri",
-        )));
-        let display = err.to_string();
-        let debug = format!("{err:?}");
-        assert_eq!(display, "credential scheme mismatch");
-        assert!(!debug.contains("SecretToken"));
-        assert!(!debug.contains("ConnectionUri"));
     }
 
     #[test]
@@ -875,44 +758,5 @@ mod tests {
             SecretFreeMessage::new("unauthorized"),
         )));
         assert!(!err.is_retryable());
-    }
-
-    // ── Access error tests ──────────────────────────────────────────────────
-
-    #[test]
-    fn access_not_found_display() {
-        let err = CredentialAccessError::NotFound("api_key".to_owned());
-        assert_eq!(err.to_string(), "credential not found: api_key");
-    }
-
-    #[test]
-    fn access_type_mismatch_display() {
-        let err = CredentialAccessError::TypeMismatch("expected SecretToken".to_owned());
-        assert!(err.to_string().contains("SecretToken"));
-    }
-
-    #[test]
-    fn access_denied_display() {
-        let err = CredentialAccessError::AccessDenied {
-            capability: "credential type `OAuth2Token`".to_owned(),
-            action_id: "my_action".to_owned(),
-        };
-        assert!(err.to_string().contains("OAuth2Token"));
-        assert!(err.to_string().contains("my_action"));
-    }
-
-    #[test]
-    fn access_not_configured_display() {
-        let err = CredentialAccessError::NotConfigured(
-            "credential capability is not configured".to_owned(),
-        );
-        assert!(err.to_string().contains("not configured"));
-    }
-
-    #[test]
-    fn access_error_is_clone() {
-        let err = CredentialAccessError::NotFound("x".to_owned());
-        let cloned = err.clone();
-        assert_eq!(err.to_string(), cloned.to_string());
     }
 }

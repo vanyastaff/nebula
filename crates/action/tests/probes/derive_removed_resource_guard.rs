@@ -5,8 +5,9 @@
 //! a `ResourceGuard<R>` slot in any wrapper with a migration hint.
 
 use nebula_action::Action;
-use nebula_core::sync::Lazy;
 use nebula_resource::ResourceGuard;
+
+struct Lazy<T>(T);
 
 #[derive(Action)]
 #[action(

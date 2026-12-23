@@ -9,8 +9,6 @@
 
 /// Attribute parsing utilities.
 pub mod attrs;
-/// `CredentialRef<dyn X>` rewrite 4.3 + Tech Spec 2.7.
-pub mod credential_ref;
 /// Diagnostic helpers for compile errors.
 pub mod diag;
 /// Resolve generated Nebula crate paths for leaf-crate and SDK-only consumers.

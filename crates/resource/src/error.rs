@@ -471,6 +471,9 @@ impl From<nebula_core::CoreError> for Error {
     /// retry machinery reads. Callers attach the resource key via
     /// [`with_resource_key`](Error::with_resource_key).
     ///
+    /// `CoreError::CredentialUnavailable` follows the same rule: a resource
+    /// whose credential cannot be read for now is retried, not given up.
+    ///
     /// `CoreError::ResourceNotFound` maps back to
     /// [`NotFound`](ErrorKind::NotFound) with its key.
     /// `CoreError::CredentialNotFound` maps to
@@ -488,22 +491,26 @@ impl From<nebula_core::CoreError> for Error {
         // below — the alternative (moving `err` into the match) would
         // partial-move `detail` out of the `ResourceUnavailable` arm and
         // make the source-chain attachment impossible.
+        let unavailable = |retryable: bool, retry_after: Option<Duration>| match retry_after {
+            _ if !retryable => ErrorKind::Permanent,
+            Some(after) => ErrorKind::Exhausted {
+                retry_after: Some(after),
+            },
+            None => ErrorKind::Transient,
+        };
         let built = match &err {
             CoreError::ResourceUnavailable {
                 detail,
                 retryable,
                 retry_after,
                 ..
-            } => {
-                let kind = match (*retryable, *retry_after) {
-                    (true, Some(after)) => ErrorKind::Exhausted {
-                        retry_after: Some(after),
-                    },
-                    (true, None) => ErrorKind::Transient,
-                    (false, _) => ErrorKind::Permanent,
-                };
-                Self::new(kind, detail.clone())
-            },
+            } => Self::new(unavailable(*retryable, *retry_after), detail.clone()),
+            CoreError::CredentialUnavailable {
+                detail,
+                retryable,
+                retry_after,
+                ..
+            } => Self::new(unavailable(*retryable, *retry_after), *detail),
             CoreError::ResourceNotFound { key } => {
                 let not_found =
                     Self::new(ErrorKind::NotFound, format!("resource not found: {key}"));

@@ -79,8 +79,6 @@ pub mod scope;
 pub mod serde_helpers;
 /// Validated slug strings for human-readable identifiers.
 pub mod slug;
-/// Async-aware lazy initialization wrapper (`Lazy<X>`).
-pub mod sync;
 /// Multi-tenant context and resolved IDs.
 pub mod tenancy;
 /// Fixed-width transport identifiers with canonical lowercase hexadecimal encoding.
@@ -114,7 +112,6 @@ pub use port_key::PortKey;
 pub use role::{OrgRole, WorkspaceRole, effective_workspace_role};
 pub use scope::*;
 pub use slug::{Slug, SlugError, SlugKind, is_prefixed_ulid};
-pub use sync::Lazy;
 pub use tenancy::{PermissionDenial, PermissionDenied, ResolvedIds, TenantContext, WorkspaceGrant};
 pub use transport_digest::{
     ArtifactSetDigest, ExecutablePlanRevisionId, ExecutionContractBundleFingerprint, PluginSetId,

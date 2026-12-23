@@ -549,3 +549,134 @@ mod resource_handle_fields {
         );
     }
 }
+
+// -- Credential handle fields -----------------------------------------------
+
+mod credential_handle_fields {
+    use nebula_action::{
+        CredentialHandle, CredentialSlotError, FromWorkflowNode, testing::TestContextBuilder,
+    };
+    use nebula_core::node_key;
+    use nebula_credential::{
+        ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, SecretString, SecretToken,
+        scheme::IdentityPassword,
+    };
+    use nebula_workflow::NodeDefinition;
+
+    use super::*;
+
+    #[derive(Action)]
+    #[action(
+        key = "test.credential_handle_fields",
+        input = serde_json::Value,
+        output = serde_json::Value,
+        read_only
+    )]
+    struct Signed {
+        #[credential(purpose = "signs the request")]
+        token: CredentialHandle<BearerTokenCredential>,
+        #[credential(key = "fallback")]
+        login: Option<CredentialHandle<BasicAuthCredential>>,
+    }
+
+    impl StatelessAction for Signed {
+        async fn execute(
+            &self,
+            _: serde_json::Value,
+            _: &(impl ActionContext + ?Sized),
+        ) -> Result<ActionResult<serde_json::Value>, ActionError> {
+            Ok(ActionResult::success(serde_json::json!({
+                "token": self.token.token().expose_secret(),
+                "login": self.login.as_ref().map(|login| login.identity()),
+            })))
+        }
+    }
+
+    fn failed_slot(error: &ActionError) -> &str {
+        std::error::Error::source(error)
+            .and_then(|source| source.downcast_ref::<CredentialSlotError>())
+            .unwrap_or_else(|| panic!("the slot must be named: {error:?}"))
+            .slot()
+            .as_str()
+    }
+
+    fn token() -> SecretToken {
+        SecretToken::new(SecretString::new("abc"))
+    }
+
+    fn node() -> NodeDefinition {
+        NodeDefinition::new(node_key!("signed"), "Signed", "test", Signed::KEY).expect("valid node")
+    }
+
+    async fn run(context: TestContextBuilder) -> Result<serde_json::Value, ActionError> {
+        let context = context.build();
+        let action = Signed::from_workflow_node(&node(), &context).await?;
+        let result = action.execute(serde_json::json!({}), &context).await?;
+        let output = result
+            .into_primary_output()
+            .expect("a success has an output");
+        Ok(output.into_value().expect("an inline value"))
+    }
+
+    #[test]
+    fn the_fields_declare_their_credential_types() {
+        let slots = Signed::dependencies().slot_fields();
+        let shown: Vec<_> = slots
+            .iter()
+            .map(|slot| {
+                let nebula_core::SlotKind::Credential { key, .. } = &slot.kind else {
+                    panic!("not a credential slot: {slot:?}");
+                };
+                (slot.slot_key, key.as_str(), slot.required, slot.purpose)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("token", "bearer_token", true, Some("signs the request")),
+                ("fallback", "basic_auth", false, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fields_hold_the_bound_material() {
+        let bare =
+            run(TestContextBuilder::new()
+                .with_credential::<BearerTokenCredential>("token", token()))
+            .await
+            .expect("the optional slot may stay empty");
+        assert_eq!(bare, serde_json::json!({"token": "abc", "login": null}));
+
+        let full = run(TestContextBuilder::new()
+            .with_credential::<BearerTokenCredential>("token", token())
+            .with_credential::<BasicAuthCredential>(
+                "fallback",
+                IdentityPassword::new("ada", SecretString::new("pw")),
+            ))
+        .await
+        .expect("both slots are bound");
+        assert_eq!(full, serde_json::json!({"token": "abc", "login": "ada"}));
+    }
+
+    #[tokio::test]
+    async fn an_action_is_not_built_without_its_credential() {
+        let unbound = run(TestContextBuilder::new())
+            .await
+            .expect_err("`token` is required");
+        std::assert_matches!(unbound, ActionError::CapabilityViolation { .. });
+
+        let other =
+            run(TestContextBuilder::new().with_credential::<ApiKeyCredential>("token", token()))
+                .await
+                .expect_err("an API key is not a bearer token");
+        assert_eq!(failed_slot(&other), "token");
+
+        let wrong_optional = run(TestContextBuilder::new()
+            .with_credential::<BearerTokenCredential>("token", token())
+            .with_credential::<BearerTokenCredential>("fallback", token()))
+        .await
+        .expect_err("a bound optional slot is not skipped");
+        assert_eq!(failed_slot(&wrong_optional), "fallback");
+    }
+}

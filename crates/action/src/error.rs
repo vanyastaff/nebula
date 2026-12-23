@@ -1,5 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
+use nebula_core::{CoreError, CredentialKey};
+
 use serde::{Deserialize, Serialize};
 
 /// Retry-strategy hint attached by the action body to a failing
@@ -352,49 +354,90 @@ impl nebula_error::Classify for ActionError {
     }
 }
 
-impl From<nebula_credential::CredentialAccessError> for ActionError {
-    fn from(err: nebula_credential::CredentialAccessError) -> Self {
-        match err {
-            nebula_credential::CredentialAccessError::AccessDenied {
-                capability,
-                action_id,
-            } => ActionError::CapabilityViolation {
-                capability,
-                action_id,
-            },
-            other => ActionError::fatal_from(other),
+/// Why a `#[credential]` slot of an action could not be filled.
+///
+/// It is the source of the [`ActionError`] a failed slot becomes. Its text is a
+/// slot key and a static reason, so it cannot quote a provider or a secret, and
+/// the engine puts it on the record of the failed node.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("credential slot `{slot}`: {reason}")]
+pub struct CredentialSlotError {
+    slot: CredentialKey,
+    reason: &'static str,
+    code: nebula_error::ErrorCode,
+}
+
+impl CredentialSlotError {
+    /// The slot that could not be filled.
+    #[must_use]
+    pub const fn slot(&self) -> &CredentialKey {
+        &self.slot
+    }
+
+    /// Which failure it was.
+    #[must_use]
+    pub const fn code(&self) -> &nebula_error::ErrorCode {
+        &self.code
+    }
+
+    /// The error of an action whose slot `slot` failed with `error`: retryable
+    /// when `error` says that waiting helps, fatal otherwise.
+    ///
+    /// An error with free-form text is reported without that text.
+    pub(crate) fn fail(slot: CredentialKey, error: CoreError) -> ActionError {
+        let code = nebula_error::Classify::code(&error);
+        let (reason, retry) = match error {
+            CoreError::CredentialAccessDenied { .. } => return error.into(),
+            CoreError::CredentialUnavailable {
+                detail,
+                retryable,
+                retry_after,
+                ..
+            } => (detail, retryable.then_some(retry_after)),
+            CoreError::CredentialNotFound { .. } => ("the bound credential does not exist", None),
+            _ => ("it could not be read", None),
+        };
+        let error = Self { slot, reason, code };
+        match retry {
+            Some(retry_after) => ActionError::retryable_after(error, retry_after),
+            None => ActionError::fatal_from(error),
         }
     }
 }
 
-impl From<nebula_core::CoreError> for ActionError {
-    fn from(err: nebula_core::CoreError) -> Self {
+impl From<CoreError> for ActionError {
+    fn from(err: CoreError) -> Self {
         match err {
-            nebula_core::CoreError::CredentialAccessDenied {
+            CoreError::CredentialAccessDenied {
                 capability,
                 action_id,
             } => ActionError::CapabilityViolation {
                 capability,
                 action_id,
             },
-            nebula_core::CoreError::ResourceUnavailable {
+            CoreError::ResourceUnavailable {
                 key,
                 detail,
                 retryable: true,
                 retry_after: Some(backoff),
             } => ActionError::retryable_with_backoff(format!("{key}: {detail}"), backoff),
-            nebula_core::CoreError::ResourceUnavailable {
+            CoreError::ResourceUnavailable {
                 key,
                 detail,
                 retryable: true,
                 retry_after: None,
             } => ActionError::retryable(format!("{key}: {detail}")),
-            nebula_core::CoreError::ResourceUnavailable {
+            CoreError::ResourceUnavailable {
                 key,
                 detail,
                 retryable: false,
                 ..
             } => ActionError::fatal(format!("{key}: {detail}")),
+            CoreError::CredentialUnavailable {
+                retryable: true,
+                retry_after,
+                ..
+            } => ActionError::retryable_after(err, retry_after),
             other => ActionError::fatal_from(other),
         }
     }
@@ -413,6 +456,19 @@ impl From<nebula_resource::call::OperationError> for ActionError {
 }
 
 impl ActionError {
+    /// A retryable error from a typed one, with the delay it names.
+    fn retryable_after(
+        error: impl std::error::Error + Send + Sync + 'static,
+        backoff_hint: Option<Duration>,
+    ) -> Self {
+        Self::Retryable {
+            error: ActionErrorSource::new(error),
+            code: None,
+            backoff_hint,
+            partial_output: None,
+        }
+    }
+
     /// Create a retryable error with no backoff hint.
     ///
     /// Accepts any type that implements `Display + Debug + Send + Sync`.

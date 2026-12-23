@@ -69,6 +69,24 @@ pub enum CoreError {
         key: CredentialKey,
     },
 
+    /// The credential bound to a slot exists and cannot be used now (surfaced
+    /// through the shared accessor seam).
+    ///
+    /// Retryable variants are converted to retryable action errors at the
+    /// action boundary; the rest need a person, for example a new login.
+    #[error("credential unavailable: {key}: {detail}")]
+    CredentialUnavailable {
+        /// The credential type the slot is declared with.
+        key: CredentialKey,
+        /// Why it cannot be used. Static text, so nothing the credential
+        /// holds can reach a stored failure.
+        detail: &'static str,
+        /// When true, the action runtime may retry with backoff.
+        retryable: bool,
+        /// When to try again, if the credential runtime knows it.
+        retry_after: Option<Duration>,
+    },
+
     /// Credential access denied (action not authorized for this key).
     #[error("credential access denied: `{capability}` for action `{action_id}`")]
     CredentialAccessDenied {
@@ -156,6 +174,31 @@ impl CoreError {
         Self::CredentialNotFound { key }
     }
 
+    /// Create a credential failure that waiting can cure.
+    pub fn credential_retry_later(
+        key: CredentialKey,
+        detail: &'static str,
+        retry_after: Option<Duration>,
+    ) -> Self {
+        Self::CredentialUnavailable {
+            key,
+            detail,
+            retryable: true,
+            retry_after,
+        }
+    }
+
+    /// Create a credential failure that only a change to the credential or to
+    /// the workflow can cure.
+    pub fn credential_unusable(key: CredentialKey, detail: &'static str) -> Self {
+        Self::CredentialUnavailable {
+            key,
+            detail,
+            retryable: false,
+            retry_after: None,
+        }
+    }
+
     /// Create a resource-not-registered error surfaced through the accessor
     /// seam.
     pub fn resource_not_found(key: impl Into<String>) -> Self {
@@ -195,7 +238,9 @@ impl nebula_error::Classify for CoreError {
             | Self::CredentialNotFound { .. }
             | Self::ResourceNotFound { .. } => nebula_error::ErrorCategory::NotFound,
             Self::CredentialAccessDenied { .. } => nebula_error::ErrorCategory::Authorization,
-            Self::ResourceUnavailable { .. } => nebula_error::ErrorCategory::Unavailable,
+            Self::CredentialUnavailable { .. } | Self::ResourceUnavailable { .. } => {
+                nebula_error::ErrorCategory::Unavailable
+            },
             Self::RegistryInvariant(_) => nebula_error::ErrorCategory::Internal,
         }
     }
@@ -209,6 +254,7 @@ impl nebula_error::Classify for CoreError {
             Self::DependencyMissing { .. } => "CORE:DEPENDENCY_MISSING",
             Self::CredentialNotConfigured(_) => "CORE:CREDENTIAL_NOT_CONFIGURED",
             Self::CredentialNotFound { .. } => "CORE:CREDENTIAL_NOT_FOUND",
+            Self::CredentialUnavailable { .. } => "CORE:CREDENTIAL_UNAVAILABLE",
             Self::CredentialAccessDenied { .. } => "CORE:CREDENTIAL_ACCESS_DENIED",
             Self::ResourceNotFound { .. } => "CORE:RESOURCE_NOT_FOUND",
             Self::ResourceUnavailable { .. } => "CORE:RESOURCE_UNAVAILABLE",
@@ -219,7 +265,10 @@ impl nebula_error::Classify for CoreError {
     fn is_retryable(&self) -> bool {
         matches!(
             self,
-            Self::ResourceUnavailable {
+            Self::CredentialUnavailable {
+                retryable: true,
+                ..
+            } | Self::ResourceUnavailable {
                 retryable: true,
                 ..
             }
@@ -228,7 +277,12 @@ impl nebula_error::Classify for CoreError {
 
     fn retry_hint(&self) -> Option<nebula_error::RetryHint> {
         match self {
-            Self::ResourceUnavailable {
+            Self::CredentialUnavailable {
+                retry_after: Some(d),
+                retryable: true,
+                ..
+            }
+            | Self::ResourceUnavailable {
                 retry_after: Some(d),
                 retryable: true,
                 ..
