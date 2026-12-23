@@ -351,7 +351,7 @@ The per-topology hook trait (`PoolProvider` / `ResidentProvider` / `BoundedProvi
 
 #### Field-type shape
 
-A `#[credential]` slot field is **exactly** `SlotCell<CredentialGuard<C>>` or its alias `CredentialSlot<C>`; a wrapper such as `Option<…>` or `Lazy<…>` is a compile error, because the cell holds an option already. A slot is required: a stored row that leaves it unbound is refused. `#[credential(key = "proxy", optional)]` lets a row leave it unbound, and its accessor then answers `None`. That `None` never stands for a revoked credential: a row whose credential was revoked refuses its units.
+A `#[credential]` slot field is **exactly** `SlotCell<CredentialGuard<C>>` or its alias `CredentialSlot<C>`; a wrapper such as `Option<…>` or `Lazy<…>` is a compile error, because the cell holds an option already. A slot is required: a stored row that leaves it unbound is refused. `#[credential(key = "proxy", optional)]` lets a row leave it unbound, and its accessor then answers `None`. That `None` never stands for a revoked credential: a row whose credential was revoked refuses its units. When the slots are alternatives, such as a token or a login, `KindActivator::with_one_credential` refuses a row that binds two of them.
 
 ### `Manager` registration
 

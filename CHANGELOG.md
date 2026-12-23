@@ -306,6 +306,9 @@ changes are expected between minor releases — call them out here.
 - `#[credential(optional)]` on a `CredentialSlot` field: a stored resource may
   leave the slot unbound. A slot that was bound and lost its credential is still
   refused.
+- `KindActivator::with_one_credential`: the credential slots of the kind are
+  alternatives, such as a token or a login, and a stored resource that binds two
+  is refused when it is saved.
 - The HTTP adapter of `nebula-sdk`:
   - `AddressPolicy::PublicOnly` with `HttpTransport::with_address_policy`: a call
     never connects to a private, loopback or link-local address, also when a

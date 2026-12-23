@@ -5,17 +5,18 @@
 //! This lives outside the crate because the derive's generated paths name
 //! `nebula_resource` from a consumer's point of view.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-use nebula_core::{DeclaresDependencies, scope::Scope};
+use nebula_core::{CredentialId, CredentialKey, DeclaresDependencies, scope::Scope};
 use nebula_credential::{Component, kind};
 use nebula_credential::{
     Credential, CredentialContext, CredentialError, CredentialGuard, Metadata, SecretString,
     SecretToken, StaticResolveResult,
 };
 use nebula_resource::{
-    CredentialSlot, Error, Manager, PinSlots, RegistrationSpec, Resident, ResidentConfig, Resource,
-    ResourceConfig, ResourceContext, ScopeLevel, SlotCell, SlotIdentity,
+    CredentialSlot, Error, KindActivator, Manager, PinSlots, RegisterRequest, RegistrationSpec,
+    Resident, ResidentConfig, Resource, ResourceActivatorRegistry, ResourceConfig,
+    ResourceConfigInput, ResourceContext, ScopeLevel, SlotBinding, SlotCell, SlotIdentity,
     call::{Cost, Effect, Operation, OperationCx, OperationError},
     resource::Provider,
     topology::ResidentProvider,
@@ -201,4 +202,63 @@ async fn a_unit_reads_the_derived_pin_through_its_attempt() {
         managed.submit(ReadSlots).await.expect("read"),
         (true, false)
     );
+}
+
+/// Slots that are alternatives: a row with one of them is fine, a row with two
+/// says nothing about which one signs it in.
+#[tokio::test]
+async fn a_kind_with_alternative_slots_takes_one_credential() {
+    let mut kinds = ResourceActivatorRegistry::new();
+    kinds
+        .insert(
+            Mailer::KEY,
+            Arc::new(KindActivator::configurable(|| mailer(None)).with_one_credential()),
+        )
+        .expect("the kind admits");
+
+    let credential = CredentialId::new().to_string();
+    let one = BTreeMap::from([("smtp".to_owned(), credential.clone())]);
+    let mut two = one.clone();
+    two.insert("api".to_owned(), credential);
+    kinds
+        .validate_credential_bindings(Mailer::KEY, &one)
+        .expect("one is bound");
+    let saved = kinds
+        .validate_credential_bindings(Mailer::KEY, &two)
+        .expect_err("two are bound");
+
+    let manager = Manager::new();
+    let expressions = nebula_expression::ExpressionEngine::default();
+    let request = RegisterRequest {
+        config: ResourceConfigInput::data(serde_json::json!({ "version": 1 })),
+        expr_engine: &expressions,
+        slot_bindings: ["smtp", "api"]
+            .map(|slot| SlotBinding {
+                slot_name: slot.to_owned(),
+                credential_key: CredentialKey::new(ApiToken::KEY).expect("credential key"),
+                credential_id: None,
+                credential_scope: None,
+            })
+            .into(),
+        slot_installs: Vec::new(),
+        scope: ScopeLevel::Global,
+        recovery_gate: None,
+        topology: None,
+        resilience_override: None,
+        limit_key: None,
+        row_id: None,
+    };
+    let registered = kinds
+        .register(Mailer::KEY, &manager, request)
+        .await
+        .expect_err("two are bound");
+
+    for error in [saved, registered] {
+        let source = std::error::Error::source(&error).expect("a reason");
+        assert!(
+            source.to_string().contains("takes one credential"),
+            "{source}"
+        );
+    }
+    assert!(!manager.contains(&nebula_resource::key_of::<Mailer>()));
 }
