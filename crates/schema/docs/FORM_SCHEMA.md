@@ -99,6 +99,24 @@ struct Request {
   same value at that key, written as it is submitted. Leave it out where a key
   may repeat, as a header may.
 
+A file says which types and sizes it takes:
+
+```rust
+#[derive(Schema, Deserialize)]
+struct Application {
+    #[property(validate(file(accept = ".pdf,image/*", max_size = 200_000)))]
+    resume: File,
+}
+```
+
+- `accept` is written as in an HTML file input, so a form can pass it on. The
+  server checks it too: an extension against the name, a type against the stated
+  or detected one, and the first bytes of common formats against both.
+- Browsers do not agree on the type of rare files, a `.pem` for example. List the
+  extension there, with or without the type.
+- The server takes a link whatever its size, and refuses it only for a type that
+  the link itself states.
+
 Options that are known only at run time come from a source:
 
 ```rust

@@ -29,8 +29,8 @@ because they are roots; a scalar root's rules have the separate annotation below
 | `x-nebula-root-rules` | Record or scalar root, only when root rules are nonempty. Not emitted on union roots. | Array of serialized `Rule` objects, in declaration order. | Retains root-rule descriptions. Scalar basic rules can also become standard constraints; contextual and deferred obligations remain runtime-owned. Generic validators do not execute this array. |
 | `x-nebula-read-aliases` | Property schema with nonempty read aliases, including its alias-property copies. | Nonempty array of strings, in admitted alias order. | Inbound aliases also become typed properties. Required aliases use `allOf`/`anyOf` presence clauses. Generic validation does not consume aliases or apply canonical-key precedence. |
 | `x-nebula-emit-as` | Property schema with an output alias. | String. | Output projection key for `to_wire_json`; it does not rename input properties or make that name an input alias. |
-| `x-nebula-file-accept` | File property schema with `accept: Some(...)`. | String, preserved verbatim. | File-picker hint. Runtime checks that the value is a file object or an `http(s)` URL (or a list of them); it does not compare the file's name, content type or content with this pattern. |
-| `x-nebula-file-max-size` | File property schema with `max_size: Some(...)`, including zero. | Nonnegative JSON integer from `u64`, intended byte unit. | Requested file-size hint, not an enforced byte limit. Inline content is limited to 512 KiB regardless of it; nothing measures the content behind a URL. |
+| `x-nebula-file-accept` | File property schema with `accept: Some(...)`. | String, preserved verbatim. | File types as in the `accept` attribute of an HTML file input. Runtime refuses a file with another name or type (`file.type`) and a file that does not begin like the common format it passes as (`file.content`). No JSON Schema keyword says that, so a generic validator accepts such a file. |
+| `x-nebula-file-max-size` | File property schema with `max_size: Some(...)`, including zero. | Nonnegative JSON integer from `u64`, intended byte unit. | Most bytes that inline content may have. Runtime checks it (`file.max_size`), and `maxLength` of `data` and `maximum` of `size` state it. Inline content is limited to 512 KiB regardless of it; nothing measures the content behind a URL. |
 | `x-nebula-select-dynamic` | Every select property schema, including when false. | Boolean. | Records dynamic-option intent. It does not perform loader calls or certify that a loader is available. Options from a loader never restrict the value, with or without this flag. |
 | `x-nebula-select-multiple` | Every select property schema, including when false. | Boolean. | Mirrors single-value versus array selection. Standard shape keywords and runtime enforce the declared container shape. |
 | `x-nebula-select-allow-custom` | Every select property schema, including when false. | Boolean. | True permits values outside static options. The export omits option membership constraints for custom values and empty dynamic option sets; the extension itself performs no validation. |
@@ -136,7 +136,7 @@ recognizes that version.
   extension; the expression fixture covers all three expression modes. Existing
   schema-definition wire snapshots remain independent.
 - `tests/json_schema_extension_contract.rs` checks display keyword isolation,
-  file objects and their unchecked hints, the root version on every root shape, and the
+  file objects and the `accept` list that only the runtime checks, the root version on every root shape, and the
   difference between generic validation and Nebula obligations. Hint and authority
   checks are coverage of current behavior, not fixes for the documented limitations.
 - `tests/json_schema_export_budget.rs` checks depth and alias amplification,

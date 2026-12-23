@@ -490,6 +490,9 @@ pub const STANDARD_CODES: &[&str] = &[
     "items.max",
     "items.unique",
     "option.invalid",
+    "file.max_size",
+    "file.type",
+    "file.content",
     // mode
     "mode.required",
     "mode.invalid",
@@ -569,6 +572,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "duplicate_key",
     "dangling_reference",
     "widget.key_value_item",
+    "file.invalid_accept",
     "self_dependency",
     "visibility_cycle",
     "required_cycle",

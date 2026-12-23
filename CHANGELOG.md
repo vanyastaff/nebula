@@ -325,7 +325,8 @@ changes are expected between minor releases — call them out here.
 - **Files as values.** `nebula_schema::File` (also in `nebula_sdk::prelude`) has a
   name, a content type, and up to 512 KiB of content or an `http(s)` URL. As a
   member of an action's input it is a `file` field of the form. A `file` field no
-  longer takes an arbitrary string.
+  longer takes an arbitrary string, and the server checks the type and the size
+  that the field declares: `validate(file(accept = ".pdf,image/*", max_size = ..))`.
 - **A form field for any JSON value.** `Property::json` declares it and
   `#[derive(Schema)]` uses it for `serde_json::Value`. The core actions that took
   free data through a `dynamic` field (`core.set_fields`, `core.delay`, the date

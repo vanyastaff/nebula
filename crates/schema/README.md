@@ -134,7 +134,8 @@ when the current node is a list.
   groups, widgets and hidden-state annotations; `input(...)` maps requiredness,
   expression policy and secret protection; `validate(...)` maps non-empty,
   length, range, pattern, URL and email rules, plus `items(min = ..., max = ...)`,
-  `unique` and `unique_by(key)` for lists. Primitive numeric fields and list items retain their
+  `unique` and `unique_by(key)` for lists, and
+  `file(accept = ..., max_size = ...)` for files. Primitive numeric fields and list items retain their
   Rust type's bounds before typed decoding. These attributes describe data
   properties only. Slots, bindings, tenant authority, file scanning and runtime
   capability checks remain outside `ValidSchema`.
@@ -297,7 +298,7 @@ every family already has complete derive support.
 | Collections | Property-level lists, item rules, uniqueness and nested objects. `#[property(validate(items(min = 1, max = 8), unique))]` constrains supplied lists without changing optional absence. Graph documents describe arrays and typed dictionaries; unsupported lowering rejects them. Root arrays never acquire synthetic wrapper fields. |
 | Secrets | Protected value storage, redacted diagnostics, explicit trusted decoding through `SecretInput`. A password widget alone provides no protection. |
 | Defaults and conditions | Existing defaults are annotations, not automatic input materialization; construction checks cover only supported field kinds and literal rules. Conditions use checked validator rules; `#[property]` declares them with `visible_when` and `required_when` on `Option<T>` fields of the same record. |
-| Files | A `FileField` holds a [`File`](src/file.rs): a name, a content type, and up to 512 KiB of content or an `http(s)` URL. `#[derive(Schema)]` makes one from a `File` member. A plain URL string is accepted; a path is not. `accept` and `max_size` are hints that the server does not check, and nothing verifies the content type. There is no storage for larger files yet. |
+| Files | A `FileField` holds a [`File`](src/file.rs): a name, a content type, and up to 512 KiB of content or an `http(s)` URL. `#[derive(Schema)]` makes one from a `File` member. A plain URL string is accepted; a path is not. `accept` and `max_size`, in a derived schema `validate(file(accept = ".pdf,image/*", max_size = 65_536))`, limit the type and the size. A file that passes as a PNG, JPEG, GIF, WebP, PDF, ZIP, gzip or Office document has to begin like one; other formats are taken at their word. Nothing reads the content behind a URL. There is no storage for larger files yet. |
 | Domain references | Temporal, identity, resource and network contracts beyond the existing URL/email rules need explicit admitted types. Input hints and unknown kind names never substitute for them. |
 
 ## Non-goals

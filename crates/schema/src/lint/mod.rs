@@ -7,7 +7,7 @@ use nebula_validator::{
 };
 
 use crate::{
-    FieldPath, ListField, ListWidget, ModeField, Property, RequiredMode, VisibilityMode,
+    FieldPath, FileField, ListField, ListWidget, ModeField, Property, RequiredMode, VisibilityMode,
     context::field_subtree_has_secret,
     error::{ValidationError, ValidationReport},
     field_tree::{defined_field_paths, walk_schema_fields},
@@ -237,9 +237,27 @@ fn lint_fields_new(
             Property::Mode(mode) => {
                 lint_mode_new(mode, &path, root_keys, report);
             },
+            Property::File(file) => lint_file_accept(file, &path, report),
             Property::Notice(notice) => lint_notice_field(notice, &path, report),
             _ => {},
         }
+    }
+}
+
+fn lint_file_accept(file: &FileField, path: &FieldPath, report: &mut ValidationReport) {
+    if let Some(accept) = &file.accept
+        && !crate::file_accept::is_valid(accept)
+    {
+        report.push(
+            ValidationError::builder("file.invalid_accept")
+                .at(path.clone())
+                .param("accept", accept.clone())
+                .message(
+                    "`accept` is a comma-separated list of extensions and content types, \
+                     such as `.pem,application/pdf,image/*`",
+                )
+                .build(),
+        );
     }
 }
 
@@ -915,6 +933,7 @@ fn lint_list_new(
         Some(Property::Object(obj)) => lint_fields_new(&obj.fields, path, root_keys, report),
         Some(Property::List(inner)) => lint_list_new(inner, path, root_keys, report),
         Some(Property::Mode(inner)) => lint_mode_new(inner, path, root_keys, report),
+        Some(Property::File(inner)) => lint_file_accept(inner, path, report),
         _ => {},
     }
 }
@@ -1033,6 +1052,7 @@ fn lint_mode_new(
                 Property::Object(obj) => lint_fields_new(&obj.fields, &vpath, root_keys, report),
                 Property::List(inner) => lint_list_new(inner, &vpath, root_keys, report),
                 Property::Mode(inner) => lint_mode_new(inner, &vpath, root_keys, report),
+                Property::File(inner) => lint_file_accept(inner, &vpath, report),
                 _ => {},
             }
         }

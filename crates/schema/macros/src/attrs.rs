@@ -146,6 +146,14 @@ pub(crate) struct ValidateAttrs {
     pub pattern: Option<String>,
     pub url: bool,
     pub email: bool,
+    pub file: Option<FileLimits>,
+}
+
+/// What a `File` property takes, from `validate(file(..))`.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct FileLimits {
+    pub accept: Option<String>,
+    pub max_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -362,6 +370,7 @@ struct PropertyValidate {
     pattern: Option<String>,
     url: bool,
     email: bool,
+    file: Option<FileLimits>,
 }
 
 impl PropertyAttrs {
@@ -473,6 +482,7 @@ impl PropertyAttrs {
                 validate.unique_by,
                 "validate(unique_by)",
             )?;
+            merge_opt(&mut out.file, validate.file, "validate(file)")?;
             if validate.non_empty {
                 out.min_length = Some(out.min_length.unwrap_or(0).max(1));
             }
@@ -833,6 +843,7 @@ enum PropertyValidateEntry {
     },
     Pattern(String),
     UniqueBy(String),
+    File(FileLimits),
 }
 
 impl Parse for PropertyValidate {
@@ -849,6 +860,7 @@ impl Parse for PropertyValidate {
                 PropertyValidateEntry::Range { .. } => "range".to_owned(),
                 PropertyValidateEntry::Pattern(_) => "pattern".to_owned(),
                 PropertyValidateEntry::UniqueBy(_) => "unique_by".to_owned(),
+                PropertyValidateEntry::File(_) => "file".to_owned(),
             };
             record_setting(&mut seen, &name, entry.span)?;
             match entry.value {
@@ -878,6 +890,7 @@ impl Parse for PropertyValidate {
                 },
                 PropertyValidateEntry::Pattern(pattern) => out.pattern = Some(pattern),
                 PropertyValidateEntry::UniqueBy(key) => out.unique_by = Some(key),
+                PropertyValidateEntry::File(limits) => out.file = Some(limits),
             }
         }
         Ok(out)
@@ -893,6 +906,7 @@ impl Parse for PropertyValidateEntry {
             syn::parenthesized!(content in input);
             match key.as_str() {
                 "items" => parse_items(&content),
+                "file" => parse_file(&content),
                 "unique" => Err(syn::Error::new(
                     name.span(),
                     "validation flag `unique` does not accept arguments",
@@ -939,6 +953,40 @@ impl Parse for PropertyValidateEntry {
             Ok(Self::Flag(name))
         }
     }
+}
+
+fn parse_file(input: ParseStream) -> syn::Result<PropertyValidateEntry> {
+    let span = input.span();
+    let mut limits = FileLimits::default();
+    let mut seen = HashSet::new();
+    while !input.is_empty() {
+        let name: syn::Ident = input.parse()?;
+        record_setting(&mut seen, &format!("file.{name}"), name.span())?;
+        input.parse::<Token![=]>()?;
+        if name == "accept" {
+            limits.accept = Some(input.parse::<LitStr>()?.value());
+        } else if name == "max_size" {
+            let bytes: LitInt = input.parse()?;
+            limits.max_size = Some(bytes.base10_parse().map_err(|_| {
+                syn::Error::new(bytes.span(), "file max_size is a number of bytes")
+            })?);
+        } else {
+            return Err(syn::Error::new(
+                name.span(),
+                "file key must be `accept` or `max_size`",
+            ));
+        }
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+        }
+    }
+    if seen.is_empty() {
+        return Err(syn::Error::new(
+            span,
+            "file requires `accept` or `max_size`",
+        ));
+    }
+    Ok(PropertyValidateEntry::File(limits))
 }
 
 fn parse_items(input: ParseStream) -> syn::Result<PropertyValidateEntry> {

@@ -340,10 +340,10 @@ pub enum FormInput {
     },
     /// A file.
     File {
-        /// Accepted MIME patterns.
+        /// Accepted types, as in the `accept` attribute of an HTML file input.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accept: Option<String>,
-        /// Maximum size in bytes.
+        /// Maximum size of the content in bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_size: Option<u64>,
         /// The value is an array of files.

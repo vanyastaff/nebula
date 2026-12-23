@@ -201,6 +201,7 @@ pub mod field;
 pub(crate) mod field_tree;
 /// The value of a file field.
 pub mod file;
+mod file_accept;
 /// Renderable form descriptions projected from admitted schemas.
 pub mod form;
 /// Traits linking Rust types to schema definitions.

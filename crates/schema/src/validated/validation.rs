@@ -271,7 +271,7 @@ impl Checks {
                     ValueTree::List(items) if file.multiple => {
                         let mut correct = true;
                         for (index, item) in items.iter().enumerate() {
-                            correct &= self.file(item, &path.push(index.to_string()));
+                            correct &= self.file(file, item, &path.push(index.to_string()));
                         }
                         correct
                     },
@@ -279,7 +279,7 @@ impl Checks {
                         self.type_error(path, "array of files");
                         false
                     },
-                    value => self.file(value, path),
+                    value => self.file(file, value, path),
                 };
                 if !correct {
                     return;
@@ -301,14 +301,44 @@ impl Checks {
         self.rules(field.rules(), value, path, std::slice::from_ref(field));
     }
 
-    /// Whether the value is a [`File`](crate::File).
-    fn file<E>(&mut self, value: &ValueTree<E>, path: &ValuePath) -> bool {
-        let file = RuleInput::new(value).and_then(|input| crate::File::check(&input.0));
-        if let Err(error) = file {
-            self.result.report.push(error.at(path.clone()));
-            return false;
+    /// Whether the value is a [`File`](crate::File) that the field takes.
+    fn file<E>(
+        &mut self,
+        field: &crate::FileField,
+        value: &ValueTree<E>,
+        path: &ValuePath,
+    ) -> bool {
+        let read = RuleInput::new(value).and_then(|input| crate::File::read(&input.0));
+        let file = match read {
+            Ok(file) => file,
+            Err(error) => {
+                self.result.report.push(error.at(path.clone()));
+                return false;
+            },
+        };
+        let mut taken = true;
+        if let (Some(maximum), Some(actual)) = (field.max_size, file.size())
+            && actual > maximum
+        {
+            taken = false;
+            self.result.report.push(
+                ValidationError::builder("file.max_size")
+                    .at(path.clone())
+                    .param("max", maximum)
+                    .param("actual", actual)
+                    .message(format!(
+                        "file content is {actual} bytes; the field takes at most {maximum}"
+                    ))
+                    .build(),
+            );
         }
-        true
+        if let Some(accept) = &field.accept
+            && let Err(error) = crate::file_accept::check(accept, &file)
+        {
+            taken = false;
+            self.result.report.push(error.at(path.clone()));
+        }
+        taken
     }
 
     fn list<E>(&mut self, list: &crate::ListField, value: &ValueTree<E>, path: &ValuePath) {

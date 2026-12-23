@@ -203,9 +203,8 @@ impl File {
         self
     }
 
-    /// Check that a value reads as a file, without repeating the value in the
-    /// error.
-    pub(crate) fn check(value: &Value) -> Result<(), ValidationError> {
+    /// Read a file without repeating the value in the error.
+    pub(crate) fn read(value: &Value) -> Result<Self, ValidationError> {
         let file = match value {
             Value::String(url) => Self::from_url(url.as_str()),
             Value::Object(_) => FileWire::deserialize(value)
@@ -213,7 +212,7 @@ impl File {
                 .and_then(Self::try_from),
             _ => Err(FileError::WrongShape),
         };
-        file.map(drop).map_err(ValidationError::from)
+        file.map_err(ValidationError::from)
     }
 
     /// File name without a path; safe to join to a directory.
@@ -222,8 +221,8 @@ impl File {
         &self.name
     }
 
-    /// Content type as the producer stated it; nobody checks it against the
-    /// content.
+    /// Content type as the producer stated it. Only a field with
+    /// [`accept`](crate::FileField::accept) checks it.
     #[must_use]
     pub fn mime_type(&self) -> Option<&str> {
         self.mime_type.as_deref()
