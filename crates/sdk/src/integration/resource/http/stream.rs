@@ -16,7 +16,7 @@ use tracing::Instrument as _;
 use super::{
     auth::HttpApi,
     config::HttpTransport,
-    exchange::{admit_head, exchange_span, execute, failed, prepare},
+    exchange::{admit_head, exchange_span, execute, prepare},
     request::{Method, Request},
 };
 
@@ -105,21 +105,23 @@ where
             // unit's, not the call's.
             let head = response.and_then(|response| {
                 admit_head(&response, request.accepts(response.status()), &span)?;
-                if response
-                    .content_length()
-                    .is_some_and(|length| length > budget)
-                {
-                    return Err(failed(
-                        &span,
-                        SentState::Sent,
-                        OperationError::rejected("streamed body exceeds its byte budget"),
-                    ));
-                }
                 span.record("sent", SentState::Sent.as_str());
                 Ok(response)
             });
             attempt.finish(&head).await;
             let mut response = head?;
+            let over_budget = || {
+                OperationError::new(
+                    ErrorKind::Permanent,
+                    "streamed body exceeds its byte budget",
+                )
+            };
+            if response
+                .content_length()
+                .is_some_and(|length| length > budget)
+            {
+                return Err(over_budget());
+            }
             let status = response.status();
             let headers = std::mem::take(response.headers_mut());
             sink.send(Frame::Head { status, headers }).await?;
@@ -144,10 +146,7 @@ where
                 };
                 streamed = streamed.saturating_add(chunk.len() as u64);
                 if streamed > budget {
-                    return Err(OperationError::new(
-                        ErrorKind::Permanent,
-                        "streamed body exceeds its byte budget",
-                    ));
+                    return Err(over_budget());
                 }
                 tokio::select! {
                     biased;
@@ -163,9 +162,11 @@ where
 
 /// A response whose body arrives in chunks, from [`open_stream`].
 ///
-/// The whole exchange is one unit: the lease stays held until the body
-/// ends, fails, or the stream is dropped or cancelled. `Debug` shows the
-/// status and header names only.
+/// The whole exchange is one unit, which settles when the body ends, fails,
+/// or the stream is dropped or cancelled. Its checkout goes back as soon as
+/// the head arrives, so a slow reader holds no pool slot, and a pool's or a
+/// `Bounded` row's capacity does not limit how many bodies are open. `Debug`
+/// shows the status and header names only.
 pub struct ResponseStream {
     status: StatusCode,
     headers: HeaderMap,
@@ -227,9 +228,10 @@ impl fmt::Debug for ResponseStream {
 /// classifies them. A body over the transport's stream budget (or the
 /// request's [`max_bytes`](Request::max_bytes)) fails `Permanent`; a body
 /// read failure `Transient`; the unit's deadline mid-body `MaybeSent` (a
-/// `Write` then has an unknown outcome). The checked-out instance closing
-/// stops the body (`Cancelled`), and so does dropping or cancelling the
-/// stream. At most 8 chunks are buffered; past them the exchange stops
+/// `Write` then has an unknown outcome). The row closing (removed, replaced,
+/// its credential suspended, the manager shutting down) stops the body
+/// (`Cancelled`), and so does dropping or cancelling the stream; dropped
+/// before the head's attempt was granted, nothing is sent. At most 8 chunks are buffered; past them the exchange stops
 /// reading. The unit runs under `handle`'s effect authority: a streamed
 /// effect on a read-only or journaled handle is refused before its first
 /// provider attempt.
