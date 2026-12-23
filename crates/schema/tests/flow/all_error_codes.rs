@@ -355,7 +355,10 @@ fn emits_expression_forbidden() {
 #[test]
 fn emits_expression_required() {
     let schema = Schema::builder()
-        .property(Property::computed(field_key!("derived")))
+        .property(
+            Property::string(field_key!("derived"))
+                .expression_mode(nebula_schema::ExpressionMode::Required),
+        )
         .build()
         .unwrap();
     let vs = AuthoredValue::from_data(json!({"derived": "literal"})).unwrap();

@@ -334,7 +334,6 @@ fn serde_roundtrip_supports_all_field_variants() {
         Property::string(field_key!("hidden_field"))
             .visible(VisibilityMode::Never)
             .into(),
-        Property::computed(field_key!("computed")).into(),
         Property::json(field_key!("json")).into(),
         Property::dynamic(field_key!("dynamic")).into(),
         Property::notice(field_key!("notice")).into(),
@@ -344,8 +343,7 @@ fn serde_roundtrip_supports_all_field_variants() {
     let decoded: Schema = serde_json::from_value(encoded).expect("deserialize full variant schema");
 
     // The 5 removed variants are represented as string fields with hints.
-    assert_eq!(decoded.len(), 19);
-    assert!(decoded.find_property("computed").is_some());
+    assert_eq!(decoded.len(), 18);
     assert!(decoded.find_property("notice").is_some());
 }
 
@@ -388,6 +386,15 @@ fn unknown_field_type_round_trips_structurally() {
         reserialized, original,
         "every key and value of the raw object must round-trip"
     );
+}
+
+/// `computed` was a kind before wire version 3; a document that has one stays readable.
+#[test]
+fn a_removed_kind_is_preserved_as_unknown() {
+    let original = json!({"type": "computed", "key": "total", "returns": "number"});
+    let field: Property = serde_json::from_value(original.clone()).unwrap();
+    assert!(matches!(field, Property::Unknown(_)));
+    assert_eq!(serde_json::to_value(&field).unwrap(), original);
 }
 
 #[test]

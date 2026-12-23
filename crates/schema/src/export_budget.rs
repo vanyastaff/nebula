@@ -205,9 +205,6 @@ impl Serialize for SourceField<'_> {
             Property::File(field) => serialize_field!(FileField, field, {
                 accept => accept, max_size => max_size, multiple => multiple,
             }),
-            Property::Computed(field) => {
-                serialize_field!(ComputedField, field, { returns => returns })
-            },
             Property::Json(field) => serialize_field!(JsonField, field, {}),
             Property::Dynamic(field) => serialize_field!(DynamicField, field, {
                 depends_on => depends_on, loader => loader,
@@ -359,7 +356,6 @@ mod tests {
                 .into(),
             Property::code(field_key!("code")).into(),
             Property::file(field_key!("file")).into(),
-            Property::computed(field_key!("computed")).into(),
             Property::json(field_key!("json")).into(),
             Property::dynamic(field_key!("dynamic")).into(),
             Property::notice(field_key!("notice")).into(),

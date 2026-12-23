@@ -540,9 +540,6 @@ fn normalize_property_for_runtime(property: &mut Property) {
         Property::File(file) => {
             dedupe_rules_and_transformers(&mut file.rules, &mut file.transformers);
         },
-        Property::Computed(computed) => {
-            dedupe_rules_and_transformers(&mut computed.rules, &mut computed.transformers);
-        },
         Property::Json(json) => {
             dedupe_rules_and_transformers(&mut json.rules, &mut json.transformers);
         },

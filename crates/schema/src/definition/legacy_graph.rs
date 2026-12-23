@@ -138,7 +138,6 @@ impl LegacyGraph {
             Property::Select(_)
             | Property::Mode(_)
             | Property::File(_)
-            | Property::Computed(_)
             | Property::Json(_)
             | Property::Dynamic(_)
             | Property::Notice(_)

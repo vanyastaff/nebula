@@ -86,6 +86,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   states the type that a rule on the field needs: a pattern refuses the object
   form in the export too, as it does on the server.
 
+### Removed: Computed Fields
+
+- `Property::computed`, `ComputedField`, `ComputedReturn` and the `computed` field
+  kind. Nothing used them and the declared return type was never checked. Any
+  field with `.expression_mode(ExpressionMode::Required)` takes only an
+  expression, and its value is checked. A stored `computed` field is read as
+  `Property::Unknown`.
+
 ### Added: JSON Fields
 
 - `Property::json` declares a field that takes any JSON value, and `form()`

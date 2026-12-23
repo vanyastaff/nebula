@@ -23,10 +23,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use crate::{
-    BooleanWidget, CodeWidget, ComputedReturn, ExpressionMode, FieldPath, InputHint, ListWidget,
-    NoticeSeverity, NumberWidget, ObjectWidget, Property, RequiredMode, RootShape, Rule,
-    ScalarKind, SecretWidget, SelectOption, SelectWidget, SerdeTagging, StringWidget, ValidSchema,
-    ValidationReport, VisibilityMode,
+    BooleanWidget, CodeWidget, ExpressionMode, FieldPath, InputHint, ListWidget, NoticeSeverity,
+    NumberWidget, ObjectWidget, Property, RequiredMode, RootShape, Rule, ScalarKind, SecretWidget,
+    SelectOption, SelectWidget, SerdeTagging, StringWidget, ValidSchema, ValidationReport,
+    VisibilityMode,
     context::field_subtree_has_secret,
     embed::{MODE_PAYLOAD_KEY, MODE_SELECTOR_KEY},
     field::{ModeField, ModeVariant},
@@ -348,11 +348,6 @@ pub enum FormInput {
         max_size: Option<u64>,
         /// The value is an array of files.
         multiple: bool,
-    },
-    /// A value that is always an expression.
-    Computed {
-        /// The type the expression returns.
-        returns: ComputedReturn,
     },
     /// Any JSON value; offer a JSON editor.
     Json,
@@ -693,9 +688,6 @@ impl Addresses<'_> {
                 accept: field.accept.clone(),
                 max_size: field.max_size,
                 multiple: field.multiple,
-            },
-            Property::Computed(field) => FormInput::Computed {
-                returns: field.returns,
             },
             Property::Json(_) => FormInput::Json,
             Property::Dynamic(field) => FormInput::Dynamic {
