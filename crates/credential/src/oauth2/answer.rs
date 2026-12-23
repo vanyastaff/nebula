@@ -28,7 +28,7 @@ pub(crate) enum TokenAnswer {
     Issued(IssuedTokens),
     /// The provider refused the request, so nothing was issued.
     Refused(Refusal),
-    /// The answer proves neither, so what the provider did is unknown.
+    /// The answer proves neither, so what the provider did is not known.
     Unclear(UnclearAnswer),
 }
 
@@ -77,13 +77,20 @@ pub(crate) enum Refusal {
     UnauthorizedClient,
     /// The provider does not know this grant.
     UnsupportedGrantType,
+    /// The provider cannot answer now, or got too many requests.
+    TemporarilyUnavailable,
+    /// The provider gave a reason this module does not know.
+    UnknownReason,
+    /// The request was refused without a reason, as a gateway or a wrong address
+    /// does it.
+    NoReason,
 }
 
 impl Refusal {
     /// The refusal behind an `error` value: the codes of RFC 6749, and the ones
     /// GitHub and Slack use in their place.
-    pub(crate) fn from_code(code: &str) -> Option<Self> {
-        Some(match code {
+    pub(crate) fn from_code(code: &str) -> Self {
+        match code {
             "access_denied" => Self::AccessDenied,
             "invalid_client"
             | "incorrect_client_credentials" // GitHub
@@ -101,8 +108,9 @@ impl Refusal {
             | "bad_redirect_uri" => Self::RedirectUriMismatch, // Slack
             "unauthorized_client" => Self::UnauthorizedClient,
             "unsupported_grant_type" => Self::UnsupportedGrantType,
-            _ => return None,
-        })
+            "temporarily_unavailable" | "server_error" => Self::TemporarilyUnavailable,
+            _ => Self::UnknownReason,
+        }
     }
 
     /// Fixed code for diagnostics.
@@ -116,6 +124,9 @@ impl Refusal {
             Self::RedirectUriMismatch => "redirect_uri_mismatch",
             Self::UnauthorizedClient => "unauthorized_client",
             Self::UnsupportedGrantType => "unsupported_grant_type",
+            Self::TemporarilyUnavailable => "temporarily_unavailable",
+            Self::UnknownReason => "unknown_reason",
+            Self::NoReason => "no_reason",
         }
     }
 }
@@ -124,27 +135,44 @@ impl Refusal {
 pub(crate) fn read_token_answer(response: &TokenPostResponse, now: DateTime<Utc>) -> TokenAnswer {
     let status = response.status();
     let unclear = |problem| TokenAnswer::Unclear(UnclearAnswer { status, problem });
-    let succeeded = (200..300).contains(&status);
-    // A refusal counts only with a status a token endpoint refuses with. GitHub
-    // and Slack refuse with 200, Atlassian with 403. A code in any other answer,
-    // a 5xx above all, does not prove that nothing was issued.
-    if !succeeded && !matches!(status, 400 | 401 | 403) {
-        return unclear("the status is neither a success nor a refusal");
-    }
-    let Ok(body) = serde_json::from_slice::<AnswerBody>(response.body().as_ref()) else {
-        return unclear("the body is not a token answer");
-    };
-    match &body.error {
-        Some(_) if body.access_token.is_some() => unclear("an error and a token in one answer"),
-        Some(code) => Refusal::from_code(code.expose_secret()).map_or_else(
-            || unclear("the error code is not a known refusal"),
-            TokenAnswer::Refused,
-        ),
-        None if succeeded => match body.into_tokens(now) {
-            Ok(tokens) => TokenAnswer::Issued(tokens),
-            Err(problem) => unclear(problem),
+    let body = serde_json::from_slice::<AnswerBody>(response.body().as_ref());
+    match status {
+        200..300 => {
+            let Ok(body) = body else {
+                return unclear("the body is not a token answer");
+            };
+            let Some(code) = &body.error else {
+                return match body.into_tokens(now) {
+                    Ok(tokens) => TokenAnswer::Issued(tokens),
+                    Err(problem) => unclear(problem),
+                };
+            };
+            // GitHub and Slack refuse with 200. Only a reason that is known to
+            // refuse counts here: the status itself says that all went well.
+            match Refusal::from_code(code.expose_secret()) {
+                _ if body.access_token.is_some() => unclear("an error and a token in one answer"),
+                Refusal::UnknownReason | Refusal::TemporarilyUnavailable => {
+                    unclear("a success with an error that is not a known refusal")
+                },
+                refusal => TokenAnswer::Refused(refusal),
+            }
         },
-        None => unclear("a refusal without an error code"),
+        // RFC 9110 §15.5: the request was not fulfilled. Whatever the body says,
+        // it can only add the reason.
+        400..500 => match body {
+            Ok(body) if body.access_token.is_some() => unclear("a refusal with a token"),
+            // Too early or too many requests, or one that did not arrive in time.
+            _ if matches!(status, 408 | 425 | 429) => {
+                TokenAnswer::Refused(Refusal::TemporarilyUnavailable)
+            },
+            Ok(AnswerBody {
+                error: Some(ref code),
+                ..
+            }) => TokenAnswer::Refused(Refusal::from_code(code.expose_secret())),
+            _ => TokenAnswer::Refused(Refusal::NoReason),
+        },
+        // The provider may have issued tokens before it failed.
+        _ => unclear("the status is neither a success nor a refusal"),
     }
 }
 

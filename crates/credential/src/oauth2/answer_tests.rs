@@ -210,23 +210,55 @@ fn a_known_error_code_is_a_refusal() {
     }
 }
 
+/// A 4xx says that the request was not fulfilled. What is not known is only
+/// whether the same request can work later.
+#[test]
+fn a_client_error_is_a_refusal_whatever_its_body() {
+    use Refusal::{NoReason, TemporarilyUnavailable, UnknownReason};
+    for (status, body, expected) in [
+        (408, "", TemporarilyUnavailable),
+        (425, "", TemporarilyUnavailable),
+        (429, "too many requests", TemporarilyUnavailable),
+        (429, r#"{"error":"invalid_grant"}"#, TemporarilyUnavailable),
+        (
+            400,
+            r#"{"error":"temporarily_unavailable"}"#,
+            TemporarilyUnavailable,
+        ),
+        (400, r#"{"error":"server_error"}"#, TemporarilyUnavailable),
+        // Twitch, for a refresh token that is no longer valid.
+        (
+            400,
+            r#"{"error":"Bad Request","status":400,"message":"Invalid refresh token"}"#,
+            UnknownReason,
+        ),
+        (400, r#"{"error":"extension-secret-canary"}"#, UnknownReason),
+        (
+            400,
+            r#"{"error":"invalid_client\u001b[31msecret-canary"}"#,
+            UnknownReason,
+        ),
+        (400, r#"{"error":""}"#, UnknownReason),
+        (400, r#"{"message":"no code at all"}"#, NoReason),
+        (400, r#"{"error":{"code":"nested"}}"#, NoReason),
+        (403, "<html>a gateway</html>", NoReason),
+        (404, "", NoReason),
+        (404, r#"{"error":"invalid_grant"}"#, Refusal::InvalidGrant),
+    ] {
+        assert_eq!(refusal(status, body), expected, "{status} {body}");
+    }
+}
+
 /// None of these proves that the provider issued nothing, so none of them may
 /// lead to a second request.
 #[test]
 fn an_answer_that_is_not_a_clear_refusal_proves_nothing() {
     for (status, body) in [
-        (400, r#"{"error":"temporarily_unavailable"}"#),
-        (400, r#"{"error":"server_error"}"#),
-        (400, r#"{"error":"extension-secret-canary"}"#),
-        (400, r#"{"error":"invalid_client\u001b[31msecret-canary"}"#),
-        (400, r#"{"error":""}"#),
-        (400, r#"{"message":"no code at all"}"#),
-        (400, "<html>a proxy</html>"),
         (200, r#"{"error":"extension_code"}"#),
+        (200, r#"{"error":"server_error"}"#),
         (200, r#"{"access_token":"at","error":"invalid_grant"}"#),
         (400, r#"{"access_token":"at","token_type":"Bearer"}"#),
-        (408, r#"{"error":"invalid_client"}"#),
-        (429, r#"{"error":"invalid_scope"}"#),
+        (429, r#"{"access_token":"at","error":"invalid_grant"}"#),
         (500, r#"{"error":"invalid_grant"}"#),
         (503, r#"{"error":"invalid_client"}"#),
     ] {

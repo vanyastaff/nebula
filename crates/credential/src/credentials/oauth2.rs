@@ -219,11 +219,9 @@ impl OAuth2Credential {
             },
         };
         let Some(transport) = attempt.context().refresh_transport() else {
-            let retry = crate::RetryDelay::new(Duration::from_mins(1))
-                .map_or(RetryAdvice::Never, RetryAdvice::After);
             return attempt.not_dispatched(refresh_failure(
                 RefreshErrorKind::ProviderUnavailable,
-                retry,
+                retry_later(),
                 "oauth.transport_not_configured",
             ));
         };
@@ -243,11 +241,17 @@ impl OAuth2Credential {
             TokenAnswer::Refused(Refusal::InvalidClient) if repeats_grant => {
                 proof.provider_rejected()
             },
-            TokenAnswer::Refused(refusal) => proof.confirmed_not_applied(refresh_failure(
-                RefreshErrorKind::ProtocolError,
-                RetryAdvice::Never,
-                refusal.as_str(),
-            )),
+            TokenAnswer::Refused(refusal) => {
+                log_refusal(refusal, response.status());
+                let (kind, retry) = match refusal {
+                    // Nothing says that the same request will not do later.
+                    Refusal::TemporarilyUnavailable | Refusal::NoReason => {
+                        (RefreshErrorKind::ProviderUnavailable, retry_later())
+                    },
+                    _ => (RefreshErrorKind::ProtocolError, RetryAdvice::Never),
+                };
+                proof.confirmed_not_applied(refresh_failure(kind, retry, refusal.as_str()))
+            },
             TokenAnswer::Unclear(answer) => {
                 log_unclear(answer);
                 proof.outcome_unknown()
@@ -370,20 +374,17 @@ async fn acquire_tokens(
         .map_err(|_| CredentialError::OutcomeUnknown)?;
     match read_token_answer(&response, ctx.clock().now()) {
         TokenAnswer::Issued(tokens) => Ok(tokens),
-        TokenAnswer::Refused(refusal) => Err(refused(Some(refusal))),
+        TokenAnswer::Refused(refusal) => {
+            log_refusal(refusal, response.status());
+            Err(refused(refusal))
+        },
         TokenAnswer::Unclear(answer) => {
             log_unclear(answer);
             Err(match answer.status {
                 200..300 => CredentialError::OutcomeUnknown,
-                429 => provider_error(
-                    ProviderErrorKind::RateLimit,
-                    "the provider answers too many token requests",
-                ),
-                500.. => provider_error(
-                    ProviderErrorKind::ServerError,
-                    "the provider failed to answer the token request",
-                ),
-                _ => refused(None),
+                500.. => unavailable(),
+                // A redirect, which is never followed: the address is wrong.
+                _ => refused(Refusal::NoReason),
             })
         },
     }
@@ -399,10 +400,19 @@ fn log_unclear(answer: UnclearAnswer) {
     );
 }
 
-fn provider_error(kind: ProviderErrorKind, message: &'static str) -> CredentialError {
+fn log_refusal(refusal: Refusal, status: u16) {
+    tracing::warn!(
+        http.status = status,
+        refusal = refusal.as_str(),
+        "OAuth2 token endpoint refused the request"
+    );
+}
+
+/// The login may work later, as it is.
+fn unavailable() -> CredentialError {
     CredentialError::Provider(Box::new(ProviderErrorContext::new(
-        kind,
-        SecretFreeMessage::new(message),
+        ProviderErrorKind::ServerError,
+        SecretFreeMessage::new("the provider cannot answer the OAuth2 request now"),
     )))
 }
 
@@ -421,20 +431,21 @@ fn invalid_request(invalid: InvalidRequest) -> CredentialError {
     ))
 }
 
-/// A login that the provider refused; `None` if it did not say why.
-fn refused(refusal: Option<Refusal>) -> CredentialError {
+/// A login that the provider refused.
+fn refused(refusal: Refusal) -> CredentialError {
     let (kind, code) = match refusal {
-        Some(Refusal::AccessDenied) => (ProviderErrorKind::Auth, "oauth.access_denied"),
-        Some(Refusal::InvalidClient) => (ProviderErrorKind::Auth, "oauth.invalid_client"),
-        Some(Refusal::InvalidGrant) => (ProviderErrorKind::InvalidGrant, "oauth.invalid_grant"),
-        Some(Refusal::InvalidScope) => (ProviderErrorKind::Auth, "oauth.invalid_scopes"),
-        Some(Refusal::RedirectUriMismatch) => {
-            (ProviderErrorKind::Auth, "oauth.redirect_uri_mismatch")
-        },
-        Some(Refusal::UnauthorizedClient | Refusal::UnsupportedGrantType) => {
+        Refusal::TemporarilyUnavailable => return unavailable(),
+        Refusal::AccessDenied => (ProviderErrorKind::Auth, "oauth.access_denied"),
+        Refusal::InvalidClient => (ProviderErrorKind::Auth, "oauth.invalid_client"),
+        Refusal::InvalidGrant => (ProviderErrorKind::InvalidGrant, "oauth.invalid_grant"),
+        Refusal::InvalidScope => (ProviderErrorKind::Auth, "oauth.invalid_scopes"),
+        Refusal::RedirectUriMismatch => (ProviderErrorKind::Auth, "oauth.redirect_uri_mismatch"),
+        Refusal::UnauthorizedClient | Refusal::UnsupportedGrantType => {
             (ProviderErrorKind::Auth, "oauth.grant_not_allowed")
         },
-        Some(Refusal::InvalidRequest) | None => (ProviderErrorKind::Auth, "oauth.refused"),
+        Refusal::InvalidRequest | Refusal::UnknownReason | Refusal::NoReason => {
+            (ProviderErrorKind::Auth, "oauth.refused")
+        },
     };
     CredentialError::Provider(Box::new(
         ProviderErrorContext::new(
@@ -443,6 +454,10 @@ fn refused(refusal: Option<Refusal>) -> CredentialError {
         )
         .with_code(code),
     ))
+}
+
+fn retry_later() -> RetryAdvice {
+    crate::RetryDelay::new(Duration::from_mins(1)).map_or(RetryAdvice::Never, RetryAdvice::After)
 }
 
 fn refresh_failure(
