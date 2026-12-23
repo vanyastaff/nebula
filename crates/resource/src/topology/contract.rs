@@ -643,6 +643,18 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
         None
     }
 
+    /// How many leases this topology admits at once, `None` for no limit.
+    ///
+    /// Managed attempts queue for this many places with nothing checked out,
+    /// so an attempt past the limit waits its turn instead of being refused by
+    /// [`try_reserve`](Topology::try_reserve). Default: the
+    /// [`store_capacity`](Topology::store_capacity), which is the same number
+    /// for a pool. Override it when the two differ: a topology that caps
+    /// leases but pools nothing.
+    fn lease_capacity(&self) -> Option<usize> {
+        self.store_capacity()
+    }
+
     /// The idle-queue ordering the framework applies to this topology's store
     /// (see [`PoolStrategy`]): checkout always pops the front; the strategy
     /// chooses the push side on return. Read once at registration alongside
@@ -750,9 +762,9 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
     ///
     /// Called once, before this registration is published and while no
     /// caller can reach it, so the successor never serves under state of its
-    /// own that the identity already spent. `Pooled` shares its checkout
-    /// budget this way: leases the displaced registration still holds keep
-    /// counting against `max_size`. Default no-op.
+    /// own that the identity already spent. `Pooled` and `Bounded` share their
+    /// lease budget this way: leases the displaced registration still holds
+    /// keep counting against `max_size` or the cap. Default no-op.
     fn inherit_from(&self, _previous: &Self) {}
 
     /// Leases holding this topology's checkout budget right now, across every

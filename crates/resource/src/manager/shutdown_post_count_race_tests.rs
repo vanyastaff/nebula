@@ -36,7 +36,10 @@ use crate::{
     error::ErrorKind,
     options::AcquireOptions,
     resource::ResourceConfig,
-    topology::{Resident, resident::config::Config as ResidentConfig},
+    topology::{
+        PoolProvider, Pooled, Resident, pooled::config::Config as PoolConfig,
+        resident::config::Config as ResidentConfig,
+    },
 };
 
 #[derive(Clone, Default, nebula_schema::Schema, serde::Deserialize)]
@@ -83,6 +86,37 @@ impl crate::topology::ResidentProvider for ShutdownRaceResident {
         true
     }
 }
+
+#[derive(Clone)]
+struct ShutdownRacePool;
+
+impl crate::Component for ShutdownRacePool {
+    type Kind = crate::kind::Resource;
+    type Config = RaceCfg;
+
+    const KEY: &'static str = "test.shutdown_post_count_race.pool";
+
+    fn metadata() -> Metadata {
+        Metadata::new(
+            crate::metadata_name!("test.shutdown_post_count_race.pool"),
+            "",
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for ShutdownRacePool {
+    type Instance = ();
+    type Topology = Pooled<Self>;
+
+    async fn create(&self, _config: &RaceCfg, _ctx: &ResourceContext) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+crate::no_credential_slots!(ShutdownRacePool);
+
+impl PoolProvider for ShutdownRacePool {}
 
 fn ctx() -> ResourceContext {
     let scope = Scope {
@@ -258,6 +292,47 @@ async fn replacement_and_removal_fence_previously_resolved_rows() {
         .graceful_shutdown(ShutdownConfig::default())
         .await
         .expect("retirement cleanup");
+}
+
+/// A refused replacement leaves the old pool serving with the size it was
+/// admitted with, not the size of the registration that never happened.
+#[tokio::test]
+async fn a_refused_replacement_does_not_resize_the_live_pool() {
+    let manager = Manager::with_config(ManagerConfig::default().with_retirement_queue_capacity(1));
+    let register = |max_size| {
+        manager.register(RegistrationSpec {
+            resource: ShutdownRacePool,
+            config: RaceCfg,
+            scope: ScopeLevel::Global,
+            slot_identity: crate::dedup::SlotIdentity::Unbound,
+            topology: Pooled::new(
+                PoolConfig {
+                    max_size,
+                    ..PoolConfig::default()
+                },
+                0,
+            ),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+    };
+    register(2).expect("original row");
+    let _held_capacity = manager
+        .retirement_supervisor
+        .try_reserve()
+        .expect("sole retirement slot");
+    assert_eq!(
+        register(1)
+            .expect_err("a full retirement queue refuses the replacement")
+            .kind(),
+        &ErrorKind::Backpressure
+    );
+
+    let stats = manager
+        .pool_stats::<ShutdownRacePool>(&ScopeLevel::Global)
+        .await
+        .expect("the original pool still serves");
+    assert_eq!((stats.capacity, stats.available_permits), (2, 2));
 }
 
 #[tokio::test]

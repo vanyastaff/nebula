@@ -20,6 +20,7 @@ pub(crate) mod acquire_loop;
 pub(crate) mod admission;
 pub(crate) mod bounded;
 mod destroy_batch;
+pub(crate) mod lease_budget;
 pub(crate) mod managed;
 pub(crate) mod pool;
 pub(crate) mod resident;

@@ -18,17 +18,18 @@ use std::{
     marker::PhantomData,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
+use tokio::sync::Semaphore;
 
 use crate::{
     context::ResourceContext,
     error::Error,
     resource::Provider,
+    runtime::lease_budget::LeaseBudget,
     topology::{
         AdmissionPhase, Load, MAX_MAINTENANCE_INTERVAL, MaintenanceSchedule, Ticket, Topology,
         Unavailable,
@@ -184,101 +185,6 @@ pub struct PoolStats {
     pub in_use: usize,
 }
 
-/// Checkout budget one row identity keeps across its registrations.
-///
-/// A same-identity replacement (a credential refresh, a new stored version,
-/// a reload) builds a new registration while the displaced one still has
-/// leases out. Were each registration to own its semaphore, every replacement
-/// would admit a fresh `max_size` next to the leases the old one still holds.
-/// The successor takes this budget over instead
-/// ([`Topology::inherit_from`]), so old and new leases draw from one
-/// `max_size`, and a permit returns to it only once its instance is destroyed.
-///
-/// A successor with a smaller `max_size` cannot take back permits that leases
-/// hold. The difference is recorded as debt and paid as those permits come
-/// back, so the effective cap converges to the new size without ever
-/// exceeding the larger of the two.
-#[derive(Debug)]
-pub(crate) struct PoolCapacity {
-    permits: Arc<Semaphore>,
-    target: AtomicUsize,
-    /// Permits still out that a shrink owes; each is forgotten as it returns.
-    debt: AtomicUsize,
-    resize: std::sync::Mutex<()>,
-}
-
-impl PoolCapacity {
-    fn new(size: usize) -> Self {
-        Self {
-            permits: Arc::new(Semaphore::new(size)),
-            target: AtomicUsize::new(size),
-            debt: AtomicUsize::new(0),
-            resize: std::sync::Mutex::new(()),
-        }
-    }
-
-    /// The configured checkout cap the budget converges to.
-    fn target(&self) -> usize {
-        self.target.load(Ordering::Acquire)
-    }
-
-    /// Permits a caller could take now.
-    fn available(&self) -> usize {
-        self.permits
-            .available_permits()
-            .saturating_sub(self.debt.load(Ordering::Acquire))
-    }
-
-    /// Leases currently holding a permit, across every registration.
-    fn in_use(&self) -> usize {
-        let total = self.target() + self.debt.load(Ordering::Acquire);
-        total.saturating_sub(self.permits.available_permits())
-    }
-
-    fn try_acquire(&self) -> Result<OwnedSemaphorePermit, TryAcquireError> {
-        loop {
-            let permit = Arc::clone(&self.permits).try_acquire_owned()?;
-            let owed = self
-                .debt
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |debt| {
-                    debt.checked_sub(1)
-                })
-                .is_ok();
-            if !owed {
-                return Ok(permit);
-            }
-            // A shrink is owed this permit: retire it and look again.
-            permit.forget();
-        }
-    }
-
-    /// Moves the cap to `size`, growing at once and shrinking as far as idle
-    /// permits allow, the rest as debt.
-    fn resize(&self, size: usize) {
-        let _serial = self
-            .resize
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = self.target.swap(size, Ordering::AcqRel);
-        if size > current {
-            let grow = size - current;
-            // Owed permits are still out and come back on their own: cancel
-            // that debt before adding new permits.
-            let owed = self
-                .debt
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |debt| {
-                    Some(debt.saturating_sub(grow))
-                })
-                .unwrap_or_else(|debt| debt);
-            self.permits.add_permits(grow - owed.min(grow));
-        } else if size < current {
-            let shrink = current - size;
-            let forgotten = self.permits.forget_permits(shrink);
-            self.debt.fetch_add(shrink - forgotten, Ordering::AcqRel);
-        }
-    }
-}
-
 /// Framework pool topology — N interchangeable instances with
 /// checkout/recycle/destroy over a framework-owned idle store.
 ///
@@ -295,7 +201,7 @@ impl PoolCapacity {
 pub struct Pooled<R: Provider> {
     /// Checkout budget, shared with every registration of this row identity
     /// once [`Topology::inherit_from`] ran.
-    capacity: arc_swap::ArcSwap<PoolCapacity>,
+    capacity: arc_swap::ArcSwap<LeaseBudget>,
     /// Bounds concurrent invocations of `create_entry` (#390).
     ///
     /// The checkout semaphore gates active leases; this one gates
@@ -425,7 +331,7 @@ impl<R: Provider> Pooled<R> {
 
     /// Shared constructor body for [`new`](Self::new) / [`try_new`](Self::try_new).
     fn build(config: Config, fingerprint: u64) -> Self {
-        let capacity = arc_swap::ArcSwap::from_pointee(PoolCapacity::new(config.max_size as usize));
+        let capacity = arc_swap::ArcSwap::from_pointee(LeaseBudget::new(config.max_size as usize));
         // #390: cap concurrent instance creation. `max(1)` protects us
         // from a pathological `max_concurrent_creates = 0` config that
         // would otherwise deadlock the pool on first acquire.

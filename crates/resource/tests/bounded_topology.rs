@@ -390,6 +390,46 @@ async fn exclusive_permit_held_until_reset_completes_on_drop() -> Result<(), Err
     Ok(())
 }
 
+/// Re-registering the same row (a new stored version, a refreshed credential)
+/// must not hand out fresh seats next to the ones the old registration's
+/// leases still hold: a license would be oversubscribed and an exclusive
+/// device opened twice.
+#[tokio::test]
+async fn a_replacement_counts_the_seats_the_displaced_row_still_holds() -> Result<(), Error> {
+    for topology in [
+        || Bounded::capped(1).expect("cap >= 1"),
+        Bounded::<Seats>::exclusive,
+    ] {
+        let manager = Arc::new(Manager::new());
+        let seats = Seats::new();
+        register(&manager, seats.clone(), topology());
+        let key = nebula_resource::key_of::<Seats>();
+        let ctx = ctx();
+        let held = acquire(&manager, &key, &ctx).await?;
+
+        register(&manager, seats.clone(), topology());
+        let refused = acquire(&manager, &key, &ctx).await;
+        assert_eq!(
+            *refused
+                .map(drop)
+                .expect_err("the only seat is taken")
+                .kind(),
+            nebula_resource::ErrorKind::Backpressure
+        );
+        assert_eq!(seats.create_count.load(Ordering::SeqCst), 1);
+
+        assert_eq!(
+            held.release().await?,
+            nebula_resource::ReleaseOutcome::Completed
+        );
+        let next = acquire(&manager, &key, &ctx)
+            .await
+            .expect("the seat is free once the displaced lease settled");
+        drop(next);
+    }
+    Ok(())
+}
+
 #[test]
 fn bounded_settings_build_each_mode_and_reject_mismatched_caps() {
     use nebula_resource::topology::{BoundedModeSetting, BoundedSettings, ConfigurableTopology};

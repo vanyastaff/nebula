@@ -1,4 +1,7 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize},
+};
 
 use async_trait::async_trait;
 use nebula_core::ExecutionId;

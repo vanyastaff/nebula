@@ -21,7 +21,7 @@ use super::{
     PinSlots, ResourceHandle, SentState, Submission,
 };
 use crate::{
-    AcquireOptions, Component, CredentialUnavailableReason, Error, ErrorKind, Manager,
+    AcquireOptions, Bounded, Component, CredentialUnavailableReason, Error, ErrorKind, Manager,
     ManagerConfig, Metadata, PoolConfig, Pooled, Provider, RateLimitProfile, RegistrationSpec,
     Resident, ResidentConfig, ResourceConfig, ResourceContext, ResourceEvent, ResourceGuard,
     SlotCell, SlotIdentity, kind,
@@ -29,7 +29,7 @@ use crate::{
     resource::HasCredentialSlots,
     runtime::managed::ManagedResource,
     topology::{
-        PoolProvider, ResidentProvider,
+        BoundedProvider, PoolProvider, ResidentProvider,
         pooled::{RecycleDecision, config::WarmupStrategy},
     },
 };
@@ -121,8 +121,11 @@ macro_rules! facade_row {
 
 facade_row!(Api, "call-resident", Resident<Self>);
 facade_row!(PooledApi, "call-pooled", Pooled<Self>);
+facade_row!(SeatApi, "call-seat", Bounded<Self>);
 
 impl ResidentProvider for Api {}
+
+impl BoundedProvider for SeatApi {}
 
 impl PoolProvider for PooledApi {
     async fn recycle(&self, _: &u64, _: &crate::InstanceMetrics) -> Result<RecycleDecision, Error> {
@@ -1356,6 +1359,64 @@ async fn units_beyond_the_pool_capacity_wait_at_the_row_gate() {
     third_gate.release.notify_one();
     second.await.expect("task").expect("second");
     third.await.expect("task").expect("third");
+}
+
+#[tokio::test(start_paused = true)]
+async fn units_beyond_a_bounded_cap_wait_at_the_row_gate() {
+    let manager = Manager::new();
+    register(
+        &manager,
+        SeatApi::new(),
+        Bounded::capped(1).expect("cap >= 1"),
+        None,
+    );
+    let facade = handle::<SeatApi>(&manager);
+    let (first, first_gate) = gated();
+    let (second, second_gate) = gated();
+    let first = tokio::spawn(facade.submit(first));
+    first_gate.entered.notified().await;
+    let second = tokio::spawn(facade.submit(second));
+    settle_tasks().await;
+    assert!(
+        !second.is_finished(),
+        "a unit past the cap waits for the seat, it is not refused"
+    );
+
+    first_gate.release.notify_one();
+    first.await.expect("task").expect("first");
+    second_gate.entered.notified().await;
+    second_gate.release.notify_one();
+    second.await.expect("task").expect("second");
+}
+
+/// A replacement draws from the leases its predecessor still holds, so its
+/// units queue behind them at one gate instead of passing a fresh one and
+/// being refused by the spent budget.
+#[tokio::test(start_paused = true)]
+async fn units_of_a_replacement_wait_for_the_displaced_rows_checkouts() {
+    let manager = Manager::new();
+    let seats = || Bounded::capped(1).expect("cap >= 1");
+    register(&manager, SeatApi::new(), seats(), None);
+    let displaced = handle::<SeatApi>(&manager);
+    let (first, first_gate) = gated();
+    let first = tokio::spawn(displaced.submit(first));
+    first_gate.entered.notified().await;
+
+    register(&manager, SeatApi::new(), seats(), None);
+    let successor = handle::<SeatApi>(&manager);
+    let (second, second_gate) = gated();
+    let second = tokio::spawn(successor.submit(second));
+    settle_tasks().await;
+    assert!(
+        !second.is_finished(),
+        "the only seat is still taken by the displaced row"
+    );
+
+    first_gate.release.notify_one();
+    first.await.expect("task").expect("first");
+    second_gate.entered.notified().await;
+    second_gate.release.notify_one();
+    second.await.expect("task").expect("second");
 }
 
 #[tokio::test(start_paused = true)]

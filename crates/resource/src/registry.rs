@@ -1260,6 +1260,22 @@ impl Registry {
         self.get_for_inner(key, scope, slot_identity, None)
     }
 
+    /// The row registered at exactly `scope` with `slot_identity`, whatever
+    /// its provider type — the one a registration with that identity
+    /// replaces. No ancestor or Global fallback.
+    pub(crate) fn exact_handle(
+        &self,
+        key: &ResourceKey,
+        scope: &ScopeLevel,
+        slot_identity: &SlotIdentity,
+    ) -> Option<Arc<dyn ManagedHandle>> {
+        let entries = self.entries.get(key)?;
+        match Self::find_pinned_at_exact_scope(&entries, scope, slot_identity, None) {
+            PinnedFind::Hit { managed } => Some(managed),
+            PinnedFind::NotFound => None,
+        }
+    }
+
     /// Shared pinned-by-`(scope, slot_identity)` lookup core.
     ///
     /// `concrete_type` carries the optional concrete-type constraint:

@@ -23,8 +23,9 @@
 //!    row's limit (a [`Cost::FREE`] attempt only waits out a pause), raced
 //!    against the unit's generation, the manager's shutdown and
 //!    [`Submission::cancel`](super::Submission::cancel).
-//! 4. **Row gate** — one permit per checkout, FIFO, sized to the topology's
-//!    capacity: attempts queue here instead of failing on a full pool.
+//! 4. **Row gate** — one permit per checkout, FIFO, sized to the leases the
+//!    topology admits at once: attempts queue here instead of failing on a
+//!    full pool or a taken seat.
 //!    Still full at the unit's deadline: `Backpressure`.
 //! 5. **Credential read R1**, outside every lock — on a strict manager and
 //!    a row with bound slots (zero reads otherwise).
@@ -58,7 +59,6 @@ use std::{fmt, sync::Arc};
 
 use nebula_core::ResourceKey;
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::Semaphore;
 
 use super::{
     Operation,
@@ -82,7 +82,9 @@ use crate::{
     options::AcquireOptions,
     registry::ManagedHandle as _,
     resource::Provider,
-    runtime::{admission::AdmissionGeneration, managed::ManagedResource},
+    runtime::{
+        admission::AdmissionGeneration, lease_budget::LeaseBudget, managed::ManagedResource,
+    },
     topology::{PoolProvider, Pooled},
 };
 
@@ -122,8 +124,8 @@ pub(super) struct RowShared<R: Provider> {
     pub(super) key: ResourceKey,
     /// The context each checkout's create and prepare hooks see.
     ctx: ResourceContext,
-    /// The row gate; `None` for a topology with no capacity.
-    gate: Option<Arc<Semaphore>>,
+    /// The row gate; `None` for a topology that admits any number of leases.
+    gate: Option<Arc<LeaseBudget>>,
 }
 
 impl<R: Provider> Clone for ResourceHandle<R> {
@@ -420,7 +422,7 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                 () = cancelled(cancel) => return Err(cancelled_before_grant()),
                 () = generation.token().cancelled() => return Err(closed_refusal(row, generation)),
                 () = shutdown.cancelled() => return Err(closed_refusal(row, generation)),
-                permit = Arc::clone(gate).acquire_owned() => permit.map_err(|_closed| {
+                permit = gate.acquire() => permit.map_err(|_closed| {
                     OperationError::new(ErrorKind::Cancelled, "row gate closed; attempt refused")
                 })?,
                 () = tokio::time::sleep_until(self.deadline) => {

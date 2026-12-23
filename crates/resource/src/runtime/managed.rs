@@ -27,6 +27,7 @@ use crate::{
     recovery::RecoveryGate,
     release_queue::ReleaseQueue,
     resource::Provider,
+    runtime::lease_budget::LeaseBudget,
     state::{ResourcePhase, ResourceStatus},
     topology::{
         AdmissionPhase, Load, MaintenanceSchedule, Topology, Unavailable, store::InstanceStore,
@@ -279,11 +280,11 @@ pub struct ManagedResource<R: Provider> {
     /// ([`ResourceHandle`](crate::call::ResourceHandle)): one permit per checkout a
     /// row attempt holds, so attempts queue FIFO for the row's capacity with
     /// nothing checked out rather than failing on a full topology. Sized to
-    /// the topology's [`store_capacity`](Topology::store_capacity) at first
-    /// use and shared by every facade of the row; `None` for a topology
-    /// with no capacity. Interim: a reload that resizes the topology does
-    /// not resize the gate.
-    pub(crate) row_gate: std::sync::OnceLock<Option<Arc<tokio::sync::Semaphore>>>,
+    /// the topology's [`lease_capacity`](Topology::lease_capacity) at first
+    /// use, shared by every facade of the row and handed on to a
+    /// same-identity replacement; `None` for a topology that admits any
+    /// number of leases.
+    pub(crate) row_gate: std::sync::OnceLock<Option<Arc<LeaseBudget>>>,
 }
 
 impl<R: Provider> std::fmt::Debug for ManagedResource<R> {
@@ -585,14 +586,31 @@ where
     }
 
     /// The row gate (see the field docs), created at first use.
-    pub(crate) fn row_gate(&self) -> Option<Arc<tokio::sync::Semaphore>> {
+    pub(crate) fn row_gate(&self) -> Option<Arc<LeaseBudget>> {
         self.row_gate
             .get_or_init(|| {
                 self.topology
-                    .store_capacity()
-                    .map(|capacity| Arc::new(tokio::sync::Semaphore::new(capacity)))
+                    .lease_capacity()
+                    .map(|capacity| Arc::new(LeaseBudget::new(capacity)))
             })
             .clone()
+    }
+
+    /// Takes over what the row identity has already spent from `previous`,
+    /// the registration this one replaces: the topology's lease budget, the
+    /// places its attempts hold at the row gate and the provider's "slow
+    /// down". Called before this row is published.
+    pub(crate) fn inherit_from(&self, previous: &Self) {
+        self.topology.inherit_from(&previous.topology);
+        self.rate_limiter.inherit_pauses(&previous.rate_limiter);
+        // An attempt that passed a gate of its own would find the shared
+        // budget spent and be refused instead of waiting its turn.
+        if let (Some(Some(gate)), Some(capacity)) =
+            (previous.row_gate.get(), self.topology.lease_capacity())
+        {
+            gate.resize(capacity);
+            let _already_set = self.row_gate.set(Some(Arc::clone(gate)));
+        }
     }
 
     /// Sync capacity gate from the topology — an **advisory** yes/no pre-check

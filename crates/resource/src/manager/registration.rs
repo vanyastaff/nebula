@@ -398,25 +398,30 @@ impl Manager {
             )
             .with_resource_key(key));
         }
-        // New rows require no retirement capacity. For an exact-identity
-        // replacement, the registry invokes this admission callback before
-        // mutation so backpressure leaves the old owner installed and unfenced.
         let type_id = std::any::TypeId::of::<ManagedResource<R>>();
         let maintenance_scope = crate::context::minimal_scope_for_level(&scope);
         #[cfg(feature = "rotation")]
         let rotation_identity = (scope.clone(), slot_identity.clone());
         #[cfg(feature = "rotation")]
         let rotation_indexes = self.attached_rotation_indexes();
-        // A same-identity replacement inherits what the identity has already
-        // spent (a pool's checkout budget, a provider's "slow down") before
-        // the successor is published, so no caller sees it without them. The
-        // admission lock keeps the row found here the one being replaced.
-        if let crate::registry::PinnedHandleLookup::Found(previous) =
-            self.registry.get_handle_for(&key, &scope, &slot_identity)
+        // The row this registration replaces, if any: the exact scope and
+        // identity, never a wider-scoped row a lookup would fall back to. The
+        // admission lock keeps it the one `register_admitted` displaces.
+        let previous = self.registry.exact_handle(&key, &scope, &slot_identity);
+        // A new row needs no retirement capacity. A replacement reserves it
+        // before anything of the old row changes, so backpressure leaves the
+        // old owner installed, unfenced and with the budget it had.
+        let mut permit = match &previous {
+            Some(_) => Some(self.retirement_supervisor.try_reserve()?),
+            None => None,
+        };
+        // The successor inherits what the identity has already spent (its
+        // lease budget, a provider's "slow down") before it is published, so
+        // no caller sees it without them.
+        if let Some(previous) = previous
             && let Ok(previous) = previous.as_any_arc().downcast::<ManagedResource<R>>()
         {
-            managed.topology.inherit_from(&previous.topology);
-            managed.rate_limiter.inherit_pauses(&previous.rate_limiter);
+            managed.inherit_from(&previous);
         }
         let registration = self.registry.register_admitted(
             key.clone(),
@@ -424,7 +429,11 @@ impl Manager {
             scope,
             slot_identity,
             managed.clone(),
-            || self.retirement_supervisor.try_reserve(),
+            || {
+                permit
+                    .take()
+                    .map_or_else(|| self.retirement_supervisor.try_reserve(), Ok)
+            },
         )?;
         if let crate::registry::RegistrationOutcome::Replaced {
             displaced,
