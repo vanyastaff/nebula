@@ -629,6 +629,12 @@ changes are expected between minor releases — call them out here.
   calls `tracing` directly; its events are unchanged. No workspace crate
   depends on `nebula-log` any more.
 
+- **CI uses about half as many jobs.** The test matrix runs three balanced
+  shards instead of one job per crate (`cargo xtask ci-plan --shards`), each
+  still testing every crate on its own; quick checks share one job, no job waits
+  for another one, and dependency builds are cached again under Cargo 1.100. The
+  required checks stay `CI` and `Tests`.
+
 - **SQLite execution reads no longer wait for writes.** A file-backed SQLite
   deployment in WAL mode now opens four read-only connections beside its one
   writer (`sqlite::DeploymentPool::read_pool`). The server serves execution
