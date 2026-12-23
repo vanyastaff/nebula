@@ -147,6 +147,9 @@ pub(crate) struct ValidateAttrs {
     pub url: bool,
     pub email: bool,
     pub file: Option<FileLimits>,
+    pub max_bytes: Option<usize>,
+    /// Rules of each item of a list.
+    pub each: Option<Box<ValidateAttrs>>,
 }
 
 /// What a `File` property takes, from `validate(file(..))`.
@@ -371,6 +374,8 @@ struct PropertyValidate {
     url: bool,
     email: bool,
     file: Option<FileLimits>,
+    max_bytes: Option<usize>,
+    each: Option<Box<PropertyValidate>>,
 }
 
 impl PropertyAttrs {
@@ -435,57 +440,75 @@ impl PropertyAttrs {
             merge_flag(&mut out.required, input.required, "input(required)")?;
         }
         if let Some(validate) = self.validate {
-            if (validate.min_length.is_some() || validate.max_length.is_some())
-                && (out.min_length.is_some() || out.max_length.is_some())
-            {
-                return Err(syn::Error::new(
-                    Span::call_site(),
-                    "duplicate property setting `length`",
-                ));
-            }
-            if (validate.min.is_some() || validate.max.is_some())
-                && (out.min.is_some() || out.max.is_some())
-            {
-                return Err(syn::Error::new(
-                    Span::call_site(),
-                    "duplicate property setting `range`",
-                ));
-            }
-            merge_opt(
-                &mut out.min_length,
-                validate.min_length,
-                "validate(length.min)",
-            )?;
-            merge_opt(
-                &mut out.max_length,
-                validate.max_length,
-                "validate(length.max)",
-            )?;
-            merge_opt(&mut out.min, validate.min, "validate(range.min)")?;
-            merge_opt(&mut out.max, validate.max, "validate(range.max)")?;
-            merge_opt(&mut out.pattern, validate.pattern, "validate(pattern)")?;
-            merge_flag(&mut out.url, validate.url, "validate(url)")?;
-            merge_flag(&mut out.email, validate.email, "validate(email)")?;
-            merge_opt(
-                &mut out.min_items,
-                validate.min_items,
-                "validate(items.min)",
-            )?;
-            merge_opt(
-                &mut out.max_items,
-                validate.max_items,
-                "validate(items.max)",
-            )?;
-            merge_flag(&mut out.unique, validate.unique, "validate(unique)")?;
-            merge_opt(
-                &mut out.unique_by,
-                validate.unique_by,
-                "validate(unique_by)",
-            )?;
-            merge_opt(&mut out.file, validate.file, "validate(file)")?;
-            if validate.non_empty {
-                out.min_length = Some(out.min_length.unwrap_or(0).max(1));
-            }
+            validate.apply_to(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl PropertyValidate {
+    fn apply_to(self, out: &mut ValidateAttrs) -> syn::Result<()> {
+        let validate = self;
+        if (validate.min_length.is_some() || validate.max_length.is_some())
+            && (out.min_length.is_some() || out.max_length.is_some())
+        {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "duplicate property setting `length`",
+            ));
+        }
+        if (validate.min.is_some() || validate.max.is_some())
+            && (out.min.is_some() || out.max.is_some())
+        {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "duplicate property setting `range`",
+            ));
+        }
+        merge_opt(
+            &mut out.min_length,
+            validate.min_length,
+            "validate(length.min)",
+        )?;
+        merge_opt(
+            &mut out.max_length,
+            validate.max_length,
+            "validate(length.max)",
+        )?;
+        merge_opt(&mut out.min, validate.min, "validate(range.min)")?;
+        merge_opt(&mut out.max, validate.max, "validate(range.max)")?;
+        merge_opt(&mut out.pattern, validate.pattern, "validate(pattern)")?;
+        merge_flag(&mut out.url, validate.url, "validate(url)")?;
+        merge_flag(&mut out.email, validate.email, "validate(email)")?;
+        merge_opt(
+            &mut out.min_items,
+            validate.min_items,
+            "validate(items.min)",
+        )?;
+        merge_opt(
+            &mut out.max_items,
+            validate.max_items,
+            "validate(items.max)",
+        )?;
+        merge_flag(&mut out.unique, validate.unique, "validate(unique)")?;
+        merge_opt(
+            &mut out.unique_by,
+            validate.unique_by,
+            "validate(unique_by)",
+        )?;
+        merge_opt(&mut out.file, validate.file, "validate(file)")?;
+        if validate.non_empty {
+            out.min_length = Some(out.min_length.unwrap_or(0).max(1));
+        }
+        merge_opt(
+            &mut out.max_bytes,
+            validate.max_bytes,
+            "validate(max_bytes)",
+        )?;
+        if let Some(each) = validate.each {
+            let mut rules = ValidateAttrs::default();
+            each.apply_to(&mut rules)?;
+            merge_opt(&mut out.each, Some(Box::new(rules)), "validate(each)")?;
         }
         if let (Some(min), Some(max)) = (out.min_length, out.max_length)
             && min > max
@@ -844,6 +867,8 @@ enum PropertyValidateEntry {
     Pattern(String),
     UniqueBy(String),
     File(FileLimits),
+    MaxBytes(usize),
+    Each(Box<PropertyValidate>),
 }
 
 impl Parse for PropertyValidate {
@@ -861,6 +886,8 @@ impl Parse for PropertyValidate {
                 PropertyValidateEntry::Pattern(_) => "pattern".to_owned(),
                 PropertyValidateEntry::UniqueBy(_) => "unique_by".to_owned(),
                 PropertyValidateEntry::File(_) => "file".to_owned(),
+                PropertyValidateEntry::MaxBytes(_) => "max_bytes".to_owned(),
+                PropertyValidateEntry::Each(_) => "each".to_owned(),
             };
             record_setting(&mut seen, &name, entry.span)?;
             match entry.value {
@@ -891,6 +918,8 @@ impl Parse for PropertyValidate {
                 PropertyValidateEntry::Pattern(pattern) => out.pattern = Some(pattern),
                 PropertyValidateEntry::UniqueBy(key) => out.unique_by = Some(key),
                 PropertyValidateEntry::File(limits) => out.file = Some(limits),
+                PropertyValidateEntry::MaxBytes(count) => out.max_bytes = Some(count),
+                PropertyValidateEntry::Each(rules) => out.each = Some(rules),
             }
         }
         Ok(out)
@@ -907,6 +936,19 @@ impl Parse for PropertyValidateEntry {
             match key.as_str() {
                 "items" => parse_items(&content),
                 "file" => parse_file(&content),
+                "each" => {
+                    if content.is_empty() {
+                        return Err(syn::Error::new(name.span(), "each requires at least one rule"));
+                    }
+                    let rules: PropertyValidate = content.parse()?;
+                    if rules.file.is_some() {
+                        return Err(syn::Error::new(
+                            name.span(),
+                            "`file(..)` on a list already limits each file, so it stands outside `each(..)`",
+                        ));
+                    }
+                    Ok(Self::Each(Box::new(rules)))
+                },
                 "unique" => Err(syn::Error::new(
                     name.span(),
                     "validation flag `unique` does not accept arguments",
@@ -943,6 +985,14 @@ impl Parse for PropertyValidateEntry {
             let lit: Lit = input.parse()?;
             if key == "pattern" {
                 Ok(Self::Pattern(string_lit(&lit, &name, "validate(pattern)")?))
+            } else if key == "max_bytes" {
+                let Lit::Int(count) = &lit else {
+                    return Err(syn::Error::new(
+                        lit.span(),
+                        "max_bytes is a number of bytes",
+                    ));
+                };
+                Ok(Self::MaxBytes(count.base10_parse()?))
             } else {
                 Err(syn::Error::new(
                     name.span(),

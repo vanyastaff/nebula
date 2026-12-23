@@ -740,6 +740,12 @@ fn apply_value_rules(
             let (keyword, constraint) = match v {
                 ValueRule::MinLength(n) => ("minLength", Value::from(*n)),
                 ValueRule::MaxLength(n) => ("maxLength", Value::from(*n)),
+                // A character takes at least one byte, so the bound holds for
+                // characters too. Only the extension states it exactly.
+                ValueRule::MaxBytes(n) => {
+                    insert_constraint(schema, "x-nebula-max-bytes", Value::from(*n));
+                    ("maxLength", Value::from(*n))
+                },
                 ValueRule::Pattern(pattern) => {
                     ("pattern", Value::String(pattern.as_str().to_owned()))
                 },
@@ -776,6 +782,7 @@ fn apply_rule_types(schema: &mut Map<String, Value>, rules: &[nebula_validator::
         .filter_map(|rule| match rule {
             ValueRule::MinLength(_)
             | ValueRule::MaxLength(_)
+            | ValueRule::MaxBytes(_)
             | ValueRule::Pattern(_)
             | ValueRule::Email
             | ValueRule::Url => Some("string"),

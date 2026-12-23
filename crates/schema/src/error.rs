@@ -483,6 +483,7 @@ pub const STANDARD_CODES: &[&str] = &[
     // rule failures — surfaced verbatim from nebula-validator
     "min_length",
     "max_length",
+    "max_bytes",
     "min",
     "max",
     "invalid_format",

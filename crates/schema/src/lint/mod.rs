@@ -1208,6 +1208,7 @@ fn lint_single_compat_new(
                 ValueRule::Pattern(_)
                 | ValueRule::MinLength(_)
                 | ValueRule::MaxLength(_)
+                | ValueRule::MaxBytes(_)
                 | ValueRule::Email
                 | ValueRule::Url => supports_string_rules(field),
                 ValueRule::Min(_)
@@ -1266,7 +1267,7 @@ fn lint_contradictory_rules_new(rules: &[Rule], path: &FieldPath, report: &mut V
             ValidationError::builder("rule.contradictory")
                 .at(path.clone())
                 .message(format!(
-                    "min_length ({min}) is greater than max_length ({max})"
+                    "min_length ({min}) is greater than the maximum length ({max})"
                 ))
                 .build(),
         );
@@ -1330,6 +1331,7 @@ fn rule_ref_name(mut rule: RuleRef<'_>) -> &'static str {
                 ValueRule::Pattern(_) => "pattern",
                 ValueRule::MinLength(_) => "min_length",
                 ValueRule::MaxLength(_) => "max_length",
+                ValueRule::MaxBytes(_) => "max_bytes",
                 ValueRule::Min(_) => "min",
                 ValueRule::Max(_) => "max",
                 ValueRule::GreaterThan(_) => "greater_than",
@@ -1384,7 +1386,8 @@ fn collect_min_max(
             RuleView::Value(ValueRule::MinLength(min)) => {
                 *min_length = Some(min_length.map_or(*min, |current| current.max(*min)));
             },
-            RuleView::Value(ValueRule::MaxLength(max)) => {
+            // A character takes at least one byte.
+            RuleView::Value(ValueRule::MaxLength(max) | ValueRule::MaxBytes(max)) => {
                 *max_length = Some(max_length.map_or(*max, |current| current.min(*max)));
             },
             RuleView::Value(ValueRule::MinItems(min)) => {

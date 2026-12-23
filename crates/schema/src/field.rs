@@ -445,6 +445,15 @@ impl StringField {
         self
     }
 
+    /// Add a limit on the bytes that the text takes in UTF-8.
+    ///
+    /// Many services count bytes: a Cyrillic letter takes two and an emoji four.
+    #[must_use]
+    pub fn max_bytes(mut self, max: usize) -> Self {
+        self.rules.push(Rule::max_bytes(max));
+        self
+    }
+
     /// Add a checked pattern rule.
     ///
     /// # Errors

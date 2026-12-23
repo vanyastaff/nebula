@@ -701,6 +701,7 @@ fn secret_rule_access(
                 match value {
                     ValueRule::MinLength(_)
                     | ValueRule::MaxLength(_)
+                    | ValueRule::MaxBytes(_)
                     | ValueRule::Pattern(_)
                     | ValueRule::Min(_)
                     | ValueRule::Max(_)

@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
+  "version": "1.4.0",
   "artifact": "validator_error_registry",
   "error_codes": [
     {
@@ -31,6 +31,12 @@
       "meaning": "string longer than maximum bound",
       "stability": "stable",
       "source": "foundation::codes + validators::length::MaxLength"
+    },
+    {
+      "code": "max_bytes",
+      "meaning": "string takes more bytes of UTF-8 than allowed",
+      "stability": "stable",
+      "source": "rule::ValueRule::MaxBytes"
     },
     {
       "code": "invalid_format",

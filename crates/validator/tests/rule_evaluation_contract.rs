@@ -521,3 +521,20 @@ fn invalid_policy_conditions_return_field_diagnostics() {
     assert_eq!(errors.errors()[0].kind(), ValidationErrorKind::InvalidRule);
     assert_eq!(errors.errors()[0].field_pointer().as_deref(), Some("/name"));
 }
+
+#[test]
+fn max_bytes_counts_utf8_and_survives_the_wire() {
+    let rule = Rule::max_bytes(4);
+    assert!(rule.validate_into(json!("ab c")).is_ok());
+    assert!(rule.validate_into(json!("да")).is_ok());
+    let error = rule.validate_into(json!("даа")).unwrap_err();
+    assert_eq!(error.code, "max_bytes");
+    assert_eq!(
+        rule.validate_into(json!(4)).unwrap_err().code,
+        "type_mismatch"
+    );
+
+    let wire = serde_json::to_value(&rule).unwrap();
+    assert_eq!(wire, json!({"max_bytes": 4}));
+    assert_eq!(serde_json::from_value::<Rule>(wire).unwrap(), rule);
+}

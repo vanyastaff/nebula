@@ -1,0 +1,27 @@
+error: each validation applies only to list properties
+ --> tests/compile_fail/derive_each_on_a_text.rs:6:5
+  |
+6 |     title: String,
+  |     ^^^^^
+
+error[E0277]: the trait bound `Issue: HasSchema` is not satisfied
+  --> tests/compile_fail/derive_each_on_a_text.rs:10:14
+   |
+10 |     let _ = <Issue as nebula_schema::HasSchema>::schema();
+   |              ^^^^^ unsatisfied trait bound
+   |
+help: the trait `HasSchema` is not implemented for `Issue`
+  --> tests/compile_fail/derive_each_on_a_text.rs:4:1
+   |
+ 4 | struct Issue {
+   | ^^^^^^^^^^^^
+   = help: the following other types implement trait `HasSchema`:
+             ()
+             Option<T>
+             Vec<T>
+             bool
+             f32
+             f64
+             i128
+             i16
+           and $N others
