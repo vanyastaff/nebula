@@ -65,7 +65,8 @@ pub(crate) enum Refusal {
     AccessDenied,
     /// The client ID or the client secret is wrong.
     InvalidClient,
-    /// The code or the refresh token is expired, revoked or already used.
+    /// The code or the refresh token is expired, revoked or already used, or the
+    /// user has to agree again.
     InvalidGrant,
     /// The request lacks something this provider needs.
     InvalidRequest,
@@ -88,7 +89,7 @@ pub(crate) enum Refusal {
 
 impl Refusal {
     /// The refusal behind an `error` value: the codes of RFC 6749, and the ones
-    /// GitHub and Slack use in their place.
+    /// GitHub, Slack and Microsoft use in their place.
     pub(crate) fn from_code(code: &str) -> Self {
         match code {
             "access_denied" => Self::AccessDenied,
@@ -101,7 +102,9 @@ impl Refusal {
             | "bad_refresh_token" // GitHub
             | "invalid_code" // Slack
             | "code_expired" // Slack
-            | "invalid_refresh_token" => Self::InvalidGrant, // Slack
+            | "invalid_refresh_token" // Slack
+            | "interaction_required" // Microsoft
+            | "consent_required" => Self::InvalidGrant, // Microsoft
             "invalid_request" => Self::InvalidRequest,
             "invalid_scope" => Self::InvalidScope,
             "redirect_uri_mismatch" // GitHub, Google

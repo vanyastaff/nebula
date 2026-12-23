@@ -171,6 +171,8 @@ pub struct CredentialService {
     pub(crate) registry: Arc<CredentialRegistry>,
     pub(crate) observer: Arc<dyn CredentialObserver>,
     pub(crate) acquisition_transport: Arc<dyn AcquisitionTransport>,
+    /// Where a login in the browser comes back to, if the deployment says.
+    callback_url: Option<String>,
 }
 
 impl CredentialService {
@@ -202,7 +204,20 @@ impl CredentialService {
             registry,
             observer,
             acquisition_transport,
+            callback_url: None,
         }
+    }
+
+    /// Set the address a login in the browser comes back to. The page there
+    /// passes the callback on to
+    /// [`CredentialCommand::ContinueResolve`](crate::CredentialCommand::ContinueResolve).
+    ///
+    /// Without it only a type whose form asks for the address can start a login.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_callback_url(mut self, url: impl Into<String>) -> Self {
+        self.callback_url = Some(url.into());
+        self
     }
 
     // ── Internal helpers ─────────────────────────────────────────────
@@ -332,6 +347,10 @@ impl CredentialService {
     pub(crate) fn owner_context(&self, scope: &TenantScope) -> CredentialContext {
         let ctx = CredentialContext::for_owner(scope.owner_id())
             .for_acquisition(Arc::clone(&self.acquisition_transport));
+        let ctx = match &self.callback_url {
+            Some(url) => ctx.with_callback_url(url),
+            None => ctx,
+        };
         match scope.authentication_binding() {
             Some(binding) => ctx.with_session_id(binding),
             None => ctx,

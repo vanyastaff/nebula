@@ -2,6 +2,7 @@
 
 use zeroize::Zeroizing;
 
+use super::service::ScopeSeparator;
 use crate::{
     AuthStyle, SecretString,
     runtime::{OAUTH_ENDPOINT_MAX_BYTES, OAuthServerEndpoint, TokenPostRequest},
@@ -55,7 +56,7 @@ pub(crate) enum Grant<'a> {
     AuthorizationCode {
         code: &'a str,
         redirect_uri: &'a str,
-        pkce_verifier: &'a SecretString,
+        pkce_verifier: Option<&'a SecretString>,
     },
     /// Ask for a token of the application itself.
     ClientCredentials { scopes: &'a [String] },
@@ -131,7 +132,9 @@ fn grant_form(grant: Grant<'_>) -> Result<Vec<(String, SecretString)>, InvalidRe
             field("grant_type", SecretString::new("authorization_code"));
             field("code", SecretString::new(code));
             field("redirect_uri", SecretString::new(redirect_uri));
-            field("code_verifier", pkce_verifier.clone());
+            if let Some(verifier) = pkce_verifier {
+                field("code_verifier", verifier.clone());
+            }
         },
         Grant::ClientCredentials { scopes } => {
             validate_scopes(scopes)?;
@@ -163,12 +166,14 @@ pub(crate) struct Authorization<'a> {
     pub(crate) client_id: &'a str,
     pub(crate) redirect_uri: &'a str,
     pub(crate) scopes: &'a [String],
+    pub(crate) scope_separator: ScopeSeparator,
     pub(crate) state: &'a str,
-    pub(crate) code_challenge: &'a str,
+    pub(crate) code_challenge: Option<&'a str>,
 }
 
 impl Authorization<'_> {
-    /// The address to open: RFC 6749 §4.1.1 with PKCE `S256` (RFC 7636).
+    /// The address to open: RFC 6749 §4.1.1, with PKCE `S256` (RFC 7636) if there
+    /// is a challenge.
     ///
     /// Other parameters of `auth_url` stay, which is how a provider's own ones
     /// are set, for example Google's `access_type=offline`.
@@ -190,12 +195,15 @@ impl Authorization<'_> {
                 .append_pair("client_id", self.client_id)
                 .append_pair("redirect_uri", self.redirect_uri);
             if !self.scopes.is_empty() {
-                query.append_pair("scope", &self.scopes.join(" "));
+                let scopes = self.scopes.join(self.scope_separator.as_str());
+                query.append_pair("scope", &scopes);
             }
-            query
-                .append_pair("state", self.state)
-                .append_pair("code_challenge", self.code_challenge)
-                .append_pair("code_challenge_method", "S256");
+            query.append_pair("state", self.state);
+            if let Some(challenge) = self.code_challenge {
+                query
+                    .append_pair("code_challenge", challenge)
+                    .append_pair("code_challenge_method", "S256");
+            }
         }
         let url = String::from(url);
         if url.len() > OAUTH_ENDPOINT_MAX_BYTES {

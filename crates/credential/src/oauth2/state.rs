@@ -9,7 +9,9 @@ use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::{answer::IssuedTokens, request::Client};
-use crate::{AuthStyle, CredentialState, PendingState, SecretString, StateWireFingerprint};
+use crate::{
+    AuthStyle, CredentialState, OAuth2Token, PendingState, SecretString, StateWireFingerprint,
+};
 
 /// Stands in `refresh_token` for a credential that renews by repeating its
 /// client-credentials grant.
@@ -22,7 +24,7 @@ const REPEATS_CLIENT_CREDENTIALS: &str = "\0nebula.oauth2.client_credentials.v1"
 
 /// The stored state of an OAuth2 credential, encrypted at rest.
 ///
-/// Consumers get an [`OAuth2Token`](crate::OAuth2Token) from it, never the
+/// Consumers get an [`OAuth2Token`] from it, never the
 /// state. It keeps the client and the token endpoint, so that a renewal needs no
 /// setup form.
 ///
@@ -89,6 +91,16 @@ pub(crate) enum Renewal<'a> {
 }
 
 impl OAuth2State {
+    /// What a consumer gets: the token, and nothing that renews it.
+    #[must_use]
+    pub fn token(&self) -> OAuth2Token {
+        let token = OAuth2Token::new(self.access_token.clone()).with_scopes(self.scopes.clone());
+        match self.expires_at {
+            Some(at) => token.with_expires_at(at),
+            None => token,
+        }
+    }
+
     /// The state after a login in the browser.
     pub(crate) fn from_login(
         client: Client<'_>,
@@ -216,9 +228,10 @@ pub struct OAuth2Pending {
     /// Where the client goes in the token request.
     #[zeroize(skip)]
     pub auth_style: AuthStyle,
-    /// PKCE verifier behind the `code_challenge` of the authorization URL.
-    #[serde(with = "crate::serde_secret")]
-    pub pkce_verifier: SecretString,
+    /// PKCE verifier behind the `code_challenge` of the authorization URL, or
+    /// nothing if the URL had none.
+    #[serde(default, with = "crate::serde_secret::option")]
+    pub pkce_verifier: Option<SecretString>,
     /// Random `state` of this login, compared with the one that comes back.
     pub state: String,
     /// Redirect URI of the authorization URL; the exchange repeats it exactly.

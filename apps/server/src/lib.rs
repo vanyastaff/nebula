@@ -8,6 +8,7 @@
 
 mod compose;
 mod credential_adapters;
+mod credential_callback;
 mod credential_composition;
 mod credential_runtime;
 mod deployment_database;

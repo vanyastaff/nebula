@@ -5,6 +5,10 @@ use std::{fmt, time::Duration};
 use nebula_credential::{
     ApiKeyCredential, BasicAuthCredential, BearerTokenCredential, OAuth2Credential,
 };
+use nebula_plugin_services::{
+    GitHubOAuth2Credential, GoogleOAuth2Credential, MicrosoftOAuth2Credential,
+    SlackOAuth2Credential,
+};
 use nebula_resource::{
     Component, ConfigFingerprint, CredentialRefresh, CredentialSlot, Error, Metadata, PinSlots,
     Provider, Resident, ResidentProvider, Resource, ResourceConfig, ResourceContext,
@@ -158,7 +162,7 @@ impl ResourceConfig for ApiConfig {
 /// | `bearer_token` | `Authorization: Bearer <token>` |
 /// | `api_key` | the key in the header `api_key_header` names |
 /// | `basic_auth` | `Authorization: Basic <…>` |
-/// | `oauth2` | `Authorization: Bearer <access token>` |
+/// | `oauth2`, `github`, `google`, `microsoft`, `slack` | `Authorization: Bearer <access token>` |
 #[derive(Resource)]
 #[expect(
     clippy::struct_field_names,
@@ -173,6 +177,14 @@ pub struct Api {
     basic_auth: CredentialSlot<BasicAuthCredential>,
     #[credential(key = "oauth2", purpose = "OAuth2 account", optional)]
     oauth2: CredentialSlot<OAuth2Credential>,
+    #[credential(key = "github", purpose = "GitHub account", optional)]
+    github: CredentialSlot<GitHubOAuth2Credential>,
+    #[credential(key = "google", purpose = "Google account", optional)]
+    google: CredentialSlot<GoogleOAuth2Credential>,
+    #[credential(key = "microsoft", purpose = "Microsoft account", optional)]
+    microsoft: CredentialSlot<MicrosoftOAuth2Credential>,
+    #[credential(key = "slack", purpose = "Slack bot", optional)]
+    slack: CredentialSlot<SlackOAuth2Credential>,
     addresses: AddressPolicy,
 }
 
@@ -194,6 +206,10 @@ impl Api {
             api_key: CredentialSlot::<ApiKeyCredential>::empty(),
             basic_auth: CredentialSlot::<BasicAuthCredential>::empty(),
             oauth2: CredentialSlot::<OAuth2Credential>::empty(),
+            github: CredentialSlot::<GitHubOAuth2Credential>::empty(),
+            google: CredentialSlot::<GoogleOAuth2Credential>::empty(),
+            microsoft: CredentialSlot::<MicrosoftOAuth2Credential>::empty(),
+            slack: CredentialSlot::<SlackOAuth2Credential>::empty(),
             addresses,
         }
     }
@@ -249,7 +265,13 @@ impl HttpApi for Api {
             auth.api_key(Some(key))
         } else if let Some(login) = slots.basic_auth() {
             auth.basic(Some(login))
-        } else if let Some(token) = slots.oauth2() {
+        } else if let Some(token) = slots
+            .oauth2()
+            .or_else(|| slots.github())
+            .or_else(|| slots.google())
+            .or_else(|| slots.microsoft())
+            .or_else(|| slots.slack())
+        {
             auth.bearer(Some(token))
         } else {
             auth.none()

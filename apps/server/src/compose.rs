@@ -153,6 +153,9 @@ pub(crate) enum TransportInitError {
     /// detailed composition error remains apps-owned.
     #[error("credential service init failed: {0}")]
     CredentialServiceInit(String),
+    /// `NEBULA_CRED_CALLBACK_URL` is not an address a browser can come back to.
+    #[error("{0}")]
+    CredentialCallbackUrl(#[from] crate::credential_callback::InvalidCallbackUrl),
     /// An OAuth identity-provider config entry failed boot-time
     /// validation per ADR-0085 REQ-compose-001 Invariant 1.
     ///
@@ -409,6 +412,10 @@ impl ServerRuntime {
         let http_addresses = nebula_deployment::http_addresses(std::env::var(
             nebula_deployment::HTTP_PRIVATE_NETWORK_ENV,
         ))?;
+        let credential_callback_url = crate::credential_callback::callback_url(std::env::var(
+            crate::credential_callback::CALLBACK_URL_VAR,
+        ))
+        .map_err(TransportInitError::from)?;
         let keyring = resolve_first_party_keyring()
             .map_err(|error| TransportInitError::CredentialServiceInit(error.to_string()))?;
         let email_port = build_email_port(&api_config)?;
@@ -467,6 +474,7 @@ impl ServerRuntime {
                 Arc::clone(registry.credential_registry()),
                 keyring.current(),
                 keyring.credential_legacy(),
+                credential_callback_url,
                 Arc::clone(&metrics_registry),
             )
             .await

@@ -96,7 +96,7 @@ changes are expected between minor releases — call them out here.
   | Before | After |
   |---|---|
   | `OAuth2Config`, `AuthCodeBuilder`, `ClientCredentialsBuilder`, `GrantType`, `PkceMethod` | delete; fill `OAuth2Properties` |
-  | `OAuth2Pending::config` | `OAuth2Pending::token_url` and `scopes` |
+  | `OAuth2Pending::config` | `OAuth2Pending::token_url` and `scopes`; `pkce_verifier` is an `Option` |
   | `credentials::OAuth2State`, `credentials::OAuth2Pending` | `nebula_credential::OAuth2State`, `nebula_credential::OAuth2Pending` |
   | `OAuth2State::bearer_header`, `OAuth2State::is_expired` | `OAuth2Token::bearer_header`, `OAuth2Token::is_expired` |
 
@@ -437,6 +437,17 @@ changes are expected between minor releases — call them out here.
   carry no settings. A value that the kind has made a secret or dropped since the
   resource was saved is left out and listed in `withheld`, and a config that no
   longer fits the kind is returned to be repaired.
+
+- **GitHub, Google, Microsoft and Slack have credential types of their own**:
+  `github.oauth2`, `google.oauth2`, `microsoft.oauth2` and `slack.oauth2`, from
+  four new plugins in `nebula-plugin-services`. The form asks for the client ID,
+  the client secret and the scopes, no longer for addresses. `http.api` has a slot
+  for each. Other providers keep the `oauth2` type.
+  - Set `NEBULA_CRED_CALLBACK_URL` on the server to the page the services send the
+    browser back to. Without it these logins fail with
+    `oauth.callback_url_not_configured`.
+  - Integration authors describe a service with `OAuth2Service`, now in
+    `nebula_sdk::integration::credential` with an example.
 
 - **The first ready resource: an HTTP API.** The new `http` plugin
   (`nebula-plugin-http`) is linked into the server and the worker.

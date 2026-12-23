@@ -402,7 +402,7 @@ mod tests {
             client_id: "client".to_owned(),
             client_secret: SecretString::new("secret"),
             auth_style: AuthStyle::Header,
-            pkce_verifier: SecretString::new("verifier"),
+            pkce_verifier: Some(SecretString::new("verifier")),
             state: "expected-state".to_owned(),
             redirect_uri: "https://client.example/callback".to_owned(),
         };
@@ -444,7 +444,7 @@ mod tests {
                 client_id: "client".to_owned(),
                 client_secret: SecretString::new("secret"),
                 auth_style: AuthStyle::Header,
-                pkce_verifier: SecretString::new("verifier"),
+                pkce_verifier: Some(SecretString::new("verifier")),
                 state: "expected-state".to_owned(),
                 redirect_uri: "https://client.example/callback".to_owned(),
             },

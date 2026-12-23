@@ -564,7 +564,8 @@ credential-acquisition HTTP contract. The former raw Plane-B
 facade's typed pending interaction before it can become a supported
 surface. The default registry/catalog registers the universal `oauth2`
 credential and dispatches authorization-code acquisition through that pending
-protocol; it does not restore provider-specific ceremony routes. When no command gateway is wired, every credential endpoint returns an honest
+protocol, as do the types of named services (`github.oauth2` and the like); it does not restore
+provider-specific ceremony routes. When no command gateway is wired, every credential endpoint returns an honest
 503 — there is no service/store fallback.
 
 | Aspect | First-party credential storage composition (after membership authority is provisioned) |

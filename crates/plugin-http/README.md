@@ -9,7 +9,8 @@ of its own.
 | `http.api` | resource | One HTTP API: base URL, bounds of a request, at most one credential |
 | `http.request` | action | One request to an `http.api` resource and its answer |
 
-The credential types come from the `core` plugin, which this one depends on.
+The credential types come from the plugins `core`, `github`, `google`,
+`microsoft` and `slack`, which this one depends on.
 
 ## `http.api`
 
@@ -33,6 +34,7 @@ Bind at most one credential, or none for a public API:
 | `api_key` | `api_key` | the key in `api_key_header` |
 | `basic_auth` | `basic_auth` | `Authorization: Basic …` |
 | `oauth2` | `oauth2` | `Authorization: Bearer …` with the current access token |
+| `github`, `google`, `microsoft`, `slack` | `github.oauth2` and so on | the same, for the account of that service |
 
 The credential is added to each request. A refreshed one applies to the next
 request without a new connection, and a resource whose credential was revoked
@@ -79,7 +81,8 @@ the text, the same in every run, so use a text that names the thing (`order-42`)
 - The credential goes to the base URL's origin only: a path cannot leave it or
   its prefix, and redirects are not followed.
 - Whoever may bind a credential to a row also chooses its base URL, and so where
-  the secret is sent. Give the right to edit resources with that in mind.
+  the secret is sent. That is also true for the account of a named service. Give
+  the right to edit resources with that in mind.
 - A request cannot set `Authorization`, `Proxy-Authorization` or `Cookie`, nor a
   header that frames the message (`Host`, `Content-Length`, …).
 - A row connects to public addresses only, checked on the address itself, so a

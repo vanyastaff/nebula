@@ -37,7 +37,7 @@ Most automation platforms are runtime-interpreted, dynamically typed, and treat 
 ```
 API / Surfaces  api (HTTP + webhook module) · sdk (supported Rust persona façade) · plugin-http
 Exec            engine · worker · storage · storage-loom-probe
-Business        resource · action · plugin · plugin-core · tenancy
+Business        resource · action · plugin · plugin-core · plugin-services · tenancy
 Core/shared     core · validator · expression · workflow · execution · schema · metadata · storage-port · credential
 Cross-cutting   crypto · env · log · eventbus · metrics · resilience · error
 ```
@@ -97,6 +97,7 @@ Source of truth: workspace members in `Cargo.toml`.
 |                   | `action`             | Action trait family (Stateless / Stateful / Trigger / Resource / Control)            |
 |                   | `plugin`             | In-process plugin trait + registry                                                   |
 |                   | `plugin-core`        | First-party `core` plugin: filter/sort/aggregate, reshaping, branching, datetime, durable delay |
+|                   | `plugin-services`    | First-party `github`, `google`, `microsoft` and `slack` plugins: a credential type per service |
 |                   | `tenancy`            | Scope-enforcing decorator wrapping `storage-port` so a tenant scope is substituted on every call (ADR-0072) |
 | **Exec**          | `engine`             | Frontier loop, lease lifecycle, node scheduling, control consumer (ADR-0008)         |
 |                   | `worker`             | Reusable runtime assembly wiring a `WorkflowEngine` into the durable control-queue consumer (ADR-0095 D1); not a deployment composition root |

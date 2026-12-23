@@ -36,8 +36,17 @@ struct Bound {
 }
 
 impl Bound {
+    /// A built-in type has the name of its slot.
     fn new<S: zeroize::Zeroize + Send + Sync + 'static>(slot: &'static str, material: S) -> Self {
-        let key = CredentialKey::new(slot).expect("credential key");
+        Self::of_type(slot, slot, material)
+    }
+
+    fn of_type<S: zeroize::Zeroize + Send + Sync + 'static>(
+        slot: &'static str,
+        key: &str,
+        material: S,
+    ) -> Self {
+        let key = CredentialKey::new(key).expect("credential key");
         Self {
             slot,
             guard: ErasedCredentialGuard::from_typed(
@@ -49,6 +58,12 @@ impl Bound {
 
     fn token(slot: &'static str, value: &str) -> Self {
         Self::new(slot, SecretToken::new(SecretString::new(value)))
+    }
+
+    /// The account of a service that has a plugin.
+    fn account(service: &'static str) -> Self {
+        let token = OAuth2Token::new(SecretString::new(format!("{service}-token")));
+        Self::of_type(service, &format!("{service}.oauth2"), token)
     }
 }
 
@@ -231,6 +246,10 @@ async fn an_answer_reaches_the_next_node_as_data() {
     "authorization",
     "Basic YWRhOnB3"
 )]
+#[case::github(Bound::account("github"), "authorization", "Bearer github-token")]
+#[case::google(Bound::account("google"), "authorization", "Bearer google-token")]
+#[case::microsoft(Bound::account("microsoft"), "authorization", "Bearer microsoft-token")]
+#[case::slack(Bound::account("slack"), "authorization", "Bearer slack-token")]
 #[case::oauth2(
     Bound::new("oauth2", OAuth2Token::new(SecretString::new("0auth"))),
     "authorization",

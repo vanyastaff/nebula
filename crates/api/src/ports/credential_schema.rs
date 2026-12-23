@@ -80,6 +80,8 @@ pub enum CredentialValidationCode {
     OAuthRedirectUriMismatch,
     /// The application may not use this grant.
     OAuthGrantNotAllowed,
+    /// The deployment has no address for a login to come back to.
+    OAuthCallbackUrlNotConfigured,
     /// The provider refused the login without a known reason.
     OAuthRefused,
     /// A lower-layer code is not part of the public vocabulary.
@@ -110,6 +112,7 @@ impl CredentialValidationCode {
             "oauth.invalid_scopes" => Self::OAuthInvalidScopes,
             "oauth.redirect_uri_mismatch" => Self::OAuthRedirectUriMismatch,
             "oauth.grant_not_allowed" => Self::OAuthGrantNotAllowed,
+            "oauth.callback_url_not_configured" => Self::OAuthCallbackUrlNotConfigured,
             "oauth.refused" => Self::OAuthRefused,
             _ => Self::Invalid,
         }
@@ -137,6 +140,7 @@ impl CredentialValidationCode {
             Self::OAuthInvalidScopes => "oauth.invalid_scopes",
             Self::OAuthRedirectUriMismatch => "oauth.redirect_uri_mismatch",
             Self::OAuthGrantNotAllowed => "oauth.grant_not_allowed",
+            Self::OAuthCallbackUrlNotConfigured => "oauth.callback_url_not_configured",
             Self::OAuthRefused => "oauth.refused",
             Self::Invalid => "credential.invalid",
         }
@@ -166,6 +170,9 @@ impl CredentialValidationCode {
                 "the redirect URI is not the one registered with the provider"
             },
             Self::OAuthGrantNotAllowed => "the application may not use this kind of login",
+            Self::OAuthCallbackUrlNotConfigured => {
+                "this server has no callback address for logins; its operator has to set one"
+            },
             Self::OAuthRefused => "the provider refused the login",
             Self::Invalid => "credential data failed schema validation",
         }
@@ -253,6 +260,7 @@ mod tests {
     fn a_refused_login_keeps_its_reason() {
         for code in [
             "oauth.access_denied",
+            "oauth.callback_url_not_configured",
             "oauth.grant_not_allowed",
             "oauth.invalid_client",
             "oauth.invalid_endpoint",

@@ -4362,6 +4362,7 @@ dependencies = [
  "nebula-plugin",
  "nebula-plugin-core",
  "nebula-plugin-http",
+ "nebula-plugin-services",
  "nebula-storage-port",
  "nebula-worker",
  "thiserror 2.0.21",
@@ -4692,6 +4693,7 @@ dependencies = [
  "nebula-expression",
  "nebula-metadata",
  "nebula-plugin",
+ "nebula-plugin-services",
  "nebula-resource",
  "nebula-schema",
  "nebula-sdk",
@@ -4716,6 +4718,22 @@ dependencies = [
  "quote",
  "semver",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "nebula-plugin-services"
+version = "0.40.0"
+dependencies = [
+ "nebula-core",
+ "nebula-credential",
+ "nebula-metadata",
+ "nebula-plugin",
+ "nebula-schema",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]

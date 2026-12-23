@@ -165,6 +165,7 @@ pub(crate) async fn compose_memory_service(
             key_provider,
             legacy_keys: Vec::new(),
         },
+        callback_url: None,
         metrics: Arc::new(MetricsRegistry::new()),
     })?;
     let service = runtime.service();
@@ -179,12 +180,14 @@ pub(crate) async fn compose_memory_service(
 ///
 /// `types` is the credential registry of the process's frozen plugin set, so a
 /// type a plugin contributes can be acquired, refreshed, tested and revoked
-/// here exactly like a built-in one.
+/// here exactly like a built-in one. `callback_url` is where a login in the
+/// browser comes back to.
 pub(crate) async fn compose_first_party_runtime(
     database: &DeploymentDatabase,
     types: Arc<CredentialRegistry>,
     key_provider: Arc<dyn KeyProvider>,
     legacy_keys: Vec<(String, Arc<EncryptionKey>)>,
+    callback_url: Option<String>,
     metrics: Arc<MetricsRegistry>,
 ) -> Result<CredentialRuntime, CredentialCompositionError> {
     let encryption = CredentialEncryptionConfig {
@@ -212,6 +215,7 @@ pub(crate) async fn compose_first_party_runtime(
                 pending: postgres_pending_store(&store, &encryption),
                 store,
                 encryption,
+                callback_url,
                 metrics,
             });
         },
@@ -225,9 +229,10 @@ pub(crate) async fn compose_first_party_runtime(
         backend = database.backend(),
         "credential store opened on the deployment database"
     );
-    compose_runtime(CredentialRuntimeParts::sqlite(
-        types, store, encryption, metrics,
-    ))
+    compose_runtime(CredentialRuntimeParts {
+        callback_url,
+        ..CredentialRuntimeParts::sqlite(types, store, encryption, metrics)
+    })
 }
 
 /// What one credential runtime is composed from.
@@ -237,6 +242,7 @@ struct CredentialRuntimeParts<P> {
     refresh_ports: CredentialRefreshRuntimePorts,
     pending: ErasedPendingStore,
     encryption: CredentialEncryptionConfig,
+    callback_url: Option<String>,
     metrics: Arc<MetricsRegistry>,
 }
 
@@ -258,6 +264,7 @@ impl CredentialRuntimeParts<SqliteCredentialPersistence> {
             pending: sqlite_pending_store(&store, &encryption),
             store,
             encryption,
+            callback_url: None,
             metrics,
         }
     }
@@ -315,6 +322,7 @@ where
                 key_provider,
                 legacy_keys,
             },
+        callback_url,
         metrics: metrics_registry,
     } = parts;
     let CredentialLifecyclePolicy {
@@ -361,7 +369,7 @@ where
         escalation_policy,
         Some(credential_events),
     );
-    let service = Arc::new(CredentialService::from_secure_parts(
+    let mut service = CredentialService::from_secure_parts(
         store,
         refresh_coordinator,
         oauth_transport.clone(),
@@ -369,9 +377,12 @@ where
         types,
         observer,
         oauth_transport,
-    ));
+    );
+    if let Some(url) = callback_url {
+        service = service.with_callback_url(url);
+    }
     let lifecycle = CredentialLifecycleRuntime::compose(
-        service,
+        Arc::new(service),
         refresh_schedule,
         scheduler_config,
         reclaim_sweep,
@@ -569,7 +580,7 @@ mod tests {
     /// in stored rows and workflow plans, so a key that leaves the set strands
     /// both.
     #[test]
-    fn the_linked_plugins_contribute_the_built_in_credential_types() {
+    fn the_linked_plugins_contribute_their_credential_types() {
         let types = linked_credential_types();
         let keys: std::collections::BTreeSet<&str> = types.iter_keys().collect();
 
@@ -579,17 +590,24 @@ mod tests {
                 "api_key",
                 "basic_auth",
                 "bearer_token",
+                "github.oauth2",
+                "google.oauth2",
+                "microsoft.oauth2",
                 "oauth2",
                 "signing_key",
+                "slack.oauth2",
             ])
         );
-        assert_eq!(
-            types.capabilities_of("oauth2"),
-            Some(
-                nebula_credential::Capabilities::INTERACTIVE
-                    | nebula_credential::Capabilities::REFRESHABLE
-            )
-        );
+        for key in keys.iter().filter(|key| key.ends_with("oauth2")) {
+            assert_eq!(
+                types.capabilities_of(key),
+                Some(
+                    nebula_credential::Capabilities::INTERACTIVE
+                        | nebula_credential::Capabilities::REFRESHABLE
+                ),
+                "{key}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -632,7 +650,7 @@ mod tests {
             client_id: "client-id".to_owned(),
             client_secret: SecretString::new("client-secret"),
             auth_style: AuthStyle::Header,
-            pkce_verifier: SecretString::new("pkce-verifier"),
+            pkce_verifier: Some(SecretString::new("pkce-verifier")),
             state: state.to_owned(),
             redirect_uri: "https://app.example.test/oauth/callback".to_owned(),
         }

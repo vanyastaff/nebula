@@ -22,8 +22,9 @@ fn authorization<'a>(auth_url: &'a str, scopes: &'a [String]) -> Authorization<'
         client_id: "client",
         redirect_uri: "https://app.example/callback",
         scopes,
+        scope_separator: ScopeSeparator::Space,
         state: "state",
-        code_challenge: "challenge",
+        code_challenge: Some("challenge"),
     }
 }
 
@@ -42,7 +43,7 @@ fn each_grant_sends_its_own_fields() {
         Grant::AuthorizationCode {
             code: "code",
             redirect_uri: "https://app.example/callback",
-            pkce_verifier: &verifier,
+            pkce_verifier: Some(&verifier),
         },
     )
     .expect("a valid exchange");
