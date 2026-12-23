@@ -801,6 +801,48 @@ async fn reload_config_not_found_returns_error() {
     assert_eq!(*result.unwrap_err().kind(), ErrorKind::NotFound);
 }
 
+/// A reload names the row it changes. Falling back to the Global row, as an
+/// acquire does, would hand one workspace's config to everyone.
+#[tokio::test]
+async fn reload_config_for_a_scope_without_a_row_leaves_the_global_row_alone() {
+    let manager = Manager::new();
+    manager
+        .register(RegistrationSpec {
+            resource: ReloadPoolResource::new(),
+            config: ReloadConfig::new(1),
+            scope: ScopeLevel::Global,
+            slot_identity: SlotIdentity::Unbound,
+            topology: Pooled::<ReloadPoolResource>::new(
+                nebula_resource::topology::pooled::config::Config::default(),
+                1,
+            ),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+        .expect("register should succeed");
+    let global = manager
+        .lookup::<ReloadPoolResource>(&ScopeLevel::Global)
+        .expect("the Global row");
+    let generation = global.generation();
+    let workspace = ScopeLevel::Workspace(nebula_core::WorkspaceId::new());
+
+    let error = manager
+        .reload_config::<ReloadPoolResource>(ReloadConfig::new(2), &workspace)
+        .expect_err("the workspace has no row of its own");
+    assert_eq!(*error.kind(), ErrorKind::NotFound);
+    assert_eq!(global.generation(), generation);
+    assert!(
+        manager
+            .get_row(
+                &nebula_resource::key_of::<ReloadPoolResource>(),
+                &workspace,
+                &SlotIdentity::Unbound
+            )
+            .is_none(),
+        "the row of a scope is not the Global row either"
+    );
+}
+
 #[tokio::test]
 async fn reload_config_rejected_when_shutdown() {
     let manager = Manager::new();

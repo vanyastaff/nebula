@@ -1019,7 +1019,7 @@ impl Manager {
     ///
     /// Unlike [`get_any`](Self::get_any) this is pinned to one resolved row,
     /// so it never returns `None` for ambiguity — only when no such row is
-    /// registered. Use it to report the status of a row whose identity the
+    /// registered at exactly `scope`. Use it to report the status of a row whose identity the
     /// caller already knows, such as an activated stored resource.
     #[must_use]
     pub fn get_row(
@@ -1028,10 +1028,7 @@ impl Manager {
         scope: &ScopeLevel,
         slot_identity: &crate::dedup::SlotIdentity,
     ) -> Option<crate::registry::ManagedResourceView> {
-        match self.registry.get_for(key, scope, slot_identity) {
-            crate::registry::PinnedLookup::Found(view) => Some(view),
-            crate::registry::PinnedLookup::NotFound => None,
-        }
+        self.registry.exact_view(key, scope, slot_identity)
     }
 
     /// Waits until the row `(key, scope, slot_identity)` accepts acquires,
