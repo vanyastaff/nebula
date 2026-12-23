@@ -59,6 +59,11 @@ concurrency:
 #   * only complete caches from main are saved. `cache-on-failure` would also
 #     store what a cancelled run left behind, and a cache is never overwritten,
 #     so every later run would restore the partial one.
+#   * `cargo clean --workspace` ends every job that saves a cache. A checkout
+#     makes every source file newer than the cache, so the crates of this
+#     workspace are rebuilt anyway. They were about half of each cache, and all
+#     caches of the repository together must stay below GitHub's 10 GB, or they
+#     evict each other.
 jobs:
   # ── Checks that take seconds ──────────────────────────────────────────────
   # One runner for all of them. Every check runs even when an earlier one
@@ -149,6 +154,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (workspace, no default features)
         run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   # ── Feature hygiene (the standalone-crate / modularity promise) ────────────
   # Modularity gate: each optional feature must build in isolation. cargo-hack
@@ -196,6 +203,8 @@ jobs:
         env:
           CARGO_BUILD_WARNINGS: deny
         run: cargo hack check --each-feature --no-dev-deps --workspace
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   # ── Documentation and doctests ─────────────────────────────────────────────
   # Tier 2: skipped on draft PRs — re-runs on `ready_for_review`.
@@ -230,6 +239,8 @@ jobs:
       - name: Run doctests
         if: ${{ !cancelled() }}
         run: cargo test --workspace --doc
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   # ── Benchmarks ─────────────────────────────────────────────────────────────
   bench:
@@ -316,6 +327,8 @@ jobs:
       - name: Check api-contract public surface
         working-directory: crates/api-contract
         run: cargo +nightly-2026-04-20 check-external-types --all-features
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   # ── OpenAPI runtime conformance (NS15 producer) ───────────────────────────
   # Runs, with response observation enabled, only the nebula-api test binaries
@@ -386,6 +399,8 @@ jobs:
           path: target/openapi-runtime/openapi-runtime-compatibility.json
           if-no-files-found: error
           retention-days: 14
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   # ── Required aggregator ───────────────────────────────────────────────────
   # Single required check for branch protection. Treats `skipped` (draft-gated

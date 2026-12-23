@@ -266,6 +266,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # Why: see the comment above the jobs in ci.yml. The SDK contract tests
+      # build the workspace crates again in target directories of their own.
+      - name: Drop workspace crates from the cache
+        run: |
+          cargo clean --workspace
+          rm -rf target/sdk-external-contract/*/debug/build/nebula-*
+
   postgres-conformance:
     name: PostgreSQL storage conformance
     outputs:
@@ -514,6 +521,9 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
           retention-days: 3
+
+      - name: Drop workspace crates from the cache
+        run: cargo clean --workspace
 
   runtime-authority:
     name: Runtime authority evidence
