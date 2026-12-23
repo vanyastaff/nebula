@@ -26,7 +26,7 @@
 //!
 //! ## Field attributes
 //!
-//! `#[credential]` / `#[credential(key = "...", purpose = "...")]`
+//! `#[credential]` / `#[credential(key = "...", purpose = "...", optional)]`
 //!
 //! The field type must be **exactly** `SlotCell<CredentialGuard<C>>` or the
 //! alias `CredentialSlot<C>` (path-tail matching). Any other type is a

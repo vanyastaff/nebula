@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use nebula_core::scope::Scope;
+use nebula_core::{DeclaresDependencies, scope::Scope};
 use nebula_credential::{Component, kind};
 use nebula_credential::{
     Credential, CredentialContext, CredentialError, CredentialGuard, Metadata, SecretString,
@@ -34,12 +34,13 @@ impl ResourceConfig for MailerConfig {
     }
 }
 
-/// A credentialed resource with a raw guard slot and a credential alias slot.
+/// A credentialed resource with a raw guard slot and an optional credential
+/// alias slot.
 #[derive(Resource)]
 struct Mailer {
     #[credential(key = "smtp")]
     smtp: SlotCell<CredentialGuard<ApiToken>>,
-    #[credential(key = "api")]
+    #[credential(key = "api", optional)]
     api: CredentialSlot<ApiToken>,
 }
 
@@ -168,6 +169,16 @@ fn the_derive_pins_each_slot_once_and_a_rotation_reaches_the_next_pin() {
     );
 
     let (): <Plain as PinSlots>::Pinned = Plain.pin_slots();
+}
+
+#[test]
+fn a_slot_is_required_unless_the_field_says_optional() {
+    let required: Vec<_> = Mailer::dependencies()
+        .slot_fields()
+        .iter()
+        .map(|slot| (slot.slot_key, slot.required))
+        .collect();
+    assert_eq!(required, [("smtp", true), ("api", false)]);
 }
 
 #[tokio::test]

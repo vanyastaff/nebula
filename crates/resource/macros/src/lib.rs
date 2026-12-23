@@ -133,11 +133,14 @@ mod topology_attr;
 ///
 /// ## Field attributes
 ///
-/// `#[credential]` / `#[credential(key = "...", purpose = "...")]`
+/// `#[credential]` / `#[credential(key = "...", purpose = "...", optional)]`
 ///
 /// - `key = "..."` — slot key override (defaults to field name). Validated
 ///   at expansion time against `CredentialKey` rules.
 /// - `purpose = "..."` — human-readable description (catalog / UI).
+/// - `optional` — a row may leave the slot unbound; the slot is required
+///   otherwise. A unit of a row that never bound it pins `None`. A revoked
+///   credential is no unbound slot: the row then refuses its units.
 ///
 /// Field types accepted (path-tail matching, bare or fully qualified):
 /// - `SlotCell<CredentialGuard<C>>`
