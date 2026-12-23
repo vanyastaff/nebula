@@ -514,3 +514,60 @@ fn empty_registry_rejects_every_kind() {
         .expect_err("an empty allowlist must reject every kind");
     assert!(matches!(err, RegistrarError::UnknownKind(k) if k == "http_pool"));
 }
+
+/// An editor gets back what a writer stored, so a config the kind accepts comes
+/// out as it went in: nothing is left out and no default is filled in.
+#[test]
+fn a_config_the_kind_accepts_is_disclosed_whole() {
+    let registry = registry_with_http_pool();
+
+    for config in [
+        json!({ "base_url": "https://api.example.com" }),
+        json!({ "base_url": "https://api.example.com", "max_connections": 16 }),
+    ] {
+        registry
+            .validate("http_pool", config.clone())
+            .expect("the kind accepts the config");
+
+        let disclosed = registry
+            .disclose_config("http_pool", config.clone())
+            .expect("the kind is known");
+
+        assert_eq!(disclosed.data, config);
+        assert_eq!(disclosed.withheld, []);
+    }
+}
+
+/// `validate` refuses a config like this one, but it may have been stored before
+/// the kind moved `api_token` to a credential slot. It is to be repaired, so it
+/// is no error, and the token is not shown.
+#[test]
+fn a_config_from_before_a_credential_slot_is_disclosed_without_the_token() {
+    let registry = registry_with_token_pool();
+    let config = json!({ "api_token": "s3cret", "max_connections": "many" });
+    registry
+        .validate("token_pool", config.clone())
+        .expect_err("the kind no longer accepts the config");
+
+    let disclosed = registry
+        .disclose_config("token_pool", config)
+        .expect("a config that does not fit is not an error");
+
+    assert_eq!(disclosed.data, json!({ "max_connections": "many" }));
+    let [withheld] = disclosed.withheld.as_slice() else {
+        panic!("one value is left out: {:?}", disclosed.withheld);
+    };
+    assert_eq!(withheld.path.to_string(), "/api_token");
+    assert_eq!(withheld.reason, nebula_schema::WithheldReason::Undeclared);
+}
+
+/// Nothing tells which values of an unknown kind are secret.
+#[test]
+fn a_config_of_an_unknown_kind_is_not_disclosed() {
+    let error = registry_with_http_pool()
+        .disclose_config("never_registered_kind", json!({ "token": "s3cret" }))
+        .expect_err("the kind is not registered");
+
+    assert!(matches!(&error, RegistrarError::UnknownKind(kind) if kind == "never_registered_kind"));
+    assert!(!format!("{error:?} {error}").contains("s3cret"));
+}

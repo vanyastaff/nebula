@@ -22,6 +22,7 @@ an internal technical boundary, not a separately supported downstream API.
 - `src/lib.rs` — crate root: re-exports, quick-start docs, `extern crate self as nebula_schema` (so `field_key!` absolute paths resolve internally)
 - `src/schema.rs` — `Schema` / `SchemaBuilder` (draft model + `build()` proof-token entry)
 - `src/validated/mod.rs` - schema snapshots and checked `ValidSchema`; `validated/preparation.rs`, `validation.rs`, and `values.rs` own consuming preparation, validator integration, and `ValidValues`/`ResolvedValues` custody
+- `src/validated/disclosure.rs` — `ValidSchema::disclose`: the part of a stored document that its editor may see, walked by the schema of today; never an error, and it lists what it left out
 - `src/value/mod.rs` - `ValueTree<E>`, phase aliases, `ScalarValue`, and RFC6901 `ValuePath`; helpers `value/tree.rs`, `wire.rs`, `tree_canonical.rs`, and `canonical.rs` separate representation, authored serde, tree identity, and durable raw-JSON v1 bytes
 - `src/field.rs` — unified `Property` enum + all property kinds (string/number/secret/select/object/list/mode/json/dynamic...)
 - `src/lint/mod.rs` — structural lint passes (duplicate keys, cross-field invariants the builder type can't express)
