@@ -32,8 +32,8 @@ use nebula_storage_port::{
     store::{ExecutionStore, NodeResultStore, StartAcceptanceStore, WorkflowStore},
 };
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, TriggerBinding, Version, WorkflowConfig,
-    WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, ParamValue, TriggerBinding, Version,
+    WorkflowConfig, WorkflowDefinition,
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -226,7 +226,16 @@ impl TestStores {
 /// Plugin key for the first-party core plugin.
 const CORE_PLUGIN_KEY: &str = "core";
 
-async fn activate_set_fields_workflow(stores: &TestStores) -> WorkflowId {
+fn set_fields_node(id: nebula_core::NodeKey) -> NodeDefinition {
+    NodeDefinition::new(id, "Step", CORE_PLUGIN_KEY, "core.set_fields")
+        .expect("NodeDefinition must build for a valid action key")
+}
+
+async fn activate_workflow(
+    stores: &TestStores,
+    nodes: Vec<NodeDefinition>,
+    connections: Vec<Connection>,
+) -> WorkflowId {
     let workflow_id = WorkflowId::new();
     let now = Utc::now();
     // This fixture submits Start directly; it declares no trigger adapter.
@@ -235,16 +244,8 @@ async fn activate_set_fields_workflow(stores: &TestStores) -> WorkflowId {
         name: "smoke-set-fields".into(),
         description: None,
         version: Version::new(0, 1, 0),
-        nodes: vec![
-            NodeDefinition::new(
-                node_key!("step"),
-                "Step",
-                CORE_PLUGIN_KEY,
-                "core.set_fields",
-            )
-            .expect("NodeDefinition must build for a valid action key"),
-        ],
-        connections: Vec::<Connection>::new(),
+        nodes,
+        connections,
         variables: HashMap::new(),
         config: WorkflowConfig::default(),
         trigger_bindings: Vec::<TriggerBinding>::new(),
@@ -359,20 +360,9 @@ fn core_frozen_registry() -> nebula_plugin::FrozenPluginRegistry {
         .expect("freeze core")
 }
 
-// ── End-to-end smoke test ─────────────────────────────────────────────────────
-
-/// Proves that the in-memory runtime built by `build_core_flavor_runtime`
-/// wires the CorePlugin and processes an owner-materialized Start to `Completed`.
-///
-/// # Red-ability
-///
-/// Without the admitted core factory snapshot or persisted bundle, the worker
-/// cannot execute the exact plan. Completion and the persisted action output
-/// independently prove the owner-created Start reaches the intended action.
-#[tokio::test(start_paused = true)]
-async fn core_flavor_runtime_processes_materialized_start() {
-    let stores = TestStores::new();
-
+/// Start `workflow_id` through its owner and let a core-flavor worker drive the
+/// execution to `Completed`.
+async fn run_to_completion(stores: &TestStores, workflow_id: WorkflowId) -> ExecutionId {
     // Build the core-flavor runtime builder. `build_core_flavor_runtime` wires
     // CorePlugin via `engine.with_plugin` and returns a pre-configured
     // `WorkerRuntimeBuilder`, the shared `MetricsRegistry`, and the advertised
@@ -393,8 +383,7 @@ async fn core_flavor_runtime_processes_materialized_start() {
         .build()
         .expect("WorkerRuntimeBuilder::build must succeed with core plugin");
 
-    let workflow_id = activate_set_fields_workflow(&stores).await;
-    let execution_id = materialize_start(&stores, workflow_id).await;
+    let execution_id = materialize_start(stores, workflow_id).await;
 
     // Spawn the runtime and advance virtual time while the control consumer runs.
     let cancel = CancellationToken::new();
@@ -405,7 +394,7 @@ async fn core_flavor_runtime_processes_materialized_start() {
     let mut completed = false;
     for _ in 0..200 {
         tokio::task::yield_now().await;
-        if read_status(&stores, execution_id).await == Some(ExecutionStatus::Completed) {
+        if read_status(stores, execution_id).await == Some(ExecutionStatus::Completed) {
             completed = true;
             break;
         }
@@ -423,6 +412,53 @@ async fn core_flavor_runtime_processes_materialized_start() {
         "core-flavor worker did not drive the execution to Completed within the poll budget; \
          ensure build_core_flavor_runtime calls engine.with_plugin(core_plugin)"
     );
+    execution_id
+}
+
+/// The value `node` returned.
+///
+/// `ActionResult` is tagged with `#[serde(tag = "type")]` and `ActionOutput`
+/// with `#[serde(tag = "type", content = "data")]`, so a persisted success is
+/// `{ "type": "success", "output": { "type": "value", "data": <value> } }`.
+async fn node_output(
+    stores: &TestStores,
+    execution_id: ExecutionId,
+    node: &str,
+) -> serde_json::Value {
+    stores
+        .node_results
+        .load_node_result(&scope(), &execution_id.to_string(), node)
+        .await
+        .expect("load_node_result must not fail")
+        .unwrap_or_else(|| panic!("node result for `{node}` must be present after Completed"))
+        .json
+        .get("output")
+        .and_then(|output| output.get("data"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null)
+}
+
+// ── End-to-end smoke test ─────────────────────────────────────────────────────
+
+/// Proves that the in-memory runtime built by `build_core_flavor_runtime`
+/// wires the CorePlugin and processes an owner-materialized Start to `Completed`.
+///
+/// # Red-ability
+///
+/// Without the admitted core factory snapshot or persisted bundle, the worker
+/// cannot execute the exact plan. Completion and the persisted action output
+/// independently prove the owner-created Start reaches the intended action.
+#[tokio::test(start_paused = true)]
+async fn core_flavor_runtime_processes_materialized_start() {
+    let stores = TestStores::new();
+
+    let workflow_id = activate_workflow(
+        &stores,
+        vec![set_fields_node(node_key!("step"))],
+        Vec::new(),
+    )
+    .await;
+    let execution_id = run_to_completion(&stores, workflow_id).await;
 
     // Assert the action's actual output — proves core.set_fields ran its merge,
     // not just that routing reached a terminal state.
@@ -432,25 +468,7 @@ async fn core_flavor_runtime_processes_materialized_start() {
     // This assertion is the oracle: any silent divergence in action execution
     // (wrong action dispatched, result not persisted) would produce a different
     // value or None here.
-    let node_result = stores
-        .node_results
-        .load_node_result(&scope(), &execution_id.to_string(), "step")
-        .await
-        .expect("load_node_result must not fail")
-        .expect("node result for `step` must be present after Completed");
-
-    // `ActionResult` is tagged with `#[serde(tag = "type")]` and `ActionOutput`
-    // with `#[serde(tag = "type", content = "data")]`.
-    // `ActionResult::success(v)` → `ActionResult::Success { output: ActionOutput::Value(v) }`
-    // serialises as: `{ "type": "success", "output": { "type": "value", "data": <v> } }`.
-    // We navigate to the inner data value and assert it equals `{}` — the output of
-    // `core.set_fields` with no node parameters (empty assignments list, no base object).
-    let output_value = node_result
-        .json
-        .get("output")
-        .and_then(|o| o.get("data"))
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
+    let output_value = node_output(&stores, execution_id, "step").await;
 
     assert_eq!(
         output_value,
@@ -458,6 +476,40 @@ async fn core_flavor_runtime_processes_materialized_start() {
         "core.set_fields with no assignments must output an empty object `{{}}`; \
          got `{output_value}` — this proves the action actually executed its merge, \
          not just that the execution reached a terminal state"
+    );
+}
+
+/// Two connected nodes with parameters go through activation and run: the
+/// second reads the output of the first in an expression.
+///
+/// The output of `core.set_fields` is any JSON, which does not fit the input
+/// schema of `core.set_fields` as a whole. It does not have to: the second node
+/// has parameters, so they are its input and the output is only `$input`.
+#[tokio::test(start_paused = true)]
+async fn connected_nodes_activate_and_pass_the_output_on() {
+    let stores = TestStores::new();
+    let first = set_fields_node(node_key!("first")).with_parameter(
+        "assignments",
+        ParamValue::literal(json!([{"name": "greeting", "value": "hello"}])),
+    );
+    let second = set_fields_node(node_key!("second"))
+        .with_parameter("data", ParamValue::expression("{{ $input }}"))
+        .with_parameter(
+            "assignments",
+            ParamValue::literal(json!([{"name": "seen", "value": true}])),
+        );
+    let workflow_id = activate_workflow(
+        &stores,
+        vec![first, second],
+        vec![Connection::new(node_key!("first"), node_key!("second"))],
+    )
+    .await;
+    let execution_id = run_to_completion(&stores, workflow_id).await;
+
+    assert_eq!(
+        node_output(&stores, execution_id, "second").await,
+        json!({"greeting": "hello", "seen": true}),
+        "the second node must read the output of the first as `$input`"
     );
 }
 

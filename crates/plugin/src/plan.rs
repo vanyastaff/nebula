@@ -2429,6 +2429,7 @@ fn validate_connections(
 struct ResolvedConnection<'a> {
     connection: &'a RecordedConnectionV1,
     source_action: &'a RecordedActionV1,
+    target: &'a RecordedNodeV1,
     target_action: &'a RecordedActionV1,
     /// The edge leaves the epoch's intrinsic error port instead of a declared
     /// output, and so carries the runtime error payload rather than the source's.
@@ -2468,6 +2469,7 @@ impl<'a> ResolvedConnection<'a> {
         Ok(Self {
             connection,
             source_action,
+            target,
             target_action,
             intrinsic_error: epoch.supports_intrinsic_error_port()
                 && connection.from_port == INTRINSIC_ERROR_PORT,
@@ -2544,7 +2546,7 @@ impl<'a> ResolvedConnection<'a> {
     }
 
     /// The implicit flow edge: the target action must take exactly one flow
-    /// input, and the payload handed to it must be assignable to that input.
+    /// input, and the target node must be able to take the payload.
     fn validate_flow_input(&self) -> Result<(), ExecutablePlanIntegrityError> {
         let flow_inputs = self
             .target_action
@@ -2555,18 +2557,46 @@ impl<'a> ResolvedConnection<'a> {
         if flow_inputs != 1 {
             return Err(noncanonical("connections.to_port"));
         }
-        let producer = OutputSchema::new(if self.intrinsic_error {
-            nebula_schema::schema_of::<nebula_workflow::ErrorPortPayload>()
-                .map_err(nebula_metadata::MetadataBuildError::from)?
-        } else {
-            self.source_action.output_schema.schema.clone()
-        });
-        let consumer = InputSchema::new(self.target_action.input_schema.schema.clone());
-        if !matches!(explain_assignable(&producer, &consumer), Assignability::Yes) {
+        if !takes_flow_payload(
+            self.source_action,
+            self.intrinsic_error,
+            self.target,
+            self.target_action,
+        )? {
             return Err(noncanonical("connections.schema"));
         }
         Ok(())
     }
+}
+
+/// Whether `target` can take the payload of a flow edge from `source_action`.
+///
+/// The engine hands the payload over as the whole input only to a node without
+/// parameters, so only there it must be assignable to the input schema of the
+/// action. The parameters of any other node are its input: the payload is
+/// `$input` for their expressions, which have no static type.
+///
+/// This follows what the engine does with a payload, not what a record may
+/// contain, so it is the same for every checked epoch.
+pub(crate) fn takes_flow_payload(
+    source_action: &RecordedActionV1,
+    intrinsic_error: bool,
+    target: &RecordedNodeV1,
+    target_action: &RecordedActionV1,
+) -> Result<bool, nebula_metadata::MetadataBuildError> {
+    if !target.parameters.is_empty() {
+        return Ok(true);
+    }
+    let producer = OutputSchema::new(if intrinsic_error {
+        nebula_schema::schema_of::<nebula_workflow::ErrorPortPayload>()?
+    } else {
+        source_action.output_schema.schema.clone()
+    });
+    let consumer = InputSchema::new(target_action.input_schema.schema.clone());
+    Ok(matches!(
+        explain_assignable(&producer, &consumer),
+        Assignability::Yes
+    ))
 }
 
 /// A parameter that reads another node's output is only meaningful when an edge

@@ -385,12 +385,12 @@ const SCENARIOS: &[ScenarioRule] = &[
     rule(
         "workflow_validation.reference_incompatible",
         Boundary::Workflow,
-        &["PORT_SCHEMA_INCOMPATIBLE", "REFERENCE_TYPE_INCOMPATIBLE"],
+        &["REFERENCE_TYPE_INCOMPATIBLE"],
     ),
     rule(
         "workflow_validation.reference_undecidable",
         Boundary::Workflow,
-        &["PORT_SCHEMA_INCOMPATIBLE", "REFERENCE_TYPE_UNDECIDABLE"],
+        &["REFERENCE_TYPE_UNDECIDABLE"],
     ),
 ];
 

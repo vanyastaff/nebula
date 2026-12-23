@@ -10,7 +10,6 @@ use nebula_core::{
     SlotKind, WorkflowVersionId,
 };
 use nebula_credential::AuthPattern;
-use nebula_schema::{Assignability, InputSchema, OutputSchema, explain_assignable};
 use nebula_workflow::{
     Connection, ErrorStrategy, NodeDefinition, ParamValue, RetryConfig, SlotBinding,
     TriggerBinding, WorkflowDefinition,
@@ -29,7 +28,7 @@ use crate::plan::{
     RecordedPlanManifestV1, RecordedPlanProfileV1, RecordedPluginV1, RecordedRateLimitV1,
     RecordedResourceV1, RecordedRetryV1, RecordedSchemaV1, RecordedSemverV1, RecordedSlotV1,
     RecordedTriggerV1, RecordedVariableV1, RecordedWorkflowConfigV1, RecordedWorkflowVersionV1,
-    validate_node_parameters, validate_parameter, validate_parameter_contract,
+    takes_flow_payload, validate_node_parameters, validate_parameter, validate_parameter_contract,
     validate_trigger_configuration,
 };
 use crate::resolved_plugin::{
@@ -271,7 +270,9 @@ impl Remediation {
             },
             Self::RemoveTagFilter => "remove the tag-filtered edge until tag authority is ratified",
             Self::SelectAllowedNodeType => "connect an action allowed by the support-port contract",
-            Self::AlignSchemas => "align producer output and consumer input schemas",
+            Self::AlignSchemas => {
+                "set parameters on the target node, or align producer output and consumer input schemas"
+            },
             Self::AlignParameterContract => {
                 "align the parameter kind and value with the action input schema"
             },
@@ -1599,14 +1600,9 @@ impl<'a> GraphCompiler<'a> {
                         );
                         continue;
                     }
-                    let producer = OutputSchema::new(if intrinsic_error {
-                        nebula_schema::schema_of::<nebula_workflow::ErrorPortPayload>()
-                            .map_err(|report| PlanCompilationError::metadata(report.into()))?
-                    } else {
-                        source_action.output_schema.schema.clone()
-                    });
-                    let consumer = InputSchema::new(target_action.input_schema.schema.clone());
-                    if !matches!(explain_assignable(&producer, &consumer), Assignability::Yes) {
+                    if !takes_flow_payload(source_action, intrinsic_error, target, target_action)
+                        .map_err(PlanCompilationError::metadata)?
+                    {
                         self.diagnostics.push(
                             DiagnosticCode::SchemaIncompatible,
                             path,
