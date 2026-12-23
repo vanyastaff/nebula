@@ -1440,6 +1440,29 @@ async fn an_install_in_place_keeps_the_row_and_its_leases() {
     assert_eq!(installed::<ResidentRow>(&manager), Some(at(2, 6)));
 }
 
+/// Also with the material the row held already: the caller must not take the
+/// row for one that serves.
+#[tokio::test]
+async fn an_install_in_place_into_a_revoked_row_is_an_error() {
+    let manager = Manager::new();
+    resident(&manager);
+    seed::<ResidentRow>(&manager, material(1)).await;
+    let ticket = ticket::<ResidentRow>(&manager);
+    let _tainted = manager
+        .taint_slot_for_identity(
+            &crate::key_of::<ResidentRow>(),
+            ScopeLevel::Global,
+            "db",
+            &tenant(),
+        )
+        .expect("taint");
+    for epoch in [1, 2] {
+        let error = install_in_place::<ResidentRow>(&manager, ticket, material(epoch))
+            .expect_err("a revoked row takes no material");
+        assert_eq!(error.kind(), &ErrorKind::Revoked, "{error:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_install_in_place_reopens_only_what_its_ticket_saw() {
     let manager = Manager::new();

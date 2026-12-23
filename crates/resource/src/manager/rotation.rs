@@ -124,6 +124,8 @@ pub(crate) enum CredentialInstall {
     Unchanged(EpochRefreshOutcome),
     /// The row holds the material and the release queue owns its hook.
     Admitted(AdmittedRefresh),
+    /// The row holds the material, but its hook could not be queued.
+    HookRefused(Error),
 }
 
 /// A refresh hook the release queue owns, with when its install began.
@@ -675,7 +677,7 @@ impl Manager {
         guard: nebula_credential::ErasedCredentialGuard,
     ) -> Result<crate::SlotUpdate, Error> {
         let managed = self.lookup_any_for_slot_identity_structural(key, scope, slot_identity)?;
-        let metadata = guard.metadata().clone();
+        let material_epoch = guard.metadata().material_epoch();
         let resolved_at = ResolvedAt {
             slot_generation: None,
             gate_ticket: Some(ticket),
@@ -696,16 +698,11 @@ impl Manager {
                         current_material_epoch,
                     } => current_material_epoch,
                     EpochRefreshOutcome::Pending { material_epoch } => material_epoch,
-                    EpochRefreshOutcome::Applied(_) => metadata.material_epoch(),
+                    EpochRefreshOutcome::Applied(_) => material_epoch,
                 },
             }),
-            // The queue refused the hook after the material was in. Checkout
-            // brings the row's instances up to date without it.
-            Err(error)
-                if managed
-                    .credential_slot_projection(slot)
-                    .is_some_and(|(_, installed)| installed.as_ref() == Some(&metadata)) =>
-            {
+            // Checkout brings the row's instances up to date without the hook.
+            Ok(CredentialInstall::HookRefused(error)) => {
                 tracing::warn!(
                     target: "nebula.resource",
                     %key,
@@ -767,6 +764,7 @@ impl Manager {
     {
         match self.install_resolved(key, slot, managed, guard, resolved_at, callbacks)? {
             CredentialInstall::Unchanged(outcome) => Ok(outcome),
+            CredentialInstall::HookRefused(error) => Err(error),
             CredentialInstall::Admitted(hook) => self
                 .observe_admitted(hook)
                 .await
@@ -1037,7 +1035,7 @@ impl Manager {
                             crate::registry::ProjectionHookState::Pending { epoch, generation },
                         );
                     }
-                    return Err(error);
+                    return Ok(CredentialInstall::HookRefused(error));
                 },
             };
             projection_complete();

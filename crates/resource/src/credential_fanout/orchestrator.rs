@@ -1032,7 +1032,7 @@ async fn project_and_refresh(
                 }
             };
         },
-        Err(error) => {
+        Ok(crate::manager::CredentialInstall::HookRefused(error)) | Err(error) => {
             tracing::warn!(credential_id = %cid, resource_key = %key, slot, error = %error,
                 "material replacement installation failed");
             return RowOutcome::Failed {

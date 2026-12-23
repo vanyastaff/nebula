@@ -194,8 +194,9 @@ the old secret invalid. Revoke does, and closes leases (below).
 - **A strict read, by asking.** Events do not leave their process, so a refresh made by
   another worker is first seen by the read of the next acquire or call. The read asks
   the fan-out for that credential (at most one reread per second for each) and waits up
-  to 2 s, within the caller's deadline, for the row to hold the new material. Only then
-  is the unit refused `Rebinding`. Without a live driver it is refused at once.
+  to 2 s, within the caller's deadline, for the row to hold the new material. It then
+  reads once more, so a block recorded during the wait still refuses the unit. A row that
+  is not up to date by then refuses `Rebinding`. Without a live driver it does so at once.
 
 ---
 

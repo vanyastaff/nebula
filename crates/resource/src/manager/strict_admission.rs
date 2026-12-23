@@ -20,8 +20,9 @@
 //!    its step so a fleet that met the same refresh does not re-read in
 //!    lockstep. With a live rotation fan-out, a read that found newer material
 //!    than the row holds is joined too: the fan-out is asked to install it now
-//!    and the unit waits for that, at most [`REBIND_JOIN_WAIT`]. A refresh made
-//!    by another process then costs the unit a moment instead of a refusal.
+//!    and the unit waits for that, at most [`REBIND_JOIN_WAIT`], and reads once
+//!    more. A refresh made by another process then costs the unit a moment
+//!    instead of a refusal.
 //! 2. **Decide and apply, under `Manager.admission`**
 //!    ([`AdmissionLink::apply_strict_reading_under_admission`](super::AdmissionLink::apply_strict_reading_under_admission),
 //!    which [`Manager::apply_strict_reading_under_admission`] delegates to):
@@ -257,12 +258,32 @@ impl<R: Provider> ManagedResource<R> {
     /// outside every lock. `None` when the row is not strict or has no bound
     /// slot — zero reads. `remaining` is the caller's budget.
     ///
+    /// A unit that waited for the row to be brought up to date reads once
+    /// more: what it read before the wait may no longer hold.
+    ///
     /// Cancel safe: dropping the future drops its reads; nothing is changed.
     pub(crate) async fn read_credentials_strict(
         &self,
         remaining: Option<Duration>,
     ) -> Option<StrictReading> {
         let reads = self.credential_reads.as_deref()?;
+        // A budget past the representable horizon is no budget.
+        let deadline =
+            remaining.and_then(|remaining| tokio::time::Instant::now().checked_add(remaining));
+        let reading = self.read_bound_slots(reads, deadline).await?;
+        #[cfg(feature = "rotation")]
+        if self.join_rebinding(reads, &reading.slots, deadline).await {
+            return self.read_bound_slots(reads, deadline).await;
+        }
+        Some(reading)
+    }
+
+    /// One read of every bound slot; `None` when none is bound.
+    async fn read_bound_slots(
+        &self,
+        reads: &CredentialReads,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Option<StrictReading> {
         // Captured before reading: a suspension recorded after it supersedes
         // what this read may reopen.
         let ticket = super::CredentialGateTicket::new(self.admission.gate_epoch());
@@ -271,8 +292,6 @@ impl<R: Provider> ManagedResource<R> {
             return None;
         }
         let started = tokio::time::Instant::now();
-        // A budget past the representable horizon is no budget.
-        let deadline = remaining.and_then(|remaining| started.checked_add(remaining));
         let span = tracing::debug_span!(
             "resource.credential_admission",
             resource.key = %crate::key_of::<R>(),
@@ -314,8 +333,6 @@ impl<R: Provider> ManagedResource<R> {
             }
             slots
         };
-        #[cfg(feature = "rotation")]
-        self.join_rebinding(reads, &slots, deadline).await;
         Some(StrictReading { ticket, slots })
     }
 
@@ -324,6 +341,9 @@ impl<R: Provider> ManagedResource<R> {
     /// for: the row holds the material, a slot denies for another reason, or no
     /// driver runs that would install it. The caller decides afterwards against
     /// what the row holds then.
+    ///
+    /// `true` when it waited and `slots` would now admit the unit. They were
+    /// read before the wait, so the caller reads again.
     ///
     /// Also waits out a row the fan-out took out of service to reread its
     /// credential, which would refuse the unit just as briefly.
@@ -335,7 +355,7 @@ impl<R: Provider> ManagedResource<R> {
         reads: &CredentialReads,
         slots: &[(&'static str, SlotOutcome)],
         deadline: Option<tokio::time::Instant>,
-    ) {
+    ) -> bool {
         let started = tokio::time::Instant::now();
         let bound = started + REBIND_JOIN_WAIT;
         let limit = deadline.map_or(bound, |deadline| deadline.min(bound));
@@ -367,7 +387,7 @@ impl<R: Provider> ManagedResource<R> {
                         "strict credential read: waited for the row to be brought up to date"
                     );
                 }
-                return;
+                return waited && deny.is_none();
             }
             waited = true;
             // A scan that ran before the material was readable, or failed, is

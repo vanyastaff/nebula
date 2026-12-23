@@ -14,8 +14,9 @@ use std::{
 
 use nebula_core::{CredentialId, ScopeLevel};
 use nebula_credential::{
-    Capabilities, CredentialAvailability, CredentialAvailabilityObserver, CredentialKey,
-    CredentialSlotResolveError, CredentialSlotResolver, ErasedCredentialGuard, TenantScope,
+    Capabilities, CredentialAvailability, CredentialAvailabilityObserver, CredentialBlock,
+    CredentialKey, CredentialSlotResolveError, CredentialSlotResolver, ErasedCredentialGuard,
+    TenantScope,
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -329,6 +330,35 @@ async fn an_acquire_waits_out_the_fanouts_reread_of_the_row() {
         fenced.set_phase(crate::state::ResourcePhase::Ready);
     });
     drop(acquired.expect("the row serves again within the wait"));
+}
+
+/// The reading a unit arrived with is old after the wait. What another process
+/// recorded meanwhile, which no signal told this one, still refuses the unit.
+#[tokio::test(start_paused = true)]
+async fn a_block_recorded_during_the_wait_refuses_the_unit() {
+    let worker = Worker::new();
+    let _driver = worker.start_fanout().await;
+    let fenced = row::<StrictResident>(&worker.manager);
+    fenced.set_phase(crate::state::ResourcePhase::Initializing);
+    let (refused, ()) = tokio::join!(worker.acquire(AcquireOptions::default()), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        worker.credential.head.answer(seen(
+            1,
+            2,
+            CredentialAvailability::Blocked(CredentialBlock::ReauthRequired),
+        ));
+        fenced.set_phase(crate::state::ResourcePhase::Ready);
+    });
+    let error = refused.expect_err("the credential needs a new login");
+    assert!(
+        matches!(
+            error.kind(),
+            ErrorKind::CredentialUnavailable {
+                reason: CredentialUnavailableReason::ReauthRequired
+            }
+        ),
+        "{error:?}"
+    );
 }
 
 /// Without a fan-out nothing would bring the row back into service.
