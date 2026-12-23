@@ -568,6 +568,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "invalid_key",
     "duplicate_key",
     "dangling_reference",
+    "widget.key_value_item",
     "self_dependency",
     "visibility_cycle",
     "required_cycle",

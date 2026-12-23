@@ -641,3 +641,63 @@ fn a_hidden_field_keeps_its_requirement() {
     assert!(accepts(json!({"region": region["default"]})));
     assert!(!accepts(json!({})));
 }
+
+#[derive(Schema)]
+#[expect(dead_code, reason = "only the schema is read")]
+struct Header {
+    #[property(display(label = "Name"))]
+    name: String,
+    value: Option<String>,
+}
+
+#[test]
+fn a_key_value_list_shows_its_widget_and_its_unique_key() {
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "only the schema is read")]
+    struct Request {
+        #[property(display(widget = key_value), validate(unique_by(name)))]
+        headers: Vec<Header>,
+    }
+
+    let schema = Request::schema().unwrap();
+    let form = serde_json::to_value(schema.form().unwrap()).unwrap();
+    let headers = &form["root"]["fields"][0];
+    assert_eq!(headers["input"]["type"], "list");
+    assert_eq!(headers["input"]["widget"], "key_value");
+    assert_eq!(headers["constraints"], json!({"unique_by": "/name"}));
+    assert_eq!(headers.get("server_rules"), None, "the form says it all");
+
+    let check = |headers: Value| {
+        let values = AuthoredValue::from_data(json!({ "headers": headers })).unwrap();
+        schema.validate(values)?.resolve_data()
+    };
+    let rows = |names: [&str; 2]| json!([{"name": names[0], "value": "1"}, {"name": names[1]}]);
+    assert!(check(rows(["a", "b"])).is_ok());
+    let report = check(rows(["a", "a"])).unwrap_err();
+    let error = report.errors().next().unwrap();
+    assert_eq!(error.code(), "unique_by");
+    assert_eq!(error.path().to_string(), "/headers");
+}
+
+#[test]
+fn a_key_value_list_needs_pairs_and_a_unique_key_that_exists() {
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "only the schema is read")]
+    struct Words {
+        #[property(display(widget = key_value))]
+        words: Vec<String>,
+    }
+    #[derive(Schema)]
+    #[expect(dead_code, reason = "only the schema is read")]
+    struct NoSuchKey {
+        #[property(validate(unique_by(title)))]
+        headers: Vec<Header>,
+    }
+
+    for (report, code) in [
+        (Words::schema().unwrap_err(), "widget.key_value_item"),
+        (NoSuchKey::schema().unwrap_err(), "dangling_reference"),
+    ] {
+        assert_eq!(report.errors().next().unwrap().code(), code);
+    }
+}

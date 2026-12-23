@@ -199,15 +199,26 @@ async fn the_cursor_counts_towards_the_page_bytes() {
     assert_eq!(error.code(), "loader.result_too_large");
 }
 
+#[rstest::rstest]
+#[case::default(|key, deep| Property::json(key).default(deep).into())]
+#[case::nested_default(|key, deep| Property::object(key)
+    .property(Property::json(field_key!("inner")).default(deep))
+    .into())]
+#[case::option(|key, deep| Property::list(key)
+    .item(Property::select(field_key!("inner")).option(deep, "Deep"))
+    .into())]
+#[case::declaration(|key: FieldKey, _| (0..=64).fold(
+    Property::from(Property::string(field_key!("inner"))),
+    |item, _| Property::list(key.clone()).item(item).into(),
+))]
 #[tokio::test]
-async fn load_records_rejects_excessive_item_depth() {
-    let registry = LoaderRegistry::new().register_record("deep", |_ctx| async {
-        let mut value = Value::Null;
-        for _ in 0..=64 {
-            value = Value::Array(vec![value]);
-        }
+async fn load_records_rejects_excessive_item_depth(
+    #[case] property: fn(FieldKey, Value) -> Property,
+) {
+    let registry = LoaderRegistry::new().register_record("deep", move |_ctx| async move {
+        let deep = (0..=64).fold(Value::Null, |value, _| Value::Array(vec![value]));
         Ok(LoaderResult::done(vec![SourceField::new("deep", |key| {
-            Property::json(key).default(value)
+            property(key, deep)
         })]))
     });
     let ctx = LoaderContext::new("rows", AuthoredValue::object());

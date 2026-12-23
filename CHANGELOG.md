@@ -284,6 +284,10 @@ changes are expected between minor releases — call them out here.
   map names a `FieldSource`, and a form asks for its fields at
   `POST /orgs/{org}/workspaces/{ws}/actions/{key}/fields` or
   `.../resource-types/{key}/fields`, within the same limits as options.
+- **Key-value lists.** `#[property(display(widget = key_value))]` shows a `Vec` of
+  two-field records as a table of keys and values, and
+  `validate(unique_by(key))` refuses a repeated key. `core.set_fields` uses the
+  widget for its assignments.
 - **A form field for any JSON value.** `Property::json` declares it and
   `#[derive(Schema)]` uses it for `serde_json::Value`. The core actions that took
   free data through a `dynamic` field (`core.set_fields`, `core.delay`, the date
