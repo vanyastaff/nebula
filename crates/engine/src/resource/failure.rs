@@ -51,7 +51,9 @@ impl StoredResourceActivationError {
             Self::MissingRequiredSlot { slot } => {
                 (ResourceFailureReason::CredentialMissing, Some(slot))
             },
-            Self::UndeclaredSlot { slot } | Self::InvalidCredentialSelector { slot } => {
+            Self::UndeclaredSlot { slot }
+            | Self::InvalidCredentialSelector { slot }
+            | Self::CredentialHost { slot } => {
                 (ResourceFailureReason::CredentialUnusable, Some(slot))
             },
             Self::TimedOut(_) | Self::Cancelled => (ResourceFailureReason::Temporary, None),
@@ -95,13 +97,17 @@ pub(crate) fn credential_revoked(slot: &str) -> ResourceStatusFailure {
 }
 
 /// Bound credentials suspend a registered row, `slots` with their reasons. A
-/// slot that needs a login is named before the others, which may open by
-/// themselves.
+/// slot that waits for a person, for a login first, is named before the others,
+/// which may open by themselves.
 pub(crate) fn credential_suspended<'a>(
     slots: impl Iterator<Item = (&'a str, CredentialUnavailableReason)>,
 ) -> Option<ResourceStatusFailure> {
     slots
-        .min_by_key(|(_, reason)| *reason != CredentialUnavailableReason::ReauthRequired)
+        .min_by_key(|(_, reason)| match reason {
+            CredentialUnavailableReason::ReauthRequired => 0,
+            CredentialUnavailableReason::HostNotAllowed => 1,
+            _ => 2,
+        })
         .map(|(slot, reason)| credential_denied(slot, reason))
 }
 
@@ -122,6 +128,12 @@ fn credential_denied(slot: &str, reason: CredentialUnavailableReason) -> Resourc
             ResourceFailureReason::CredentialMissing,
             format!("credential for slot `{slot}` does not exist any more"),
         ),
+        CredentialUnavailableReason::HostNotAllowed => {
+            return StoredResourceActivationError::CredentialHost {
+                slot: slot.to_owned(),
+            }
+            .status_failure();
+        },
         _ => (
             ResourceFailureReason::Temporary,
             format!("credential for slot `{slot}` cannot be used now: {reason}"),
@@ -215,6 +227,11 @@ mod tests {
                 true,
             ),
             (
+                Activation::CredentialHost { slot: slot() },
+                Reason::CredentialUnusable,
+                true,
+            ),
+            (
                 credential(CredentialSlotResolveError::Unavailable),
                 Reason::Temporary,
                 true,
@@ -286,7 +303,7 @@ mod tests {
 
     #[test]
     fn a_login_is_named_before_what_passes_by_itself() {
-        use CredentialUnavailableReason::{OperationBlocked, ReauthRequired};
+        use CredentialUnavailableReason::{HostNotAllowed, OperationBlocked, ReauthRequired};
         let suspended = |slots: [(&str, CredentialUnavailableReason); 2]| {
             let failure = credential_suspended(slots.into_iter()).expect("a slot is suspended");
             (failure.reason(), failure.slot().map(str::to_owned))
@@ -298,6 +315,14 @@ mod tests {
         assert_eq!(
             suspended([("a", OperationBlocked), ("b", OperationBlocked)]),
             (Reason::CredentialBusy, Some("a".to_owned()))
+        );
+        assert_eq!(
+            suspended([("a", OperationBlocked), ("b", HostNotAllowed)]),
+            (Reason::CredentialUnusable, Some("b".to_owned()))
+        );
+        assert_eq!(
+            suspended([("a", HostNotAllowed), ("b", ReauthRequired)]),
+            (Reason::CredentialLoginRequired, Some("b".to_owned()))
         );
     }
 }

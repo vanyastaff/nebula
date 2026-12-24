@@ -57,6 +57,8 @@ type Reply = Result<&'static str, CredentialSlotResolveError>;
 struct ScriptedStore {
     replies: Mutex<VecDeque<Reply>>,
     reads: Mutex<Vec<nebula_core::CredentialId>>,
+    /// The hosts the credential may be sent to.
+    hosts: Option<nebula_credential::AllowedHosts>,
 }
 
 impl CredentialSlotResolver for ScriptedStore {
@@ -80,11 +82,16 @@ impl CredentialSlotResolver for ScriptedStore {
         );
         self.reads.lock().expect("reads lock").push(credential_id);
         let reply = self.replies.lock().expect("replies lock").pop_front();
+        let metadata = CredentialGuardMetadata::new(credential_id, expected_key, 1, 1);
+        let metadata = match self.hosts.clone() {
+            Some(hosts) => metadata.with_allowed_hosts(hosts),
+            None => metadata,
+        };
         Box::pin(async move {
             let token = reply.expect("one more read than the test expects")?;
             Ok(ErasedCredentialGuard::from_typed(
                 CredentialGuard::new(SecretToken::new(SecretString::new(token))),
-                CredentialGuardMetadata::new(credential_id, expected_key, 1, 1),
+                metadata,
             ))
         })
     }
@@ -141,7 +148,7 @@ where
     let subject = node_key!("subject");
     let store = Arc::new(ScriptedStore {
         replies: Mutex::new(replies.into_iter().collect()),
-        reads: Mutex::default(),
+        ..ScriptedStore::default()
     });
     let shared = Shared::default();
     let registry = Arc::new(ActionRegistry::new());
@@ -359,7 +366,7 @@ async fn every_failure_keeps_its_reason() {
         .unwrap();
         let store = ScriptedStore {
             replies: Mutex::new(VecDeque::from([Err(error)])),
-            reads: Mutex::default(),
+            ..ScriptedStore::default()
         };
         let accessor = crate::EngineCredentialAccessor::new(
             Some(&manifest),
@@ -388,6 +395,49 @@ async fn every_failure_keeps_its_reason() {
         };
         assert_eq!(key, key_of::<BearerTokenCredential>());
         assert_eq!((shown, may_retry, retry_after), (detail, retryable, wait));
+    }
+}
+
+/// Nothing says where an action sends a credential of its own, so one that has a
+/// list of hosts is refused, also to an action that reads the slot itself.
+#[tokio::test]
+async fn a_credential_with_a_list_of_hosts_is_not_given_to_an_action() {
+    let node = node_key!("subject");
+    let manifest = nebula_execution::ExecutionBindingManifestV2::new([credential_binding(
+        &node,
+        "token",
+        nebula_core::CredentialId::new(),
+    )])
+    .unwrap();
+    let store = ScriptedStore {
+        replies: Mutex::new(VecDeque::from([Ok("secret"), Ok("secret")])),
+        hosts: Some(nebula_credential::AllowedHosts::parse(["api.example.com"]).expect("a host")),
+        ..ScriptedStore::default()
+    };
+    let accessor = crate::EngineCredentialAccessor::new(
+        Some(&manifest),
+        &nebula_execution::ExecutionBindingSiteV2::Node(node),
+        Some((
+            Arc::new(store),
+            TenantScope::from_scope(&crate::store_seam::single_tenant_scope()),
+        )),
+        CancellationToken::new(),
+        Signed::KEY.to_owned(),
+    );
+    let slot = nebula_core::credential_key!("token");
+
+    let required = accessor.resolve_any(&slot).await.err();
+    // An optional slot does not look empty: the action would go on without.
+    let optional = accessor.try_resolve_any(&slot).await.err();
+
+    for refused in [required, optional] {
+        let refused = refused.expect("the credential stays with the engine");
+        std::assert_matches!(
+            &refused,
+            nebula_core::CoreError::CredentialUnavailable { retryable: false, detail, .. }
+                if detail.contains("hosts on its list")
+        );
+        assert!(!refused.to_string().contains("example.com"), "{refused}");
     }
 }
 

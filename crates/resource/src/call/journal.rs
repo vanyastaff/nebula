@@ -822,6 +822,7 @@ const fn credential_code(reason: CredentialUnavailableReason) -> &'static str {
         CredentialUnavailableReason::CheckUnavailable => "check_unavailable",
         CredentialUnavailableReason::Absent => "absent",
         CredentialUnavailableReason::Refused => "refused",
+        CredentialUnavailableReason::HostNotAllowed => "host_not_allowed",
     }
 }
 
@@ -835,6 +836,7 @@ fn credential_reason(code: &str) -> Option<CredentialUnavailableReason> {
         CredentialUnavailableReason::CheckUnavailable,
         CredentialUnavailableReason::Absent,
         CredentialUnavailableReason::Refused,
+        CredentialUnavailableReason::HostNotAllowed,
     ]
     .into_iter()
     .find(|reason| credential_code(*reason) == code)

@@ -176,6 +176,9 @@ pub fn derive_resource(input: TokenStream) -> TokenStream {
 ///   - `fn validate(&self) -> Result<(), Error>` — refuses a config whose fields have
 ///     no stable fingerprint, then delegates to `#[config(validate = path)]` when
 ///     specified. A fieldless config without `validate` keeps the trait default.
+///   - `fn credential_hosts(&self, slot: &str) -> Option<Vec<String>>` — only with
+///     `#[config(credential_hosts = path)]`; the trait default says that the
+///     resource does not tell where it sends a credential.
 /// - `impl nebula_schema::HasSchema` returning a null schema for unit structs,
 ///   or an empty-record schema for empty-braced structs. Every nonempty or tuple
 ///   struct requires `#[config(schema = external)]` and a real `HasSchema`
@@ -187,6 +190,7 @@ pub fn derive_resource(input: TokenStream) -> TokenStream {
 /// | Key | Effect |
 /// |-----|--------|
 /// | `validate = path` | Delegates `validate(&self)` to `path(self)`. |
+/// | `credential_hosts = path` | Delegates `credential_hosts(&self, slot)` to `path(self, slot)`. |
 /// | `schema = external` | Suppresses the default `HasSchema` emission. |
 ///
 /// ## Field attribute (`#[config(skip_fingerprint)]`)

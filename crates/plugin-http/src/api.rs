@@ -151,6 +151,10 @@ impl ResourceConfig for ApiConfig {
             .field("api_key_header", self.api_key_header())
             .finish()
     }
+
+    fn credential_hosts(&self, slot: &str) -> Option<Vec<String>> {
+        self.transport().credential_hosts(slot)
+    }
 }
 
 /// `http.api`: an HTTP API with its connection pool.

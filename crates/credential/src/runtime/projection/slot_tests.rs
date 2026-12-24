@@ -724,7 +724,7 @@ async fn envelope_wrapped_row_resolves_on_the_slot_surface() {
     })
     .expect("fixture envelope encodes");
     let (store, registry, scope, id, key) = fixture_with_payload(
-        SecretBytes::from(data),
+        SecretBytes::from(data.limited_to(None)),
         <SecretToken as CredentialState>::KIND,
         <SecretToken as CredentialState>::VERSION,
     );

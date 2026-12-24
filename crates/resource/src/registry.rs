@@ -242,6 +242,19 @@ pub(crate) trait ManagedHandle: Send + Sync + 'static {
         &self,
     ) -> &std::sync::Mutex<std::collections::HashMap<String, ProjectionHookState>>;
 
+    /// Whether the row's settings send the credential of `slot` only where
+    /// `credential` may go. An install of new material asks first.
+    fn check_credential_hosts(
+        &self,
+        slot: &str,
+        credential: &nebula_credential::CredentialGuardMetadata,
+    ) -> Result<(), Error>;
+
+    /// The newest use revision of `slot` the row refused because of where its
+    /// settings send the credential, while that suspends the row.
+    fn credential_refused_for_host(&self, slot: &str)
+    -> Option<crate::runtime::admission::UseMark>;
+
     /// Installs a newer projected credential guard through the concrete
     /// resource's derive-generated slot dispatcher.
     fn install_credential_slot(
@@ -542,6 +555,21 @@ where
         &self,
     ) -> &std::sync::Mutex<std::collections::HashMap<String, ProjectionHookState>> {
         &self.pending_projection_hooks
+    }
+
+    fn check_credential_hosts(
+        &self,
+        slot: &str,
+        credential: &nebula_credential::CredentialGuardMetadata,
+    ) -> Result<(), Error> {
+        crate::credential_hosts::check::<R>(&self.config(), slot, credential)
+    }
+
+    fn credential_refused_for_host(
+        &self,
+        slot: &str,
+    ) -> Option<crate::runtime::admission::UseMark> {
+        self.admission.refused_for_host(slot)
     }
 
     fn install_credential_slot(

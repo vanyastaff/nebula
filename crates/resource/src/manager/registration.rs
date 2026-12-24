@@ -295,6 +295,7 @@ impl Manager {
         // carry the row's resource key.
         tracing::info_span!("resource.config.validate", resource.key = %crate::key_of::<R>(), op = "register")
             .in_scope(|| config.validate())?;
+        crate::credential_hosts::check_bound(&resource, &config)?;
         let rate_limiter = self.row_limiter::<R>(rate_limit, &scope, &slot_identity)?;
 
         // #390 (pool min/max sanity) is enforced at `Pooled` construction,
@@ -1098,6 +1099,9 @@ impl Manager {
     /// - [`ErrorKind::Ambiguous`](crate::error::ErrorKind::Ambiguous) if several rows with
     ///   different resolved credentials exist there.
     /// - [`ErrorKind::Permanent`](crate::error::ErrorKind::Permanent) if config validation fails.
+    /// - [`ErrorKind::CredentialUnavailable`](crate::error::ErrorKind::CredentialUnavailable) with
+    ///   [`HostNotAllowed`](crate::CredentialUnavailableReason::HostNotAllowed) if the new config
+    ///   sends a bound credential where it may not go. The row keeps its old config.
     /// - [`ErrorKind::Cancelled`](crate::error::ErrorKind::Cancelled) if the manager is shut down.
     pub fn reload_config<R>(
         &self,
@@ -1133,6 +1137,7 @@ impl Manager {
             if new_fp == managed.config_fingerprint() {
                 return Ok(ReloadOutcome::NoChange);
             }
+            crate::credential_hosts::check_bound(&managed.resource, new_config.config())?;
 
             // #387: visible `Reloading` phase for operators polling health
             // mid-swap. It accepts acquires, so a row that is held back never

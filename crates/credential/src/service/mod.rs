@@ -23,6 +23,8 @@ mod discovery;
 pub(crate) mod error;
 pub(crate) mod facade;
 pub(crate) mod head;
+/// The hosts a stored credential may be sent to.
+mod hosts;
 pub(crate) mod observer;
 pub(crate) mod ops;
 #[cfg(test)]
@@ -42,4 +44,5 @@ pub use facade::{
     Acquisition, CredentialService, CredentialTypeInfo, ManagementRefreshReport, TypeCapabilities,
 };
 pub use head::CredentialHead;
+pub use hosts::CredentialHosts;
 pub use observer::{CredentialObserver, EventMetricObserver, NoopObserver};

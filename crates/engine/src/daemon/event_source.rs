@@ -751,6 +751,7 @@ mod tests {
             nebula_resource::CredentialUnavailableReason::CheckUnavailable,
             nebula_resource::CredentialUnavailableReason::Absent,
             nebula_resource::CredentialUnavailableReason::Refused,
+            nebula_resource::CredentialUnavailableReason::HostNotAllowed,
         ] {
             assert!(
                 matches!(

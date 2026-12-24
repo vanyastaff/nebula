@@ -11,6 +11,7 @@ mod credentials;
 mod durability;
 mod fallback;
 mod fixtures;
+mod hosts;
 mod oauth;
 mod projection;
 mod races;

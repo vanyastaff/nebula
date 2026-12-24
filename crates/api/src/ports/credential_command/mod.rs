@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU64};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use nebula_credential::AccountName;
+use nebula_credential::{AccountName, AllowedHosts};
 use nebula_storage_port::{
     Scope,
     store::{
@@ -99,6 +99,29 @@ pub enum CredentialGatewayCommand {
         /// not sensitivity.
         evidence: String,
     },
+    /// Read the hosts a credential may be sent to.
+    GetHosts {
+        /// Credential identifier.
+        credential_id: String,
+    },
+    /// Limit a credential to some of the hosts it may be sent to now.
+    LimitHosts {
+        /// Credential identifier.
+        credential_id: String,
+        /// The hosts to leave.
+        hosts: AllowedHosts,
+        /// Expected version, when the caller names one.
+        version: Option<u64>,
+    },
+    /// Say anew where a credential may be sent.
+    SetHosts {
+        /// Credential identifier.
+        credential_id: String,
+        /// The hosts, or `None` for any host.
+        hosts: Option<AllowedHosts>,
+        /// Expected version, when the caller names one.
+        version: Option<u64>,
+    },
 }
 
 impl CredentialGatewayCommand {
@@ -118,6 +141,9 @@ impl CredentialGatewayCommand {
             Self::Reauthorize { .. } => "reauthorize",
             Self::ContinueResolve(_) => "continue_resolve",
             Self::Reconcile { .. } => "reconcile",
+            Self::GetHosts { .. } => "get_hosts",
+            Self::LimitHosts { .. } => "limit_hosts",
+            Self::SetHosts { .. } => "set_hosts",
         }
     }
 }
@@ -316,6 +342,13 @@ pub enum CredentialGatewayResult {
         /// that lost an acknowledgement can confirm what is on record.
         evidence_digest: [u8; 32],
     },
+    /// The hosts a credential may be sent to.
+    Hosts {
+        /// The list, or `None` for any host.
+        hosts: Option<AllowedHosts>,
+        /// Version of the credential the list belongs to.
+        version: u64,
+    },
 }
 
 impl fmt::Debug for CredentialGatewayResult {
@@ -337,6 +370,11 @@ impl fmt::Debug for CredentialGatewayResult {
             Self::Acquisition(acquisition) => formatter
                 .debug_tuple("Acquisition")
                 .field(acquisition)
+                .finish(),
+            Self::Hosts { hosts, version } => formatter
+                .debug_struct("Hosts")
+                .field("hosts", hosts)
+                .field("version", version)
                 .finish(),
             Self::Reconciled {
                 decision,
@@ -589,6 +627,10 @@ pub enum CredentialGatewayError {
         /// Secret-free operation category holding the gate.
         operation: CredentialOperationKind,
     },
+    /// The new list has a host the credential may not be sent to now, and the
+    /// caller may only take hosts away.
+    #[error("the credential may not be sent to a host of the new list yet")]
+    HostsWidened,
 }
 
 /// Classification of an adjudication failure into this port's taxonomy.

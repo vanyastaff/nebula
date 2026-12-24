@@ -357,17 +357,23 @@ impl<S: CredentialPersistence> CredentialPersistence for EncryptionLayer<S> {
         // Only newly installed material is sealed. `Preserve`, `Expire` and
         // `Advance { Unchanged }` carry no bytes, so the stored ciphertext —
         // including its key id — stays byte-identical below this layer.
+        let seal = |material: &CredentialMaterial| {
+            Ok::<_, CredentialPersistenceError>(CredentialMaterial::new(
+                SecretBytes::new(self.encrypt_data(material.data(), selector)?),
+                material.state_kind().to_owned(),
+                material.state_version(),
+                material.expires_at(),
+            ))
+        };
         let material_transition = match replacement.material_transition() {
             CredentialMaterialTransition::Advance {
                 material: MaterialUpdate::Replace(material),
-            } => CredentialMaterialTransition::advance(MaterialUpdate::Replace(
-                CredentialMaterial::new(
-                    SecretBytes::new(self.encrypt_data(material.data(), selector)?),
-                    material.state_kind().to_owned(),
-                    material.state_version(),
-                    material.expires_at(),
-                ),
-            )),
+            } => CredentialMaterialTransition::advance(MaterialUpdate::Replace(seal(material)?)),
+            CredentialMaterialTransition::Rewrite { material } => {
+                CredentialMaterialTransition::Rewrite {
+                    material: seal(material)?,
+                }
+            },
             transition @ (CredentialMaterialTransition::Preserve { .. }
             | CredentialMaterialTransition::Expire
             | CredentialMaterialTransition::Advance {

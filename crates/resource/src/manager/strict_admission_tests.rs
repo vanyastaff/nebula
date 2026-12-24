@@ -33,6 +33,8 @@ use crate::{
 
 const REAUTH: CredentialUnavailableReason = CredentialUnavailableReason::ReauthRequired;
 const BLOCKED: CredentialUnavailableReason = CredentialUnavailableReason::OperationBlocked;
+const REBINDING: CredentialUnavailableReason = CredentialUnavailableReason::Rebinding;
+const HOST: CredentialUnavailableReason = CredentialUnavailableReason::HostNotAllowed;
 
 fn available(material: u64, admission: u64) -> Published {
     seen(material, admission, CredentialAvailability::Available)
@@ -146,6 +148,11 @@ fn observed(answer: Published) -> SlotOutcome {
     SlotOutcome::Observed(answer.expect("an observation"))
 }
 
+/// The settings of no row in these tests keep a credential out.
+fn never_refused(_: &str) -> Option<UseMark> {
+    None
+}
+
 #[test]
 fn the_decision_table_maps_each_read_to_one_refusal() {
     let installed = |_: &str| Some(UseMark::new(2, 5));
@@ -182,13 +189,13 @@ fn the_decision_table_maps_each_read_to_one_refusal() {
         ),
     ];
     for (outcome, expected) in cases {
-        let verdict = decide(&[("db", outcome)], installed);
+        let verdict = decide(&[("db", outcome)], installed, never_refused);
         assert_eq!(verdict.deny, expected, "{outcome:?}");
         assert!(!verdict.cancelled);
     }
     // Blocked reads carry what to suspend: a reauthentication with its use
     // revision (witnessed), an operation without.
-    let verdict = decide(&[("db", observed(reauth(2, 6)))], installed);
+    let verdict = decide(&[("db", observed(reauth(2, 6)))], installed, never_refused);
     assert_eq!(
         verdict.suspend,
         vec![(
@@ -197,20 +204,26 @@ fn the_decision_table_maps_each_read_to_one_refusal() {
             CredentialObservedAt::new(2).with_admission_epoch(6)
         )]
     );
-    let verdict = decide(&[("db", observed(revoking(2)))], installed);
+    let verdict = decide(&[("db", observed(revoking(2)))], installed, never_refused);
     assert_eq!(
         verdict.suspend,
         vec![("db", BLOCKED, CredentialObservedAt::new(2))]
     );
     // A slot no longer observable, or a shutdown.
     assert_eq!(
-        decide(&[("db", observed(available(2, 5)))], |_| None).deny,
+        decide(
+            &[("db", observed(available(2, 5)))],
+            |_| None,
+            never_refused
+        )
+        .deny,
         Some(CredentialUnavailableReason::CheckUnavailable)
     );
     assert!(
         decide(
             &[("db", SlotOutcome::Failed(ReadFailure::Cancelled))],
-            installed
+            installed,
+            never_refused
         )
         .cancelled
     );
@@ -246,7 +259,10 @@ fn several_refusing_slots_report_the_highest_priority_reason() {
             .rev()
             .map(|(outcome, _)| ("db", *outcome))
             .collect();
-        assert_eq!(decide(&slots, installed).deny, Some(*expected));
+        assert_eq!(
+            decide(&slots, installed, never_refused).deny,
+            Some(*expected)
+        );
     }
     // Every blocked slot is suspended, whatever wins.
     let verdict = decide(
@@ -255,8 +271,34 @@ fn several_refusing_slots_report_the_highest_priority_reason() {
             ("cache", observed(revoking(1))),
         ],
         installed,
+        never_refused,
     );
     assert_eq!(verdict.suspend.len(), 2);
+}
+
+/// What a row refused because of the credential's list of hosts is not on its
+/// way into the slot. A newer list may be.
+#[test]
+fn refused_material_is_not_waited_for() {
+    let deny = |slots: &[(&'static str, SlotOutcome)]| {
+        decide(
+            slots,
+            |_| Some(UseMark::new(1, 1)),
+            |slot| (slot == "db").then(|| UseMark::new(2, 5)),
+        )
+        .deny
+    };
+    let newer = |epoch, admission| ("db", observed(available(epoch, admission)));
+    assert_eq!(deny(&[newer(2, 5)]), Some(HOST));
+    assert_eq!(deny(&[newer(2, 6)]), Some(REBINDING));
+    assert_eq!(deny(&[newer(3, 5)]), Some(REBINDING));
+    assert_eq!(
+        deny(&[("cache", observed(available(2, 5)))]),
+        Some(REBINDING)
+    );
+    // A person has to act on it, so it is told before what passes by itself.
+    let cache = ("cache", observed(revoking(1)));
+    assert_eq!(deny(&[cache, newer(2, 5)]), Some(HOST));
 }
 
 // ---------------------------------------------------------------------------

@@ -601,6 +601,23 @@ a routing hint checked against the bound pending record; it cannot choose a targ
 convert a create intent into replacement. Continuation stays bound to the initiating
 authentication session. Neither endpoint advertises automatic replay or HTTP idempotency.
 
+### Limiting the hosts of a credential
+
+`GET`, `PUT` and `DELETE …/credentials/{cred}/hosts` read, set and drop the list of hosts a credential
+may be sent to. `PUT` takes the whole list, `{"hosts": ["api.example.com", "*.example.org"]}`, and an
+optional `version`. The answer always has the list as it is now, `null` for any host, and the version.
+
+| Change | Role | Scope of a token |
+|---|---|---|
+| Read the list | viewer | `credentials:read` |
+| Limit a credential that has no list, take hosts away | editor | `credentials:write` |
+| Add a host, drop the list | administrator | `credentials:hosts`, for `PUT` with `credentials:write` |
+
+A `PUT` that adds a host without that right answers 403 and changes nothing. A list that is not one
+answers 400 with the code `hosts_empty`, `hosts_too_many` or `host_invalid` and the place of the entry.
+A resource that would send the credential to another host stops being served;
+`…/resources/{res}/status/failures` then says `credential_unusable` with the slot and the reason.
+
 ### Org membership durability (canon §11.6 / §11.5)
 
 The org **member** endpoints (`GET`/`POST`/`DELETE` under
@@ -1117,6 +1134,9 @@ above for the enforcement guarantee.
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/test`              | Test credential (capability-gated dispatch)                                |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/refresh`           | Refresh credential token; integration reconnect is a typed 409, not user-auth 401 |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/revoke`            | Revoke credential (capability-gated dispatch)                              |
+| `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts`             | Hosts the credential may be sent to; `null` for any                        |
+| `PUT`    | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts`             | Limit it to some hosts; adding one needs `credentials:hosts`               |
+| `DELETE` | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts`             | Drop the limit; needs `credentials:hosts`                                  |
 | `POST`   | `/webhooks/{trigger_uuid}/{nonce}`                                         | Inbound webhook trigger (mounted when `webhook_transport` is set)          |
 | `GET`    | `/api/v1/openapi.json`                                                    | OpenAPI 3.1 specification document                                         |
 | `GET`    | `/api/v1/docs/`                                                           | Swagger UI (self-hosted)                                                   |

@@ -55,6 +55,14 @@ pub enum Permission {
     /// enum derives `Ord` and is `#[non_exhaustive]`, so a variant inserted
     /// mid-enum renumbers and reorders every later one in a consuming build.
     CredentialReconcile,
+
+    /// Say to which hosts a credential may be sent, also to more of them or to
+    /// any.
+    ///
+    /// Taking hosts away needs `CredentialWrite` only. The limit is there for
+    /// the case that somebody who may edit a workspace points its credential at
+    /// a host of their own, so the same person must not be able to lift it.
+    CredentialHosts,
 }
 
 impl Permission {
@@ -98,6 +106,10 @@ impl Permission {
             // this permission by implication rather than by an org check.
             Self::CredentialReconcile => Some(WorkspaceRole::WorkspaceAdmin),
 
+            // An editor points resources at hosts. Whether a credential may go
+            // to a new one is for somebody above them.
+            Self::CredentialHosts => Some(WorkspaceRole::WorkspaceAdmin),
+
             // Org-level — not mapped to workspace roles
             Self::OrgRead
             | Self::OrgUpdate
@@ -133,6 +145,14 @@ mod tests {
     #[test]
     fn member_read_is_org_level_permission() {
         assert_eq!(Permission::MemberRead.required_workspace_role(), None);
+    }
+
+    #[test]
+    fn an_editor_cannot_say_where_a_credential_may_go() {
+        assert_eq!(
+            Permission::CredentialHosts.required_workspace_role(),
+            Some(WorkspaceRole::WorkspaceAdmin)
+        );
     }
 
     #[test]

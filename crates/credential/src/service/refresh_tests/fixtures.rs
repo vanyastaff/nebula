@@ -32,11 +32,11 @@ use crate::runtime::{
     RefreshTransport, RefreshTransportError, TokenPostRequest,
 };
 use crate::{
-    AnyCredential, AuthStyle, Capabilities, Component, Credential, CredentialEvent, CredentialId,
-    CredentialObserver, CredentialRegistry, CredentialService, CredentialServiceError,
-    CredentialSlotResolveError, CredentialSlotResolver, CredentialState, DynPendingStateStore,
-    ErasedCredentialGuard, ErasedPendingStore, ManagementRefreshReport, NoopObserver,
-    OAuth2Credential, OAuth2State, PendingStoreError, PendingToken, SecretString,
+    AllowedHosts, AnyCredential, AuthStyle, Capabilities, Component, Credential, CredentialEvent,
+    CredentialId, CredentialObserver, CredentialRegistry, CredentialService,
+    CredentialServiceError, CredentialSlotResolveError, CredentialSlotResolver, CredentialState,
+    DynPendingStateStore, ErasedCredentialGuard, ErasedPendingStore, ManagementRefreshReport,
+    NoopObserver, OAuth2Credential, OAuth2State, PendingStoreError, PendingToken, SecretString,
     StateWireFingerprint, TenantScope, key_of,
 };
 
@@ -700,6 +700,34 @@ pub(super) fn usable_oauth2_row() -> StoredCredential {
         "https://provider.example/token",
         an_hour_from_now(),
     )
+}
+
+/// An expired OAuth2 credential that may be sent to `hosts` only.
+pub(super) fn limited_oauth2_row(hosts: &AllowedHosts) -> StoredCredential {
+    let row = oauth2_row();
+    let row = row.as_live().expect("the fixture is live");
+    stored_row(
+        row.credential_key(),
+        row.state_kind(),
+        row.state_version(),
+        limited_payload(row, hosts).to_vec(),
+        row.expires_at(),
+        false,
+    )
+}
+
+/// The state of `row` with another list of hosts.
+pub(super) fn limited_payload(
+    row: &StoredLiveCredential,
+    hosts: &AllowedHosts,
+) -> Zeroizing<Vec<u8>> {
+    crate::state_envelope::rewrap_state_payload::<OAuth2State>(
+        row.data(),
+        row.state_kind(),
+        row.state_version(),
+    )
+    .expect("the fixture is readable")
+    .limited_to(Some(hosts))
 }
 
 /// An OAuth2 credential whose user must authorize it again.

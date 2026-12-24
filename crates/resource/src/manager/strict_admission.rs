@@ -141,32 +141,24 @@ pub(crate) struct StrictVerdict {
 
 impl StrictVerdict {
     fn refuse(&mut self, reason: CredentialUnavailableReason) {
-        if self.deny.is_none_or(|current| rank(reason) > rank(current)) {
+        if self
+            .deny
+            .is_none_or(|current| reason.rank() > current.rank())
+        {
             self.deny = Some(reason);
         }
     }
 }
 
-/// Priority of a refusal when several slots refuse (higher wins).
-const fn rank(reason: CredentialUnavailableReason) -> u8 {
-    match reason {
-        CredentialUnavailableReason::Absent => 7,
-        CredentialUnavailableReason::ReauthRequired => 6,
-        CredentialUnavailableReason::OperationBlocked => 5,
-        // Never read: it comes from a provider's answer.
-        CredentialUnavailableReason::Refused => 4,
-        CredentialUnavailableReason::Rebinding => 3,
-        CredentialUnavailableReason::RefreshInFlight => 2,
-        CredentialUnavailableReason::CheckUnavailable => 1,
-    }
-}
-
-/// Decides one unit from the slot outcomes and the material each slot has
+/// Decides one unit from the slot outcomes, the material each slot has
 /// installed now (`installed(slot)`, `None` when the slot no longer holds an
-/// observable projection). Pure: the caller applies the gate changes.
+/// observable projection) and the newest material the row refused because of
+/// where its settings send it (`refused(slot)`). Pure: the caller applies the
+/// gate changes.
 pub(crate) fn decide(
     slots: &[(&'static str, SlotOutcome)],
     installed: impl Fn(&str) -> Option<UseMark>,
+    refused: impl Fn(&str) -> Option<UseMark>,
 ) -> StrictVerdict {
     let mut verdict = StrictVerdict::default();
     for &(slot, outcome) in slots {
@@ -210,7 +202,16 @@ pub(crate) fn decide(
             | CredentialAvailability::RefreshInFlight) => match installed(slot) {
                 None => verdict.refuse(CredentialUnavailableReason::CheckUnavailable),
                 Some(installed) if material > installed.material_epoch() => {
-                    verdict.refuse(CredentialUnavailableReason::Rebinding);
+                    // What the row refused is not installed later either.
+                    let observed = UseMark::observed(CredentialObservedAt::from(&observation));
+                    let settled = refused(slot).is_some_and(|refused| {
+                        observed.is_some_and(|observed| observed <= refused)
+                    });
+                    verdict.refuse(if settled {
+                        CredentialUnavailableReason::HostNotAllowed
+                    } else {
+                        CredentialUnavailableReason::Rebinding
+                    });
                 },
                 Some(installed) if material < installed.material_epoch() => {
                     verdict.refuse(CredentialUnavailableReason::CheckUnavailable);
@@ -353,6 +354,15 @@ impl<R: Provider> ManagedResource<R> {
         Some(StrictReading { ticket, slots })
     }
 
+    /// [`decide`] against what the row holds now.
+    fn decide_now(&self, slots: &[(&'static str, SlotOutcome)]) -> StrictVerdict {
+        decide(
+            slots,
+            |slot| installed_mark(self, slot),
+            |slot| self.admission.refused_for_host(slot),
+        )
+    }
+
     /// Waits while the rotation fan-out brings the row to the material `slots`
     /// read, asking for it first. Returns at once when nothing is to be waited
     /// for: the row holds the material, a slot denies for another reason, or no
@@ -382,7 +392,7 @@ impl<R: Provider> ManagedResource<R> {
             let changed = self.phase_changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let deny = decide(slots, |slot| installed_mark(self, slot)).deny;
+            let deny = self.decide_now(slots).deny;
             let expected = !self.is_tainted()
                 && match deny {
                     // Also on a suspended row: newer material reopens it.
@@ -451,7 +461,7 @@ impl<R: Provider> ManagedResource<R> {
         let Some(reading) = self.read_credentials_strict(None).await else {
             return true;
         };
-        let verdict = decide(&reading.slots, |slot| installed_mark(self, slot));
+        let verdict = self.decide_now(&reading.slots);
         let Some(reason) = verdict.deny else {
             return !verdict.cancelled;
         };

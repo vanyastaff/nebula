@@ -131,10 +131,11 @@ pub use context::{CredentialContext, CredentialContextBuilder};
 pub use contract::resolve;
 // Credential contract — Credential trait + associated types
 pub use contract::{
-    AccountName, AnyCredential, Capabilities, CompletedDispatch, CompletedResponseProof,
-    Credential, CredentialRegistry, CredentialState, Interactive, NoPendingState, PendingState,
-    PendingToken, RefreshAttempt, RefreshDispatchError, RefreshExecutionMode, RefreshReport,
-    Refreshable, RegisterError, Revocable, StateWireFingerprint, Testable,
+    AccountName, AllowedHosts, AllowedHostsError, AnyCredential, Capabilities, CompletedDispatch,
+    CompletedResponseProof, Credential, CredentialRegistry, CredentialState, Interactive,
+    NoPendingState, PendingState, PendingToken, RefreshAttempt, RefreshDispatchError,
+    RefreshExecutionMode, RefreshReport, Refreshable, RegisterError, Revocable,
+    StateWireFingerprint, Testable,
 };
 // Resolve types
 pub use contract::{
@@ -227,9 +228,9 @@ pub use crate::{
 pub use service::{
     Acquisition, AuthorizationDecision, CredentialActor, CredentialAuthorizationError,
     CredentialCommand, CredentialCommandResult, CredentialController, CredentialControllerError,
-    CredentialDisplayPatch, CredentialHead, CredentialObserver, CredentialOperation,
-    CredentialService, CredentialServiceError, CredentialTenantAuthority, CredentialTypeInfo,
-    CredentialValidationIssue, CredentialValidationReport, EventMetricObserver,
+    CredentialDisplayPatch, CredentialHead, CredentialHosts, CredentialObserver,
+    CredentialOperation, CredentialService, CredentialServiceError, CredentialTenantAuthority,
+    CredentialTypeInfo, CredentialValidationIssue, CredentialValidationReport, EventMetricObserver,
     ManagementRefreshReport, NoopObserver, TenantFingerprint, TypeCapabilities,
     ValidatedCredentialBinding, ValidatedCredentialBindingError,
 };

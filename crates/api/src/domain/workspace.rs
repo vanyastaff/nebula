@@ -251,4 +251,19 @@ pub fn router() -> OpenApiRouter<AppState> {
             Permission::CredentialReconcile,
             routes!(credential::reconcile_credential),
         ))
+        .routes(access::protected(
+            Permission::CredentialRead,
+            routes!(credential::get_credential_hosts),
+        ))
+        // Taking hosts away is a credential write. The handler asks for
+        // `Permission::CredentialHosts` too when the list lets the credential go
+        // further than before.
+        .routes(access::protected(
+            Permission::CredentialWrite,
+            routes!(credential::set_credential_hosts),
+        ))
+        .routes(access::protected(
+            Permission::CredentialHosts,
+            routes!(credential::delete_credential_hosts),
+        ))
 }

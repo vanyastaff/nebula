@@ -44,6 +44,7 @@ pub(super) fn decode(name: &str, value: Value) -> Option<bool> {
         "CreateCredentialRequest" => decode::<v1::credential::CreateCredentialRequest>(value),
         "UpdateCredentialRequest" => decode::<v1::credential::UpdateCredentialRequest>(value),
         "CredentialResponse" => decode::<v1::credential::CredentialResponse>(value),
+        "CredentialHostsResponse" => decode::<v1::credential::CredentialHostsResponse>(value),
         "CredentialSummary" => decode::<v1::credential::CredentialSummary>(value),
         "CredentialLifecycleState" => decode::<v1::credential::CredentialLifecycleState>(value),
         "ListCredentialsResponse" => decode::<v1::credential::ListCredentialsResponse>(value),

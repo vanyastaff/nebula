@@ -803,6 +803,15 @@ fn is_projection_changed(error: &crate::Error) -> bool {
         .is_some_and(|source| matches!(source, crate::SlotInstallError::ProjectionChanged))
 }
 
+fn is_refused_for_host(error: &crate::Error) -> bool {
+    matches!(
+        error.kind(),
+        crate::ErrorKind::CredentialUnavailable {
+            reason: crate::CredentialUnavailableReason::HostNotAllowed
+        }
+    )
+}
+
 /// Whether `slot` holds material `epoch` of credential `cid`, or a newer one.
 fn holds_material(
     managed: &dyn crate::registry::ManagedHandle,
@@ -998,6 +1007,16 @@ async fn project_and_refresh(
                 RowOutcome::Success {
                     drain_timed_out: false,
                 }
+            };
+        },
+        // The manager suspended the row and told so. It stays like this until a
+        // person changes the list or the settings, so it is no failure to report
+        // at every scan.
+        Err(error) if is_refused_for_host(&error) => {
+            tracing::debug!(credential_id = %cid, resource_key = %key, slot,
+                "the credential may not be sent to the host of the row; the row stays suspended");
+            return RowOutcome::Success {
+                drain_timed_out: false,
             };
         },
         Ok(crate::manager::CredentialInstall::HookRefused(error)) | Err(error) => {

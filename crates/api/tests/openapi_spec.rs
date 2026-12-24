@@ -979,6 +979,24 @@ async fn selected_operations_publish_expected_permissions() {
             "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/reconcile",
             "credentials:reconcile",
         ),
+        // Whoever may edit a credential reads and narrows the list of hosts it
+        // may be sent to; to drop the list takes an authority of its own. The
+        // handler of `put` asks for it too when the list has a new host.
+        (
+            "get",
+            "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
+            "credentials:read",
+        ),
+        (
+            "put",
+            "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
+            "credentials:write",
+        ),
+        (
+            "delete",
+            "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
+            "credentials:hosts",
+        ),
     ] {
         assert_eq!(
             required_permission_for(&spec, path, method),
@@ -1165,6 +1183,7 @@ async fn drift_smoke_known_paths_are_present() {
         "/api/v1/orgs/{org}/workspaces/{ws}/workflows",
         "/api/v1/orgs/{org}/workspaces/{ws}/executions",
         "/api/v1/orgs/{org}/workspaces/{ws}/credentials",
+        "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
         "/api/v1/orgs/{org}/workspaces/{ws}/resources",
         // The single-resource config path: GET (read) / PUT
         // (CAS update) / DELETE (soft-delete). Pinned so the

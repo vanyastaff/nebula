@@ -4,7 +4,7 @@ use nebula_action::{
     Action, ActionError, ActionResult, CredentialHandle, GenericStatelessFactory, StatelessAction,
 };
 use nebula_credential::{
-    BearerTokenCredential, CredentialGuard, CredentialGuardMetadata, CredentialKey,
+    AllowedHosts, BearerTokenCredential, CredentialGuard, CredentialGuardMetadata, CredentialKey,
     ErasedCredentialGuard, SecretString, SecretToken, WithCredential,
 };
 use nebula_schema::{
@@ -228,6 +228,7 @@ impl StatelessAction for SendReport {
 struct Vault {
     id: CredentialId,
     fails: Option<CredentialSlotResolveError>,
+    hosts: Option<AllowedHosts>,
 }
 
 impl CredentialSlotResolver for Vault {
@@ -252,18 +253,29 @@ impl CredentialSlotResolver for Vault {
             if *tenant != TenantScope::from_scope(&scope("ws_a")) || credential_id != self.id {
                 return Err(CredentialSlotResolveError::NotFound);
             }
+            let mut metadata = CredentialGuardMetadata::new(credential_id, expected_key, 1, 1);
+            if let Some(hosts) = &self.hosts {
+                metadata = metadata.with_allowed_hosts(hosts.clone());
+            }
             Ok(ErasedCredentialGuard::from_typed(
                 CredentialGuard::new(SecretToken::new(SecretString::new("tok-1"))),
-                CredentialGuardMetadata::new(credential_id, expected_key, 1, 1),
+                metadata,
             ))
         })
     }
 }
 
 fn vault(fails: Option<CredentialSlotResolveError>) -> (FormSources, ChosenCredentials) {
+    vault_with_hosts(fails, None)
+}
+
+fn vault_with_hosts(
+    fails: Option<CredentialSlotResolveError>,
+    hosts: Option<AllowedHosts>,
+) -> (FormSources, ChosenCredentials) {
     let id = CredentialId::new();
     let chosen = ChosenCredentials::from([("account".to_owned(), id.to_string())]);
-    let sources = FormSources::default().with_credentials(Arc::new(Vault { id, fails }));
+    let sources = FormSources::default().with_credentials(Arc::new(Vault { id, fails, hosts }));
     (sources, chosen)
 }
 
@@ -318,6 +330,20 @@ async fn a_source_without_a_credential_asks_for_none() {
         .expect("options load");
 
     assert_eq!(page.items.len(), 1);
+}
+
+/// A source can take the address it calls from the form.
+#[tokio::test]
+async fn a_credential_with_a_list_of_hosts_is_not_given_to_a_source() {
+    let hosts = AllowedHosts::parse(["api.example.com"]).expect("valid hosts");
+    let (sources, chosen) = vault_with_hosts(None, Some(hosts));
+
+    let refused = repositories(&sources, "ws_a", &chosen).await;
+
+    assert!(
+        matches!(&refused, Err(FormSourceError::LimitedCredential { slot }) if slot == "account"),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]

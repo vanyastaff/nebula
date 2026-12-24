@@ -399,6 +399,97 @@ where
     Ok(())
 }
 
+/// The same state in other bytes: whoever holds the old ones has to read these,
+/// and all that is known about the state stays.
+async fn rewritten_material_oracle<B>(store: &B, owner: &CredentialOwner) -> TestResult<()>
+where
+    B: CredentialPersistenceConformance + ?Sized,
+{
+    for (marker, reauth_required) in [("rewritten", false), ("rewritten-reauth", true)] {
+        let key = selector(owner, CredentialId::new());
+        let expires_at = chrono::DateTime::from_timestamp(4_000_000_000, 0).expect("a valid time");
+        let created = store
+            .create(
+                &key,
+                create_expiring(None, b"before", marker, Some(expires_at), false),
+            )
+            .await?;
+        let paused = store
+            .replace(
+                &key,
+                CredentialReplacement::new(
+                    created.version(),
+                    None,
+                    false,
+                    metadata(None, marker),
+                    CredentialMaterialTransition::preserve(unconfirmed(Duration::from_hours(1), 3)),
+                ),
+            )
+            .await?;
+        let before = store.get(&key).await?;
+        let before = before.as_live().expect("the fixture is live");
+        let admitted = open_admission(store, &key).await?;
+
+        store
+            .replace(
+                &key,
+                CredentialReplacement::new(
+                    paused.version(),
+                    None,
+                    reauth_required,
+                    metadata(None, marker),
+                    CredentialMaterialTransition::Rewrite {
+                        material: CredentialMaterial::new(
+                            b"after".to_vec().into(),
+                            before.state_kind().to_owned(),
+                            before.state_version(),
+                            before.expires_at(),
+                        ),
+                    },
+                ),
+            )
+            .await?;
+
+        let after = store.get(&key).await?;
+        let after = after.as_live().expect("a rewritten credential stays live");
+        assert_eq!(after.data().as_ref(), b"after", "{marker}");
+        assert_eq!(after.expires_at(), Some(expires_at), "{marker}");
+        assert_eq!(after.reauth_required(), reauth_required, "{marker}");
+        assert_eq!(
+            after.material_epoch(),
+            before.material_epoch().next()?,
+            "{marker}"
+        );
+        assert!(before.refresh_retry_gate().is_some(), "{marker}");
+        assert_eq!(
+            after.refresh_retry_gate(),
+            before.refresh_retry_gate(),
+            "{marker}"
+        );
+        assert_ne!(
+            open_admission(store, &key).await?,
+            admitted,
+            "{marker}: a use that was admitted with the old bytes ends"
+        );
+    }
+    Ok(())
+}
+
+async fn open_admission<B>(
+    store: &B,
+    key: &CredentialSelector,
+) -> TestResult<CredentialAdmissionEpoch>
+where
+    B: CredentialPersistenceConformance + ?Sized,
+{
+    match store.operation_status(key).await? {
+        CredentialOperationStatus::Open {
+            admission_epoch, ..
+        } => Ok(admission_epoch),
+        other => panic!("no operation is under way, got {other:?}"),
+    }
+}
+
 async fn run_semantic_oracle<B>(store: &B) -> TestResult<()>
 where
     B: CredentialPersistenceConformance + ?Sized,
@@ -555,6 +646,7 @@ where
     unconfirmed_refresh_oracle(store, &owner_a).await?;
     passed_pause_oracle(store, &paused_key).await?;
     refused_material_oracle(store, &schedule_owner).await?;
+    rewritten_material_oracle(store, &schedule_owner).await?;
 
     let credential_id = CredentialId::new();
     let key = selector(&owner_a, credential_id);

@@ -17,8 +17,8 @@ use crate::runtime::availability::{
 use crate::service::error::CredentialServiceError;
 use crate::service::ops::StoredState;
 use crate::{
-    Capabilities, CredentialGuard, CredentialId, CredentialKey, CredentialPersistenceError,
-    StoredCredential, TenantScope,
+    AllowedHosts, Capabilities, CredentialGuard, CredentialId, CredentialKey,
+    CredentialPersistenceError, StoredCredential, TenantScope,
 };
 
 pub(crate) struct SlotResolutionRequest<'a> {
@@ -242,6 +242,8 @@ async fn project_once(
         },
         _ => CredentialSlotResolveError::InvalidState,
     })?;
+    let hosts = crate::state_envelope::allowed_hosts(stored.data())
+        .map_err(CredentialSlotResolveError::StoredStateRefused)?;
     let metadata = CredentialGuardMetadata {
         credential_id: request.credential_id,
         credential_key: actual_key,
@@ -249,6 +251,7 @@ async fn project_once(
         admission_epoch: admission_epoch.get() as u64,
         revision: stored.version().get() as u64,
         scope: Some(request.scope.durable_owner_scope()),
+        hosts,
     };
 
     tracing::debug!(
@@ -272,6 +275,7 @@ pub struct CredentialGuardMetadata {
     admission_epoch: u64,
     revision: u64,
     scope: Option<TenantScope>,
+    hosts: Option<AllowedHosts>,
 }
 
 impl CredentialGuardMetadata {
@@ -294,6 +298,7 @@ impl CredentialGuardMetadata {
             admission_epoch: CredentialAdmissionEpoch::MIN.get() as u64,
             revision,
             scope: None,
+            hosts: None,
         }
     }
 
@@ -302,6 +307,22 @@ impl CredentialGuardMetadata {
     pub const fn with_admission_epoch(mut self, admission_epoch: u64) -> Self {
         self.admission_epoch = admission_epoch;
         self
+    }
+
+    /// Limit the credential to `hosts`.
+    #[must_use]
+    pub fn with_allowed_hosts(mut self, hosts: AllowedHosts) -> Self {
+        self.hosts = Some(hosts);
+        self
+    }
+
+    /// The hosts the credential may be sent to, or `None` for any host.
+    ///
+    /// Whoever takes the guard out of its erased form has to compare this with
+    /// where the secret goes, and refuse a limited credential if it cannot tell.
+    #[must_use]
+    pub const fn allowed_hosts(&self) -> Option<&AllowedHosts> {
+        self.hosts.as_ref()
     }
 
     /// Retain the owner-qualified read scope for durable reprojection.

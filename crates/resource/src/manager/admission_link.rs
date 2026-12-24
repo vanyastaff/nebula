@@ -156,7 +156,12 @@ impl AdmissionLink {
                 return Ok(CredentialSuspendOutcome::StaleObservation);
             },
             Some(mark) => {
-                SuspensionFloor::witnessed(admitted.map_or(mark, |admitted| admitted.max(mark)))
+                let mark = admitted.map_or(mark, |admitted| admitted.max(mark));
+                if reason == CredentialUnavailableReason::HostNotAllowed {
+                    SuspensionFloor::unwitnessed(Some(mark))
+                } else {
+                    SuspensionFloor::witnessed(mark)
+                }
             },
             None => SuspensionFloor::unwitnessed(admitted),
         };
@@ -276,7 +281,11 @@ impl AdmissionLink {
         reading: &StrictReading,
         reads: &CredentialReads,
     ) -> Result<(), Error> {
-        let verdict = decide(reading.slots(), |slot| installed_mark(managed, slot));
+        let verdict = decide(
+            reading.slots(),
+            |slot| installed_mark(managed, slot),
+            |slot| managed.credential_refused_for_host(slot),
+        );
         if verdict.cancelled {
             return Err(Error::cancelled().with_resource_key(key.clone()));
         }

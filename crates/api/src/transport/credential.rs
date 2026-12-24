@@ -36,6 +36,7 @@
 //! [`Scope::credential_owner_id`] (ADR-0088 D7). Every command is owner-bound;
 //! cross-workspace ids collapse to a flat 404 with no existence disclosure.
 //!
+use nebula_credential::{AllowedHosts, AllowedHostsError};
 use nebula_storage_port::{CredentialIncidentRef, Scope};
 
 #[cfg(test)]
@@ -47,12 +48,13 @@ use crate::{
     domain::catalog::dto::ComponentFormResponse,
     domain::credential::dto::{
         ContinueResolveRequest, ContinueResolveResponse, CreateCredentialRequest,
-        CredentialCapabilities, CredentialResponse, CredentialSummary, CredentialTestFailureCodeV1,
-        CredentialTypeInfo, ListCredentialTypesResponse, ListCredentialsQuery,
-        ListCredentialsResponse, ReauthorizeCredentialRequest, ReauthorizeCredentialResponse,
-        ReconcileCredentialRequest, ReconcileCredentialResponse, RefreshCredentialResponse,
-        ResolveCredentialRequest, ResolveCredentialResponse, RevokeCredentialResponse,
-        TestCredentialResponse, UpdateCredentialRequest,
+        CredentialCapabilities, CredentialHostsResponse, CredentialResponse, CredentialSummary,
+        CredentialTestFailureCodeV1, CredentialTypeInfo, ListCredentialTypesResponse,
+        ListCredentialsQuery, ListCredentialsResponse, ReauthorizeCredentialRequest,
+        ReauthorizeCredentialResponse, ReconcileCredentialRequest, ReconcileCredentialResponse,
+        RefreshCredentialResponse, ResolveCredentialRequest, ResolveCredentialResponse,
+        RevokeCredentialResponse, SetCredentialHostsRequest, TestCredentialResponse,
+        UpdateCredentialRequest,
     },
     error::{ApiError, ApiResult},
     middleware::auth::AuthenticatedPrincipal,
@@ -143,6 +145,11 @@ fn map_gateway_err(err: CredentialGatewayError, cred: &str) -> ApiError {
                 operation: operation.as_str(),
             }
         },
+        CredentialGatewayError::HostsWidened => ApiError::Forbidden(
+            "the credential may not be sent to a host of this list yet; letting it go to more \
+             hosts needs `credentials:hosts`, which a workspace administrator has"
+                .to_owned(),
+        ),
         CredentialGatewayError::TypeUnknown { key } => ApiError::Validation {
             detail: format!("unknown credential type: {key}"),
             errors: vec![crate::error::ValidationFieldError::field(
@@ -663,6 +670,110 @@ pub async fn revoke_credential(
         revoked: true,
         message: "credential revoked at the provider and tombstoned".to_owned(),
     })
+}
+
+// ── Hosts ───────────────────────────────────────────────────────────────────
+
+/// Whether the caller may only take hosts away from a credential, or also add
+/// some.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostsAuthority {
+    /// Only the hosts the credential may be sent to now.
+    Narrow,
+    /// Any hosts.
+    Any,
+}
+
+/// The hosts a credential may be sent to.
+#[tracing::instrument(skip_all, fields(cred.id = %cred))]
+pub async fn get_credential_hosts(
+    state: &AppState,
+    principal: &AuthenticatedPrincipal,
+    scope: &Scope,
+    cred: &str,
+) -> ApiResult<CredentialHostsResponse> {
+    let command = CredentialGatewayCommand::GetHosts {
+        credential_id: cred.to_owned(),
+    };
+    hosts_command(state, principal, scope, cred, command).await
+}
+
+/// Limit a credential to the hosts of `request`.
+#[tracing::instrument(skip_all, fields(cred.id = %cred, ?authority))]
+pub async fn set_credential_hosts(
+    state: &AppState,
+    principal: &AuthenticatedPrincipal,
+    scope: &Scope,
+    cred: &str,
+    request: &SetCredentialHostsRequest,
+    authority: HostsAuthority,
+) -> ApiResult<CredentialHostsResponse> {
+    let hosts = AllowedHosts::parse(&request.hosts).map_err(invalid_hosts)?;
+    let credential_id = cred.to_owned();
+    let version = request.version;
+    let command = match authority {
+        HostsAuthority::Narrow => CredentialGatewayCommand::LimitHosts {
+            credential_id,
+            hosts,
+            version,
+        },
+        HostsAuthority::Any => CredentialGatewayCommand::SetHosts {
+            credential_id,
+            hosts: Some(hosts),
+            version,
+        },
+    };
+    hosts_command(state, principal, scope, cred, command).await
+}
+
+/// Let a credential be sent to any host.
+#[tracing::instrument(skip_all, fields(cred.id = %cred))]
+pub async fn delete_credential_hosts(
+    state: &AppState,
+    principal: &AuthenticatedPrincipal,
+    scope: &Scope,
+    cred: &str,
+) -> ApiResult<CredentialHostsResponse> {
+    let command = CredentialGatewayCommand::SetHosts {
+        credential_id: cred.to_owned(),
+        hosts: None,
+        version: None,
+    };
+    hosts_command(state, principal, scope, cred, command).await
+}
+
+async fn hosts_command(
+    state: &AppState,
+    principal: &AuthenticatedPrincipal,
+    scope: &Scope,
+    cred: &str,
+    command: CredentialGatewayCommand,
+) -> ApiResult<CredentialHostsResponse> {
+    match execute_gateway_command(state, principal, scope, command, cred).await? {
+        CredentialGatewayResult::Hosts { hosts, version } => Ok(CredentialHostsResponse {
+            hosts: hosts.map(|hosts| hosts.iter().map(str::to_owned).collect()),
+            version,
+        }),
+        _ => Err(ApiError::Internal(
+            "credential gateway returned another result than hosts".to_owned(),
+        )),
+    }
+}
+
+fn invalid_hosts(error: AllowedHostsError) -> ApiError {
+    let (code, pointer) = match error {
+        AllowedHostsError::Empty => ("hosts_empty", "/hosts".to_owned()),
+        AllowedHostsError::TooMany => ("hosts_too_many", "/hosts".to_owned()),
+        AllowedHostsError::NotAHost { index } => ("host_invalid", format!("/hosts/{index}")),
+    };
+    ApiError::Validation {
+        detail: "the list of hosts was rejected".to_owned(),
+        errors: vec![crate::error::ValidationFieldError::field(
+            code,
+            error.to_string(),
+            pointer,
+        )],
+    }
 }
 
 /// Record the provider outcome for a refresh whose local result is unknown.
