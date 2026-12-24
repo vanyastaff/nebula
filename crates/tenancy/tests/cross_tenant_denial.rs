@@ -50,7 +50,7 @@ use nebula_storage_port::dto::{
     ResourceSourceLeaseToken, ResourceSubscriptionId, ResourceSubscriptionState,
     ResourceSubscriptionVersion, SharedResourceId, SharedResourceIdentity, StartReservation,
     StoredContractBundle, TransitionResourceSubscriptionRequest, TriggerRow,
-    WebhookActivationRecord,
+    WebhookActivationRecord, WorkflowVersionRecord,
 };
 use nebula_storage_port::dto::{ResumeTokenRow, ResumeTokenWaitKind, TokenHash};
 use nebula_storage_port::store::{
@@ -59,7 +59,7 @@ use nebula_storage_port::store::{
     OperationLedger, OperationLedgerAdjudicator, ReclaimOutcome, ResourceEventFanoutStore,
     ResourceExecutionHandoffStore, ResourceSourceLeaseStore, ResourceStore,
     ResourceSubscriptionStore, SharedResourceStore, StartAcceptanceStore, StartMaterialization,
-    StartMaterializationError, TriggerStore, WebhookActivationStore,
+    StartMaterializationError, TriggerStore, WebhookActivationStore, WorkflowVersionStore,
 };
 use nebula_storage_port::{
     CheckpointSaved, FencingToken, IterationCheckpoint, IterationCheckpointError,
@@ -71,7 +71,7 @@ use nebula_tenancy::{
     ScopedOperationLedger, ScopedOperationLedgerAdjudicator, ScopedResourceEventFanoutStore,
     ScopedResourceExecutionHandoffStore, ScopedResourceSourceLeaseStore, ScopedResourceStore,
     ScopedResourceSubscriptionStore, ScopedSharedResourceStore, ScopedStartAcceptanceStore,
-    ScopedTriggerStore, ScopedWebhookActivationStore,
+    ScopedTriggerStore, ScopedWebhookActivationStore, ScopedWorkflowVersionStore,
 };
 
 fn scope_a() -> Scope {
@@ -1058,6 +1058,93 @@ async fn cross_tenant_resource_update_and_delete_miss() {
         persisted.display_name, "renamed-in-tenant",
         "the in-tenant update payload must otherwise be applied"
     );
+}
+
+/// Remembers whose workflow versions it was asked for, and has none.
+#[derive(Debug, Default)]
+struct AskedVersions(Mutex<Vec<Scope>>);
+
+impl AskedVersions {
+    fn asked(&self, scope: &Scope) {
+        self.0.lock().expect("mock lock").push(scope.clone());
+    }
+}
+
+#[async_trait::async_trait]
+impl WorkflowVersionStore for AskedVersions {
+    async fn create(
+        &self,
+        scope: &Scope,
+        _version: WorkflowVersionRecord,
+    ) -> Result<(), StorageError> {
+        self.asked(scope);
+        Ok(())
+    }
+
+    async fn get(
+        &self,
+        scope: &Scope,
+        _workflow_id: &str,
+        _number: u32,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        self.asked(scope);
+        Ok(None)
+    }
+
+    async fn get_published(
+        &self,
+        scope: &Scope,
+        _workflow_id: &str,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        self.asked(scope);
+        Ok(None)
+    }
+
+    async fn get_latest(
+        &self,
+        scope: &Scope,
+        _workflow_id: &str,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        self.asked(scope);
+        Ok(None)
+    }
+
+    async fn list(
+        &self,
+        scope: &Scope,
+        _workflow_id: &str,
+    ) -> Result<Vec<WorkflowVersionRecord>, StorageError> {
+        self.asked(scope);
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn workflow_version_store_substitutes_the_bound_scope() {
+    let store = Arc::new(AskedVersions::default());
+    let tenant_b = ScopedWorkflowVersionStore::new(store.clone(), scope_b());
+    let version = WorkflowVersionRecord {
+        activation: None,
+        workflow_id: "wf_x".to_owned(),
+        number: 1,
+        published: false,
+        pinned: false,
+        definition: serde_json::Value::Null,
+    };
+    let victim = scope_a();
+    tenant_b.create(&victim, version).await.expect("create");
+    tenant_b.get(&victim, "wf_x", 1).await.expect("get");
+    tenant_b
+        .get_published(&victim, "wf_x")
+        .await
+        .expect("get_published");
+    tenant_b
+        .get_latest(&victim, "wf_x")
+        .await
+        .expect("get_latest");
+    tenant_b.list(&victim, "wf_x").await.expect("list");
+    let asked = store.0.lock().expect("mock lock");
+    assert_eq!(*asked, vec![scope_b(); 5]);
 }
 
 #[tokio::test]

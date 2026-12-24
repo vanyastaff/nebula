@@ -199,6 +199,7 @@ fn a_workflow_reads_from_an_older_and_from_a_newer_server() {
     });
     let older: WorkflowResponse = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(older.state, None);
+    assert!(!older.has_draft);
     assert_eq!(serde_json::to_value(&older).unwrap(), wire);
 
     for (state, read) in [

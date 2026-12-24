@@ -112,7 +112,7 @@ impl WorkflowStore for PublicationFaultStore {
     ) -> Result<(), StorageError> {
         self.inner.update(scope, record, expected).await
     }
-    async fn save_with_published_version(
+    async fn save_with_version(
         &self,
         scope: &Scope,
         row: WorkflowRecord,
@@ -120,7 +120,7 @@ impl WorkflowStore for PublicationFaultStore {
         expected: Option<u64>,
     ) -> Result<(), StorageError> {
         self.inner
-            .save_with_published_version(scope, row, version, expected)
+            .save_with_version(scope, row, version, expected)
             .await
     }
     async fn soft_delete(&self, scope: &Scope, id: &str) -> Result<(), StorageError> {
@@ -191,6 +191,13 @@ impl WorkflowVersionStore for VersionFaultStore {
         Ok(Some(version))
     }
     async fn get_published(
+        &self,
+        _: &Scope,
+        _: &str,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        panic!("reconciliation must never select latest")
+    }
+    async fn get_latest(
         &self,
         _: &Scope,
         _: &str,

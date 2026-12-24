@@ -385,6 +385,18 @@ impl WorkflowVersionStore for CorruptibleWorkflowVersionStore {
             .map(|record| self.replace_definition_if_activated(record)))
     }
 
+    async fn get_latest(
+        &self,
+        scope: &Scope,
+        workflow_id: &str,
+    ) -> Result<Option<StoredWorkflowVersion>, PortStorageError> {
+        Ok(self
+            .inner
+            .get_latest(scope, workflow_id)
+            .await?
+            .map(|record| self.replace_definition_if_activated(record)))
+    }
+
     async fn list(
         &self,
         scope: &Scope,

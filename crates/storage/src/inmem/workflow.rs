@@ -276,7 +276,7 @@ impl WorkflowStore for InMemoryWorkflowStore {
         Ok(())
     }
 
-    async fn save_with_published_version(
+    async fn save_with_version(
         &self,
         scope: &Scope,
         row: WorkflowRecord,
@@ -400,21 +400,16 @@ impl WorkflowVersionStore for InMemoryWorkflowVersionStore {
     ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
         // Highest-numbered published version wins, matching the SQL
         // backends' `ORDER BY number DESC LIMIT 1`.
-        let state = self.inner.lock();
-        if state.live(scope, workflow_id).is_none() {
-            return Ok(None);
-        }
-        Ok(state
-            .versions
-            .iter()
-            .filter(|((org, workspace, workflow, _), version)| {
-                org == &scope.org_id
-                    && workspace == &scope.workspace_id
-                    && workflow == workflow_id
-                    && version.published
-            })
-            .max_by_key(|((.., number), _)| *number)
-            .map(|(_, version)| version.clone()))
+        let versions = self.list(scope, workflow_id).await?;
+        Ok(versions.into_iter().find(|version| version.published))
+    }
+
+    async fn get_latest(
+        &self,
+        scope: &Scope,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        Ok(self.list(scope, workflow_id).await?.into_iter().next())
     }
 
     async fn list(

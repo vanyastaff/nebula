@@ -28,6 +28,8 @@ enum Operation {
     Load(String),
     Save(String, UpdateWorkflowDocumentRequest),
     Publish(String, u64),
+    Unpublish(String, u64),
+    Discard(String, u64),
     Run(String, String),
     History(String),
     Status(String),
@@ -47,7 +49,7 @@ impl Operation {
         match self {
             Self::Connect(_) => RequestKind::Connect,
             Self::Save(..) => RequestKind::Save,
-            Self::Publish(..) => RequestKind::Publish,
+            Self::Publish(..) | Self::Unpublish(..) | Self::Discard(..) => RequestKind::Publish,
             Self::Run(..) => RequestKind::Run,
             _ => RequestKind::Read,
         }
@@ -60,6 +62,8 @@ enum Reply {
     Loaded(WorkflowDocumentResponse),
     Saved(WorkflowDocumentResponse),
     Published(WorkflowDocumentResponse),
+    Unpublished(WorkflowDocumentResponse),
+    Discarded(WorkflowDocumentResponse),
     Started(ExecutionResponse),
     History(ListExecutionsResponse),
     Status(Box<ExecutionDetailResponse>),
@@ -94,6 +98,14 @@ async fn perform(
             .publish(org, workspace, &id, revision)
             .await
             .map(Reply::Published),
+        Operation::Unpublish(id, revision) => connection
+            .unpublish(org, workspace, &id, revision)
+            .await
+            .map(Reply::Unpublished),
+        Operation::Discard(id, revision) => connection
+            .discard(org, workspace, &id, revision)
+            .await
+            .map(Reply::Discarded),
         Operation::Run(id, key) => connection
             .run(org, workspace, &id, &key)
             .await
@@ -139,14 +151,44 @@ pub struct ClientApp {
     runtime: tokio::runtime::Runtime,
 }
 
-/// What keeps a listed workflow from running.
-const fn why_not_running(state: WorkflowState) -> Option<&'static str> {
-    match state {
-        WorkflowState::Inactive => Some("Not published"),
-        WorkflowState::NeedsActivation => {
+/// What to know about a workflow before running it.
+const fn publication_note(workflow: &WorkflowResponse) -> Option<&'static str> {
+    match workflow.state {
+        Some(WorkflowState::Inactive) => Some("Not published"),
+        Some(WorkflowState::NeedsActivation) if workflow.has_draft => Some(
+            "The server was updated. Check this workflow and publish it again. That publishes the saved changes too.",
+        ),
+        Some(WorkflowState::NeedsActivation) => {
             Some("The server was updated. Check this workflow and publish it again.")
         },
+        _ if workflow.has_draft => Some("Published. The saved changes are not published yet."),
         _ => None,
+    }
+}
+
+/// Whether a version of a workflow is published, also one that this server
+/// cannot run.
+const fn is_published(workflow: &WorkflowResponse) -> bool {
+    workflow.has_draft
+        || matches!(
+            workflow.state,
+            Some(WorkflowState::Active | WorkflowState::NeedsActivation)
+        )
+}
+
+/// Whether runs use a version without the saved changes.
+const fn runs_without_changes(workflow: &WorkflowResponse) -> bool {
+    workflow.has_draft && !matches!(workflow.state, Some(WorkflowState::NeedsActivation))
+}
+
+/// What a save means for the runs of a workflow.
+const fn saved_message(workflow: &WorkflowResponse) -> &'static str {
+    if runs_without_changes(workflow) {
+        "Changes saved. The published version stays in use until you publish them."
+    } else if matches!(workflow.state, Some(WorkflowState::Active)) {
+        "Changes saved. They are the same as the published version."
+    } else {
+        "Changes saved. Publish this version before running it."
     }
 }
 
@@ -244,7 +286,14 @@ impl ClientApp {
             if !self.session.accept(stamp) {
                 continue;
             }
-            if let Ok(Reply::Loaded(it) | Reply::Saved(it) | Reply::Published(it)) = &reply {
+            if let Ok(
+                Reply::Loaded(it)
+                | Reply::Saved(it)
+                | Reply::Published(it)
+                | Reply::Unpublished(it)
+                | Reply::Discarded(it),
+            ) = &reply
+            {
                 refresh_listed(&mut self.workflows, &it.workflow);
             }
             match reply {
@@ -314,18 +363,34 @@ impl ClientApp {
                     self.parameter_text.zeroize();
                 },
                 Ok(Reply::Saved(document)) => {
+                    self.message = saved_message(&document.workflow).into();
                     if let Some(draft) = self.session.draft_mut() {
                         draft.saved(document);
                     }
-                    self.message = "Changes saved. Publish this version before running it.".into();
+                },
+                Ok(Reply::Unpublished(document)) => {
+                    if let Some(draft) = self.session.draft_mut() {
+                        draft.saved(document);
+                    }
+                    self.message =
+                        "Workflow unpublished. It does not start until you publish it again."
+                            .into();
+                },
+                Ok(Reply::Discarded(document)) => {
+                    if let Some(draft) = self.session.draft_mut() {
+                        draft.saved(document);
+                    }
+                    self.message =
+                        "Saved changes discarded. This is the published version again.".into();
+                    self.selected_parameter.clear();
+                    self.parameter_text.zeroize();
                 },
                 Ok(Reply::Published(document)) => {
                     if let Some(draft) = self.session.draft_mut() {
                         if draft.definition["nodes"] == document.definition["nodes"] {
                             draft.saved(document);
                             self.message =
-                                "Workflow published. Run uses the server's current publication."
-                                    .into();
+                                "Workflow published. Runs use this version from now on.".into();
                         } else {
                             draft.remote = Some(document);
                             self.message = "The workflow changed during publication. Review the server version.".into();
@@ -521,9 +586,9 @@ impl ClientApp {
                         workflow: workflow.id.clone(),
                     });
                     self.clear_selection();
-                    self.dispatch(ui.ctx(), Operation::Load(workflow.id));
+                    self.dispatch(ui.ctx(), Operation::Load(workflow.id.clone()));
                 }
-                if let Some(text) = workflow.state.and_then(why_not_running) {
+                if let Some(text) = publication_note(&workflow) {
                     theme::caption(ui, text);
                 }
             }
@@ -557,6 +622,11 @@ impl ClientApp {
                 }
             ),
         );
+        if let Some(text) = publication_note(&draft.base.workflow) {
+            theme::caption(ui, text);
+        }
+        let is_published = is_published(&draft.base.workflow);
+        let has_draft = draft.base.workflow.has_draft;
         let id = draft.base.workflow.id.clone();
         let revision = draft.base.revision;
         let can_save = draft.dirty()
@@ -598,6 +668,28 @@ impl ClientApp {
                         draft.uncertain_save = true;
                     }
                     self.dispatch(ui.ctx(), Operation::Publish(id.clone(), revision));
+                }
+                if ui
+                    .add_enabled(can_publish && is_published, egui::Button::new("Unpublish"))
+                    .clicked()
+                {
+                    if let Some(draft) = self.session.draft_mut() {
+                        draft.uncertain_save = true;
+                    }
+                    self.dispatch(ui.ctx(), Operation::Unpublish(id.clone(), revision));
+                }
+                if has_draft
+                    && ui
+                        .add_enabled(
+                            can_publish,
+                            egui::Button::new("Return to published version"),
+                        )
+                        .clicked()
+                {
+                    if let Some(draft) = self.session.draft_mut() {
+                        draft.uncertain_save = true;
+                    }
+                    self.dispatch(ui.ctx(), Operation::Discard(id.clone(), revision));
                 }
                 if ui.button("Read server version").clicked() {
                     self.dispatch(ui.ctx(), Operation::Load(id.clone()));
@@ -741,9 +833,14 @@ impl ClientApp {
             && !draft.uncertain_save
             && !draft.save_conflict;
         let pending = draft.start_key.is_some();
+        let without_changes = runs_without_changes(&draft.base.workflow);
         theme::caption(
             ui,
-            "Runs the published workflow on the server. Save and publish your changes first.",
+            if without_changes {
+                "Runs the published version on the server, without the saved changes."
+            } else {
+                "Runs the published workflow on the server. Save and publish your changes first."
+            },
         );
         ui.add_enabled_ui(!self.session.busy(), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -957,5 +1054,47 @@ impl Drop for ClientApp {
         self.token.zeroize();
         self.totp.zeroize();
         self.parameter_text.zeroize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::tests::snapshot;
+
+    #[test]
+    fn what_is_said_about_a_publication_fits_what_runs_use() {
+        let said = |state, has_draft| {
+            let mut workflow = snapshot(1, 7).workflow;
+            (workflow.state, workflow.has_draft) = (state, has_draft);
+            (
+                publication_note(&workflow).unwrap_or_default(),
+                saved_message(&workflow),
+                is_published(&workflow),
+            )
+        };
+        let to_publish = "Changes saved. Publish this version before running it.";
+        let in_use = "Changes saved. The published version stays in use until you publish them.";
+        let not_published = "Published. The saved changes are not published yet.";
+
+        assert_eq!(said(None, false), ("", to_publish, false));
+        assert_eq!(said(None, true), (not_published, in_use, true));
+        assert_eq!(
+            said(Some(WorkflowState::Inactive), false),
+            ("Not published", to_publish, false)
+        );
+        assert_eq!(
+            said(Some(WorkflowState::Active), true),
+            (not_published, in_use, true)
+        );
+        let (note, saved, is_published) = said(Some(WorkflowState::Active), false);
+        assert_eq!((note, is_published), ("", true));
+        assert!(saved.contains("same as the published version"), "{saved}");
+        // Nothing runs until somebody publishes, and that takes the changes along.
+        let (note, saved, is_published) = said(Some(WorkflowState::NeedsActivation), true);
+        assert_eq!((saved, is_published), (to_publish, true));
+        assert!(note.contains("publishes the saved changes too"), "{note}");
+        let (note, ..) = said(Some(WorkflowState::NeedsActivation), false);
+        assert!(!note.contains("saved changes"), "{note}");
     }
 }

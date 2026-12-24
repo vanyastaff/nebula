@@ -15,7 +15,9 @@ the same origin as `/api/v1`; it does not start a server or worker.
 Sign in with email/password (optional TOTP) or a PAT. Enter organization and workspace
 slugs/IDs, select a workflow, expand a node, select a literal parameter, edit its JSON
 value and apply. Undo/redo operates on local commands. Save changes, publish, run the
-server's current publication, then read persisted execution status. Recent runs make
+server's current publication, then read persisted execution status. A save leaves the
+published version in use until you publish the changes; **Return to published version**
+drops them, and **Unpublish** turns the workflow off. Recent runs make
 accepted work discoverable after reconnect. Creation, graph editing, expression/template
 editing, managed local launch, packaging and updates are subsequent slices.
 
@@ -69,7 +71,8 @@ cargo nextest run -p nebula-client --lib --run-ignored ignored-only live_existin
 
 This uses the app's HTTP adapter and pure document commands against the ordinary
 server/worker: password session, list/load, competing save, 409, explicit reapply, save,
-publish, keyed start/replay, completed persisted status and the edited node output.
+publish, keyed start/replay, completed persisted status and the edited node output, then
+an edit of the published workflow, its return to the published version and unpublish.
 It creates one test workflow per run. Windows/native and WASM compilation are separate
 checks from runtime verification on macOS/Linux, browser auth/CORS, keyboard/IME,
 clipboard, accessibility, packaging and updates. Those require their own release evidence.
