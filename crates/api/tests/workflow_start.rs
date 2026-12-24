@@ -217,12 +217,12 @@ async fn missing_start_owner_fails_closed_without_writes() {
     assert!(handles.control_queue.snapshot().is_empty());
 }
 
-async fn send(
+async fn answer(
     state: &AppState,
     method: &str,
     path: &str,
     body: serde_json::Value,
-) -> serde_json::Value {
+) -> (StatusCode, serde_json::Value) {
     let request = Request::builder()
         .method(method)
         .uri(ws_path(path))
@@ -240,9 +240,22 @@ async fn send(
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
         .await
         .unwrap();
-    let body = serde_json::from_slice(&bytes).unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn send(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> serde_json::Value {
+    let (status, body) = answer(state, method, path, body).await;
     assert!(status.is_success(), "{method} {path}: {status} {body}");
     body
+}
+
+async fn read(state: &AppState, path: &str) -> serde_json::Value {
+    send(state, "GET", path, serde_json::Value::Null).await
 }
 
 #[tokio::test]
@@ -307,7 +320,150 @@ async fn a_workflow_says_whether_it_starts_and_what_to_check_if_not() {
 
     let rename = serde_json::json!({ "name": "Renamed" });
     let saved = send(&state, "PUT", &workflow, rename).await;
+    assert!(saved.get("state").is_none(), "{saved}");
+    assert_eq!(saved["has_draft"], true);
+}
+
+#[tokio::test]
+async fn a_save_leaves_the_activated_version_in_use() {
+    let (mut state, handles) = create_state_with_port_handles().await;
+    let echo = |id: &str| {
+        serde_json::json!({
+            "id": id, "name": id, "plugin_key": "core", "action_key": "echo"
+        })
+    };
+    let one_node = serde_json::json!({ "nodes": [echo("a")], "connections": [] });
+    let two_nodes = serde_json::json!({ "nodes": [echo("a"), echo("b")], "connections": [] });
+    let save = |name: &str, definition: &serde_json::Value| serde_json::json!({ "name": name, "definition": definition });
+    let nothing = || serde_json::Value::Null;
+    let created = send(&state, "POST", "/workflows", save("First", &one_node)).await;
+    let id: nebula_core::WorkflowId = created["id"].as_str().unwrap().parse().unwrap();
+    let workflow = format!("/workflows/{id}");
+    let active = format!("{workflow}/active");
+    let activate = format!("{workflow}/activate");
+    let deactivate = format!("{workflow}/deactivate");
+    let nodes = |shown: &serde_json::Value| shown["definition"]["nodes"].as_array().unwrap().len();
+    let version_of_a_run = async |state: &AppState| {
+        let (status, run) = request(state, id, "executions", None, nothing()).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+        let run = run["id"].as_str().unwrap().parse().unwrap();
+        let (_, state) = handles.execution_state(run).await.unwrap();
+        state["workflow_version_number"].clone()
+    };
+
+    // Nothing is in use yet.
+    let (status, _) = answer(&state, "GET", &active, nothing()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let saved = send(&state, "PUT", &workflow, save("First", &one_node)).await;
     assert_eq!(saved["state"], "inactive");
+    assert!(saved.get("has_draft").is_none(), "{saved}");
+
+    send(&state, "POST", &activate, nothing()).await;
+    let in_use = version_of_a_run(&state).await;
+    let first = read(&state, &active).await;
+    assert_eq!(first["name"], "First");
+
+    // Two saves in a row, as an editor makes them. The second one adds to the
+    // draft, not to the activated version.
+    send(&state, "PUT", &workflow, save("Second", &one_node)).await;
+    let only_nodes = serde_json::json!({ "definition": two_nodes });
+    let saved = send(&state, "PUT", &workflow, only_nodes).await;
+    let mut list = read(&state, "/workflows").await;
+    for shown in [
+        saved.clone(),
+        read(&state, &workflow).await,
+        list["workflows"][0].take(),
+    ] {
+        assert_eq!(shown["name"], "Second");
+        assert_eq!(shown["state"], "active");
+        assert_eq!(shown["has_draft"], true);
+    }
+    assert_eq!(nodes(&read(&state, &workflow).await), 2);
+    let shown = read(&state, &active).await;
+    assert_eq!(shown["definition"], first["definition"]);
+    assert_eq!(shown["name"], "First");
+    assert_eq!(shown["has_draft"], true);
+    assert_eq!(shown["revision"], saved["revision"]);
+    assert_eq!(version_of_a_run(&state).await, in_use);
+
+    // A build that the activated version does not fit says so, with the draft.
+    let this_build = state.workflow_start.clone();
+    state.workflow_start = Some(handles.start_on_another_build("2.0.0"));
+    let shown = read(&state, &workflow).await;
+    assert_eq!(shown["state"], "needs_activation");
+    assert_eq!(shown["errors"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["has_draft"], true);
+    state.workflow_start = this_build;
+
+    // Saving what is in use leaves nothing to activate.
+    let back = serde_json::json!({
+        "nodes": shown_nodes(&first), "connections": first["definition"]["connections"]
+    });
+    let saved = send(&state, "PUT", &workflow, save("First", &back)).await;
+    assert_eq!(saved["state"], "active");
+    assert!(saved.get("has_draft").is_none(), "{saved}");
+
+    // A draft that is not yet a workflow is one all the same.
+    let unfinished = serde_json::json!({ "nodes": [{ "id": "a" }], "connections": [] });
+    let saved = send(&state, "PUT", &workflow, save("Second", &unfinished)).await;
+    assert_eq!(
+        (&saved["state"], &saved["has_draft"]),
+        (&"active".into(), &true.into())
+    );
+    let (status, _) = answer(&state, "POST", &activate, nothing()).await;
+    assert!(status.is_client_error(), "{status}");
+
+    // Discarded, it takes with it what the activated version does not have.
+    let mut more = two_nodes.clone();
+    more["trigger_bindings"] = serde_json::json!([
+        { "id": "later", "plugin_key": "core", "action_key": "later" }
+    ]);
+    let more = serde_json::json!({ "description": "New", "definition": more });
+    let saved = send(&state, "PUT", &workflow, more).await;
+    let draft = format!("{workflow}/draft");
+    let stale = format!("{draft}?expected_revision=1");
+    let (status, _) = answer(&state, "DELETE", &stale, nothing()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let reviewed = format!("{draft}?expected_revision={}", saved["revision"]);
+    let discarded = send(&state, "DELETE", &reviewed, nothing()).await;
+    assert_eq!(discarded["definition"], first["definition"]);
+    assert_eq!(discarded["state"], "active");
+    assert!(discarded.get("description").is_none(), "{discarded}");
+    assert_eq!(read(&state, &workflow).await, discarded);
+    assert_eq!(send(&state, "DELETE", &draft, nothing()).await, discarded);
+    assert_eq!(version_of_a_run(&state).await, in_use);
+
+    send(&state, "PUT", &workflow, save("Second", &two_nodes)).await;
+    let activated = send(&state, "POST", &activate, nothing()).await;
+    assert!(activated.get("has_draft").is_none(), "{activated}");
+    let shown = read(&state, &active).await;
+    assert_eq!((shown["name"].as_str(), nodes(&shown)), (Some("Second"), 2));
+    assert!(shown.get("has_draft").is_none(), "{shown}");
+    assert_ne!(version_of_a_run(&state).await, in_use);
+
+    // Turned off, it keeps what was saved last.
+    let saved = send(&state, "PUT", &workflow, save("Third", &one_node)).await;
+    let stale = format!("{deactivate}?expected_revision=1");
+    let (status, _) = answer(&state, "POST", &stale, nothing()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let reviewed = format!("{deactivate}?expected_revision={}", saved["revision"]);
+    let stopped = send(&state, "POST", &reviewed, nothing()).await;
+    assert_eq!(stopped["state"], "inactive");
+    let shown = read(&state, &workflow).await;
+    assert_eq!(shown["state"], "inactive");
+    assert_eq!((shown["name"].as_str(), nodes(&shown)), (Some("Third"), 1));
+    assert!(shown.get("has_draft").is_none(), "{shown}");
+    let (status, _) = request(&state, id, "executions", None, nothing()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = answer(&state, "GET", &active, nothing()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    send(&state, "POST", &deactivate, nothing()).await;
+    send(&state, "DELETE", &draft, nothing()).await;
+    assert_eq!(read(&state, &workflow).await, shown);
+}
+
+fn shown_nodes(shown: &serde_json::Value) -> serde_json::Value {
+    shown["definition"]["nodes"].clone()
 }
 
 #[tokio::test]

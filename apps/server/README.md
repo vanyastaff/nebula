@@ -78,7 +78,9 @@ A workflow that no longer fits has to be changed before it is activated:
 To find these workflows after an upgrade, read the list of workflows of each
 workspace: their `state` is `needs_activation`. `errors` names the first three places to
 check; read the workflow itself (`GET .../workflows/{wf}`) for all of them. Neither read
-starts anything.
+starts anything. An activation publishes what was saved last. If the workflow `has_draft`,
+that is the draft: look at `GET .../workflows/{wf}/active` for the version in use, and
+`DELETE .../workflows/{wf}/draft` if the draft is not to be published.
 
 Their starts answer 422 `workflow-incompatible-build` with all of these places,
 and the log has a warning `workflow does not carry over to this build`. Where the
@@ -86,6 +88,11 @@ workflow no longer fits, the answer names only those places, so look at the othe
 components that it uses too. A webhook answers 500, and most providers send such a
 call again. An event that arrives from a resource waits about a day for the
 activation.
+
+Version 0.45 and older do not know drafts. They show the activated version instead, and a
+save or an activation there replaces the draft, without a conflict. So do not edit
+workflows while a server of such a version still answers. Before a rollback to one,
+activate the drafts or keep a copy of them.
 
 An execution that was running or waiting on the old build goes on under the new one,
 if its workflow would start there. A worker of the new build takes it over when

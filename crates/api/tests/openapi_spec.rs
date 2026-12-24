@@ -828,6 +828,21 @@ async fn selected_operations_publish_expected_permissions() {
             "workflows:delete",
         ),
         (
+            "get",
+            "/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/active",
+            "workflows:read",
+        ),
+        (
+            "post",
+            "/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/deactivate",
+            "workflows:write",
+        ),
+        (
+            "delete",
+            "/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/draft",
+            "workflows:write",
+        ),
+        (
             "post",
             "/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/execute",
             "workflows:execute",

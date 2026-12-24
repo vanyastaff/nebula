@@ -69,6 +69,10 @@ pub fn router() -> OpenApiRouter<AppState> {
             routes!(workflow::get_workflow),
         ))
         .routes(access::protected(
+            Permission::WorkflowRead,
+            routes!(workflow::get_active_workflow),
+        ))
+        .routes(access::protected(
             Permission::WorkflowWrite,
             routes!(workflow::create_workflow),
         ))
@@ -79,6 +83,14 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(access::protected(
             Permission::WorkflowWrite,
             routes!(workflow::activate_workflow),
+        ))
+        .routes(access::protected(
+            Permission::WorkflowWrite,
+            routes!(workflow::deactivate_workflow),
+        ))
+        .routes(access::protected(
+            Permission::WorkflowWrite,
+            routes!(workflow::discard_workflow_draft),
         ))
         .routes(access::protected(
             Permission::WorkflowWrite,

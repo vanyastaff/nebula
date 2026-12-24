@@ -109,7 +109,7 @@ pub enum WorkflowStartError {
     /// No active workflow exists in the authenticated scope.
     #[error("workflow not found")]
     MissingWorkflow,
-    /// The published version is a draft or legacy version without activation pins.
+    /// No version of the workflow is activated, or its author turned it off.
     #[error("workflow has no exact activation")]
     WorkflowNotActivated,
     /// The stored activation and exact checked plan identities disagree.

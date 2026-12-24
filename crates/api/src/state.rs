@@ -24,8 +24,11 @@ use nebula_tenancy::{
 use tokio::sync::RwLock;
 
 use crate::{
-    config::JwtSecret, domain::auth::backend::AuthBackend, error::ApiError,
-    middleware::IdempotencyStore, transport::webhook::WebhookTransport,
+    config::JwtSecret,
+    domain::{auth::backend::AuthBackend, workflow::stored::StoredWorkflow},
+    error::ApiError,
+    middleware::IdempotencyStore,
+    transport::webhook::WebhookTransport,
 };
 
 fn classify_workflow_read_error(error: nebula_storage_port::StorageError) -> ApiError {
@@ -715,94 +718,47 @@ impl AppState {
         }
     }
 
-    /// Read a workflow's stored definition for the caller's tenant, or
-    /// `None` if absent. The spec-16 split stores the definition on the
-    /// highest-numbered published version record, read through a freshly
-    /// bound decorator pair keyed by `scope`.
-    pub(crate) async fn workflow_definition_scoped(
+    /// Read what is stored of a workflow, or `None` if the caller's tenant has
+    /// no such workflow. The workflow row and its versions are read through a
+    /// freshly bound `nebula-tenancy` decorator pair keyed by `scope` (the
+    /// confused-deputy boundary is the decorator, bound per request).
+    ///
+    /// The row carries no definition (spec-16 split), so a row without a
+    /// version is treated as absent, which preserves the caller-visible
+    /// "exists ⇒ has a definition" invariant.
+    pub(crate) async fn stored_workflow_scoped(
         &self,
         scope: &Scope,
         id: nebula_core::id::WorkflowId,
-    ) -> Result<Option<serde_json::Value>, ApiError> {
-        Ok(self
-            .workflow_published_version_scoped(scope, id)
-            .await?
-            .map(|version| version.definition))
-    }
-
-    /// Read the published workflow-version row for the caller's tenant, its
-    /// definition in the current document format. A definition that cannot be
-    /// moved to that format is returned as it is stored, so that its author can
-    /// see and repair it.
-    pub(crate) async fn workflow_published_version_scoped(
-        &self,
-        scope: &Scope,
-        id: nebula_core::id::WorkflowId,
-    ) -> Result<Option<WorkflowVersionRecord>, ApiError> {
+    ) -> Result<Option<StoredWorkflow>, ApiError> {
         let rows = ScopedWorkflowStore::new(Arc::clone(&self.workflow_store), scope.clone());
         let versions = ScopedWorkflowVersionStore::new(
             Arc::clone(&self.workflow_version_store),
             scope.clone(),
         );
-        let id_str = id.to_string();
-        let Some(_row) = rows
-            .get(scope, &id_str)
-            .await
-            .map_err(classify_workflow_read_error)?
-        else {
-            return Ok(None);
-        };
-        let mut published = versions
-            .get_published(scope, &id_str)
-            .await
-            .map_err(classify_workflow_read_error)?;
-        if let Some(version) = &mut published
-            && let Err(error) = nebula_workflow::upgrade_document(&mut version.definition)
-        {
-            tracing::warn!(workflow_id = %id, %error, "stored workflow keeps its old format");
-        }
-        Ok(published)
-    }
-
-    /// Read a workflow's revision and published version, or `None` if absent,
-    /// scoped to the caller's tenant. The workflow row + its published
-    /// version's definition are read through a freshly bound
-    /// `nebula-tenancy` decorator pair keyed by `scope` (the
-    /// confused-deputy boundary is the decorator, bound per request). The
-    /// row carries no definition (spec-16 split), so a row with no
-    /// published version is treated as absent — preserving the
-    /// caller-visible "exists ⇒ has a definition" invariant.
-    pub(crate) async fn workflow_with_version_scoped(
-        &self,
-        scope: &Scope,
-        id: nebula_core::id::WorkflowId,
-    ) -> Result<Option<(u64, WorkflowVersionRecord)>, ApiError> {
-        let rows = ScopedWorkflowStore::new(Arc::clone(&self.workflow_store), scope.clone());
-        let id_str = id.to_string();
         let Some(row) = rows
-            .get(scope, &id_str)
+            .get(scope, &id.to_string())
             .await
             .map_err(classify_workflow_read_error)?
         else {
             return Ok(None);
         };
-        Ok(self
-            .workflow_published_version_scoped(scope, id)
-            .await?
-            .map(|published| (row.version, published)))
+        StoredWorkflow::read(&versions, scope, &row)
+            .await
+            .map_err(classify_workflow_read_error)
     }
 
     /// Persist a workflow definition with optimistic concurrency, as a
     /// **single atomic unit of work** via
-    /// [`WorkflowStore::save_with_published_version`], scoped to the
+    /// [`WorkflowStore::save_with_version`], scoped to the
     /// caller's tenant.
     ///
     /// Spec-16 splits the workflow row from its version records and a
-    /// row's definition lives on its published version — so a row without
-    /// a published version is invisible to every reader ("the workflow
-    /// vanished"). This commits the row and its published version
-    /// together (one DB transaction per SQL backend, one mutex-guarded
-    /// section in-memory) — both land or neither does. The atomic unit
+    /// row's definition lives on its versions — so a row without a version
+    /// is invisible to every reader ("the workflow vanished"). This commits
+    /// the row and its version together (one DB transaction per SQL
+    /// backend, one mutex-guarded section in-memory) — both land or neither
+    /// does. The atomic unit
     /// runs through a freshly bound `ScopedWorkflowStore`, so it commits
     /// into the caller's real tenant `scope` and the decorator rebinds
     /// the embedded record scope to it (a forged cross-tenant record
@@ -810,7 +766,9 @@ impl AppState {
     ///
     /// `version == 0` creates the workflow row at version 1 plus version
     /// record #1; otherwise it CAS-bumps the row counter to `version + 1`
-    /// and appends the new published version record. A CAS miss maps to
+    /// and appends the new version record. A `published` version replaces the
+    /// one that starts use; without the mark it is a draft beside it. A CAS
+    /// miss maps to
     /// [`ApiError::Conflict`] with the exact message the legacy handler
     /// produced, so callers stay byte-identical.
     pub(crate) async fn workflow_save_scoped(
@@ -818,6 +776,7 @@ impl AppState {
         scope: &Scope,
         id: nebula_core::id::WorkflowId,
         version: u64,
+        published: bool,
         definition: serde_json::Value,
     ) -> Result<(), ApiError> {
         let rows = ScopedWorkflowStore::new(Arc::clone(&self.workflow_store), scope.clone());
@@ -837,7 +796,7 @@ impl AppState {
             (next, u32::try_from(next).unwrap_or(u32::MAX), Some(version))
         };
 
-        rows.save_with_published_version(
+        rows.save_with_version(
             scope,
             nebula_storage_port::dto::WorkflowRecord {
                 id: id_str.clone(),
@@ -849,7 +808,7 @@ impl AppState {
                 activation: None,
                 workflow_id: id_str,
                 number: ver_number,
-                published: true,
+                published,
                 pinned: false,
                 definition,
             },
@@ -893,8 +852,8 @@ impl AppState {
     }
 
     /// List workflows for the caller's tenant with pagination, ordered
-    /// by `(created_at, id)`. Rows + each row's published definition are
-    /// read through a freshly bound decorator pair, so the listing is the
+    /// by `(created_at, id)`. Rows and their versions are read through a
+    /// freshly bound decorator pair, so the listing is the
     /// caller's tenant only. The spec-16 split has no `created_at` column,
     /// so the ordering is reconstructed from the definition JSON's
     /// `created_at` via the dual-format [`extract_timestamp`] helper
@@ -907,7 +866,7 @@ impl AppState {
         scope: &Scope,
         offset: usize,
         limit: usize,
-    ) -> Result<Vec<(nebula_core::id::WorkflowId, WorkflowVersionRecord)>, ApiError> {
+    ) -> Result<Vec<(nebula_core::id::WorkflowId, StoredWorkflow)>, ApiError> {
         let rows_store = ScopedWorkflowStore::new(Arc::clone(&self.workflow_store), scope.clone());
         let versions = ScopedWorkflowVersionStore::new(
             Arc::clone(&self.workflow_version_store),
@@ -917,16 +876,15 @@ impl AppState {
             .list(scope)
             .await
             .map_err(|e| ApiError::Internal(format!("Failed to list workflows: {e}")))?;
-        let mut out: Vec<(nebula_core::id::WorkflowId, i64, WorkflowVersionRecord)> =
+        let mut out: Vec<(nebula_core::id::WorkflowId, i64, StoredWorkflow)> =
             Vec::with_capacity(listed.len());
         for row in listed {
-            let Some(published) = versions
-                .get_published(scope, &row.id)
+            let Some(stored) = StoredWorkflow::read(&versions, scope, &row)
                 .await
                 .map_err(|e| ApiError::Internal(format!("Failed to list workflows: {e}")))?
             else {
-                // A row with no published version has no definition to
-                // surface (mirrors `workflow_with_version`).
+                // A row with no version has no definition to surface (mirrors
+                // `stored_workflow_scoped`).
                 continue;
             };
             let wid = nebula_core::id::WorkflowId::parse(&row.id).map_err(|e| {
@@ -939,11 +897,11 @@ impl AppState {
             // shape — a plain `as_i64` would coerce every RFC3339 row to 0
             // and collapse the sort to id-only.
             let created = crate::domain::workflow::handler::extract_timestamp(
-                &published.definition,
+                &stored.saved.definition,
                 "created_at",
             )
             .unwrap_or(0);
-            out.push((wid, created, published));
+            out.push((wid, created, stored));
         }
         // Contract: ORDER BY created_at, id.
         out.sort_by(|a, b| {
@@ -954,7 +912,7 @@ impl AppState {
             .into_iter()
             .skip(offset)
             .take(limit)
-            .map(|(id, _, published)| (id, published))
+            .map(|(id, _, stored)| (id, stored))
             .collect())
     }
 

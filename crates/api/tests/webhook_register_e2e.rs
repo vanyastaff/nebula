@@ -568,6 +568,77 @@ async fn register_cross_scope_returns_404() {
     );
 }
 
+/// The calls of a webhook start the activated version, so its trigger has to be
+/// in that one, whatever a draft beside it says.
+#[tokio::test]
+async fn register_finds_the_trigger_in_the_activated_version_not_in_a_draft() {
+    let (mut state, ..) = build_full_state().await;
+    let (stored, handles) = common::create_state_with_port_handles().await;
+    let workflow_id = WorkflowId::new();
+    let definition = common::make_valid_workflow_definition(&workflow_id);
+    handles.seed_workflow(workflow_id, definition.clone()).await;
+    let activation = stored.workflow_activation.as_ref().expect("activation");
+    let definition = nebula_workflow::WorkflowDefinition::from_document(definition);
+    let definition = definition.expect("a workflow");
+    activation
+        .activate(&scope_a(), workflow_id, 1, definition)
+        .await
+        .expect("activate");
+    handles.replace_activated_definition(workflow_definition_with_binding(workflow_id, "in-use"));
+    let id = workflow_id.to_string();
+    let row = WorkflowRecord {
+        id: id.clone(),
+        scope: scope_a(),
+        version: 3,
+        slug: id.clone(),
+    };
+    let draft = WorkflowVersionRecord {
+        activation: None,
+        workflow_id: id.clone(),
+        number: 3,
+        published: false,
+        pinned: false,
+        definition: workflow_definition_with_binding(workflow_id, "in-draft"),
+    };
+    stored
+        .workflow_store
+        .save_with_version(&scope_a(), row, draft, Some(2))
+        .await
+        .expect("save a draft");
+    state.workflow_store = stored.workflow_store;
+    state.workflow_version_store = stored.workflow_version_store;
+
+    for (trigger_id, found) in [("in-draft", false), ("in-use", true)] {
+        let body = RegisterWebhookRequest {
+            workflow_id: id.clone(),
+            trigger_id: trigger_id.to_owned(),
+            provider: "generic".to_owned(),
+            replay_window_secs: None,
+            timestamp_header: None,
+            provider_config: None,
+            rate_limit_per_minute: None,
+        };
+        let answer = register_webhook(
+            State(state.clone()),
+            Extension(dummy_user()),
+            Extension(tenant_for_scope_a()),
+            Path((TEST_ORG_A.to_owned(), TEST_WS_A.to_owned())),
+            ApiJson(body),
+        )
+        .await;
+        let status = match answer {
+            Ok((status, _)) => status,
+            Err(error) => error.to_problem_details().0,
+        };
+        let expected = if found {
+            StatusCode::CREATED
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(status, expected, "{trigger_id}");
+    }
+}
+
 /// Inline provider authority is rejected before credential mint or either
 /// webhook persistence write. This keeps `provider_config` from becoming an
 /// ungoverned second secret store.

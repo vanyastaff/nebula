@@ -111,8 +111,13 @@ delegates to `WorkflowActivationService`, compiles against the frozen plugin reg
 installs exact plan/flavor revisions, and publishes the immutable version by CAS.
 Invalid definitions return structured RFC 9457 diagnostics, and so does a workflow with
 a slot that holds nothing it can run with: `errors` names each node and slot. Neither
-`/validate` nor activation stops at the first one. Seam:
-`crates/api/src/domain/workflow/handler.rs` — `activate_workflow`.
+`/validate` nor activation stops at the first one. A save over an activated
+workflow is a draft: `has_draft` is `true`, starts go on using the activated version
+(`GET .../workflows/:id/active`), and an activation publishes what was saved last.
+`DELETE .../workflows/:id/draft` goes back to the activated version, and
+`POST .../workflows/:id/deactivate` turns the workflow off and keeps what was saved.
+Seams: `crates/api/src/domain/workflow/handler.rs` — `activate_workflow`,
+`crates/api/src/domain/workflow/stored.rs` — `StoredWorkflow`.
 - **[L2-§13 step 3]** Execution start (`POST /api/v1/workflows/:id/executions`)
 and `/execute` delegate to `WorkflowStartService`. A successful start atomically
 persists the execution, exact contract bundle, and Start command, then returns
@@ -1132,10 +1137,13 @@ above for the enforcement guarantee.
 | `DELETE` | `/api/v1/orgs/{org}/service-accounts/{sa}`                                | Delete service account `(honest 501)`                                      |
 | `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/workflows`                            | List workflows (tenant-scoped)                                             |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows`                            | Create workflow (§13 step 1)                                               |
-| `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}`                       | Get workflow by ID                                                         |
-| `PUT`    | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}`                       | Update workflow                                                            |
+| `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}`                       | Get what was saved last of a workflow                                      |
+| `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/active`                | Get the activated version, the one that starts use                         |
+| `PUT`    | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}`                       | Save a workflow; a draft if a version is activated                         |
 | `DELETE` | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}`                       | Delete workflow                                                            |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/activate`              | Compile, install exact revisions, and publish by CAS (§13 step 2)           |
+| `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/deactivate`            | Turn a workflow off; what was saved stays                                  |
+| `DELETE` | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/draft`                 | Discard the draft and go back to the activated version                     |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/execute`               | Trigger workflow execution — 202 Accepted (§13 step 3)                     |
 | `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/executions`            | Execution history of a workflow (cursor, status/time filters)              |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/executions`            | Start execution — 202 Accepted (§13 step 3)                                |

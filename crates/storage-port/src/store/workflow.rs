@@ -69,12 +69,15 @@ pub trait WorkflowStore: Send + Sync + std::fmt::Debug {
         expected_version: u64,
     ) -> Result<(), StorageError>;
 
-    /// Atomically persist a workflow row **and** its published version as
-    /// one unit of work (spec-16: a workflow's definition lives on its
-    /// version records, so a row without a published version is invisible
-    /// to every reader — "the workflow vanished"). Splitting the row write
-    /// and the version write into two awaits leaves that orphan window on
-    /// any partial failure; this method closes it.
+    /// Atomically persist a workflow row **and** a version of it as one unit
+    /// of work (spec-16: a workflow's definition lives on its version records,
+    /// so a row without a version is invisible to every reader — "the workflow
+    /// vanished"). Splitting the row write and the version write into two
+    /// awaits leaves that orphan window on any partial failure; this method
+    /// closes it.
+    ///
+    /// A version that is not published is a draft beside the published one. It
+    /// changes nothing for starts.
     ///
     /// - `expected_version == None` — **create**: insert `row` and
     ///   `version` together. Either both land or neither does.
@@ -86,7 +89,7 @@ pub trait WorkflowStore: Send + Sync + std::fmt::Debug {
     /// Atomicity is per backend: one SQL transaction for SQLite/Postgres,
     /// one mutex-guarded critical section for the in-memory store. This is
     /// a real unit of work, not a best-effort/compensation sequence.
-    async fn save_with_published_version(
+    async fn save_with_version(
         &self,
         scope: &Scope,
         row: WorkflowRecord,
@@ -146,8 +149,17 @@ pub trait WorkflowVersionStore: Send + Sync + std::fmt::Debug {
         number: u32,
     ) -> Result<Option<WorkflowVersionRecord>, StorageError>;
 
-    /// Read the published version for a workflow, if one is published.
+    /// Read the published version with the highest number, if one is
+    /// published. It is the one that starts look at.
     async fn get_published(
+        &self,
+        scope: &Scope,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError>;
+
+    /// Read the version with the highest number, if there is one: what was
+    /// saved last, a draft or not.
+    async fn get_latest(
         &self,
         scope: &Scope,
         workflow_id: &str,

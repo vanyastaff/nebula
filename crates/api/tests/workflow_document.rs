@@ -111,6 +111,35 @@ async fn an_older_document_is_read_and_activated_in_the_current_format() {
     );
 }
 
+/// Activated before an update of the server, and edited after it.
+#[tokio::test]
+async fn an_older_activated_version_is_read_in_the_current_format_beside_a_draft() {
+    let (state, handles) = create_state_with_port_handles().await;
+    let id = nebula_core::WorkflowId::new();
+    let current = make_valid_workflow_definition(&id);
+    handles.seed_workflow(id, current).await;
+    let path = format!("/workflows/{id}");
+    let (status, body) = exchange(&state, "POST", &format!("{path}/activate"), json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let older = older_definition(id, &json!({"to": {"type": "literal", "value": "ops"}}));
+    handles.replace_activated_definition(older);
+
+    let (status, saved) = exchange(&state, "PUT", &path, json!({"name": "Edited"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(saved["has_draft"], true);
+    let (status, active) = exchange(&state, "GET", &format!("{path}/active"), Value::Null).await;
+    assert_eq!(status, 200);
+    let definition = &active["definition"];
+    assert_eq!(
+        definition["schema_version"],
+        nebula_workflow::CURRENT_SCHEMA_VERSION
+    );
+    assert_eq!(
+        definition["nodes"][0]["parameters"]["data"],
+        json!({"to": "ops"})
+    );
+}
+
 #[tokio::test]
 async fn an_older_document_that_cannot_be_read_is_repaired_by_new_nodes() {
     let (state, handles) = create_state_with_port_handles().await;

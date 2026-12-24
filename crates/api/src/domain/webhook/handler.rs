@@ -5,7 +5,8 @@
 //!
 //! 1. Scope derivation (server-side; never from the request body).
 //! 2. Ownership validation — `trigger_id` must exist in the workflow's
-//!    `trigger_bindings`, scoped to the caller's tenant.  Cross-scope or absent
+//!    `trigger_bindings`, scoped to the caller's tenant.  Of an activated
+//!    workflow the activated version counts, not a draft.  Cross-scope or absent
 //!    ⇒ 404 (no existence oracle leak).
 //! 3. Credential mint — the authenticated credential command gateway writes
 //!    the `whsec_` secret.
@@ -80,7 +81,7 @@ use crate::{
         (status = 400, description = "Missing or invalid request field.", body = ProblemDetails),
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
-        (status = 404, description = "Workflow or trigger_id not found in this scope.", body = ProblemDetails),
+        (status = 404, description = "Workflow or trigger_id not found in this scope, or only a draft of an activated workflow has the trigger.", body = ProblemDetails),
         (status = 422, description = "Provider configuration is semantically invalid, contains inline authority, or produced a handler whose policy is not `Required`.", body = ProblemDetails),
         (status = 503, description = "Webhook transport, trigger store, credential service, or secret resolver not configured.", body = ProblemDetails),
     ),
@@ -154,9 +155,11 @@ pub async fn register_webhook(
 
     // ── Step 2: ownership — validate trigger_id under scope ─────────────────
     //
-    // The workflow must exist in this scope; the trigger_id must appear in its
-    // trigger_bindings.  A cross-scope or absent result is 404 — we never
-    // disclose whether the workflow exists in another scope.
+    // The workflow must exist in this scope; the trigger_id must appear in the
+    // trigger_bindings of the version that its calls start.  A draft beside an
+    // activated version does not count: its trigger would start the activated
+    // one.  A cross-scope or absent result is 404 — we never disclose whether
+    // the workflow exists in another scope.
     let workflow_id_parsed = nebula_core::WorkflowId::parse(&body.workflow_id).map_err(|_| {
         ApiError::NotFound(format!(
             "workflow_id {:?} not found in this scope",
@@ -164,8 +167,8 @@ pub async fn register_webhook(
         ))
     })?;
 
-    let definition_value = state
-        .workflow_definition_scoped(&scope, workflow_id_parsed)
+    let stored = state
+        .stored_workflow_scoped(&scope, workflow_id_parsed)
         .await?
         .ok_or_else(|| {
             ApiError::NotFound(format!(
@@ -177,18 +180,20 @@ pub async fn register_webhook(
     // Parse the definition to extract trigger_bindings.  A parse failure is
     // not a 500: the binding cannot be verified, so we refuse it as "trigger not
     // found".
-    let definition = WorkflowDefinition::from_document(definition_value).map_err(|e| {
-        tracing::warn!(
-            target: "nebula::api::webhook::register",
-            error = %e,
-            workflow_id = %body.workflow_id,
-            "failed to parse workflow definition for trigger ownership check"
-        );
-        ApiError::NotFound(format!(
-            "trigger_id {:?} not found in workflow {:?}",
-            body.trigger_id, body.workflow_id
-        ))
-    })?;
+    let version = stored.activated().unwrap_or(&stored.saved);
+    let definition =
+        WorkflowDefinition::from_document(version.definition.clone()).map_err(|e| {
+            tracing::warn!(
+                target: "nebula::api::webhook::register",
+                error = %e,
+                workflow_id = %body.workflow_id,
+                "failed to parse workflow definition for trigger ownership check"
+            );
+            ApiError::NotFound(format!(
+                "trigger_id {:?} not found in workflow {:?}",
+                body.trigger_id, body.workflow_id
+            ))
+        })?;
 
     let trigger_found = definition
         .trigger_bindings

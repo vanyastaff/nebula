@@ -552,7 +552,7 @@ This is the **minimum bar** for “we did not break the product direction.” Ex
 
 1. **[L2]** **Define and persist** a workflow through the API — definition **round-trips**.
    Seam: `crates/api/src/domain/workflow/handler.rs` — `create_workflow`. Test coverage: see `docs/MATURITY.md`.
-2. **[L2]** **Activate** the workflow. Activation runs validation and **rejects** invalid definitions with structured RFC 9457 errors — it does **not** silently flip a flag.
+2. **[L2]** **Activate** the workflow. Activation runs validation and **rejects** invalid definitions with structured RFC 9457 errors — it does **not** silently flip a flag. A later save is a draft beside the activated version and does not stop it.
    Seam: `crates/api/src/domain/workflow/handler.rs` — `activate_workflow`. Test coverage: see `docs/MATURITY.md`.
 3. **[L2]** **Start an execution** (API or equivalent). The persisted row has consistent `status`, monotonic `version`, a real `created_at`, and no `started_at` until runtime control actually starts it. A response that substitutes `created_at` for `started_at` is a wire-contract migration gap, not release-grade semantics. Durable acceptance must also leave recoverable work if the request process dies; the current split `ExecutionStore::create` then `ControlQueue::enqueue` path is a migration gap, not atomic acceptance.
    Current seam: `crates/api/src/domain/execution/handler.rs` — `start_execution`; storage contracts: `crates/storage-port/src/store/execution.rs` and `crates/storage-port/src/store/control_queue.rs`. Test coverage: see `docs/MATURITY.md`.

@@ -65,9 +65,9 @@ pub struct UpdateWorkflowDocumentRequest {
     pub expected_revision: Option<u64>,
 }
 
-/// Whether the saved version of a workflow is activated for this build of the
-/// server. A start can still be refused for another reason, for example because
-/// a resource that the workflow uses was deleted.
+/// Whether a workflow starts on this build of the server. A start can still be
+/// refused for another reason, for example because a resource that the workflow
+/// uses was deleted.
 ///
 /// More states may be added. One that this build does not know reads as
 /// [`Unknown`](Self::Unknown).
@@ -76,13 +76,16 @@ pub struct UpdateWorkflowDocumentRequest {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum WorkflowState {
-    /// The saved version is not activated. It does not start.
+    /// No version is activated. The workflow does not start.
     Inactive,
-    /// The saved version is activated and fits this build.
+    /// A version is activated and fits this build. `has_draft` says whether
+    /// something else was saved since.
     Active,
-    /// The version was activated on another build of the server and does not
-    /// start on this one: something that it uses has changed. `errors` says
-    /// what to check before activating it again.
+    /// The activated version was activated on another build of the server and
+    /// does not start on this one: something that it uses has changed. `errors`
+    /// says what to check in that version. With `has_draft` an activation
+    /// publishes the draft instead, which `POST .../workflows/{wf}/validate`
+    /// checks.
     NeedsActivation,
     /// A state that this build does not know.
     #[serde(other)]
@@ -115,10 +118,16 @@ pub struct WorkflowResponse {
     pub state: Option<WorkflowState>,
 
     /// What to check in a workflow whose `state` is `needs_activation`, in the
-    /// shape that a refused start and a refused activation have. A list of
-    /// workflows gives the first three for each of them.
+    /// shape that a refused start and a refused activation have. The paths are
+    /// places of the activated version, also if a draft was saved since. A list
+    /// of workflows gives the first three for each of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<ValidationFieldError>,
+
+    /// Whether the saved workflow is a draft: it is another one than the
+    /// activated version, which starts use until the draft is activated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_draft: bool,
 }
 
 /// Editable workflow snapshot. Revision is the storage CAS counter, not semver.
@@ -128,18 +137,21 @@ pub struct WorkflowDocumentResponse {
     /// Workflow metadata, flattened for compatibility with metadata-only readers.
     #[serde(flatten)]
     pub workflow: WorkflowResponse,
-    /// Full persisted definition, including server-owned identity fields.
+    /// Full persisted definition, including server-owned identity fields. It is
+    /// the one that was saved last, and the activated one in the answer of
+    /// `GET .../workflows/{wf}/active`.
     pub definition: serde_json::Value,
     /// Revision to supply as `expected_revision` on the next save or activation.
     pub revision: u64,
 }
 
-/// Optional editor revision fence for activation; legacy callers may omit it.
+/// Optional editor revision fence for activation and deactivation; legacy
+/// callers may omit it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
 pub struct ActivateWorkflowParams {
-    /// Activate only the revision the operator reviewed.
+    /// Change only the revision that the operator reviewed.
     #[serde(default)]
     pub expected_revision: Option<u64>,
 }
