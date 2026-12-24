@@ -82,6 +82,12 @@ pub struct ValidationFieldError {
     pub code: String,
     /// Human-readable message. Never the only place a field appears.
     pub detail: String,
+    /// The rule of the form that the value broke, such as `required`.
+    ///
+    /// `code` says that the settings of a node or a trigger do not fit its
+    /// action; this says why, and `detail` is a text to show next to the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
     /// RFC 6901 JSON Pointer into the request body, e.g. `/age`.
     ///
     /// Present for request-level validators, which reject a malformed field in
@@ -103,7 +109,11 @@ pub struct ValidationFieldError {
     /// offending one, so a stored or diffed diagnostic would point somewhere
     /// else; the author-defined key is the identity the author actually edits
     /// in, and it survives reordering. Node keys are restricted to
-    /// `[0-9A-Za-z_.-]`, so a path needs no escaping.
+    /// `[0-9A-Za-z_.-]`, so they need no escaping.
+    ///
+    /// After `/nodes/{key}/parameters` and `/trigger_bindings/{key}/config` the
+    /// rest is an RFC 6901 pointer into the settings themselves, so
+    /// `/nodes/send/parameters/to/0/kind` is the field `/to/0/kind` of the form.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Secret-free description of the contract that was required.
@@ -132,6 +142,7 @@ impl ValidationFieldError {
         Self {
             code: code.into(),
             detail: detail.into(),
+            rule: None,
             pointer: Some(pointer.into()),
             path: None,
             expected: None,

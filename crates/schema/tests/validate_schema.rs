@@ -875,3 +875,22 @@ fn hidden_present_required_empty_emits_single_required() {
     assert_eq!(errors[0].code(), "required");
     assert_eq!(errors[0].path().to_string(), "/secret_slot");
 }
+
+/// A rule without a text of its author has the one of the validator, with the
+/// numbers of the rule in it. It is read next to the field.
+#[test]
+fn a_message_has_the_numbers_of_its_rule() {
+    let schema = Schema::builder()
+        .property(Property::number(field_key!("retries")).max(3))
+        .property(Property::string(field_key!("note")).with_rule(Rule::max_bytes(4)))
+        .build()
+        .unwrap();
+    let values = AuthoredValue::from_data(json!({"retries": 4, "note": "too long"})).unwrap();
+    let report = schema.validate(values).unwrap_err();
+    let mut messages: Vec<_> = report.errors().map(ValidationError::message).collect();
+    messages.sort_unstable();
+    assert_eq!(
+        messages,
+        ["Must be at most 4 bytes", "Value must be at most 3"]
+    );
+}

@@ -12,11 +12,19 @@ use nebula_api::{ApiConfig, AppState, app};
 use tower::ServiceExt;
 
 async fn activate(state: AppState, workflow: nebula_core::WorkflowId) -> axum::response::Response {
+    post(state, workflow, "activate").await
+}
+
+async fn post(
+    state: AppState,
+    workflow: nebula_core::WorkflowId,
+    operation: &str,
+) -> axum::response::Response {
     app::build_app(state, &ApiConfig::for_test())
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(ws_path(&format!("/workflows/{workflow}/activate")))
+                .uri(ws_path(&format!("/workflows/{workflow}/{operation}")))
                 .header("authorization", format!("Bearer {}", create_test_jwt()))
                 .header("x-csrf-token", TEST_CSRF_TOKEN)
                 .header("cookie", TEST_CSRF_COOKIE)
@@ -80,6 +88,46 @@ async fn compilation_diagnostics_are_structured_and_leave_publication_unchanged(
         .unwrap();
     assert_eq!(versions.len(), 1);
     assert!(versions[0].activation.is_none());
+}
+
+/// An editor asks before it activates, and shows both answers in the same way.
+#[tokio::test]
+async fn validation_names_the_field_and_the_rule_as_activation_does() {
+    let (state, stores) = create_state_with_port_handles().await;
+    let workflow = nebula_core::WorkflowId::new();
+    let mut definition = make_valid_workflow_definition(&workflow);
+    definition["nodes"][0]["parameters"] = serde_json::json!({
+        "data": {"to": [{"text": null}]},
+        "sources": [{"path": "/to/0/text", "kind": "expression", "text": " "}],
+    });
+    stores.seed_workflow(workflow, definition).await;
+
+    let ask = async |operation: &str| {
+        let response = post(state.clone(), workflow, operation).await;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        (status, body)
+    };
+    let (status, answer) = ask("validate").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["valid"], false);
+    let [error] = answer["errors"].as_array().unwrap().as_slice() else {
+        panic!("one mistake, one error: {answer}");
+    };
+    assert_eq!(error["path"], "/nodes/step_a/parameters/to/0/text");
+    assert_eq!(
+        error["code"],
+        "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
+    );
+    assert_eq!(error["rule"], "expression.parse");
+    assert_eq!(error["detail"], "the expression is empty");
+
+    let (status, refusal) = ask("activate").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refusal["errors"], answer["errors"]);
 }
 
 #[tokio::test]

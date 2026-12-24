@@ -633,6 +633,36 @@ the choice in `credential_bindings` under the slot's `name`.
 9. Fall back to a JSON editor for an unknown `input.type` or `root.kind`, and
    treat a condition with an unknown `op` like one whose result is unknown.
 
+## Showing the server's errors
+
+`POST .../workflows/{wf}/validate` checks a stored workflow without activating
+it, and activation refuses a workflow with the same list `errors`:
+
+```json
+{
+  "valid": false,
+  "errors": [{
+    "path": "/nodes/send/parameters/to/0/address",
+    "rule": "min_length",
+    "detail": "Must be at least 3 characters",
+    "code": "PLUGIN_PLAN_GRAPH_V1:INVALID_PARAMETER_CONTRACT"
+  }]
+}
+```
+
+- What follows `/nodes/{key}/parameters` or `/trigger_bindings/{key}/config` is
+  the place in the submitted value. With nothing after it, the error is about
+  the whole form.
+- `rule` is the code of the rule that the value broke. Show `detail` next to the
+  field, or a text of your own for a `rule` you know.
+- An entry without `rule` is about the workflow, such as a connection to a node
+  that does not exist.
+- A field with an expression, a template or a reference has no value yet. Its
+  value is checked when the node runs.
+
+A refused credential or resource does not name the field: its entry is about
+the properties as a whole.
+
 ## Compatibility
 
 `version` is `FORM_SCHEMA_VERSION`. Adding an optional member or a new
