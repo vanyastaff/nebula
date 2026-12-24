@@ -7,7 +7,7 @@ use nebula_plugin_postgres::AddressPolicy as DatabaseAddressPolicy;
 
 pub use nebula_plugin_http::AddressPolicy;
 
-/// The setting for `http.api` resources.
+/// The setting for `http.api` and `ai.model` resources, which both speak HTTP.
 pub const HTTP_PRIVATE_NETWORK_ENV: &str = "NEBULA_HTTP_PRIVATE_NETWORK";
 
 /// The setting for `postgres.database` resources.
@@ -21,7 +21,7 @@ pub const POSTGRES_PRIVATE_NETWORK_ENV: &str = "NEBULA_POSTGRES_PRIVATE_NETWORK"
 /// endpoint of a cloud.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceAddresses {
-    /// For `http.api`.
+    /// For `http.api` and `ai.model`.
     pub http: AddressPolicy,
     /// For `postgres.database`.
     pub postgres: DatabaseAddressPolicy,

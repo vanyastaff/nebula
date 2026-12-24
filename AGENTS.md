@@ -14,8 +14,9 @@ it is a starting point, not an exhaustive gate or a claim that those tests passe
 Run package commands from the workspace root unless stated otherwise. These guides add
 only crate-specific rules; everything in this file applies everywhere.
 
-`worker`, `plugin-core`, `plugin-http`, `plugin-postgres`, `plugin-services`, `apps/server`, and
-`apps/worker` have no `AGENTS.md` yet — read their `README.md` where present, otherwise the crate-root docs in
+`worker`, `plugin-ai`, `plugin-core`, `plugin-http`, `plugin-postgres`, `plugin-services`,
+`apps/server`, and `apps/worker` have no `AGENTS.md` yet — read their `README.md` where
+present, otherwise the crate-root docs in
 `src/lib.rs` or `src/main.rs`, plus the invariants below.
 
 ---
@@ -144,7 +145,7 @@ are normal; upward dependencies and undeclared lateral coupling are CI failures.
 
 | Layer | Crates |
 |-------|--------|
-| **API / Surfaces** | `api`, `sdk`, `plugin-http` |
+| **API / Surfaces** | `api`, `sdk`, `plugin-ai`, `plugin-http` |
 | **Exec** | `engine`, `worker`, `storage`, `storage-loom-probe` |
 | **Business** | `resource`, `action`, `plugin`, `plugin-core`, `plugin-postgres`, `plugin-services`, `tenancy` |
 | **Core / shared-infra** | `api-contract`, `component`, `core`, `validator`, `expression`, `workflow`, `execution`, `schema`, `metadata`, `storage-port`, `credential` |
@@ -186,7 +187,8 @@ architecture change, not a refactor.
 - **Plugins are statically linked, trusted in-process adapters** (ADR-0091); WASM/process
   isolation is a non-goal (canon §12.6). `nebula-plugin-core` (Business) is the
   first-party `core` plugin built on `action`/`plugin`. `nebula-plugin-http` is the
-  first-party `http` plugin; it uses the SDK's HTTP adapter, so it sits above the SDK.
+  first-party `http` plugin and `nebula-plugin-ai` the `ai` plugin; both use the SDK's
+  HTTP adapter, so they sit above the SDK.
   `nebula-plugin-services` (Business) holds the `github`, `google`, `microsoft` and
   `slack` plugins, each with the credential type of its service. `nebula-plugin-postgres`
   (Business) is the `postgres` plugin: a database as a resource, written on `resource` directly.

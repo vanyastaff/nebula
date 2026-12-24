@@ -130,8 +130,17 @@ where
 /// tables.
 pub struct Authorize<'a> {
     headers: &'a mut HeaderMap,
-    /// The header [`api_key`](Self::api_key) fills.
-    api_key_header: &'a HeaderName,
+    /// Where [`api_key`](Self::api_key) puts the key.
+    api_key_place: &'a ApiKeyPlace,
+}
+
+/// Where the transport's provider reads an API key.
+#[derive(Clone, Debug)]
+pub(super) enum ApiKeyPlace {
+    /// The key alone, in this header.
+    Header(HeaderName),
+    /// `Authorization: Bearer <key>`.
+    Bearer,
 }
 
 impl std::fmt::Debug for Authorize<'_> {
@@ -177,10 +186,10 @@ fn sensitive(value: &str) -> Result<HeaderValue, OperationError> {
 }
 
 impl<'a> Authorize<'a> {
-    pub(super) fn new(headers: &'a mut HeaderMap, api_key_header: &'a HeaderName) -> Self {
+    pub(super) fn new(headers: &'a mut HeaderMap, api_key_place: &'a ApiKeyPlace) -> Self {
         Self {
             headers,
-            api_key_header,
+            api_key_place,
         }
     }
 
@@ -243,8 +252,9 @@ impl<'a> Authorize<'a> {
         self.insert_api_key(name, guard)
     }
 
-    /// The token as the value of the header the transport names
-    /// ([`HttpTransport::with_api_key_header`]), `X-API-Key` by default: for a
+    /// The token where the transport says: as the value of the header it names
+    /// ([`HttpTransport::with_api_key_header`]), `X-API-Key` by default, or as
+    /// a bearer token ([`HttpTransport::with_api_key_as_bearer`]). For a
     /// resource whose configuration, not its code, knows the provider.
     ///
     /// # Errors
@@ -255,7 +265,10 @@ impl<'a> Authorize<'a> {
         &mut self,
         guard: Option<&CredentialGuard<SecretToken>>,
     ) -> Result<(), OperationError> {
-        self.insert_api_key(self.api_key_header.clone(), guard)
+        match self.api_key_place {
+            ApiKeyPlace::Header(name) => self.insert_api_key(name.clone(), guard),
+            ApiKeyPlace::Bearer => self.bearer(guard),
+        }
     }
 
     fn insert_api_key(
@@ -289,8 +302,8 @@ mod tests {
         fill: impl FnOnce(&mut Authorize<'_>) -> Result<(), OperationError>,
     ) -> Result<HeaderMap, OperationError> {
         let mut headers = HeaderMap::new();
-        let api_key_header = HeaderName::from_static("x-configured-key");
-        fill(&mut Authorize::new(&mut headers, &api_key_header))?;
+        let place = ApiKeyPlace::Header(HeaderName::from_static("x-configured-key"));
+        fill(&mut Authorize::new(&mut headers, &place))?;
         Ok(headers)
     }
 

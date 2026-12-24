@@ -8,7 +8,10 @@ use nebula_resource::{ConfigFingerprint, Error, ResourceConfig};
 use reqwest::{Url, header::HeaderValue};
 use serde::Deserialize;
 
-use super::address::{AddressPolicy, PublicResolver, literal_address};
+use super::{
+    address::{AddressPolicy, PublicResolver, literal_address},
+    auth::ApiKeyPlace,
+};
 
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
@@ -351,7 +354,7 @@ struct TransportInner {
 #[derive(Clone)]
 pub struct HttpTransport {
     inner: Arc<TransportInner>,
-    api_key_header: HeaderName,
+    api_key_place: ApiKeyPlace,
 }
 
 impl HttpTransport {
@@ -408,7 +411,7 @@ impl HttpTransport {
                     max_stream_bytes: config.max_stream_bytes,
                 },
             }),
-            api_key_header: DEFAULT_API_KEY_HEADER,
+            api_key_place: ApiKeyPlace::Header(DEFAULT_API_KEY_HEADER),
         })
     }
 
@@ -420,13 +423,24 @@ impl HttpTransport {
     ///
     /// A permanent [`Error`] when `name` is no header name.
     pub fn with_api_key_header(mut self, name: &str) -> Result<Self, Error> {
-        self.api_key_header = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| refused("the api key header is not a valid header name"))?;
+        self.api_key_place = ApiKeyPlace::Header(
+            HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| refused("the api key header is not a valid header name"))?,
+        );
         Ok(self)
     }
 
-    pub(super) fn api_key_header(&self) -> &HeaderName {
-        &self.api_key_header
+    /// Has [`Authorize::api_key`](super::Authorize::api_key) send the key as
+    /// `Authorization: Bearer <key>`, for a resource whose configuration says
+    /// that its provider reads it there.
+    #[must_use]
+    pub fn with_api_key_as_bearer(mut self) -> Self {
+        self.api_key_place = ApiKeyPlace::Bearer;
+        self
+    }
+
+    pub(super) fn api_key_place(&self) -> &ApiKeyPlace {
+        &self.api_key_place
     }
 
     pub(super) fn client(&self) -> &reqwest::Client {

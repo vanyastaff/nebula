@@ -603,6 +603,18 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A model can fill in fields.** The new plugin `ai` (`nebula-plugin-ai`) is linked
+  into the server and the worker.
+  - `ai.model` is the resource: a model behind the interface of Anthropic or of
+    OpenAI, which many other services and local servers offer too, with at most one
+    credential.
+  - `ai.ask` is the action: instructions, a context and the fields to fill in, with
+    the kinds and limits of the form of `core.ask`. The answer passes the check that
+    the answer of a person passes. If it does not fit, the model is told why and
+    asked again, three times in all.
+  - An answer is recorded, so a run that goes on after a crash does not ask again.
+- `HttpTransport::with_api_key_as_bearer` of the SDK sends an API key as a bearer
+  token, for a resource whose configuration says that its provider reads it there.
 - **A run says what it waits for.** In `GET .../executions/{exec}` a node that is
   `waiting` has `wait`: its `kind` (`timer`, `webhook`, `question` or `execution`),
   `until` if the wait ends by itself, and `question_id` for a question.

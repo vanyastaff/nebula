@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use nebula_core::ArtifactSetDigest;
 use nebula_plugin::{FrozenPluginRegistry, PluginRegistry, ResolvedPlugin, RuntimeContractVersion};
+use nebula_plugin_ai::AiPlugin;
 use nebula_plugin_core::CorePlugin;
 use nebula_plugin_http::HttpPlugin;
 use nebula_plugin_postgres::PostgresPlugin;
@@ -64,6 +65,9 @@ impl CoreRelease {
         )?));
         plugins.push(Arc::new(ResolvedPlugin::from(
             PostgresPlugin::try_new()?.connecting_to(addresses.postgres),
+        )?));
+        plugins.push(Arc::new(ResolvedPlugin::from(
+            AiPlugin::try_new()?.connecting_to(addresses.http),
         )?));
         let mut registry = PluginRegistry::new();
         for plugin in &plugins {
