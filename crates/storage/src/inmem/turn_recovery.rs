@@ -1,5 +1,5 @@
 use nebula_storage_port::{
-    FencingToken, Scope, StorageError,
+    ExecutionListingStatus, FencingToken, MicrosInstant, Scope, StorageError,
     store::{RecoverableTurn, RecoverableTurnPage, RecoveryTurnAcceptance, RecoveryTurnHandoff},
 };
 
@@ -38,6 +38,7 @@ pub(super) fn list(
     }
     let state = inner.lock();
     let now = clock.now();
+    let now_micros = MicrosInstant::floor(now);
     let limit = usize::try_from(limit)
         .map_err(|_| StorageError::Internal("recovery limit is invalid".into()))?;
     let lower = after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
@@ -47,7 +48,13 @@ pub(super) fn list(
         .filter_map(|(id, marker)| {
             let row = state.rows.get(id)?;
             let execution = id.parse().ok()?;
-            (row.scope == marker.scope
+            let has_work = match row.listing.status() {
+                ExecutionListingStatus::Created | ExecutionListingStatus::Running => true,
+                ExecutionListingStatus::Paused => row.due_at().is_some_and(|due| due <= now_micros),
+                _ => false,
+            };
+            (has_work
+                && row.scope == marker.scope
                 && after.is_none_or(|after| id.as_str() > after)
                 && execution_matches_live_flavor(&state.revision_catalog, execution, flavor))
             .then_some(id)
@@ -136,15 +143,18 @@ pub(super) fn accept(
             .checked_add_signed(duration)
             .ok_or_else(|| StorageError::Internal("recovery deadline is invalid".into()))?;
         // The observation is the only fallible write; it lands first so a
-        // failure leaves lease and marker untouched.
-        let payload = crate::control_turn::recovered_turn_payload(
-            marker.source,
-            marker.queue_id,
-            marker.generation,
-            generation,
-            now,
-        )?;
-        super::control_turn::append_observation(&mut state, handoff.execution_id(), payload)?;
+        // failure leaves lease and marker untouched. Nobody lost the turn of a
+        // paused execution, its time has come.
+        if row.listing.status() != ExecutionListingStatus::Paused {
+            let payload = crate::control_turn::recovered_turn_payload(
+                marker.source,
+                marker.queue_id,
+                marker.generation,
+                generation,
+                now,
+            )?;
+            super::control_turn::append_observation(&mut state, handoff.execution_id(), payload)?;
+        }
         let super::execution::State {
             rows,
             accepted_turns,

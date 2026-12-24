@@ -21,7 +21,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
-use support::{Admitted, Backend, Calls, EffectObservations};
+use support::{Admitted, Backend, Calls, EffectObservations, FirstCall};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -240,7 +240,7 @@ async fn assert_completed(backend: &Backend, admitted: &Admitted) {
     .expect("startup discovery must recover accepted execution without a queue message");
 }
 
-async fn wait_for_effect_completion(backend: &Backend, admitted: &Admitted) {
+async fn wait_for_completion(backend: &Backend, admitted: &Admitted) {
     let execution = admitted.id.to_string();
     let ports = backend.ports();
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -262,7 +262,7 @@ async fn wait_for_effect_completion(backend: &Backend, admitted: &Admitted) {
         }
     })
     .await
-    .expect("recovered remote effect must complete through the accepted-turn marker");
+    .expect("a worker must go on with the execution through its accepted-turn marker");
 }
 
 /// Who goes on with the turn that a worker has lost.
@@ -411,7 +411,7 @@ async fn remote_effect_restart(kind: &str) {
     let (worker, weak) = support::effect_worker(ports, &observations);
     let shutdown = CancellationToken::new();
     let task = worker.spawn(shutdown.clone());
-    wait_for_effect_completion(&backend, &admitted).await;
+    wait_for_completion(&backend, &admitted).await;
 
     let recovered = recovered_ledger
         .read_occurrence(&EffectOccurrenceKey::new(
@@ -520,4 +520,208 @@ async fn sqlite_worker_preserves_remote_effect_identity_across_recovery() {
 #[tokio::test]
 async fn postgres_worker_preserves_remote_effect_identity_across_recovery() {
     remote_effect_restart("postgres").await;
+}
+
+async fn read_state(backend: &Backend, admitted: &Admitted) -> nebula_execution::ExecutionState {
+    let record = backend
+        .ports()
+        .stores
+        .execution
+        .get(&admitted.scope, &admitted.id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::from_slice(&serde_json::to_vec(&record.state).unwrap()).unwrap()
+}
+
+/// Executions that wait, for a timer or for their next attempt, do not keep a
+/// worker from starting others.
+async fn waiting_executions_leave_room(kind: &str) {
+    let Some(backend) = Backend::new(kind).await else {
+        return;
+    };
+    let calls = Arc::new(Calls::default());
+    let hour = Duration::from_hours(1);
+    let mut waiting = Vec::new();
+    for first in [FirstCall::WaitFor(hour), FirstCall::Fail(hour)] {
+        for _ in 0..support::SMALL_WORKER_SLOTS {
+            waiting.push(support::admit_with(backend.ports(), &calls, Some(first), None).await);
+        }
+    }
+    let quick = support::admit_with(backend.ports(), &calls, None, None).await;
+    let shutdown = CancellationToken::new();
+    let task = support::small_worker(backend.ports(), &calls).spawn(shutdown.clone());
+
+    assert_completed(&backend, &quick).await;
+    for admitted in &waiting {
+        let state = read_state(&backend, admitted).await;
+        assert_eq!(state.status, nebula_execution::ExecutionStatus::Paused);
+        assert!(state.completed_at.is_none());
+    }
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+}
+
+/// They go on when their time has come, each where it stopped.
+async fn waiting_executions_go_on(kind: &str) {
+    let Some(backend) = Backend::new(kind).await else {
+        return;
+    };
+    let calls = Arc::new(Calls::default());
+    let while_away = support::SMALL_WORKER_LONG_WAIT + Duration::from_millis(100);
+    let mut waiting = Vec::new();
+    for first in [FirstCall::WaitFor(while_away), FirstCall::Fail(while_away)] {
+        for _ in 0..support::SMALL_WORKER_SLOTS {
+            waiting.push(support::admit_with(backend.ports(), &calls, Some(first), None).await);
+        }
+    }
+    let shutdown = CancellationToken::new();
+    let task = support::small_worker(backend.ports(), &calls).spawn(shutdown.clone());
+
+    for admitted in &waiting {
+        wait_for_completion(&backend, admitted).await;
+    }
+    // The nodes that failed run twice, the ones that waited only once.
+    assert_eq!(
+        calls.predecessor.load(Ordering::SeqCst),
+        3 * support::SMALL_WORKER_SLOTS
+    );
+    assert_eq!(
+        calls.successor.load(Ordering::SeqCst),
+        2 * support::SMALL_WORKER_SLOTS
+    );
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+}
+
+/// A worker that dies while an execution waits leaves it `running`. The next
+/// one takes it over to pause it, and does not run it before its time.
+async fn abandoned_wait_is_paused(kind: &str) {
+    let Some(backend) = Backend::new(kind).await else {
+        return;
+    };
+    let calls = Arc::new(Calls::default());
+    let first = FirstCall::WaitFor(Duration::from_hours(1));
+    let admitted = support::admit_with(backend.ports(), &calls, Some(first), None).await;
+    let (worker, weak) = support::worker(backend.ports(), &calls, false);
+    let shutdown = CancellationToken::new();
+    let task = worker.spawn(shutdown.clone());
+    let predecessor = nebula_core::node_key!("predecessor");
+    reach_state(&backend, &admitted, |state| {
+        let node = state.node_states.get(&predecessor);
+        node.is_some_and(|node| node.state == nebula_workflow::NodeState::Waiting)
+    })
+    .await;
+    task.abort();
+    shutdown.cancel();
+    assert!(task.await.unwrap_err().is_cancelled());
+    wait_for_engine_drop(weak).await;
+    backend.release_abandoned_lease(&admitted).await;
+    let left = read_state(&backend, &admitted).await;
+    assert_eq!(left.status, nebula_execution::ExecutionStatus::Running);
+
+    let shutdown = CancellationToken::new();
+    let task = support::small_worker(backend.ports(), &calls).spawn(shutdown.clone());
+    reach_state(&backend, &admitted, |state| {
+        state.status == nebula_execution::ExecutionStatus::Paused
+    })
+    .await;
+
+    assert_eq!(calls.predecessor.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.successor.load(Ordering::SeqCst), 0);
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+}
+
+async fn reach_state(
+    backend: &Backend,
+    admitted: &Admitted,
+    is_there: impl Fn(&nebula_execution::ExecutionState) -> bool,
+) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !is_there(&read_state(backend, admitted).await) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the execution gets there");
+}
+
+/// An execution that waits for a signal holds no worker, so nothing but its
+/// stored row can say that its time is up.
+async fn paused_execution_ends_when_its_time_is_up(kind: &str) {
+    let Some(backend) = Backend::new(kind).await else {
+        return;
+    };
+    let calls = Arc::new(Calls::default());
+    let limit = Duration::from_secs(2);
+    let admitted = support::admit_with(
+        backend.ports(),
+        &calls,
+        Some(FirstCall::WaitForSignal),
+        Some(limit),
+    )
+    .await;
+    let shutdown = CancellationToken::new();
+    let task = support::small_worker(backend.ports(), &calls).spawn(shutdown.clone());
+    reach_state(&backend, &admitted, |state| state.status.is_terminal()).await;
+    let ended = read_state(&backend, &admitted).await;
+    assert_eq!(ended.status, nebula_execution::ExecutionStatus::Failed);
+    let took = ended.completed_at.unwrap() - ended.started_at.unwrap();
+    assert!(took.to_std().unwrap() >= limit, "{took}");
+    assert_eq!(calls.successor.load(Ordering::SeqCst), 0);
+    shutdown.cancel();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn memory_waiting_executions_leave_room() {
+    waiting_executions_leave_room("memory").await;
+}
+#[tokio::test]
+async fn sqlite_waiting_executions_leave_room() {
+    waiting_executions_leave_room("sqlite").await;
+}
+#[tokio::test]
+async fn postgres_waiting_executions_leave_room() {
+    waiting_executions_leave_room("postgres").await;
+}
+
+#[tokio::test]
+async fn memory_waiting_executions_go_on() {
+    waiting_executions_go_on("memory").await;
+}
+#[tokio::test]
+async fn sqlite_waiting_executions_go_on() {
+    waiting_executions_go_on("sqlite").await;
+}
+#[tokio::test]
+async fn postgres_waiting_executions_go_on() {
+    waiting_executions_go_on("postgres").await;
+}
+
+#[tokio::test]
+async fn memory_abandoned_wait_is_paused() {
+    abandoned_wait_is_paused("memory").await;
+}
+#[tokio::test]
+async fn sqlite_abandoned_wait_is_paused() {
+    abandoned_wait_is_paused("sqlite").await;
+}
+#[tokio::test]
+async fn postgres_abandoned_wait_is_paused() {
+    abandoned_wait_is_paused("postgres").await;
+}
+
+#[tokio::test]
+async fn memory_paused_execution_ends_when_its_time_is_up() {
+    paused_execution_ends_when_its_time_is_up("memory").await;
+}
+#[tokio::test]
+async fn sqlite_paused_execution_ends_when_its_time_is_up() {
+    paused_execution_ends_when_its_time_is_up("sqlite").await;
+}
+#[tokio::test]
+async fn postgres_paused_execution_ends_when_its_time_is_up() {
+    paused_execution_ends_when_its_time_is_up("postgres").await;
 }

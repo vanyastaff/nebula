@@ -58,12 +58,14 @@ mod recovery;
 mod resource_maintenance;
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
 use nebula_engine::{
-    ControlConsumer, DEFAULT_TIMER_SCAN_INTERVAL, EngineControlDispatch, ExecutionCarryOverService,
-    ExecutionStores, ResourceFanoutCoordinator, ResourceStatusPublisher, WorkflowEngine,
+    ControlConsumer, DEFAULT_BATCH_SIZE, DEFAULT_TIMER_SCAN_INTERVAL, EngineControlDispatch,
+    ExecutionCarryOverService, ExecutionStores, ResourceFanoutCoordinator, ResourceStatusPublisher,
+    WorkflowEngine,
 };
 use nebula_storage_port::dto::StatusWorkerId;
 use nebula_storage_port::store::{
@@ -226,6 +228,9 @@ pub struct WorkerRuntime {
     handoff_lease_ttl: Duration,
     worker_flavor: nebula_core::WorkerFlavorRevisionId,
     timer_scan_interval: Duration,
+    /// Turns that the control consumer dispatches at once, and also the
+    /// recovery and the timer scanner each: a run that waited goes on there.
+    max_turns: NonZeroUsize,
     /// Drains the durable control queue the API writes accepted commands to.
     ///
     /// Held by the runtime rather than by the caller so it lives and dies with
@@ -383,22 +388,12 @@ impl WorkerRuntime {
         let scanner_shutdown = shutdown.clone();
         let scanner_engine = Arc::clone(&self.engine);
         let scan_interval = self.timer_scan_interval;
+        let max_turns = self.max_turns;
         let handle = components.spawn(async move {
-            // Run the initial timer sweep as a supervised sibling. A resumed
-            // long action must not block control consumption or shutdown setup.
-            let startup_sweep = tokio::select! {
-                biased;
-                () = scanner_shutdown.cancelled() => return Ok(Component::TimerScanner),
-                result = scanner_engine.sweep_overdue_timers() => result,
-            };
-            match startup_sweep {
-                Ok(redriven) => tracing::debug!(redriven, "startup timer recovery sweep completed"),
-                Err(error) => tracing::error!(%error, "startup timer recovery sweep failed; periodic scanner will retry"),
-            }
-            // The child must also stop if this supervised parent is aborted.
+            // The scanner sweeps at once and then periodically. The child must also stop if this supervised parent is aborted.
             // A bare JoinHandle would detach it and retain the old engine.
             let scanner = tokio_util::task::AbortOnDropHandle::new(
-                scanner_engine.spawn_timer_scanner(scan_interval, scanner_shutdown),
+                scanner_engine.spawn_timer_scanner(scan_interval, max_turns, scanner_shutdown),
             );
             // Preserve the child failure for the common supervision loop.
             match scanner.await {
@@ -435,14 +430,17 @@ impl WorkerRuntime {
 
         let recovery_engine = Arc::clone(&self.engine);
         let recovery_shutdown = shutdown.clone();
-        let recovery_holder = format!("recovery:{}", hex_id(&self.processor_id));
+        let takeover = recovery::Takeover {
+            holder: format!("recovery:{}", hex_id(&self.processor_id)),
+            lease_ttl: self.handoff_lease_ttl,
+            max_active: max_turns,
+        };
         let handle = components.spawn(async move {
             recovery::run(
                 recovery_engine,
                 self.turn_recovery,
                 self.worker_flavor,
-                recovery_holder,
-                self.handoff_lease_ttl,
+                takeover,
                 recovery_shutdown,
             )
             .await
@@ -737,6 +735,8 @@ impl WorkerRuntimeBuilder {
     /// Override how many control commands one claim takes, which is also the
     /// consumer's regular dispatch concurrency (default:
     /// [`nebula_engine::DEFAULT_BATCH_SIZE`]).
+    ///
+    /// The runs that go on after a wait have as many places of their own.
     pub fn with_control_batch_size(mut self, batch_size: u32) -> Self {
         self.control_batch_size = Some(batch_size);
         self
@@ -778,11 +778,14 @@ impl WorkerRuntimeBuilder {
         if timer_scan_interval.is_zero() {
             return Err(WorkerBuildError::ZeroTimerScanInterval);
         }
-        if self.control_poll_interval.is_some_and(|d| d.is_zero())
-            || self.control_batch_size == Some(0)
-        {
+        if self.control_poll_interval.is_some_and(|d| d.is_zero()) {
             return Err(WorkerBuildError::ZeroControlPolling);
         }
+        let control_batch_size = self.control_batch_size.unwrap_or(DEFAULT_BATCH_SIZE);
+        let max_turns = usize::try_from(control_batch_size)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .ok_or(WorkerBuildError::ZeroControlPolling)?;
 
         let flavor = self
             .engine
@@ -805,17 +808,14 @@ impl WorkerRuntimeBuilder {
             )),
             self.processor_id,
             worker_flavor_revision,
-        );
+        )
+        .with_batch_size(control_batch_size);
         let control_consumer = match self.control_poll_interval {
             Some(d) => control_consumer.with_poll_interval(d),
             None => control_consumer,
         };
         let control_consumer = match self.control_idle_poll_max {
             Some(d) => control_consumer.with_idle_poll_max(d),
-            None => control_consumer,
-        };
-        let control_consumer = match self.control_batch_size {
-            Some(batch_size) => control_consumer.with_batch_size(batch_size),
             None => control_consumer,
         };
         let control_consumer = match self.control_wakeup {
@@ -846,6 +846,7 @@ impl WorkerRuntimeBuilder {
             handoff_lease_ttl: self.handoff_lease_ttl.unwrap_or(Duration::from_secs(30)),
             worker_flavor: worker_flavor_revision,
             timer_scan_interval,
+            max_turns,
             control_consumer,
             carry_over: self.carry_over,
             resource_fanout,

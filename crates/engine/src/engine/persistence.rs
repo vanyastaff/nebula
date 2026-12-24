@@ -689,13 +689,125 @@ impl WorkflowEngine {
         }
     }
 
-    /// Record final execution metrics.
-    pub(super) fn emit_final_event(
+    /// Save how a turn ended and say which status to report for it.
+    ///
+    /// # Errors
+    ///
+    /// A pause that was not saved: the execution is not over, and its stored
+    /// row is still one that a later turn goes on from. Every other status
+    /// that was not saved is reported as `Failed`.
+    pub(super) async fn save_turn_end(
         &self,
-        _execution_id: ExecutionId,
-        status: ExecutionStatus,
+        scope: &Scope,
+        exec_state: &ExecutionState,
+        repo_version: &mut u64,
+        fencing: Option<nebula_storage_port::FencingToken>,
+        decided: ExecutionStatus,
+    ) -> Result<ExecutionStatus, EngineError> {
+        if self.stores.is_none() {
+            return Ok(decided);
+        }
+        let execution_id = exec_state.execution_id;
+        let error = match self
+            .persist_final_state(scope, execution_id, exec_state, repo_version, fencing)
+            .await
+        {
+            // Somebody else ended the execution, and that may not be
+            // overwritten.
+            Ok(external) => return Ok(external.unwrap_or(decided)),
+            Err(error) => error,
+        };
+        if decided == ExecutionStatus::Paused {
+            tracing::warn!(
+                %execution_id,
+                %error,
+                "the pause of an execution was not saved; a later turn goes on from the stored state"
+            );
+            return Err(error);
+        }
+        tracing::error!(
+            %execution_id,
+            %error,
+            %decided,
+            "the final state was not saved; reporting Failed instead of silently completing \
+             (§11.5, #333)"
+        );
+        Ok(ExecutionStatus::Failed)
+    }
+
+    /// Release the lease of a turn and report how the turn ended: the status
+    /// and the reason that hold after it.
+    ///
+    /// The lease goes strictly after the state was saved: nobody else may take
+    /// the execution while that write is still in flight.
+    #[expect(clippy::too_many_arguments)]
+    pub(super) async fn end_turn(
+        &self,
+        scope: &Scope,
+        exec_state: &ExecutionState,
+        registration: RunningRegistration,
+        lease: Option<LeaseGuard>,
+        saved: Result<ExecutionStatus, EngineError>,
         elapsed: Duration,
-        _failed_node: &Option<(NodeKey, String)>,
+        termination_reason: Option<ExecutionTerminationReason>,
+    ) -> Result<(ExecutionStatus, Option<ExecutionTerminationReason>), EngineError> {
+        let execution_id = exec_state.execution_id;
+        let status = saved.as_ref().copied().unwrap_or(ExecutionStatus::Paused);
+        if self
+            .release_turn_lease(scope, execution_id, Some(registration), lease, status)
+            .await
+        {
+            // The cancel reported the end of the execution itself.
+            return Ok((
+                ExecutionStatus::Cancelled,
+                Some(ExecutionTerminationReason::Cancelled),
+            ));
+        }
+        let status = saved?;
+        if status == ExecutionStatus::Paused {
+            self.report_paused(exec_state, elapsed);
+        } else {
+            self.report_finished(
+                execution_id,
+                status,
+                Some(elapsed),
+                termination_reason.as_ref(),
+            );
+        }
+        Ok((status, termination_reason))
+    }
+
+    /// Tell the log, the metrics and the subscribers that an execution waits.
+    ///
+    /// It has not finished, so it has neither an outcome nor a duration yet. A
+    /// later turn reports both.
+    fn report_paused(&self, state: &ExecutionState, elapsed: Duration) {
+        let execution_id = state.execution_id;
+        let wake_at = listing::next_wake_at(state);
+        self.workflow_executions_paused.inc();
+        tracing::info!(
+            target = "engine",
+            %execution_id,
+            ?wake_at,
+            ?elapsed,
+            "execution_paused"
+        );
+        self.emit_event(ExecutionEvent::ExecutionPaused {
+            execution_id,
+            wake_at,
+        });
+    }
+
+    /// Tell the log, the metrics and the subscribers how an execution ended.
+    ///
+    /// `elapsed` is the time since it started. One that never started has
+    /// none, and is not counted into the durations.
+    pub(super) fn report_finished(
+        &self,
+        execution_id: ExecutionId,
+        status: ExecutionStatus,
+        elapsed: Option<Duration>,
+        termination_reason: Option<&ExecutionTerminationReason>,
     ) {
         match status {
             ExecutionStatus::Completed => {
@@ -706,8 +818,23 @@ impl WorkflowEngine {
             },
             _ => {},
         }
-
-        self.workflow_execution_duration_seconds
-            .observe(elapsed.as_secs_f64());
+        if let Some(elapsed) = elapsed {
+            self.workflow_execution_duration_seconds
+                .observe(elapsed.as_secs_f64());
+        }
+        tracing::info!(
+            target = "engine",
+            %execution_id,
+            ?status,
+            ?termination_reason,
+            ?elapsed,
+            "execution_finished"
+        );
+        self.emit_event(ExecutionEvent::ExecutionFinished {
+            execution_id,
+            success: status == ExecutionStatus::Completed,
+            elapsed: elapsed.unwrap_or_default(),
+            termination_reason: termination_reason.cloned(),
+        });
     }
 }

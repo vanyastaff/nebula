@@ -45,7 +45,7 @@ impl Row {
     /// When the timer sweep should look at this row: its earliest durable
     /// timer, or its recorded cancel's instant while it is live and that is
     /// earlier. The SQL backends store the same value as `next_wake_at`.
-    fn due_at(&self) -> Option<MicrosInstant> {
+    pub(super) fn due_at(&self) -> Option<MicrosInstant> {
         let cancel = self
             .cancel_requested_at
             .filter(|_| !self.listing.status().is_terminal());

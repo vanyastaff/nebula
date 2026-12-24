@@ -1,7 +1,7 @@
 //! Bounded advisory discovery and atomic recovery of durably accepted turns.
 use chrono::{DateTime, Utc};
 use nebula_storage_port::{
-    FencingToken, Scope, StorageError,
+    ExecutionListingStatus, FencingToken, Scope, StorageError,
     store::{RecoverableTurn, RecoverableTurnPage, RecoveryTurnAcceptance, RecoveryTurnHandoff},
 };
 use sqlx::{PgPool, Row};
@@ -22,12 +22,24 @@ pub(super) async fn list(
         ));
     }
     // Page exact live references first. Live leases still advance the cursor.
+    // Each source of `candidate` reads its own partial index, so the
+    // executions that only wait do not cost anything. An index cannot look for
+    // `clock_timestamp()`, because that changes while the query runs. And the
+    // few candidates come first (`MATERIALIZED`): a planner without statistics
+    // starts from the many references otherwise.
     let rows = sqlx::query(
-        "SELECT a.execution_id, a.org_id, a.workspace_id, a.last_accepted_fencing_generation, \
-                e.lease_expires_at, clock_timestamp() AS scan_now \
-         FROM execution_turn_acceptances a \
-         JOIN executions e \
-           ON e.org_id = a.org_id AND e.workspace_id = a.workspace_id AND e.id = a.execution_id \
+        "WITH candidate AS MATERIALIZED ( \
+             SELECT id, org_id, workspace_id, lease_expires_at FROM executions \
+             WHERE status IN ('created', 'running') \
+             UNION ALL \
+             SELECT id, org_id, workspace_id, lease_expires_at FROM executions \
+             WHERE status = 'paused' AND next_wake_at <= statement_timestamp() \
+         ) \
+         SELECT a.execution_id, a.org_id, a.workspace_id, a.last_accepted_fencing_generation, \
+                c.lease_expires_at, clock_timestamp() AS scan_now \
+         FROM candidate c \
+         JOIN execution_turn_acceptances a \
+           ON a.org_id = c.org_id AND a.workspace_id = c.workspace_id AND a.execution_id = c.id \
          JOIN execution_revision_references r ON r.execution_id = a.execution_id \
          WHERE r.reference_state = 'live' AND r.worker_flavor_id = $1 \
            AND ($2::text IS NULL OR a.execution_id COLLATE \"C\" > $2) \
@@ -113,7 +125,7 @@ async fn accept_in_transaction(
         .map_err(|_| StorageError::Internal("recovery marker generation is invalid".into()))?;
     let mut tx = pool.begin().await.map_err(storage_error)?;
     let Some(row) = sqlx::query(
-        "SELECT version, fencing_generation, lease_expires_at FROM executions \
+        "SELECT status, version, fencing_generation, lease_expires_at FROM executions \
          WHERE org_id = $1 AND workspace_id = $2 AND id = $3 FOR UPDATE",
     )
     .bind(&scope.org_id)
@@ -223,15 +235,19 @@ async fn accept_in_transaction(
             "recovery locked rows changed".into(),
         ));
     }
-    let payload = crate::control_turn::recovered_turn_payload(
-        &source_kind,
-        source_row_id,
-        handoff.expected_accepted_fencing_generation(),
-        fence.generation(),
-        now,
-    )?;
-    super::control_turn::append_observation(&mut tx, scope, handoff.execution_id(), &payload)
-        .await?;
+    // Nobody lost the turn of a paused execution, its time has come.
+    let status: String = row.try_get("status").map_err(storage_error)?;
+    if status != ExecutionListingStatus::Paused.as_str() {
+        let payload = crate::control_turn::recovered_turn_payload(
+            &source_kind,
+            source_row_id,
+            handoff.expected_accepted_fencing_generation(),
+            fence.generation(),
+            now,
+        )?;
+        super::control_turn::append_observation(&mut tx, scope, handoff.execution_id(), &payload)
+            .await?;
+    }
     tx.commit()
         .await
         .map_err(|_| StorageError::AcknowledgementUnknown {

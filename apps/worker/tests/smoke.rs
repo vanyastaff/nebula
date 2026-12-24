@@ -576,6 +576,27 @@ async fn core_flavor_runtime_processes_materialized_start() {
     );
 }
 
+/// A worker has a few dozen slots, and an execution may wait for days.
+#[tokio::test(start_paused = true)]
+async fn an_execution_that_waits_holds_no_worker_slot() {
+    let stores = TestStores::new();
+    let delay = core_node(node_key!("wait"), "core.delay")
+        .with_parameter("mode", "for")
+        .with_parameter("amount", json!(1))
+        .with_parameter("unit", "hours");
+    let workflow_id = activate_workflow(&stores, vec![delay], Vec::new()).await;
+
+    let execution_id = run_until(&stores, workflow_id, ExecutionStatus::Paused).await;
+
+    let row = stores
+        .execution
+        .get(&scope(), &execution_id.to_string())
+        .await
+        .expect("read the execution")
+        .expect("the execution exists");
+    assert_eq!(row.lease_holder, None);
+}
+
 /// Two connected nodes with parameters go through activation and run: the
 /// second reads the output of the first in an expression.
 ///

@@ -44,7 +44,8 @@ pub struct ControlPollingConfig {
     /// consumer's default of ten poll intervals.
     pub idle_poll_max: Option<Duration>,
     /// Commands one claim takes, which is also the regular dispatch
-    /// concurrency (`NEBULA_WORKER_CONTROL_BATCH_SIZE`).
+    /// concurrency (`NEBULA_WORKER_CONTROL_BATCH_SIZE`). Runs that go on
+    /// after a wait have as many places of their own.
     pub batch_size: u32,
 }
 

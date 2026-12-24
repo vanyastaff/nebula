@@ -94,6 +94,31 @@ impl WorkflowEngine {
         }
     }
 
+    /// Give back the commands that came in after the frontier looked into its
+    /// mailbox for the last time.
+    ///
+    /// They are refused like commands that find the lease taken, so the queue
+    /// delivers them again at once and they go on from the stored execution. A
+    /// command that is dropped here instead counts as perhaps accepted and
+    /// waits for the reclaim of its claim. Later ones find the mailbox closed.
+    pub(super) async fn refuse_late_commands(
+        &self,
+        execution_id: ExecutionId,
+        mailbox: &mut mpsc::Receiver<ResumeRequest>,
+    ) {
+        mailbox.close();
+        while let Some(request) = mailbox.recv().await {
+            // A Resume without a claim learns it from the dropped reply.
+            if request.control.is_some() {
+                let refused = ClaimedControlTurnOutcome::NotAccepted(EngineError::Leased {
+                    execution_id,
+                    holder: self.instance_id.to_string(),
+                });
+                let _ = request.ack.send(ResumeOutcome::Claimed(refused));
+            }
+        }
+    }
+
     /// Publish an arm only with acknowledgement of checkpoint, marker and queue completion together.
     #[tracing::instrument(skip_all, fields(%execution_id, org_id = %scope.org_id, workspace_id = %scope.workspace_id, backend = tracing::field::Empty, outcome = tracing::field::Empty, observation_acknowledgement = tracing::field::Empty, expected_flavor = tracing::field::Empty, actual_flavor = tracing::field::Empty))]
     pub(super) async fn commit_claimed_control(

@@ -5,7 +5,10 @@ use nebula_api_contract::v1::{
         CredentialResponse, CredentialSummary, ReconcileCredentialRequest,
         ReconcileCredentialResponse, TestCredentialResponse,
     },
-    execution::{ExecutionDetailResponse, ExecutionResponse, StartExecutionRequest},
+    execution::{
+        ExecutionDetailResponse, ExecutionNode, ExecutionNodeWait, ExecutionNodeWaitKind,
+        ExecutionResponse, StartExecutionRequest,
+    },
     problem::ProblemDetails,
     shared::{PaginatedResponse, PaginationParams},
     webhook::{RegisterWebhookRequest, RegisterWebhookResponse},
@@ -80,6 +83,21 @@ fn execution_inspection_round_trips_optional_times_and_inline_null() {
             "detail":"changed", "path":"/nodes/step/action_key"
         }]
     }));
+}
+
+#[test]
+fn a_node_says_what_it_waits_for() {
+    for wait in [
+        json!({"kind":"timer", "until":"2026-10-07T00:01:00.000000Z"}),
+        json!({"kind":"webhook"}),
+        json!({"kind":"approval"}),
+        json!({"kind":"execution"}),
+    ] {
+        round_trip::<ExecutionNode>(json!({"status":"waiting", "wait":wait, "attempts":[]}));
+    }
+    // A client of today reads the runs of a later server.
+    let later: ExecutionNodeWait = serde_json::from_value(json!({"kind":"question"})).unwrap();
+    assert_eq!(later.kind, ExecutionNodeWaitKind::Unknown);
 }
 
 #[test]

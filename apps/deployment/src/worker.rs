@@ -84,6 +84,9 @@ pub enum ComposeError {
 /// How long an execution is left to the workers of its own build. A restart and
 /// the replacement of one worker by the next take less.
 const LEFT_BEHIND_AFTER: Duration = Duration::from_mins(1);
+/// The shortest wait for which an execution gives its worker slot back. The
+/// next turn starts up to a second late, so a shorter wait stays with its turn.
+const LONG_WAIT: Duration = Duration::from_secs(5);
 const RESOURCE_FANOUT_CLAIM_TTL: Duration = Duration::from_secs(30);
 const RESOURCE_FANOUT_BATCH_SIZE: u16 = 1;
 const RESOURCE_FANOUT_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -365,6 +368,7 @@ fn build_core_flavor_runtime_impl(
     )?;
     let engine = WorkflowEngine::new(action_runtime, metrics.clone())?
         .with_execution_stores(execution_stores.clone())
+        .with_wait_release(LONG_WAIT)
         .with_credential_resolver(revisions.credential_resolver)
         .with_resource_manager(Arc::new(nebula_engine::resource::Manager::with_config(
             manager_config,
