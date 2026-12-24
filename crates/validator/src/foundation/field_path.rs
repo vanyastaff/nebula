@@ -54,6 +54,10 @@ pub enum FieldPathError {
 pub struct FieldPath(Cow<'static, str>);
 
 impl FieldPath {
+    /// Segment of a reference that stands for the list row which holds the
+    /// reader, as [`seen_from`](Self::seen_from) resolves it.
+    pub const SAME_ROW: &'static str = "*";
+
     /// The root JSON Pointer, represented by the empty string.
     #[must_use]
     pub const fn root() -> Self {
@@ -297,6 +301,48 @@ impl FieldPath {
         (suffix.is_empty() || suffix.starts_with('/')).then(|| Self(Cow::Owned(suffix.to_owned())))
     }
 
+    /// The path that a reader at `place` means: each [`SAME_ROW`](Self::SAME_ROW)
+    /// segment becomes the row in which `place` stands.
+    ///
+    /// Returns `None` when `place` is not inside the list that the segment
+    /// follows, so there is no row to read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nebula_validator::foundation::FieldPath;
+    /// let kind = FieldPath::from_pointer("/to/*/kind").unwrap();
+    /// let place = FieldPath::from_pointer("/to/1/address").unwrap();
+    /// assert_eq!(kind.seen_from(&place).unwrap().as_str(), "/to/1/kind");
+    /// assert!(kind.seen_from(&FieldPath::single("subject")).is_none());
+    /// ```
+    #[must_use]
+    pub fn seen_from(&self, place: &Self) -> Option<Cow<'_, Self>> {
+        if !self.raw_segments().any(|segment| segment == Self::SAME_ROW) {
+            return Some(Cow::Borrowed(self));
+        }
+        let mut place = place.raw_segments();
+        let mut inside = true;
+        let mut pointer = String::with_capacity(self.0.len() + 2);
+        for segment in self.raw_segments() {
+            let here = place.next().filter(|_| inside);
+            let segment = if segment == Self::SAME_ROW {
+                here?
+            } else {
+                inside = here == Some(segment);
+                segment
+            };
+            pointer.push('/');
+            pointer.push_str(segment);
+        }
+        Some(Cow::Owned(Self(Cow::Owned(pointer))))
+    }
+
+    /// Segments as the pointer spells them, still escaped.
+    fn raw_segments(&self) -> impl Iterator<Item = &str> {
+        self.0.split('/').skip(1)
+    }
+
     /// Creates a new path by appending a segment.
     ///
     /// # Examples
@@ -528,5 +574,31 @@ mod tests {
         let encoded = serde_json::to_value(&p).unwrap();
         let decoded: FieldPath = serde_json::from_value(encoded).unwrap();
         assert_eq!(p, decoded);
+    }
+
+    #[test]
+    fn a_row_segment_becomes_the_row_of_the_reader() {
+        let path = |pointer: &str| FieldPath::from_pointer(pointer).unwrap();
+        for (reference, place, expected) in [
+            ("/to/*/kind", "/to/1/address", Some("/to/1/kind")),
+            ("/to/*", "/to/1", Some("/to/1")),
+            ("/a/*/b/*/c", "/a/2/b/0/d", Some("/a/2/b/0/c")),
+            ("/a/*/kind", "/a/2/b/0/d", Some("/a/2/kind")),
+            ("/to/0/kind", "/to/1/address", Some("/to/0/kind")),
+            ("/subject", "/to/1/address", Some("/subject")),
+            ("/a~1b/*/c", "/a~1b/3/d", Some("/a~1b/3/c")),
+            ("/to/*/kind", "/to/*/address", Some("/to/*/kind")),
+            // Not inside the list, or in another branch of the same depth.
+            ("/to/*/kind", "/to", None),
+            ("/to/*/kind", "/cc/1/address", None),
+            ("/to/*/kind", "", None),
+            ("/a/*/b/*/c", "/a/2/x/0/d", None),
+        ] {
+            assert_eq!(
+                path(reference).seen_from(&path(place)).as_deref(),
+                expected.map(path).as_ref(),
+                "{reference} from {place}"
+            );
+        }
     }
 }

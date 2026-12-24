@@ -37,7 +37,7 @@ use crate::{
 ///
 /// It is independent of [`SCHEMA_WIRE_VERSION`](crate::SCHEMA_WIRE_VERSION):
 /// the stored schema can evolve without changing what a form client reads.
-pub const FORM_SCHEMA_VERSION: u16 = 1;
+pub const FORM_SCHEMA_VERSION: u16 = 2;
 
 /// A complete, ordered description of a configuration form.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,7 +153,9 @@ pub enum FormPolicy {
 
 /// A condition over the submitted value.
 ///
-/// Every `path` is a JSON Pointer from the root of the value the form submits.
+/// Every `path` is a JSON Pointer from the root of the value the form submits,
+/// in which a segment `*` is the list row that holds the field: for the field at
+/// `/to/1/address` the path `/to/*/kind` reads `/to/1/kind`.
 /// A missing value satisfies only `ne` and `empty`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -404,7 +406,8 @@ pub struct FormOptionSource {
     /// The registered loader key, when the author named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<String>,
-    /// JSON Pointers of the values the result depends on.
+    /// JSON Pointers of the values the result depends on, with the segment `*`
+    /// of [`FormCondition`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
 }

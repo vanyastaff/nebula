@@ -125,7 +125,12 @@ struct Entry<'a, E> {
 }
 
 impl Checks {
+    /// Checks values whose conditions read the same rows: the members of one
+    /// object, or items without a condition of their own.
     fn level<E>(&mut self, entries: Vec<Entry<'_, E>>) {
+        if let Some(entry) = entries.iter().find(|entry| is_conditional(entry.field)) {
+            self.stand_at(&entry.path);
+        }
         let resolution = resolve_field_policies(
             entries.iter().map(|entry| {
                 FieldPolicyDecl::new(
@@ -175,6 +180,13 @@ impl Checks {
                     }
                 },
             }
+        }
+    }
+
+    /// Conditions and rules evaluated next read the row that holds `path`.
+    fn stand_at(&mut self, path: &ValuePath) {
+        if let Some(context) = &mut self.context {
+            context.move_to(path.clone());
         }
     }
 
@@ -390,17 +402,18 @@ impl Checks {
             }
         }
         if let Some(field) = list.item.as_deref() {
-            self.level(
-                items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, value)| Entry {
-                        field,
-                        value: Some(value),
-                        path: path.push(index.to_string()),
-                    })
-                    .collect(),
-            );
+            let entries = items.iter().enumerate().map(|(index, value)| Entry {
+                field,
+                value: Some(value),
+                path: path.push(index.to_string()),
+            });
+            if is_conditional(field) {
+                for entry in entries {
+                    self.level(vec![entry]);
+                }
+            } else {
+                self.level(entries.collect());
+            }
         }
     }
 
@@ -459,6 +472,7 @@ impl Checks {
         if rules.is_empty() {
             return;
         }
+        self.stand_at(path);
         // The context knows which paths wait for an expression, so a rule over
         // paths may have its answer already. A rule over the whole value has not.
         let unresolved = contains_expression(value);
@@ -597,6 +611,10 @@ impl Checks {
 fn predicate_context(context: Option<&PredicateContext>) -> &PredicateContext {
     static EMPTY_CONTEXT: LazyLock<PredicateContext> = LazyLock::new(PredicateContext::new);
     context.unwrap_or(&EMPTY_CONTEXT)
+}
+
+fn is_conditional(field: &Property) -> bool {
+    matches!(field.required(), RequiredMode::When(_))
 }
 
 fn absent_for_required<E>(field: &Property, value: Option<&ValueTree<E>>) -> bool {

@@ -531,7 +531,7 @@ fn validate_predicate(
     match ctx {
         Some(context) => match predicate.evaluate(context) {
             Ok(true) => Ok(EvaluationOutcome::Satisfied),
-            Ok(false) => Err(predicate_error(predicate, disclosure)),
+            Ok(false) => Err(predicate_error(predicate, context, disclosure)),
             Err(error)
                 if mode == ExecutionMode::StaticOnly
                     && error.kind() == ValidationErrorKind::Unavailable =>
@@ -570,9 +570,13 @@ fn predicate_code(predicate: &Predicate) -> &'static str {
     }
 }
 
-fn predicate_error(predicate: &Predicate, disclosure: DiagnosticDisclosure) -> ValidationError {
+fn predicate_error(
+    predicate: &Predicate,
+    ctx: &PredicateContext,
+    disclosure: DiagnosticDisclosure,
+) -> ValidationError {
     let error = ValidationError::new(predicate_code(predicate), "predicate failed")
-        .with_field_path(predicate.field().clone());
+        .with_field_path(ctx.reported(predicate.field()));
     if disclosure == DiagnosticDisclosure::OmitValue {
         return error;
     }

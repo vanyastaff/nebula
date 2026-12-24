@@ -130,7 +130,7 @@ impl Predicate {
         if ctx.is_pending(self.field()) {
             return Err(
                 ValidationError::unavailable("predicate dependency is pending resolution")
-                    .with_field_path(self.field().clone()),
+                    .with_field_path(ctx.reported(self.field())),
             );
         }
 

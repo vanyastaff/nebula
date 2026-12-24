@@ -457,16 +457,62 @@ fn a_loader_cannot_depend_on_a_secret() {
     );
 }
 
-#[test]
-fn a_list_row_cannot_declare_a_dependency() {
+#[tokio::test]
+async fn a_choice_at_the_root_keeps_its_rows_apart() {
+    #[derive(Schema)]
+    #[serde(rename_all = "snake_case")]
+    #[expect(dead_code, reason = "only the schema is read")]
+    enum External {
+        Several { rows: Vec<Target> },
+    }
+    #[derive(Schema)]
+    #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+    #[expect(dead_code, reason = "only the schema is read")]
+    enum Adjacent {
+        Several { rows: Vec<Target> },
+    }
+    let rows = json!({"rows": [{"workspace": "first"}, {"workspace": "second"}]});
+    let external = json!({ "several": rows });
+    let adjacent = json!({"kind": "several", "data": rows});
+    let second = json!({"workspace": "second"});
+    assert_eq!(
+        seen::<External>("/several/rows/1/channel", external)
+            .await
+            .unwrap(),
+        second
+    );
+    assert_eq!(
+        seen::<Adjacent>("/data/rows/1/channel", adjacent)
+            .await
+            .unwrap(),
+        second
+    );
+}
+
+#[tokio::test]
+async fn a_dependency_in_a_list_is_read_from_the_same_row() {
     #[derive(Schema)]
     #[expect(dead_code, reason = "only the schema is read")]
     struct Rows {
         rows: Vec<Target>,
+        audiences: Vec<Audience>,
     }
-    let report = Rows::schema().unwrap_err();
+    let form = serde_json::to_value(Rows::schema().unwrap().form().unwrap()).unwrap();
     assert_eq!(
-        report.errors().next().unwrap().code(),
-        "schema.condition.list_item"
+        form["root"]["fields"][0]["input"]["item"]["input"]["fields"][1]["input"]["source"],
+        json!({"loader": "test.echo", "depends_on": ["/rows/*/workspace"]})
     );
+
+    let values = json!({
+        "rows": [{"workspace": "first"}, {"workspace": "second"}, {}],
+        "audiences": [{"mode": "group", "value": {"region": "eu"}}],
+    });
+    for (field, expected) in [
+        ("/rows/0/channel", json!({"workspace": "first"})),
+        ("/rows/1/channel", json!({"workspace": "second"})),
+        ("/rows/2/channel", json!({})),
+        ("/audiences/0/value/group", json!({"region": "eu"})),
+    ] {
+        assert_eq!(seen::<Rows>(field, values.clone()).await.unwrap(), expected);
+    }
 }

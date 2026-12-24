@@ -541,6 +541,12 @@ changes are expected between minor releases — call them out here.
   defaults. The first tells the framework how many leases a row hands out at
   once; the second that it must never have two instances open.
 
+- **Conditions and dependent options in the rows of a list.** A record with
+  `visible_when`, `required_when` or `depends_on` can be the item of a `Vec`, and
+  each row reads its own fields. The form document names the row with the segment
+  `*`, as in `/to/*/kind`, and its version is 2
+  ([rule 3 for clients](crates/schema/docs/FORM_SCHEMA.md#client-rules)).
+
 - **Dates, times and exact numbers in forms.** A `NaiveDate`, `NaiveTime` or
   `DateTime` member of a derived schema is a text that the server checks, and
   `#[property(validate(format = decimal))]` does the same for a `String`, also

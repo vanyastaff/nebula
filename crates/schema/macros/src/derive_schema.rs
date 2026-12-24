@@ -464,9 +464,10 @@ fn refers_to(ty: &Type, owner: &Ident) -> bool {
 
 /// Where a nested record or union lands; its conditions follow it differently.
 #[derive(Clone, Copy)]
-enum NestedPosition {
+enum NestedPosition<'a> {
     Member,
-    ListItem,
+    /// In the list declared at this key.
+    ItemOf(&'a TokenStream2),
 }
 
 fn nested_field_expr(
@@ -474,7 +475,7 @@ fn nested_field_expr(
     key: &TokenStream2,
     binding: &Ident,
     field_property: &TokenStream2,
-    position: NestedPosition,
+    position: NestedPosition<'_>,
     file_limits: Option<&FileLimits>,
     crate_path: &TokenStream2,
 ) -> TokenStream2 {
@@ -496,9 +497,9 @@ fn nested_field_expr(
             quote! { #crate_path::__private::embedded_record_fields(&nested_key, record)? },
             quote! { #crate_path::__private::embedded_union(&nested_key, union)? },
         ),
-        NestedPosition::ListItem => (
-            quote! { #crate_path::__private::list_item_fields(record)? },
-            quote! { #crate_path::__private::list_item_union(&nested_key, union)? },
+        NestedPosition::ItemOf(list) => (
+            quote! { #crate_path::__private::list_item_fields(&#list, record)? },
+            quote! { #crate_path::__private::list_item_union(&#list, &nested_key, union)? },
         ),
     };
     quote! {{
@@ -1618,7 +1619,7 @@ fn list_field_expr(
                 &item_key,
                 &binding,
                 &quote! { #binding.into_property() },
-                NestedPosition::ListItem,
+                NestedPosition::ItemOf(&key),
                 validate.file.as_ref(),
                 crate_path,
             );

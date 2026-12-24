@@ -11,7 +11,7 @@ use nebula_validator::{RuleBuildError, RuleView, ValueRule, foundation::FieldPat
 use crate::{
     FieldKey, FieldPath, Property, RecordShape, RequiredMode, ScalarKind, ScalarSchema,
     SerdeTagging, StringField, UnionShape, ValidationError, ValidationReport, VisibilityMode,
-    field::ModeField, field_tree::push_children,
+    field::ModeField,
 };
 
 /// Key of the variant selector in the internal `{mode, value}` envelope.
@@ -31,10 +31,14 @@ pub fn embedded_record_fields(
     key: &FieldKey,
     record: &RecordShape,
 ) -> Result<Vec<Property>, ValidationReport> {
+    moved_record(record, Location::member(key))
+}
+
+fn moved_record(record: &RecordShape, to: Location) -> Result<Vec<Property>, ValidationReport> {
     let mut fields = record.properties().to_vec();
     Relocation {
         from: Location::root(),
-        to: Location::member(key),
+        to,
     }
     .apply(fields.iter_mut().collect())?;
     Ok(fields)
@@ -78,10 +82,18 @@ pub fn union_payload_fields(
 /// budget.
 #[tracing::instrument(name = "schema.embed.union", level = "trace", skip_all, fields(key = %key))]
 pub fn embedded_union(key: &FieldKey, union: &UnionShape) -> Result<ModeField, ValidationReport> {
+    moved_union(key, union, Location::member(key))
+}
+
+fn moved_union(
+    key: &FieldKey,
+    union: &UnionShape,
+    to: Location,
+) -> Result<ModeField, ValidationReport> {
     let mut mode = mode_field(key, union)?;
     let relocation = Relocation {
         from: Location::member(union.property().key()),
-        to: Location::member(key),
+        to,
     };
     for rule in &mut mode.rules {
         *rule = rule
@@ -97,17 +109,18 @@ pub fn embedded_union(key: &FieldKey, union: &UnionShape) -> Result<ModeField, V
     Ok(mode)
 }
 
-/// The union as the item of a list.
+/// The union as the item, declared at `item`, of the list declared at `list`.
 ///
 /// # Errors
 ///
-/// Returns `derive.unsupported_nested_tagging` as [`embedded_union`] does, and
-/// `schema.condition.list_item` as [`list_item_fields`] does.
-#[tracing::instrument(name = "schema.embed.list_item_union", level = "trace", skip_all, fields(key = %key))]
-pub fn list_item_union(key: &FieldKey, union: &UnionShape) -> Result<ModeField, ValidationReport> {
-    let mode = mode_field(key, union)?;
-    refuse_references(vec![union.property()])?;
-    Ok(mode)
+/// Returns what [`embedded_union`] does.
+#[tracing::instrument(name = "schema.embed.list_item_union", level = "trace", skip_all, fields(key = %list))]
+pub fn list_item_union(
+    list: &FieldKey,
+    item: &FieldKey,
+    union: &UnionShape,
+) -> Result<ModeField, ValidationReport> {
+    moved_union(item, union, Location::row(list))
 }
 
 /// The union's mode under a new key; the use site decides whether it is
@@ -168,33 +181,18 @@ pub fn embedded_text(
     Ok(field)
 }
 
-/// The record's fields as the item of a list.
+/// The record's fields as the item of the list declared at `list`.
 ///
 /// # Errors
 ///
-/// Returns `schema.condition.list_item` when any field depends on another one:
-/// a reference has a single address, and a list has one value per row.
-#[tracing::instrument(name = "schema.embed.list_item", level = "trace", skip_all)]
-pub fn list_item_fields(record: &RecordShape) -> Result<Vec<Property>, ValidationReport> {
-    refuse_references(record.properties().iter().collect())?;
-    Ok(record.properties().to_vec())
-}
-
-fn refuse_references(mut pending: Vec<&Property>) -> Result<(), ValidationReport> {
-    while let Some(property) = pending.pop() {
-        if is_conditional(property) || !property.loader_dependencies().is_empty() {
-            return Err(ValidationError::builder("schema.condition.list_item")
-                .param("field", property.key().as_str().to_owned())
-                .message(
-                    "a list item cannot declare conditions or option dependencies between its \
-                     own fields",
-                )
-                .build()
-                .into());
-        }
-        push_children(property, &mut pending);
-    }
-    Ok(())
+/// Returns `schema.condition.rebase` when a rebased condition no longer fits the
+/// rule text budget.
+#[tracing::instrument(name = "schema.embed.list_item", level = "trace", skip_all, fields(key = %list))]
+pub fn list_item_fields(
+    list: &FieldKey,
+    record: &RecordShape,
+) -> Result<Vec<Property>, ValidationReport> {
+    moved_record(record, Location::row(list))
 }
 
 pub(crate) fn is_conditional(property: &Property) -> bool {
@@ -231,6 +229,16 @@ impl Location {
         Self {
             value: DataPath::single(key.as_str()),
             declaration: FieldPath::root().join(key.clone()),
+        }
+    }
+
+    /// The row of the list at `key` that holds the reader. A declaration has no
+    /// segment for it, because the items of a list are anonymous.
+    fn row(key: &FieldKey) -> Self {
+        let member = Self::member(key);
+        Self {
+            value: member.value.push(DataPath::SAME_ROW),
+            ..member
         }
     }
 }

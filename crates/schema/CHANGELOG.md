@@ -22,6 +22,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ValidSchema::prepare_data` returns data as its consumer gets it, without
   validating it.
 
+### Added: Conditions in a List Row
+
+- A record with conditions or `depends_on` can be the item of a `Vec`, also a
+  union and a list inside a row. Each row reads its own fields. Before, this
+  failed with `schema.condition.list_item`, which is gone.
+- A reference says "the same row" with the segment `*`, `/to/*/kind`, in
+  `ValidSchema` and in the form document, whose `FORM_SCHEMA_VERSION` is 2.
+- Schema construction reports `rule.outside_row` when a field, an option source
+  or a root rule reads the row of a list it is not in.
+- In a schema built by hand, a condition below a list of modes and a rule of the
+  list item itself are evaluated. Before, they had no values to read unless the
+  schema had another condition elsewhere.
+
 ### Added: Forms
 
 - `ValidSchema::form()` returns a `FormSchema`: ordered fields with labels,
@@ -58,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `explain_assignable` compares the values of two selects when the consumer
   declares a `value_type`.
 - Schema construction reports `secret.loader_dependency` for a dependency on a
-  secret, and `schema.condition.list_item` for one inside a list row.
+  secret.
 
 ### Added: Records Described at Run Time
 
@@ -193,8 +206,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A record embedded by `#[derive(Schema)]` in another record or in a union
   payload keeps its conditions pointed at its own fields. Before, they were read
   from the outer root: schema construction failed, or, when the outer record had
-  a field with the same key, the wrong field decided. A record with conditions
-  used as a `Vec<T>` item is now refused with `schema.condition.list_item`.
+  a field with the same key, the wrong field decided.
 
 ### Removed: Definition Graph
 

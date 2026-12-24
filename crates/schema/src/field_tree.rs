@@ -117,19 +117,25 @@ pub(crate) fn push_children<'a>(property: &'a Property, pending: &mut Vec<&'a Pr
 }
 
 /// Where the evaluated value keeps what `path` declares: a declaration names a
-/// mode variant where the value has the payload key.
+/// mode variant where the value has the payload key, and has no segment for the
+/// rows of a list, which become [`ValuePath::SAME_ROW`].
 pub(crate) fn declared_value_path(properties: &[Property], path: &FieldPath) -> Option<ValuePath> {
     let mut scope: Vec<&Property> = properties.iter().collect();
     let mut variants: &[ModeVariant] = &[];
     let mut value_path = ValuePath::root();
+    let mut rows = 0_usize;
     for segment in path.segments() {
         let segment = match segment {
             PathSegment::Key(key) => key.as_str(),
             PathSegment::Index(index) => {
                 value_path = value_path.push(index.to_string());
+                rows = rows.saturating_sub(1);
                 continue;
             },
         };
+        for _ in 0..std::mem::take(&mut rows) {
+            value_path = value_path.push(ValuePath::SAME_ROW);
+        }
         let property = if variants.is_empty() {
             value_path = value_path.push(segment);
             *scope
@@ -147,6 +153,7 @@ pub(crate) fn declared_value_path(properties: &[Property], path: &FieldPath) -> 
         let mut container = Some(property);
         while let Some(Property::List(list)) = container {
             container = list.item.as_deref();
+            rows += 1;
         }
         (scope, variants) = match container {
             Some(Property::Object(object)) => (object.fields.iter().collect(), [].as_slice()),

@@ -91,6 +91,10 @@ format, and the `Rule` wire encoding — are catalogued in
   64-bit integer or a UUID. The wire form is `{"format": "date"}` and the error code
   `invalid_format`. A reader from before this version refuses the rule.
 
+- `FieldPath::SAME_ROW`, the segment `*`, stands for the list row that holds the
+  reader. `PredicateContext::move_to` says where the rules evaluated next stand, and
+  `FieldPath::seen_from` resolves a reference from there. A context without a place
+  takes the segment literally, as before.
 - `PredicateContext::with_withheld_paths` names the fields that hold a value the
   rules must not read, such as a secret. `Set` and `Empty` see that they are
   filled; every other predicate finds nothing there.

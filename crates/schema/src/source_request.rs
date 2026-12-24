@@ -200,7 +200,7 @@ impl ValidSchema {
             .filter(|key| !key.trim().is_empty())
             .ok_or_else(|| {
                 ValidationError::builder("loader.missing_config")
-                    .at(address)
+                    .at(address.clone())
                     .message("the field has no source")
                     .build()
             })?;
@@ -211,7 +211,12 @@ impl ValidSchema {
         };
         let mut context = LoaderContext::new(
             request.field,
-            dependency_values(self.properties(), property.loader_dependencies(), &values)?,
+            dependency_values(
+                self.properties(),
+                property.loader_dependencies(),
+                &evaluated_address(self, &address),
+                &values,
+            )?,
         );
         context.filter = request.filter;
         context.cursor = request.cursor;
@@ -365,6 +370,20 @@ fn property_at<'s>(
     Some(property)
 }
 
+/// The submitted `address` in the value that dependencies are read from, which
+/// keeps the payload of a root union in its `{mode, value}` envelope.
+fn evaluated_address(schema: &ValidSchema, address: &ValuePath) -> ValuePath {
+    let RootShape::Union(union) = schema.root_shape() else {
+        return address.clone();
+    };
+    let payload = ValuePath::single(union.property().key().as_str()).push(MODE_PAYLOAD_KEY);
+    // The first submitted segment names the payload in serde's shape.
+    address
+        .segments()
+        .skip(1)
+        .fold(payload, |path, segment| path.push(segment))
+}
+
 fn named<'s>(properties: &'s [Property], key: &str) -> Option<&'s Property> {
     properties
         .iter()
@@ -403,6 +422,7 @@ fn child<'v>(value: &'v Value, segment: &str) -> Option<&'v Value> {
 fn dependency_values(
     properties: &[Property],
     depends_on: &[FieldPath],
+    reader: &ValuePath,
     values: &AuthoredValue,
 ) -> Result<AuthoredValue, ValidationError> {
     let mut selected = AuthoredValue::object();
@@ -412,7 +432,10 @@ fn dependency_values(
     let projected = projected_values(properties, values)?;
     let paths: Vec<(&FieldPath, ValuePath)> = depends_on
         .iter()
-        .filter_map(|path| Some((path, declared_value_path(properties, path)?)))
+        .filter_map(|path| {
+            let value = declared_value_path(properties, path)?;
+            Some((path, value.seen_from(reader)?.into_owned()))
+        })
         .collect();
     let mut seen = HashSet::new();
     let shared: HashSet<_> = paths

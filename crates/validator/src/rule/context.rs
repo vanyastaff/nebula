@@ -3,7 +3,7 @@
 //! Owns one JSON root and resolves `FieldPath` pointers on demand. Callers build
 //! it once per evaluation round without cloning every addressable subtree.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use crate::foundation::FieldPath;
 
@@ -15,6 +15,7 @@ pub struct PredicateContext {
     binding_count: usize,
     pending_paths: Vec<FieldPath>,
     withheld_paths: Vec<FieldPath>,
+    place: Option<FieldPath>,
 }
 
 #[derive(Clone, Default)]
@@ -51,6 +52,7 @@ impl PredicateContext {
             binding_count,
             pending_paths: Vec::new(),
             withheld_paths: Vec::new(),
+            place: None,
         }
     }
 
@@ -85,6 +87,7 @@ impl PredicateContext {
             binding_count,
             pending_paths: Vec::new(),
             withheld_paths: Vec::new(),
+            place: None,
         }
     }
 
@@ -129,30 +132,78 @@ impl PredicateContext {
         self
     }
 
+    /// Says where the rules that are evaluated next stand.
+    ///
+    /// A rule of a list row reads its own row through
+    /// [`FieldPath::SAME_ROW`]. From a place outside that list the reference
+    /// finds no value. A context without a place takes the segment literally.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nebula_validator::{Predicate, PredicateContext, foundation::FieldPath};
+    /// use serde_json::json;
+    /// let by_email = Predicate::Eq(
+    ///     FieldPath::from_pointer("/to/*/kind").unwrap(),
+    ///     json!("email"),
+    /// );
+    /// let mut ctx = PredicateContext::from_json(json!({
+    ///     "to": [{"kind": "phone"}, {"kind": "email"}]
+    /// }));
+    /// ctx.move_to(FieldPath::from_pointer("/to/1/address").unwrap());
+    /// assert!(by_email.evaluate(&ctx).unwrap());
+    /// ctx.move_to(FieldPath::from_pointer("/to/0/address").unwrap());
+    /// assert!(!by_email.evaluate(&ctx).unwrap());
+    /// ```
+    pub fn move_to(&mut self, place: FieldPath) {
+        self.place = Some(place);
+    }
+
+    fn address<'a>(&self, path: &'a FieldPath) -> Option<Cow<'a, FieldPath>> {
+        match &self.place {
+            Some(place) => path.seen_from(place),
+            None => Some(Cow::Borrowed(path)),
+        }
+    }
+
+    /// The path to name in a diagnostic: the one that was read, or the
+    /// reference itself when it leads nowhere from here.
+    pub(crate) fn reported(&self, path: &FieldPath) -> FieldPath {
+        self.address(path)
+            .map_or_else(|| path.clone(), Cow::into_owned)
+    }
+
     /// Whether a withheld value stands at this path or inside it.
     #[must_use]
     pub fn holds_withheld(&self, path: &FieldPath) -> bool {
+        let Some(path) = self.address(path) else {
+            return false;
+        };
         self.withheld_paths
             .iter()
-            .any(|withheld| withheld.starts_with(path))
+            .any(|withheld| withheld.starts_with(&path))
     }
 
     /// Whether this path overlaps an unresolved root by complete path segments.
     #[must_use]
     pub fn is_pending(&self, path: &FieldPath) -> bool {
+        let Some(path) = self.address(path) else {
+            return false;
+        };
         self.pending_paths
             .iter()
-            .any(|pending| path.starts_with(pending) || pending.starts_with(path))
+            .any(|pending| path.starts_with(pending) || pending.starts_with(&path))
     }
 
     /// Fetch a stored value by path. Returns `None` if the field is absent.
     /// Pending metadata does not alter stored values; predicate evaluation
     /// checks availability before interpreting the value or its absence.
     pub fn get(&self, path: &FieldPath) -> Option<&serde_json::Value> {
+        let path = self.address(path)?;
         match &self.values {
             ContextValues::Empty => None,
             ContextValues::Root(root) => root.pointer(path.as_str()),
-            ContextValues::Fields(fields) => fields.get(path),
+            ContextValues::Fields(fields) => fields.get(path.as_ref()),
         }
     }
 
@@ -323,5 +374,30 @@ mod tests {
         // contributes the index `0`. The scalar leaf is not addressable.
         assert_eq!(ctx.len(), depth, "one addressable index per array level");
         assert!(!ctx.is_empty());
+    }
+
+    #[test]
+    fn a_place_decides_which_row_is_read() {
+        let path = |pointer: &str| FieldPath::from_pointer(pointer).unwrap();
+        let mut ctx = PredicateContext::from_json(json!({
+            "rows": [{"kind": "a"}, {}, {}],
+            "*": {"kind": "literal key"},
+        }))
+        .with_pending_paths([path("/rows/1/kind")])
+        .with_withheld_paths([path("/rows/2/kind")]);
+        let kind = path("/rows/*/kind");
+        assert_eq!(ctx.get(&path("/*/kind")), Some(&json!("literal key")));
+
+        for (row, value, pending, withheld) in [
+            ("/rows/0/other", Some(json!("a")), false, false),
+            ("/rows/1/other", None, true, false),
+            ("/rows/2/other", None, false, true),
+            ("/elsewhere", None, false, false),
+        ] {
+            ctx.move_to(path(row));
+            assert_eq!(ctx.get(&kind), value.as_ref(), "{row}");
+            assert_eq!(ctx.is_pending(&kind), pending, "{row}");
+            assert_eq!(ctx.holds_withheld(&kind), withheld, "{row}");
+        }
     }
 }

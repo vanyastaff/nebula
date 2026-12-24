@@ -302,16 +302,6 @@ fn conditions_follow_the_payload_to_any_depth() {
 }
 
 #[test]
-fn a_list_of_choices_with_conditions_is_refused() {
-    #[derive(Schema)]
-    #[expect(dead_code, reason = "only the derived schema is inspected")]
-    struct Digest {
-        deliveries: Vec<Delivery>,
-    }
-    assert_eq!(error_code::<Digest>().0, "schema.condition.list_item");
-}
-
-#[test]
 fn another_serde_tagging_names_the_field_and_the_fix() {
     #[derive(Schema)]
     #[expect(dead_code, reason = "only the derived schema is inspected")]
