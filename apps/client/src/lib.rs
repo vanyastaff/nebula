@@ -4,6 +4,8 @@
 #[cfg(feature = "ui")]
 mod document;
 #[cfg(feature = "ui")]
+mod node_upgrade;
+#[cfg(feature = "ui")]
 mod presentation;
 #[cfg(feature = "ui")]
 mod session;

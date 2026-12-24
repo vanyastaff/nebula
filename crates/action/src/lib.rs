@@ -101,6 +101,7 @@ pub mod testing;
 /// with their own typed request type) live in [`crate::webhook`] and
 /// [`crate::poll`].
 pub mod trigger;
+pub mod upgrade;
 /// Action package validation utilities.
 pub mod validation;
 /// Webhook trigger domain — [`WebhookAction`] DX trait, adapter, and
@@ -180,12 +181,13 @@ pub use stateless::{StatelessAction, StatelessActionAdapter};
 pub use stream::StreamAction;
 pub use testing::{
     SpyEmission, SpyEmitter, SpyLogger, SpyScheduler, StatefulTestHarness, TestActionContext,
-    TestContextBuilder, TestTriggerContext, TriggerTestHarness,
+    TestContextBuilder, TestTriggerContext, TriggerTestHarness, upgrade_parameters,
 };
 pub use trigger::{
     TriggerAction, TriggerActionAdapter, TriggerEvent, TriggerEventOutcome, TriggerHandler,
     TriggerSource,
 };
+pub use upgrade::{ActionUpgrade, UpgradeFault};
 pub use validation::{ActionPackageValidationError, ActionPackageValidationErrors};
 pub use webhook::{
     BuiltWebhookHandler, Clock, DEFAULT_MAX_BODY_BYTES, FactoryError, HmacSecret, MAX_HEADER_COUNT,

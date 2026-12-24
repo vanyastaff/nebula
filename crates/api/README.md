@@ -116,6 +116,14 @@ workflow is a draft: `has_draft` is `true`, starts go on using the activated ver
 `POST .../workflows/:id/deactivate` turns the workflow off and keeps what was saved.
 Seams: `crates/api/src/domain/workflow/handler.rs` — `activate_workflow`,
 `crates/api/src/domain/workflow/stored.rs` — `StoredWorkflow`.
+Nodes that were filled in for another version of their action than the server has are in
+`outdated_nodes` of the read. `POST .../workflows/:id/nodes/:node/upgrade` moves one of them with
+the steps that the action gives: without `apply` it is a preview, with it the result is saved like
+any other edit. A node without a `form_version` has the one of the activated version, else the one
+of its plan, else its `interface_version`. `to_version` of the preview guards the save against
+another build of the server (409). 422 `node-upgrade-unavailable` says why the node cannot be
+moved, or that `from_version` has to name its version, because nothing else does.
+Seam: `crates/api/src/domain/workflow/node_upgrade.rs` — `upgrade_workflow_node`.
 - **[L2-§13 step 3]** Execution start (`POST /api/v1/workflows/:id/executions`)
 and `/execute` delegate to `WorkflowStartService`. A successful start atomically
 persists the execution, exact contract bundle, and Start command, then returns
@@ -1140,6 +1148,7 @@ above for the enforcement guarantee.
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/activate`              | Compile, install exact revisions, and publish by CAS (§13 step 2)           |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/deactivate`            | Turn a workflow off; what was saved stays                                  |
 | `DELETE` | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/draft`                 | Discard the draft and go back to the activated version                     |
+| `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/nodes/{node}/upgrade`  | Move a node to the version of its action on this server, or preview it     |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/execute`               | Trigger workflow execution — 202 Accepted (§13 step 3)                     |
 | `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/executions`            | Execution history of a workflow (cursor, status/time filters)              |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/executions`            | Start execution — 202 Accepted (§13 step 3)                                |

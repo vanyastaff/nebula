@@ -37,8 +37,10 @@ pub mod node;
 pub mod parameters;
 pub mod resolver;
 pub mod state;
+pub mod upgrade;
 pub mod validate;
 pub mod version;
+pub mod version_line;
 
 pub use builder::WorkflowBuilder;
 pub use connection::{Connection, ErrorPortPayload};
@@ -55,8 +57,13 @@ pub use node::{NodeDefinition, RateLimit, SlotBinding};
 pub use parameters::{NodeParameters, ParametersError, ValueSource};
 pub use resolver::{NodeIoSchemas, NodeSchemaResolver};
 pub use state::NodeState;
+pub use upgrade::{
+    KeepReason, ParameterChange, ParameterStep, ParameterUpgrade, Replacement, StepFault,
+    UpgradedParameters,
+};
 pub use validate::{
     SchemaCheckMode, ValidatedWorkflow, validate_workflow, validate_workflow_with_resolver,
     validate_workflow_with_resolver_mode,
 };
 pub use version::Version;
+pub use version_line::VersionLine;

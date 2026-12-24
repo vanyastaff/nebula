@@ -273,6 +273,9 @@ impl WorkflowActivationService {
             .map_err(|_| WorkflowActivationError::UnsupportedRecordedSemantics)?;
         crate::recorded_graph::validate_recorded_graph(&graph)
             .map_err(|_| WorkflowActivationError::UnsupportedRecordedSemantics)?;
+        // A later build with another version of an action has to know which form
+        // the parameters were filled in for.
+        self.registry.write_form_versions(&plan, &mut definition);
         let activation = WorkflowActivation::new(
             workflow_revision,
             PlanFlavorRevisionIds::new(plan.id(), plan.worker_flavor_revision_id()),

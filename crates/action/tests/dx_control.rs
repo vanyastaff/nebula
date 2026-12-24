@@ -598,6 +598,13 @@ impl Action for DemoStop {
             "Terminate execution with success",
         )
         .with_outputs(Vec::new())
+        .with_version(nebula_action::MetadataVersion::new(2, 0, 0))
+        .with_upgrade(
+            nebula_action::ActionUpgrade::from_version(&nebula_action::MetadataVersion::new(
+                1, 0, 0,
+            ))
+            .move_value("/text", "/note"),
+        )
     }
 
     fn dependencies() -> &'static Dependencies {
@@ -618,6 +625,30 @@ impl ControlAction for DemoStop {
             },
         })
     }
+}
+
+/// An action without outputs has an upgrade like any other one.
+#[test]
+fn the_upgrade_of_demo_stop_runs_in_a_test() {
+    let from = |major| {
+        nebula_action::testing::upgrade_parameters::<DemoStop>(
+            &nebula_action::MetadataVersion::new(major, 3, 0),
+            serde_json::json!({
+                "data": {"text": null},
+                "sources": [{"kind": "expression", "path": "/text", "text": "$input.why"}],
+            }),
+        )
+    };
+    let upgraded = from(1).expect("an upgrade from 1.x");
+    assert_eq!(
+        serde_json::to_value(&upgraded.parameters).expect("parameters are JSON"),
+        serde_json::json!({
+            "data": {"note": null},
+            "sources": [{"kind": "expression", "path": "/note", "text": "$input.why"}],
+        })
+    );
+    let error = from(0).expect_err("nothing is said of 0.3");
+    assert_eq!(error.to_string(), "`demo.stop` has no upgrade from 0.3.x");
 }
 
 #[tokio::test]

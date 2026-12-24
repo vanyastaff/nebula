@@ -2,9 +2,12 @@
 
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
-use nebula_action::{ActionKind, FlowKind, InputPort, IsolationLevel, OutputPort};
+use nebula_action::{
+    ActionDefinition, ActionKind, FlowKind, InputPort, IsolationLevel, OutputPort,
+};
 use nebula_core::{
     ActionKey, CredentialKey, Dependencies, ExecutablePlanRevisionId, PluginKey, ResourceKey,
     SlotKind, WorkflowVersionId,
@@ -13,7 +16,7 @@ use nebula_credential::AuthPattern;
 use nebula_schema::{ValidSchema, ValuePath};
 use nebula_workflow::{
     Connection, ErrorStrategy, NodeDefinition, RetryConfig, SlotBinding, TriggerBinding,
-    WorkflowDefinition,
+    VersionLine, WorkflowBuilder, WorkflowDefinition,
 };
 use semver::{BuildMetadata, Version};
 use serde_json::Value;
@@ -128,6 +131,7 @@ enum DiagnosticValue<'a> {
     RegisteredResource,
     RegisteredCredential,
     ExactVersion(&'a Version),
+    VersionLine(VersionLine),
     Plugin(&'a PluginKey),
     Action(&'a ActionKey),
     Resource(&'a ResourceKey),
@@ -175,6 +179,7 @@ impl DiagnosticValue<'_> {
             Self::RegisteredResource => "<registered-resource>".to_owned(),
             Self::RegisteredCredential => "<registered-credential>".to_owned(),
             Self::ExactVersion(version) => version.to_string(),
+            Self::VersionLine(line) => line.to_string(),
             Self::Plugin(key) => key.to_string(),
             Self::Action(key) => key.to_string(),
             Self::Resource(key) => key.to_string(),
@@ -221,7 +226,7 @@ enum Remediation {
     UseUniqueIdentity,
     RegisterPlugin,
     RegisterAction,
-    PinFrozenVersion,
+    PinFrozenVersionLine,
     SelectGraphKind,
     MoveTriggerBinding,
     RemoveDisabledEdge,
@@ -256,8 +261,8 @@ impl Remediation {
             Self::UseUniqueIdentity => "use a unique stable identifier",
             Self::RegisterPlugin => "freeze a registry containing the referenced plugin",
             Self::RegisterAction => "register the exact namespaced action in the referenced plugin",
-            Self::PinFrozenVersion => {
-                "pin the exact interface version present in the frozen registry"
+            Self::PinFrozenVersionLine => {
+                "remove the pin or pin a full version of the line in the frozen registry"
             },
             Self::SelectGraphKind => "use a Graph-v1 action kind or another ratified profile",
             Self::MoveTriggerBinding => "declare trigger actions through trigger_bindings",
@@ -770,7 +775,10 @@ fn record_error_strategy(strategy: ErrorStrategy) -> Option<RecordedErrorStrateg
     }
 }
 
-fn qualify_action_key(plugin_key: &PluginKey, authored: &ActionKey) -> Option<ActionKey> {
+pub(crate) fn qualify_action_key(
+    plugin_key: &PluginKey,
+    authored: &ActionKey,
+) -> Option<ActionKey> {
     let prefix = format!("{}.", plugin_key.as_str());
     if authored.as_str().starts_with(&prefix) {
         return Some(authored.clone());
@@ -1001,21 +1009,8 @@ impl<'a> GraphCompiler<'a> {
                 );
                 continue;
             }
-            if let Some(pin) = node.interface_version.as_ref()
-                && action.version != record_semver(pin)
-            {
-                let actual_version = semver_from_record(&action.version);
-                self.diagnostics.push(
-                    DiagnosticCode::ActionVersionMismatch,
-                    JsonPointer::root("nodes")
-                        .child(node.id.as_str())
-                        .child("interface_version"),
-                    DiagnosticValue::ExactVersion(pin),
-                    actual_version
-                        .as_ref()
-                        .map_or(DiagnosticValue::Missing, DiagnosticValue::ExactVersion),
-                    Remediation::PinFrozenVersion,
-                );
+            let site = JsonPointer::root("nodes").child(node.id.as_str());
+            if !self.accepts_pin(site, node.interface_version.as_ref(), &action.version) {
                 continue;
             }
             if let Err(faults) =
@@ -1086,21 +1081,8 @@ impl<'a> GraphCompiler<'a> {
                 );
                 continue;
             }
-            if let Some(pin) = trigger.interface_version.as_ref()
-                && action.version != record_semver(pin)
-            {
-                let actual_version = semver_from_record(&action.version);
-                self.diagnostics.push(
-                    DiagnosticCode::ActionVersionMismatch,
-                    JsonPointer::root("trigger_bindings")
-                        .child(trigger.id.as_str())
-                        .child("interface_version"),
-                    DiagnosticValue::ExactVersion(pin),
-                    actual_version
-                        .as_ref()
-                        .map_or(DiagnosticValue::Missing, DiagnosticValue::ExactVersion),
-                    Remediation::PinFrozenVersion,
-                );
+            let site = JsonPointer::root("trigger_bindings").child(trigger.id.as_str());
+            if !self.accepts_pin(site, trigger.interface_version.as_ref(), &action.version) {
                 continue;
             }
             let configuration = trigger.config.clone();
@@ -1139,6 +1121,35 @@ impl<'a> GraphCompiler<'a> {
                 },
             );
         }
+    }
+
+    /// Whether an action of this version may run for what the author pinned.
+    ///
+    /// The other versions of one line keep its promises, so a pin does not have
+    /// to change with every release of a plugin.
+    fn accepts_pin(
+        &mut self,
+        site: JsonPointer,
+        pin: Option<&Version>,
+        version: &RecordedSemverV1,
+    ) -> bool {
+        let Some(pin) = pin
+            .map(VersionLine::of)
+            .filter(|pin| *pin != version.line())
+        else {
+            return true;
+        };
+        let version = semver_from_record(version);
+        self.diagnostics.push(
+            DiagnosticCode::ActionVersionMismatch,
+            site.child("interface_version"),
+            DiagnosticValue::VersionLine(pin),
+            version
+                .as_ref()
+                .map_or(DiagnosticValue::Missing, DiagnosticValue::ExactVersion),
+            Remediation::PinFrozenVersionLine,
+        );
+        false
     }
 
     fn resolve_action(
@@ -2095,8 +2106,9 @@ impl FrozenPluginRegistry {
     /// Compile an immutable authority-free Graph-v1 plan against this exact
     /// frozen registry.
     ///
-    /// Omitted action interface pins are resolved once from the frozen
-    /// snapshot and the resulting exact version is recorded. The compiler
+    /// The snapshot has one version of each action. A node or trigger may ask for
+    /// it by any version of its line, or not at all, and the exact version is
+    /// recorded. The compiler
     /// never resolves tenant authority, concrete resource or credential IDs,
     /// performs I/O, or mutates runtime state.
     ///
@@ -2192,30 +2204,31 @@ impl FrozenPluginRegistry {
     )]
     pub fn refuse_plain_secrets(&self, document: &Value) -> Result<(), PlanCompilationError> {
         let mut diagnostics = Diagnostics::default();
-        for (place, node, schema) in self.authored_sites(document, "nodes") {
-            if let Some(data) = node.pointer("/parameters/data") {
+        for site in self.authored_sites(document, "nodes") {
+            if let Some(data) = site.value.pointer("/parameters/data") {
                 diagnostics.push_faults(
                     DiagnosticCode::InvalidParameterContract,
-                    &place.child("parameters"),
+                    &site.place().child("parameters"),
                     DiagnosticValue::ValidParameterContract,
                     Remediation::AlignParameterContract,
-                    &draft_secrets(&schema, data),
+                    &draft_secrets(site.action.base().schema(), data),
                 );
             }
         }
-        for (place, trigger, schema) in self.authored_sites(document, "trigger_bindings") {
+        for site in self.authored_sites(document, "trigger_bindings") {
             // A config that the schema cannot read is not one an action gets, but
             // it is stored all the same.
-            if let Some(config) = trigger.get("config") {
+            if let Some(config) = site.value.get("config") {
+                let schema = site.action.base().schema();
                 let settings = schema
                     .values_from_wire(config.clone())
                     .map_or_else(|_| config.clone(), |values| values.to_json());
                 diagnostics.push_faults(
                     DiagnosticCode::InvalidTriggerConfiguration,
-                    &place.child("config"),
+                    &site.place().child("config"),
                     DiagnosticValue::ValidTriggerConfiguration,
                     Remediation::AlignTriggerConfiguration,
-                    &draft_secrets(&schema, &settings),
+                    &draft_secrets(schema, &settings),
                 );
             }
         }
@@ -2223,25 +2236,77 @@ impl FrozenPluginRegistry {
         diagnostics.into_error().map_or(Ok(()), Err)
     }
 
-    /// The entries of `list` whose action this registry has, with their address
-    /// and the schema of what they set.
-    fn authored_sites<'a>(
+    /// The entries of `list` whose action this registry has.
+    pub(crate) fn authored_sites<'a>(
         &'a self,
         document: &'a Value,
         list: &'static str,
-    ) -> impl Iterator<Item = (JsonPointer, &'a Value, ValidSchema)> {
+    ) -> impl Iterator<Item = AuthoredSite<'a>> {
         let sites = document.get(list).and_then(Value::as_array);
         let sites = sites.into_iter().flatten().enumerate();
-        sites.filter_map(move |(index, site)| {
-            let text = |key: &str| site.get(key).and_then(Value::as_str);
-            let plugin_key = text("plugin_key")?.parse::<PluginKey>().ok()?;
-            let authored = text("action_key")?.parse::<ActionKey>().ok()?;
-            let plugin = self.get(&plugin_key)?;
-            let action = plugin.action_contract(&qualify_action_key(&plugin_key, &authored)?)?;
-            let schema = action.definition().base().schema().clone();
-            let id = text("id").map_or_else(|| index.to_string(), ToOwned::to_owned);
-            Some((JsonPointer::root(list).child(&id), site, schema))
+        sites.filter_map(move |(index, value)| {
+            let text = |key: &str| value.get(key).and_then(Value::as_str);
+            let plugin_key = text("plugin_key")?.parse().ok()?;
+            let authored = text("action_key")?.parse().ok()?;
+            let (action_key, action) = self.action_of(&plugin_key, &authored)?;
+            Some(AuthoredSite {
+                list,
+                index,
+                value,
+                action_key,
+                action,
+            })
         })
+    }
+
+    /// An action of this registry by the keys that a node or trigger has.
+    pub(crate) fn action_of(
+        &self,
+        plugin_key: &PluginKey,
+        authored: &ActionKey,
+    ) -> Option<(ActionKey, Arc<ActionDefinition>)> {
+        let action_key = qualify_action_key(plugin_key, authored)?;
+        let plugin = self.get(plugin_key)?;
+        let action = plugin.action_contract(&action_key)?;
+        Some((action_key, Arc::clone(action.definition())))
+    }
+
+    /// What keeps one node from being compiled, whatever is around it and also
+    /// if it is disabled.
+    pub(crate) fn check_node(&self, mut node: NodeDefinition) -> Vec<ActivationDiagnostic> {
+        node.enabled = true;
+        node.interface_version = None;
+        let alone = WorkflowBuilder::new("node").add_node(node).build();
+        let Ok(workflow) = alone else {
+            return Vec::new();
+        };
+        let mut compiler = GraphCompiler::new(self, WorkflowVersionId::new(), &workflow);
+        compiler.compile_nodes();
+        nebula_error::canonical_diagnostics(compiler.diagnostics.values)
+    }
+}
+
+/// A node or trigger of a workflow document, which may be a draft.
+pub(crate) struct AuthoredSite<'a> {
+    list: &'static str,
+    index: usize,
+    /// The entry as it is stored.
+    pub(crate) value: &'a Value,
+    /// The namespaced key of its action.
+    pub(crate) action_key: ActionKey,
+    /// Its action in this registry.
+    pub(crate) action: Arc<ActionDefinition>,
+}
+
+impl AuthoredSite<'_> {
+    /// The id of the entry, or its number in the list if a draft has none yet.
+    pub(crate) fn id(&self) -> String {
+        let id = self.value.get("id").and_then(Value::as_str);
+        id.map_or_else(|| self.index.to_string(), ToOwned::to_owned)
+    }
+
+    fn place(&self) -> JsonPointer {
+        JsonPointer::root(self.list).child(&self.id())
     }
 }
 

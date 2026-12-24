@@ -176,10 +176,6 @@ storage, engine, validation) парсил бы и переинтерпретир
   стейл-клейм о 4 `panic!` (`README.md:90-91`, `AGENTS.md:26`), починить doc-строку
   `builder.rs:153` (`EmptyName` → `InvalidOwnerId`), зачистить обрывки plan-ID в
   `node.rs:211` и `validate.rs:169-173`.
-- **`interface_version` → `VersionReq`.** Решить судьбу гибкого пиннинга по spec
-  `2026-04-17-replace-interfaceversion-with-semver`; это сужает выбор реализации
-  действия и взаимодействует с registry-резолвом выше — координировать с
-  `nebula-action`/`nebula-plugin`.
 - **Контракт `build()` vs `validate_workflow`.** Зафиксировать, какие классы ошибок
   гарантирует каждый путь; либо свести билдер к делегированию в `validate_workflow`
   на финале, чтобы убрать дрейф двух наборов проверок.

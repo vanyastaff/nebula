@@ -8,11 +8,13 @@ use nebula_metadata::{
     RecordedBaseDefinition,
 };
 use nebula_schema::ValidSchema;
+use nebula_workflow::ParameterUpgrade;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     effect::ActionEffectContract,
     port::{self, InputPort, OutputPort},
+    upgrade::{ActionUpgrade, admit_upgrades},
     validation::{ActionPackageValidationErrors, validate_action_package},
 };
 
@@ -135,6 +137,7 @@ pub struct ActionMetadata {
     isolation_level: IsolationLevel,
     effect_contract: Option<ActionEffectContract>,
     max_concurrent: Option<NonZeroU32>,
+    upgrades: Vec<ActionUpgrade>,
 }
 
 impl ActionMetadata {
@@ -162,6 +165,7 @@ impl ActionMetadata {
             isolation_level: IsolationLevel::None,
             effect_contract: None,
             max_concurrent: None,
+            upgrades: Vec::new(),
         }
     }
 
@@ -324,6 +328,20 @@ impl ActionMetadata {
         self
     }
 
+    /// Say how the parameters of an older version of the action become those of
+    /// this one. Each older version line has an upgrade of its own, which leads
+    /// straight to this version.
+    pub fn with_upgrade(mut self, upgrade: ActionUpgrade) -> Self {
+        self.upgrades.push(upgrade);
+        self
+    }
+
+    /// Add several upgrades, as [`with_upgrade`](Self::with_upgrade) does.
+    pub fn with_upgrades(mut self, upgrades: impl IntoIterator<Item = ActionUpgrade>) -> Self {
+        self.upgrades.extend(upgrades);
+        self
+    }
+
     /// Stamp [`A::KEY`](crate::Action::KEY), derive both schemas, stamp the
     /// factory's kind, and validate the package.
     ///
@@ -391,8 +409,10 @@ impl ActionMetadata {
         output_schema
             .ensure_current_semantics()
             .map_err(MetadataBuildError::from)?;
+        let base = self.base.bind(key, input_schema)?;
+        let upgrades = admit_upgrades(self.upgrades, base.version(), kind, base.schema())?;
         let metadata = ActionDefinition {
-            base: self.base.bind(key, input_schema)?,
+            base,
             inputs: self.inputs.into_boxed_slice(),
             outputs: self.outputs.into_boxed_slice(),
             isolation_level: self.isolation_level,
@@ -400,6 +420,7 @@ impl ActionMetadata {
             checkpoint_policy: RecordedCheckpointPolicy::Inherit,
             effect_contract,
             max_concurrent: self.max_concurrent,
+            upgrades,
             output_schema,
         };
         nebula_metadata::check_json_record(&metadata).map_err(MetadataBuildError::from)?;
@@ -434,6 +455,8 @@ pub struct ActionDefinition {
     effect_contract: ActionEffectContract,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_concurrent: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    upgrades: Box<[ParameterUpgrade]>,
     output_schema: ValidSchema,
 }
 
@@ -486,6 +509,12 @@ impl ActionDefinition {
     #[must_use]
     pub const fn max_concurrent(&self) -> Option<NonZeroU32> {
         self.max_concurrent
+    }
+
+    /// How the parameters of older versions become those of this one.
+    #[must_use]
+    pub fn upgrades(&self) -> &[ParameterUpgrade] {
+        &self.upgrades
     }
 
     /// Canonical output schema derived from the Rust output type.
@@ -541,6 +570,8 @@ pub struct RecordedActionDefinition {
     effect_contract: ActionEffectContract,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_concurrent: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    upgrades: Box<[ParameterUpgrade]>,
     output_schema: ValidSchema,
 }
 
@@ -559,6 +590,8 @@ impl<'de> Deserialize<'de> for RecordedActionDefinition {
             effect_contract: ActionEffectContract,
             #[serde(default)]
             max_concurrent: Option<NonZeroU32>,
+            #[serde(default)]
+            upgrades: Box<[ParameterUpgrade]>,
             output_schema: ValidSchema,
         }
 
@@ -573,6 +606,7 @@ impl<'de> Deserialize<'de> for RecordedActionDefinition {
             checkpoint_policy: fields.checkpoint_policy,
             effect_contract: fields.effect_contract,
             max_concurrent: fields.max_concurrent,
+            upgrades: fields.upgrades,
             output_schema: fields.output_schema,
         };
         nebula_metadata::check_json_record(&recorded)
@@ -627,6 +661,7 @@ impl RecordedActionDefinition {
             && self.checkpoint_policy == fresh_definition.checkpoint_policy
             && self.effect_contract == fresh_definition.effect_contract
             && self.max_concurrent == fresh_definition.max_concurrent
+            && self.upgrades == fresh_definition.upgrades
             && self.output_schema == fresh_definition.output_schema
         {
             Ok(fresh_definition.clone())

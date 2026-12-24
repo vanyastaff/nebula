@@ -23,7 +23,7 @@ use crate::{
             UpdateWorkflowDocumentRequest, WorkflowDocumentResponse, WorkflowResponse,
             WorkflowState, WorkflowValidateResponse,
         },
-        workflow::stored::StoredWorkflow,
+        workflow::{node_upgrade::outdated_nodes, stored::StoredWorkflow},
     },
     error::{
         ApiError, ApiResult, ProblemDetails, ValidationFieldError,
@@ -166,11 +166,9 @@ pub async fn get_workflow(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
 
-    Ok(Json(WorkflowDocumentResponse {
-        workflow: described(&state, workflow_id, &stored, &stored.saved).await,
-        revision: stored.revision,
-        definition: stored.saved.definition,
-    }))
+    Ok(Json(
+        workflow_document(&state, workflow_id, &stored, &stored.saved).await,
+    ))
 }
 
 /// Get the activated version of a workflow
@@ -210,11 +208,24 @@ pub async fn get_active_workflow(
         .activated()
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} is not activated")))?;
 
-    Ok(Json(WorkflowDocumentResponse {
-        workflow: described(&state, workflow_id, &stored, activated).await,
+    Ok(Json(
+        workflow_document(&state, workflow_id, &stored, activated).await,
+    ))
+}
+
+/// One of the versions of a workflow, for somebody who reads or edits it.
+pub(super) async fn workflow_document(
+    state: &AppState,
+    id: WorkflowId,
+    stored: &StoredWorkflow,
+    version: &WorkflowVersionRecord,
+) -> WorkflowDocumentResponse {
+    WorkflowDocumentResponse {
+        workflow: described(state, id, stored, version).await,
+        definition: version.definition.clone(),
         revision: stored.revision,
-        definition: activated.definition.clone(),
-    }))
+        outdated_nodes: outdated_nodes(state, id, stored, version).await,
+    }
 }
 
 /// A workflow as the author of `version` described it, and whether it starts.
@@ -405,7 +416,7 @@ pub async fn create_workflow(
 
 /// A draft is stored as it is written, so it must not have a secret in it. Only
 /// the catalog of an activation knows which fields are secret.
-fn refuse_plain_secrets(state: &AppState, definition: &Value) -> ApiResult<()> {
+pub(super) fn refuse_plain_secrets(state: &AppState, definition: &Value) -> ApiResult<()> {
     let Some(service) = &state.workflow_activation else {
         return Ok(());
     };
@@ -466,7 +477,11 @@ pub async fn update_workflow(
         ));
     }
 
-    let payload = payload.update;
+    let is_edit_of_this_revision = payload.expected_revision.is_some();
+    let mut payload = payload.update;
+    if is_edit_of_this_revision && let Some(edited) = &mut payload.definition {
+        super::node_upgrade::keep_form_versions(&definition, edited);
+    }
 
     // Current timestamp — `chrono::Utc::now()` is monotonic through time
     // shifts and does not panic on clocks set before 1970, unlike
@@ -555,11 +570,9 @@ pub async fn update_workflow(
         )
         .await?;
 
-    Ok(Json(WorkflowDocumentResponse {
-        workflow: described(&state, workflow_id, &stored, saved).await,
-        revision: stored.revision,
-        definition: stored.saved.definition,
-    }))
+    Ok(Json(
+        workflow_document(&state, workflow_id, &stored, saved).await,
+    ))
 }
 
 /// Delete workflow
@@ -656,7 +669,9 @@ pub async fn activate_workflow(
         ));
     }
 
-    let workflow_def = WorkflowDefinition::from_document(stored.saved.definition)?;
+    let mut definition = stored.saved.definition.clone();
+    super::node_upgrade::note_form_versions(&state, &stored, &mut definition).await;
+    let workflow_def = WorkflowDefinition::from_document(definition)?;
 
     let service = state.workflow_activation.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("Workflow activation is not configured".into())
@@ -731,7 +746,8 @@ pub async fn deactivate_workflow(
     if stored.activated().is_some() {
         // Starts look at the last published version, and this one is not
         // activated.
-        let saved = stored.saved.definition;
+        let mut saved = stored.saved.definition.clone();
+        super::node_upgrade::note_form_versions(&state, &stored, &mut saved).await;
         state
             .workflow_save_scoped(&scope, workflow_id, stored.revision, true, saved)
             .await?;
@@ -797,11 +813,9 @@ pub async fn discard_workflow_draft(
             .workflow_save_scoped(&scope, workflow_id, version, published, definition)
             .await?;
     }
-    Ok(Json(WorkflowDocumentResponse {
-        workflow: described(&state, workflow_id, &stored, &stored.saved).await,
-        revision: stored.revision,
-        definition: stored.saved.definition,
-    }))
+    Ok(Json(
+        workflow_document(&state, workflow_id, &stored, &stored.saved).await,
+    ))
 }
 
 /// Execute workflow (enqueue and return 202 Accepted)

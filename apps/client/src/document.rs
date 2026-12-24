@@ -1,5 +1,6 @@
 //! Workflow editing commands and draft recovery, independent of presentation.
 
+use crate::node_upgrade::Previews;
 use nebula_api_contract::v1::workflow::{
     UpdateWorkflowDocumentRequest, UpdateWorkflowRequest, WorkflowDocumentResponse,
     WorkflowResponse,
@@ -33,6 +34,8 @@ pub(crate) struct Draft {
     pub(crate) remote: Option<WorkflowDocumentResponse>,
     pub(crate) uncertain_save: bool,
     pub(crate) save_conflict: bool,
+    /// What the server said about moving the nodes to another version.
+    pub(crate) previews: Previews,
     /// Set before dispatch; retained through disconnect until a receipt is known.
     pub(crate) start_key: Option<String>,
     pub(crate) execution_id: Option<String>,
@@ -97,6 +100,7 @@ impl Draft {
             remote: None,
             uncertain_save: false,
             save_conflict: false,
+            previews: Previews::default(),
             start_key: None,
             execution_id: None,
         })
@@ -104,6 +108,30 @@ impl Draft {
 
     pub(crate) fn dirty(&self) -> bool {
         self.definition != self.base.definition
+    }
+
+    /// Whether the server has what the operator sees, so that it can work on it.
+    pub(crate) fn is_settled(&self) -> bool {
+        !self.dirty() && self.remote.is_none() && !self.uncertain_save && !self.save_conflict
+    }
+
+    /// Whether `document` has the nodes that the operator published. The server
+    /// writes out what a node leaves to a default, and for which version of its
+    /// action it was filled in.
+    pub(crate) fn is_published_as(&self, document: &WorkflowDocumentResponse) -> bool {
+        let nodes = |definition: &'_ Value| definition["nodes"].as_array().cloned();
+        let (Some(mine), Some(theirs)) = (nodes(&self.definition), nodes(&document.definition))
+        else {
+            return false;
+        };
+        let keeps = |mine: &Value, theirs: &Value| {
+            mine.as_object().is_some_and(|fields| {
+                fields
+                    .iter()
+                    .all(|(name, value)| name == "form_version" || theirs[name] == *value)
+            })
+        };
+        mine.len() == theirs.len() && mine.iter().zip(&theirs).all(|(a, b)| keeps(a, b))
     }
 
     #[tracing::instrument(name = "client.document.edit", skip_all)]
@@ -186,6 +214,7 @@ impl Draft {
                 ..edit.clone()
             });
         }
+        next.previews = std::mem::take(&mut self.previews);
         next.start_key.clone_from(&self.start_key);
         next.execution_id.clone_from(&self.execution_id);
         *self = next;
@@ -226,6 +255,24 @@ pub(crate) mod tests {
             draft.definition["nodes"][0]["parameters"]["data"]["message"],
             8
         );
+    }
+    #[test]
+    fn what_a_publication_writes_out_is_not_another_workflow() {
+        let draft = Draft::new(snapshot(1, 7)).unwrap();
+        let mut published = snapshot(2, 7);
+        let node = &mut published.definition["nodes"][0];
+        node["form_version"] = json!("1.2.0");
+        node["enabled"] = json!(true);
+        assert!(draft.is_published_as(&published));
+        assert!(!draft.is_published_as(&snapshot(2, 8)));
+        published.definition["nodes"] = json!([]);
+        assert!(!draft.is_published_as(&published));
+        // Published again, on a server with a newer version of the action.
+        let mut later = snapshot(3, 7);
+        later.definition["nodes"][0]["form_version"] = json!("1.2.0");
+        let mut newer = later.clone();
+        newer.definition["nodes"][0]["form_version"] = json!("2.0.0");
+        assert!(Draft::new(later).unwrap().is_published_as(&newer));
     }
     #[test]
     fn a_published_workflow_is_no_longer_listed_as_one_to_publish() {

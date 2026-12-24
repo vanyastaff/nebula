@@ -61,6 +61,10 @@ pub struct UpdateWorkflowDocumentRequest {
     pub update: UpdateWorkflowRequest,
     /// Revision observed by the editor. A stale revision returns 409 without writing.
     /// Legacy callers may omit it and retain server-side race protection.
+    ///
+    /// With it the server keeps the `form_version` of a node that the editor left
+    /// out. Without it an editor sends that field back as it has read it, or a
+    /// node counts as one of the activated version again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<u64>,
 }
@@ -143,6 +147,169 @@ pub struct WorkflowDocumentResponse {
     pub definition: serde_json::Value,
     /// Revision to supply as `expected_revision` on the next save or activation.
     pub revision: u64,
+    /// The nodes of this `definition` that were filled in for another version of
+    /// their action than the server has. Such a version may ask for other
+    /// parameters: `POST .../workflows/{wf}/nodes/{node}/upgrade` moves a node.
+    ///
+    /// A node whose version nobody recorded is not here, for example one that
+    /// was never activated and asks for no version. The list is also absent when
+    /// the server cannot tell at the moment. An activated workflow may have such
+    /// nodes: it runs with their parameters as they are, and they stay here as
+    /// long as an upgrade would change them or have something to look at.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outdated_nodes: Vec<OutdatedWorkflowNode>,
+}
+
+/// A node whose parameters are for another version of its action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct OutdatedWorkflowNode {
+    /// Identifier of the node.
+    pub node: String,
+    /// Key of its action.
+    pub action_key: String,
+    /// The version that its parameters were filled in for.
+    pub from_version: String,
+    /// The version that the server has.
+    pub to_version: String,
+    /// Whether the action says how to come from one to the other. If not, a
+    /// person fills in the parameters. It is also `false` when the server has the
+    /// older of the two, for example after a rollback: a server with the newer
+    /// one runs the node as it is.
+    pub can_upgrade: bool,
+}
+
+/// Request to move a node to the version of its action that the server has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeWorkflowNodeRequest {
+    /// Revision that the person sees. Another one returns 409.
+    pub expected_revision: u64,
+    /// Whether to save the result. Without it the answer is a preview.
+    #[serde(default)]
+    pub apply: bool,
+    /// The version that the parameters were filled in for, if the server does not
+    /// know it or is wrong. If a person has filled in the form of `to_version` by
+    /// hand, naming that version here with `apply` tells the server so and
+    /// changes no parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_version: Option<String>,
+    /// The version that the person saw in the preview. If the server has another
+    /// one by now, it returns 409.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<String>,
+}
+
+/// A node in the version of its action that the server has.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct UpgradeWorkflowNodeResponse {
+    /// Identifier of the node.
+    pub node: String,
+    /// Key of its action.
+    pub action_key: String,
+    /// The version that its parameters were filled in for.
+    pub from_version: String,
+    /// The version that the server has.
+    pub to_version: String,
+    /// The parameters for this version, in the shape of the `parameters` of a
+    /// node.
+    pub parameters: serde_json::Value,
+    /// What was done to the parameters to get there, in this order. With `apply`
+    /// the node also gets `to_version` as its `form_version`, and as its
+    /// `interface_version` if that asked for another line.
+    pub changes: Vec<WorkflowNodeChange>,
+    /// What the parameters still need before the workflow can be activated. A
+    /// node can be saved with it.
+    ///
+    /// An empty list is not all: other nodes, the connections and whether what
+    /// this node reads from others fits its new fields are not checked here.
+    /// `POST .../workflows/{wf}/validate` does that after `apply`.
+    pub errors: Vec<ValidationFieldError>,
+    /// Whether the workflow was saved with the result. `false` for a preview,
+    /// and also if there was nothing to do.
+    pub applied: bool,
+    /// The saved workflow, if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<WorkflowDocumentResponse>,
+}
+
+/// One thing that was done to the parameters of a node.
+///
+/// The places are RFC 6901 pointers with the rows of a list by their number. A
+/// place where a value is now points into the `data` of `parameters`, unless a
+/// later change says that the value is gone. No value is named.
+///
+/// More kinds may be added. One that this build does not know reads as
+/// [`Unknown`](Self::Unknown).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(tag = "op", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum WorkflowNodeChange {
+    /// A value stands at another place.
+    Move {
+        /// Where it was.
+        from: String,
+        /// Where it is.
+        to: String,
+    },
+    /// A value is spelled in another way.
+    ReplaceValue {
+        /// The place of the value.
+        path: String,
+    },
+    /// A value that was missing was written.
+    SetMissing {
+        /// The place of the value.
+        path: String,
+    },
+    /// A value that this version does not have is gone.
+    Remove {
+        /// Where it was.
+        path: String,
+    },
+    /// A value is gone because the field now holds a secret. It belongs into a
+    /// credential.
+    DropSecret {
+        /// Where it was.
+        path: String,
+    },
+    /// A value was left as it was, and somebody has to look at it.
+    Keep {
+        /// The place of the value.
+        path: String,
+        /// What was in the way.
+        reason: KeptValueReason,
+    },
+    /// The node has no parameters, so its input is what the previous node sends.
+    /// The action has another form now, and somebody has to look whether that
+    /// input still fits.
+    TakesInput,
+    /// A kind that this build does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a value was left as it was. One that this build does not know reads as
+/// [`Unknown`](Self::Unknown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum KeptValueReason {
+    /// It is computed when the node runs, so nobody can tell whether it still
+    /// has the older form.
+    Computed,
+    /// Its new place already has a value, or its field has one under the key,
+    /// which is read before the other name that this value has.
+    Taken,
+    /// Its new place is inside something that is not a group of fields.
+    NotAGroup,
+    /// A reason that this build does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Optional editor revision fence for activation and deactivation; legacy

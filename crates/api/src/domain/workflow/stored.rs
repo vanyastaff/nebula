@@ -5,7 +5,7 @@ use nebula_storage_port::{
     dto::{WorkflowRecord, WorkflowVersionRecord},
     store::WorkflowVersionStore,
 };
-use nebula_workflow::WorkflowDefinition;
+use nebula_workflow::{NodeDefinition, VersionLine, WorkflowDefinition};
 
 /// A workflow with the versions that somebody can ask for.
 #[derive(Debug)]
@@ -88,17 +88,34 @@ impl StoredWorkflow {
     }
 }
 
-/// Whether two versions say the same, however they are written. An activation
-/// writes out what the author left to a default.
-fn is_the_same(one: &WorkflowVersionRecord, other: &WorkflowVersionRecord) -> bool {
+/// Whether the saved version says the same as the activated one, however it is
+/// written. An activation writes out what the author left to a default and for
+/// which versions the nodes are filled in.
+fn is_the_same(activated: &WorkflowVersionRecord, saved: &WorkflowVersionRecord) -> bool {
     let read = |version: &WorkflowVersionRecord| {
         WorkflowDefinition::from_document(version.definition.clone()).ok()
     };
-    let (Some(one), Some(mut other)) = (read(one), read(other)) else {
-        return one.definition == other.definition;
+    let (Some(one), Some(mut other)) = (read(activated), read(saved)) else {
+        return activated.definition == saved.definition;
     };
     other.updated_at = one.updated_at;
+    for (node, saved) in one.nodes.iter().zip(&mut other.nodes) {
+        if are_for_one_form(node, saved) {
+            saved.form_version.clone_from(&node.form_version);
+        }
+    }
     one == other
+}
+
+/// An editor may leave the version out, and the versions of one line have the
+/// same form. A version that only the saved node has is news: somebody has moved
+/// it to the version of this server.
+fn are_for_one_form(activated: &NodeDefinition, saved: &NodeDefinition) -> bool {
+    match (&activated.form_version, &saved.form_version) {
+        (Some(activated), Some(saved)) => VersionLine::of(activated) == VersionLine::of(saved),
+        (_, None) => true,
+        (None, Some(_)) => false,
+    }
 }
 
 #[cfg(test)]
@@ -144,5 +161,23 @@ mod tests {
         let stored = stored.unwrap().unwrap();
         assert_eq!(stored.revision, 2);
         assert_eq!(stored.saved.definition["saved"], 2);
+    }
+
+    /// An upgrade may change nothing but the version of the form. A person has to
+    /// be able to discard it all the same.
+    #[test]
+    fn the_version_of_a_node_is_news_unless_an_editor_left_it_out() {
+        let node = |version: Option<&str>| {
+            let mut node = NodeDefinition::new("a".parse().unwrap(), "A", "core", "echo").unwrap();
+            node.form_version = version.map(|version| version.parse().unwrap());
+            node
+        };
+        let is_for_one_form = |activated, saved| are_for_one_form(&node(activated), &node(saved));
+        assert!(is_for_one_form(Some("1.2.0"), Some("1.3.0")));
+        assert!(is_for_one_form(Some("1.2.0"), None));
+        assert!(is_for_one_form(None, None));
+        assert!(!is_for_one_form(Some("1.2.0"), Some("2.0.0")));
+        // A server before 0.47 activated it.
+        assert!(!is_for_one_form(None, Some("2.0.0")));
     }
 }

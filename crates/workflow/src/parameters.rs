@@ -2,10 +2,14 @@
 //! come from.
 
 use nebula_core::NodeKey;
-use nebula_schema::{AuthoredValue, Expression, ProgramSyntax, ValidationError, ValuePath};
+use nebula_schema::{
+    AuthoredValue, Expression, ProgramSyntax, ValidationError, ValuePath, ValueTree,
+};
 use serde::{Deserialize, Serialize, de};
 use serde_json::{Map, Value};
 use thiserror::Error;
+
+use crate::upgrade::SourcedTree;
 
 /// The parameters of a node.
 ///
@@ -98,6 +102,15 @@ impl ValueSource {
             Self::Expression { path, .. }
             | Self::Template { path, .. }
             | Self::Reference { path, .. } => path,
+        }
+    }
+
+    /// The same source for another place.
+    fn at(self, path: ValuePath) -> Self {
+        match self {
+            Self::Expression { text, .. } => Self::Expression { path, text },
+            Self::Template { text, .. } => Self::Template { path, text },
+            Self::Reference { node, output, .. } => Self::Reference { path, node, output },
         }
     }
 
@@ -204,6 +217,34 @@ impl NodeParameters {
         (self.data, self.sources)
     }
 
+    /// One tree in which each source stands at its place, so that it goes where
+    /// the values around it go.
+    ///
+    /// # Errors
+    ///
+    /// A [`ValidationError`] when the data is over the limits of a value.
+    pub(crate) fn into_tree(self) -> Result<SourcedTree, ValidationError> {
+        let mut tree = SourcedTree::from_data(Value::Object(self.data))?;
+        for source in self.sources {
+            if let Some(place) = tree.get_path_mut(source.path()) {
+                *place = SourcedTree::Expression(source);
+            }
+        }
+        Ok(tree)
+    }
+
+    /// The reverse of [`into_tree`](Self::into_tree). Every source gets the path
+    /// of the place where it now stands.
+    pub(crate) fn from_tree(tree: SourcedTree) -> Self {
+        let mut sources = Vec::new();
+        let data = match split(tree, ValuePath::root(), &mut sources) {
+            Value::Object(data) => data,
+            _ => Map::new(),
+        };
+        sources.sort_by(|left, right| left.path().as_str().cmp(right.path().as_str()));
+        Self { data, sources }
+    }
+
     /// Whether the node has no parameters. Its input is then what the previous
     /// node sent.
     #[must_use]
@@ -250,6 +291,34 @@ impl NodeParameters {
         self.add(ValueSource::Reference { path, node, output });
     }
 
+    /// Take away the value at `path` with the sources in it. A row of a list
+    /// becomes `null`, so that the rows after it keep their places.
+    ///
+    /// Returns whether there was a value.
+    pub fn remove(&mut self, path: &ValuePath) -> bool {
+        let Some((group, key)) = path.parent().zip(path.last_segment()) else {
+            return false;
+        };
+        let mut data = Value::Object(std::mem::take(&mut self.data));
+        let removed = match data.pointer_mut(group.as_str()) {
+            Some(Value::Object(fields)) => fields.remove(key.as_ref()).is_some(),
+            Some(Value::Array(rows)) => key
+                .parse::<usize>()
+                .ok()
+                .and_then(|row| rows.get_mut(row))
+                .is_some_and(|row| !row.take().is_null()),
+            _ => false,
+        };
+        if let Value::Object(data) = data {
+            self.data = data;
+        }
+        if removed {
+            self.sources
+                .retain(|source| !source.path().starts_with(path));
+        }
+        removed
+    }
+
     fn replace(&mut self, key: String, value: Value) -> ValuePath {
         let path = ValuePath::single(&key);
         self.sources
@@ -294,6 +363,34 @@ impl NodeParameters {
             }
         }
         Ok(values)
+    }
+}
+
+/// Take the sources out of a tree and leave `null` in their places.
+fn split(tree: SourcedTree, here: ValuePath, sources: &mut Vec<ValueSource>) -> Value {
+    match tree {
+        ValueTree::Literal(value) => value.into_json(),
+        ValueTree::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| {
+                    let value = split(value, here.push(&key), sources);
+                    (key, value)
+                })
+                .collect(),
+        ),
+        ValueTree::List(rows) => Value::Array(
+            rows.into_iter()
+                .enumerate()
+                .map(|(row, value)| split(value, here.push(row.to_string()), sources))
+                .collect(),
+        ),
+        ValueTree::Expression(source) => {
+            sources.push(source.at(here));
+            Value::Null
+        },
+        // The data of a node becomes no secret on the way into a tree.
+        ValueTree::Secret(_) => Value::Null,
     }
 }
 

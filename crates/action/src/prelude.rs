@@ -68,6 +68,7 @@ pub use crate::{
     trigger::{
         TriggerAction, TriggerActionAdapter, TriggerEvent, TriggerEventOutcome, TriggerSource,
     },
+    upgrade::{ActionUpgrade, UpgradeFault},
     validation::{ActionPackageValidationError, ActionPackageValidationErrors},
     webhook::{
         SignatureOutcome, WebhookAction, WebhookHttpResponse, WebhookRequest, WebhookResponse,

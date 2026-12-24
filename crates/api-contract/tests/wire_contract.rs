@@ -9,7 +9,10 @@ use nebula_api_contract::v1::{
     problem::ProblemDetails,
     shared::{PaginatedResponse, PaginationParams},
     webhook::{RegisterWebhookRequest, RegisterWebhookResponse},
-    workflow::{UpdateWorkflowRequest, WorkflowResponse, WorkflowState},
+    workflow::{
+        KeptValueReason, UpdateWorkflowRequest, UpgradeWorkflowNodeRequest, WorkflowNodeChange,
+        WorkflowResponse, WorkflowState,
+    },
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -190,6 +193,42 @@ fn workflow_update_keeps_absence_distinct_from_explicit_null() {
         serde_json::from_value(json!({"definition":null})).unwrap();
     assert!(absent.definition.is_none());
     assert_eq!(explicit_null.definition, Some(Value::Null));
+}
+
+#[test]
+fn an_upgrade_of_a_node_is_a_preview_unless_it_is_said_otherwise() {
+    let read = |wire| serde_json::from_value::<UpgradeWorkflowNodeRequest>(wire);
+    let request = read(json!({ "expected_revision": 7 })).unwrap();
+    assert_eq!((request.apply, request.from_version), (false, None));
+    assert!(
+        read(json!({ "apply": true })).is_err(),
+        "of which revision?"
+    );
+    assert!(read(json!({ "expected_revision": 7, "applies": true })).is_err());
+}
+
+#[test]
+fn a_change_of_a_newer_server_reads_as_unknown() {
+    for wire in [
+        json!({ "op": "move", "from": "/subject", "to": "/message/title" }),
+        json!({ "op": "keep", "path": "/format", "reason": "computed" }),
+        json!({ "op": "keep", "path": "/rows/0/id", "reason": "not_a_group" }),
+        json!({ "op": "takes_input" }),
+    ] {
+        round_trip::<WorkflowNodeChange>(wire);
+    }
+    let read = |wire| serde_json::from_value::<WorkflowNodeChange>(wire).unwrap();
+    assert_eq!(
+        read(json!({ "op": "split", "path": "/name", "into": ["/first", "/last"] })),
+        WorkflowNodeChange::Unknown
+    );
+    assert_eq!(
+        read(json!({ "op": "keep", "path": "/format", "reason": "tomorrow" })),
+        WorkflowNodeChange::Keep {
+            path: "/format".to_owned(),
+            reason: KeptValueReason::Unknown,
+        }
+    );
 }
 
 #[test]

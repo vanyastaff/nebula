@@ -262,6 +262,7 @@ Generic factories (`GenericStatelessFactory<A>`, `GenericStatefulFactory<A>`, �
 ### Other public API
 
 - `ActionDefinition`, `ActionMetadataBuilder` — static type descriptor (key, version, ports, isolation, category).
+- `ActionUpgrade`, `UpgradeFault` — what became of the parameters of an older version, and why such a description is refused. See [A new version of an action](#a-new-version-of-an-action).
 - `ActionResult` — execution result with flow-control intent (Success, Skip, Branch, Wait, Stop, Fail).
 - `ActionOutput` — first-class output type: value, binary data, reference, deferred result, collection. The next node reads binary data as a `nebula_schema::File`; an action can also put a `File` in its own `Output`. A node that reads a deferred result or a reference fails, because the engine neither waits nor reads external storage yet.
 - `ActionError`, `RetryHintCode` — typed error distinguishing retryable from fatal.
@@ -275,6 +276,61 @@ Generic factories (`GenericStatelessFactory<A>`, `GenericStatefulFactory<A>`, �
 
 - `#[derive(Action)]` — emits `Action` + `FromWorkflowNode` impls; parses `#[action(key, version, input, output, …)]` struct attribute and `#[resource]` / `#[credential]` field attributes.
 - `validate_action_package`, `ActionPackageValidationError` — package-level validation.
+
+## A new version of an action
+
+A workflow keeps the parameters that a person filled in, also when the server gets another
+version of the action. `version` says what they can rely on: within one major version (before
+1.0, one minor version) every workflow goes on without anybody looking at it. A change of the
+form that would break one, such as a new name for a field or a new required field, takes a new
+major version. The action then says what became of the older parameters:
+
+```rust
+use nebula_action::{ActionMetadata, ActionUpgrade, MetadataVersion, metadata_name};
+
+let metadata = ActionMetadata::new(metadata_name!("Send message"), "Sends a message")
+    .with_version(MetadataVersion::new(2, 0, 0))
+    .with_upgrade(
+        ActionUpgrade::from_version(&MetadataVersion::new(1, 0, 0))
+            .move_value("/subject", "/message/title")
+            .move_value("/recipients/*/email", "/recipients/*/address")
+            .replace_value("/format", [("markdown", "md")])
+            .set_missing("/priority", "normal")
+            .remove("/preview"),
+    );
+```
+
+With the derive, a function returns the upgrades:
+`#[action(version = "2.0.0", upgrades = upgrades_of_send_message, ..)]`.
+
+- **One upgrade for each older version, straight to this one.** Version 3 has one from 1.x and
+  one from 2.x. Nothing is chained, so each can be read and tested alone.
+- **An upgrade without steps** says that this form reads the older parameters as they are, for
+  example when only the output changed. Without an upgrade a person fills in the node by hand.
+- **Steps never guess.** An expression, a template or a reference moves with its field. Where a
+  step would have to look into a value that is computed later, or its new place is taken, also
+  under another name that the form reads (`#[serde(alias)]`), the value stays and the person is
+  told. A later `remove` leaves such a value alone.
+- **A mode has one variant in each node.** `set_missing` writes nothing where the chosen variant
+  does not have the field. The other steps act on every node that has a value at the place,
+  whichever variant it has chosen, so a name that two variants share cannot be changed for one.
+- **A node without parameters stays empty.** Such a node takes what the previous node sends, so
+  no `set_missing` writes a default there, and the person is told to look at it.
+- **Admission checks the steps against `Input`.** A step that leads to a field that the form does
+  not have, also inside a value that a step writes, a value for a secret, a group that is left
+  behind without its fields, two upgrades from one version or an upgrade from a version that is
+  not older refuse the action (`ActionPackageValidationError::InvalidUpgrade`). The older form is
+  not in the build any more, so a wrong *old* name shows only when a node is moved: keep the
+  parameters of a real node of the older version in a test, and move them there with
+  `nebula_action::testing::upgrade_parameters`. It runs the steps alone; what the next point
+  says is done by the server.
+- **What a workflow does not store cannot be moved.** If a field holds a secret in the new form,
+  its older plain text is dropped, and the person puts it into a credential.
+- Only parameters move. A renamed slot or output still needs a person, and a trigger cannot have
+  upgrades.
+
+A person sees the result before it is saved; see `POST .../nodes/{node}/upgrade` in
+[`nebula-api`](../api/README.md).
 
 ## Migration recipe (pre-v4 → v4)
 

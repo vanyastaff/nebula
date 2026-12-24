@@ -71,6 +71,48 @@ impl StatelessAction for ReadOnlyAction {
     }
 }
 
+mod older {
+    use nebula_action::ActionUpgrade;
+
+    pub(super) fn upgrades() -> [ActionUpgrade; 2] {
+        [3, 4].map(|minor| {
+            ActionUpgrade::from_version(&nebula_action::MetadataVersion::new(0, minor, 0))
+                .move_value("/text", "/body/text")
+        })
+    }
+}
+
+#[derive(Action)]
+#[action(
+    key = "test.upgraded",
+    description = "says what became of its older parameters",
+    version = "0.5",
+    input = serde_json::Value,
+    output = serde_json::Value,
+    upgrades = older::upgrades
+)]
+struct UpgradedAction;
+
+impl StatelessAction for UpgradedAction {
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _: &(impl ActionContext + ?Sized),
+    ) -> Result<ActionResult<serde_json::Value>, ActionError> {
+        Ok(ActionResult::success(input))
+    }
+}
+
+#[test]
+fn a_function_gives_the_upgrades_from_older_versions() {
+    let factory = nebula_action::GenericStatelessFactory::<UpgradedAction>::new()
+        .expect("valid test catalog definition");
+    let upgrades = factory.definition().upgrades();
+    let lines: Vec<_> = upgrades.iter().map(|it| it.from.to_string()).collect();
+    assert_eq!(lines, ["0.3.x", "0.4.x"]);
+    assert!(upgrades.iter().all(|it| it.steps.len() == 1));
+}
+
 #[test]
 fn effect_contract_defaults_to_journaled_unless_read_only_is_attested() {
     let journaled = nebula_action::GenericStatelessFactory::<NoCredAction>::new()

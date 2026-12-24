@@ -120,10 +120,24 @@ impl<'a> Scope<'a> {
 
 impl<'a> Properties<'a> {
     pub(super) fn child(self, key: &str) -> Scope<'a> {
+        self.child_that(key, |field| field.key().as_str() == key)
+    }
+
+    /// Like [`child`](Self::child), for a record whose aliases are not folded.
+    fn child_by_any_name(self, name: &str) -> Scope<'a> {
+        match self.child(name) {
+            Scope::Opaque => self.child_that(name, |field| {
+                field.read_aliases().iter().any(|it| it.as_str() == name)
+            }),
+            child => child,
+        }
+    }
+
+    fn child_that(self, key: &str, is_it: impl Fn(&Property) -> bool) -> Scope<'a> {
         match self {
             Self::Fields(fields) => fields
                 .iter()
-                .find(|field| field.key().as_str() == key)
+                .find(|field| is_it(field))
                 .map_or(Scope::Opaque, Scope::Property),
             Self::Mode(Some(field)) if key == "value" => Scope::Property(field),
             Self::Open => Scope::Open,
@@ -139,12 +153,30 @@ pub(super) fn scope_at<'a, E>(
     values: &ValueTree<E>,
     place: &ValuePath,
 ) -> Scope<'a> {
+    scope_along(schema, values, place, Properties::child)
+}
+
+/// Like [`scope_at`], but a field may stand in `values` under a read alias.
+pub(super) fn scope_by_any_name<'a, E>(
+    schema: &'a ValidSchema,
+    values: &ValueTree<E>,
+    place: &ValuePath,
+) -> Scope<'a> {
+    scope_along(schema, values, place, Properties::child_by_any_name)
+}
+
+fn scope_along<'a, E>(
+    schema: &'a ValidSchema,
+    values: &ValueTree<E>,
+    place: &ValuePath,
+    child: impl Fn(Properties<'a>, &str) -> Scope<'a>,
+) -> Scope<'a> {
     let mut scope = Scope::root(schema);
     let mut around = Some(values);
     let mut here = ValuePath::root();
     for segment in place.segments() {
         scope = match around {
-            Some(ValueTree::Object(values)) => scope.fields(values).child(&segment),
+            Some(ValueTree::Object(values)) => child(scope.fields(values), &segment),
             Some(ValueTree::List(_)) => scope.item(),
             _ => return Scope::Opaque,
         };

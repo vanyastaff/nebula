@@ -97,12 +97,12 @@ pub struct TriggerBinding {
     /// The plugin-provided trigger action this binding instantiates,
     /// e.g. `"cron.schedule"`, `"http.webhook"`.
     pub action_key: ActionKey,
-    /// Optional pinned interface version for the trigger action.
+    /// The version of the trigger action that the author asks for, if any. It
+    /// accepts what `NodeDefinition::interface_version` does.
     ///
-    /// Uses `semver::Version` (string form, e.g. `"1.2.0"`) to match
-    /// `NodeDefinition::interface_version` and the runtime's versioned action
-    /// lookup — NOT the workflow-definition `crate::Version` used by
-    /// `WorkflowDefinition::version`, which serializes as a struct.
+    /// This is a `semver::Version` (a string, e.g. `"1.2.0"`) and not the
+    /// `crate::Version` of `WorkflowDefinition::version`, which serializes as a
+    /// struct.
     #[serde(default)]
     pub interface_version: Option<semver::Version>,
     /// Opaque, action-specific configuration (cron expression, webhook path,

@@ -104,11 +104,11 @@ impl<T> Default for Remembered<T> {
 }
 
 impl<T: Clone> Remembered<T> {
-    fn get(&self, version: WorkflowVersionId) -> Option<T> {
+    pub(super) fn get(&self, version: WorkflowVersionId) -> Option<T> {
         self.0.lock().get(&version).cloned()
     }
 
-    fn remember(&self, version: WorkflowVersionId, value: T) {
+    pub(super) fn remember(&self, version: WorkflowVersionId, value: T) {
         let mut versions = self.0.lock();
         if versions.len() >= MAX_REMEMBERED {
             versions.clear();
@@ -314,7 +314,7 @@ fn install_failure(error: PlanFlavorRevisionBridgeError) -> WorkflowStartError {
     }
 }
 
-fn unavailable(error: PlanFlavorRevisionBridgeError) -> WorkflowStartError {
+pub(super) fn unavailable(error: PlanFlavorRevisionBridgeError) -> WorkflowStartError {
     WorkflowStartError::RevisionUnavailable(Box::new(error))
 }
 

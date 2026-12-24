@@ -333,8 +333,8 @@ impl CorruptibleWorkflowVersionStore {
         }
     }
 
-    fn replace_activated_definition(&self, definition: serde_json::Value) {
-        *self.replacement_definition.write() = Some(definition);
+    fn replace_activated_definition(&self, definition: Option<serde_json::Value>) {
+        *self.replacement_definition.write() = definition;
     }
 
     fn replace_definition_if_activated(
@@ -451,6 +451,19 @@ impl PortHandles {
         )
     }
 
+    /// Update the server behind `state`: from now on it is a build that has
+    /// `core.echo` and `core.letter` in `version`, on the same stores.
+    pub(crate) fn update_server(&self, state: &mut AppState, version: &'static str) {
+        let (activation, start) = exact_runtime::another_build(
+            &self.workflow_store,
+            Arc::new(self.workflow_versions.clone()),
+            &self.exec_store,
+            version,
+        );
+        state.workflow_activation = Some(activation);
+        state.workflow_start = Some(start);
+    }
+
     /// What a build that has `core.echo` in `echo_version` says about the
     /// executions of this harness.
     pub(crate) fn carry_over_on_another_build(
@@ -466,7 +479,13 @@ impl PortHandles {
 
     pub(crate) fn replace_activated_definition(&self, definition: serde_json::Value) {
         self.workflow_versions
-            .replace_activated_definition(definition);
+            .replace_activated_definition(Some(definition));
+    }
+
+    /// Read what an activation stored after
+    /// [`replace_activated_definition`](Self::replace_activated_definition).
+    pub(crate) fn keep_activated_definition(&self) {
+        self.workflow_versions.replace_activated_definition(None);
     }
 }
 

@@ -17,7 +17,11 @@ slugs/IDs, select a workflow, expand a node, select a literal parameter, edit it
 value and apply. Undo/redo operates on local commands. Save changes, publish, run the
 server's current publication, then read persisted execution status. A save leaves the
 published version in use until you publish the changes; **Return to published version**
-drops them, and **Unpublish** turns the workflow off. Recent runs make
+drops them, and **Unpublish** turns the workflow off. A node that was filled in for another
+version of its action says so. **Move to version …** shows what will change and what is left to
+do, and **Save the new version** saves it like any other edit; what is left to do stays on the
+screen after that. Only nodes whose version the server knows say so. A parameter can be neither
+added nor removed here; use the HTTP API for it. Recent runs make
 accepted work discoverable after reconnect. Creation, graph editing, expression/template
 editing, managed local launch, packaging and updates are subsequent slices.
 

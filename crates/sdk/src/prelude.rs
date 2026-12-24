@@ -87,7 +87,7 @@
 // Action traits and types
 pub use nebula_action::{
     Action, ActionContext, ActionEffectContract, ActionError, ActionMetadata, ActionResult,
-    CredentialHandle, IsolationLevel, JournalProtocol, RemoteDestinationGuarantee,
+    ActionUpgrade, CredentialHandle, IsolationLevel, JournalProtocol, RemoteDestinationGuarantee,
     RemoteEffectDescriptor, RemoteEffectPolicy, RemoteEffectPolicyBuilder, RemoteEffectPolicyError,
     Schema, StatelessAction, StreamAction, TriggerContext, TriggerEvent, TriggerEventOutcome,
     TriggerHealthSnapshot, WebhookRequest, field_key,

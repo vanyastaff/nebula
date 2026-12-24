@@ -19,7 +19,7 @@ use nebula_schema::{
     Schema, SchemaKind, ValidSchema, ValidationError, ValidationReport, ValuePath,
     canonical_json_v1, explain_assignable, explain_field_assignable, explain_root_field_assignable,
 };
-use nebula_workflow::{NodeParameters, ValueSource};
+use nebula_workflow::{NodeParameters, ValueSource, VersionLine};
 use semver::{BuildMetadata, Prerelease, Version};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -438,6 +438,13 @@ pub(crate) struct RecordedSemverV1 {
     pub(crate) patch: u64,
     pub(crate) pre: String,
     pub(crate) build: String,
+}
+
+impl RecordedSemverV1 {
+    /// The versions that keep the promises of this one.
+    pub(crate) const fn line(&self) -> VersionLine {
+        VersionLine::new(self.major, self.minor)
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

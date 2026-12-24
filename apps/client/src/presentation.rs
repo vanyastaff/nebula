@@ -2,6 +2,7 @@
 
 use crate::{
     document::{Draft, refresh_listed, source_kind},
+    node_upgrade::{self, Choice, Previews},
     session::{DraftKey, RequestStamp, Session, SessionContext},
     theme,
     transport::{Connection, Failure, SignIn, SignedIn},
@@ -15,8 +16,8 @@ use nebula_api_contract::v1::{
     },
     me::MeResponse,
     workflow::{
-        ListWorkflowsResponse, UpdateWorkflowDocumentRequest, WorkflowDocumentResponse,
-        WorkflowResponse, WorkflowState,
+        ListWorkflowsResponse, UpdateWorkflowDocumentRequest, UpgradeWorkflowNodeRequest,
+        UpgradeWorkflowNodeResponse, WorkflowDocumentResponse, WorkflowResponse, WorkflowState,
     },
 };
 use std::sync::mpsc;
@@ -30,6 +31,8 @@ enum Operation {
     Publish(String, u64),
     Unpublish(String, u64),
     Discard(String, u64),
+    /// A workflow and one of its nodes.
+    Upgrade(String, String, UpgradeWorkflowNodeRequest),
     Run(String, String),
     History(String),
     Status(String),
@@ -49,6 +52,7 @@ impl Operation {
         match self {
             Self::Connect(_) => RequestKind::Connect,
             Self::Save(..) => RequestKind::Save,
+            Self::Upgrade(_, _, request) if request.apply => RequestKind::Save,
             Self::Publish(..) | Self::Unpublish(..) | Self::Discard(..) => RequestKind::Publish,
             Self::Run(..) => RequestKind::Run,
             _ => RequestKind::Read,
@@ -64,6 +68,7 @@ enum Reply {
     Published(WorkflowDocumentResponse),
     Unpublished(WorkflowDocumentResponse),
     Discarded(WorkflowDocumentResponse),
+    Upgraded(Box<UpgradeWorkflowNodeResponse>),
     Started(ExecutionResponse),
     History(ListExecutionsResponse),
     Status(Box<ExecutionDetailResponse>),
@@ -106,6 +111,10 @@ async fn perform(
             .discard(org, workspace, &id, revision)
             .await
             .map(Reply::Discarded),
+        Operation::Upgrade(id, node, request) => connection
+            .upgrade(org, workspace, &id, &node, &request)
+            .await
+            .map(|answer| Reply::Upgraded(Box::new(answer))),
         Operation::Run(id, key) => connection
             .run(org, workspace, &id, &key)
             .await
@@ -296,6 +305,11 @@ impl ClientApp {
             {
                 refresh_listed(&mut self.workflows, &it.workflow);
             }
+            if let Ok(Reply::Upgraded(answer)) = &reply
+                && let Some(document) = &answer.document
+            {
+                refresh_listed(&mut self.workflows, &document.workflow);
+            }
             match reply {
                 Err(error) => {
                     self.message = error.to_string();
@@ -379,16 +393,37 @@ impl ClientApp {
                 Ok(Reply::Discarded(document)) => {
                     if let Some(draft) = self.session.draft_mut() {
                         draft.saved(document);
+                        draft.previews = Previews::default();
                     }
                     self.message =
                         "Saved changes discarded. This is the published version again.".into();
                     self.selected_parameter.clear();
                     self.parameter_text.zeroize();
                 },
+                Ok(Reply::Upgraded(mut answer)) => {
+                    let Some(draft) = self.session.draft_mut() else {
+                        continue;
+                    };
+                    draft.uncertain_save = false;
+                    if let Some(document) = answer.document.take() {
+                        let saved = saved_message(&document.workflow);
+                        self.message = match answer.errors.len() {
+                            0 => saved.into(),
+                            left => format!("{saved} First finish the node: {left} to do."),
+                        };
+                        draft.saved(document);
+                        self.selected_parameter.clear();
+                        self.parameter_text.zeroize();
+                    } else {
+                        self.message = "Nothing is saved yet. Check what will change.".into();
+                    }
+                    draft.previews.answered(draft.base.revision, *answer);
+                },
                 Ok(Reply::Published(document)) => {
                     if let Some(draft) = self.session.draft_mut() {
-                        if draft.definition["nodes"] == document.definition["nodes"] {
+                        if draft.is_published_as(&document) {
                             draft.saved(document);
+                            draft.previews = Previews::default();
                             self.message =
                                 "Workflow published. Runs use this version from now on.".into();
                         } else {
@@ -633,10 +668,7 @@ impl ClientApp {
             && draft.remote.is_none()
             && !draft.uncertain_save
             && !draft.save_conflict;
-        let can_publish = !draft.dirty()
-            && draft.remote.is_none()
-            && !draft.uncertain_save
-            && !draft.save_conflict;
+        let can_publish = draft.is_settled();
         ui.add_enabled_ui(!self.session.busy(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Undo").clicked()
@@ -742,6 +774,7 @@ impl ClientApp {
             .and_then(|draft| draft.definition["nodes"].as_array())
             .cloned()
             .unwrap_or_default();
+        let mut upgrade = None;
         ui.add_enabled_ui(!self.session.busy(), |ui| {
             for node in nodes {
                 let node_id = node["id"].as_str().unwrap_or_default();
@@ -752,6 +785,11 @@ impl ClientApp {
                 ))
                 .default_open(true)
                 .show(ui, |ui| {
+                    if let Some(draft) = self.session.draft()
+                        && let Some(choice) = node_upgrade::show(ui, draft, node_id)
+                    {
+                        upgrade = Some((node_id.to_owned(), choice));
+                    }
                     let Some(parameters) = node["parameters"]["data"].as_object() else {
                         ui.label("This node has no configured parameters.");
                         return;
@@ -818,6 +856,24 @@ impl ClientApp {
                 }
             }
         });
+        if let Some((node, choice)) = upgrade {
+            self.upgrade_node(ui.ctx(), node, choice);
+        }
+    }
+
+    fn upgrade_node(&mut self, context: &egui::Context, node: String, choice: Choice) {
+        let Some(draft) = self.session.draft_mut() else {
+            return;
+        };
+        if choice == Choice::Close {
+            draft.previews.close(&node);
+            return;
+        }
+        let apply = choice == Choice::Save;
+        draft.uncertain_save = apply;
+        let request = node_upgrade::request(draft, &node, apply);
+        let workflow = draft.base.workflow.id.clone();
+        self.dispatch(context, Operation::Upgrade(workflow, node, request));
     }
 
     fn execution_ui(&mut self, ui: &mut egui::Ui) {
@@ -828,10 +884,7 @@ impl ClientApp {
         };
         let workflow = draft.base.workflow.id.clone();
         let execution = draft.execution_id.clone();
-        let can_run = !draft.dirty()
-            && draft.remote.is_none()
-            && !draft.uncertain_save
-            && !draft.save_conflict;
+        let can_run = draft.is_settled();
         let pending = draft.start_key.is_some();
         let without_changes = runs_without_changes(&draft.base.workflow);
         theme::caption(

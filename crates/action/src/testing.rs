@@ -23,6 +23,74 @@ use crate::{
     trigger::TriggerAction,
 };
 
+/// What the [upgrade](crate::ActionUpgrade) of the action `A` makes of the
+/// parameters that a node has for the older version `from`.
+///
+/// The build does not have the older form any more, so a wrong name of an older
+/// field shows only here. `parameters` is what a workflow stores for a node:
+/// `{"data": {..}, "sources": [..]}`.
+///
+/// This runs the steps and nothing else. The server also drops a plain text from
+/// a field that holds a secret now, and tells of a node that has no parameters.
+///
+/// ```
+/// # use nebula_action::{Action, ActionMetadata, ActionUpgrade, MetadataVersion, metadata_name};
+/// # use nebula_schema::{Property, Schema, field_key};
+/// # struct Input;
+/// # impl nebula_schema::HasSchema for Input {
+/// #     fn schema() -> Result<nebula_schema::ValidSchema, nebula_schema::ValidationReport> {
+/// #         Schema::builder().property(Property::string(field_key!("title"))).build()
+/// #     }
+/// # }
+/// # impl<'de> serde::Deserialize<'de> for Input {
+/// #     fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> { Ok(Self) }
+/// # }
+/// # struct SendMessage;
+/// # impl Action for SendMessage {
+/// #     const KEY: &'static str = "test.send";
+/// #     type Input = Input;
+/// #     type Output = serde_json::Value;
+/// #     fn metadata() -> ActionMetadata {
+/// #         ActionMetadata::new(metadata_name!("Send message"), "Sends a message")
+/// #             .with_version(MetadataVersion::new(2, 0, 0))
+/// #             .with_upgrade(
+/// #                 ActionUpgrade::from_version(&MetadataVersion::new(1, 0, 0))
+/// #                     .move_value("/subject", "/title"),
+/// #             )
+/// #     }
+/// #     fn dependencies() -> &'static nebula_action::Dependencies {
+/// #         static NONE: std::sync::OnceLock<nebula_action::Dependencies> = std::sync::OnceLock::new();
+/// #         NONE.get_or_init(nebula_action::Dependencies::new)
+/// #     }
+/// # }
+/// use nebula_action::testing::upgrade_parameters;
+/// use serde_json::json;
+///
+/// let older = json!({"data": {"subject": "Hi"}});
+/// let upgraded = upgrade_parameters::<SendMessage>(&MetadataVersion::new(1, 4, 0), older)?;
+/// assert_eq!(serde_json::to_value(&upgraded.parameters)?, json!({"data": {"title": "Hi"}}));
+/// # Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+/// ```
+///
+/// # Errors
+///
+/// The metadata of the action is refused, it has no upgrade from this version,
+/// or `parameters` is not a record of parameters.
+pub fn upgrade_parameters<A: crate::Action>(
+    from: &nebula_metadata::MetadataVersion,
+    parameters: serde_json::Value,
+) -> Result<nebula_workflow::UpgradedParameters, Box<dyn std::error::Error + Send + Sync>> {
+    let action = A::metadata().admit_for::<A>(crate::ActionKind::Control)?;
+    let line = nebula_workflow::VersionLine::of(from);
+    let upgrade = action
+        .upgrades()
+        .iter()
+        .find(|upgrade| upgrade.from == line)
+        .ok_or_else(|| format!("`{}` has no upgrade from {line}", A::KEY))?;
+    let parameters: nebula_workflow::NodeParameters = serde_json::from_value(parameters)?;
+    Ok(parameters.upgrade(&upgrade.steps, action.base().schema())?)
+}
+
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Builds the guard of one slot, once per resolution, as the engine does.

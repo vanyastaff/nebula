@@ -844,6 +844,11 @@ async fn selected_operations_publish_expected_permissions() {
         ),
         (
             "post",
+            "/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/nodes/{node}/upgrade",
+            "workflows:write",
+        ),
+        (
+            "post",
             "/api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/execute",
             "workflows:execute",
         ),

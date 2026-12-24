@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{SerdeTagging, ValidSchema};
+use super::{Declared, SerdeTagging, ValidSchema};
 use crate::{AuthoredValue, Expression, Property, ResolvedValue, Schema, ValueTree, field_key};
 
 fn assert_data_only(value: &AuthoredValue) {
@@ -335,5 +335,224 @@ fn a_place_is_cut_where_the_schema_does_not_declare_it() {
     ] {
         let place = crate::ValuePath::from_pointer(place).unwrap();
         assert_eq!(schema.declared_part(&place).as_str(), declared, "{place}");
+    }
+}
+
+#[test]
+fn a_pattern_names_the_places_of_every_row_and_variant() {
+    let row = Property::object(field_key!("row"))
+        .property(Property::string(field_key!("kind")))
+        .property(Property::secret(field_key!("token")))
+        .property(Property::json(field_key!("body")));
+    let schema = Schema::builder()
+        .property(Property::list(field_key!("rows")).item(row))
+        .property(
+            Property::string(field_key!("name"))
+                .read_alias(field_key!("title"))
+                .unwrap(),
+        )
+        .property(Property::notice(field_key!("hint")))
+        .property(
+            Property::mode(field_key!("auth"))
+                .variant(
+                    "basic",
+                    "Basic",
+                    Property::object(field_key!("basic"))
+                        .property(Property::string(field_key!("user")))
+                        .property(Property::string(field_key!("key"))),
+                )
+                .variant(
+                    "bearer",
+                    "Bearer",
+                    Property::object(field_key!("bearer"))
+                        .property(Property::secret(field_key!("key"))),
+                )
+                .variant_empty("none", "None"),
+        )
+        .property(Property::select(field_key!("channels")).multiple())
+        .property(Property::select(field_key!("format")))
+        .property(Property::file(field_key!("attachments")).multiple())
+        .build()
+        .unwrap();
+    for (pattern, declared) in [
+        ("", Declared::No),
+        ("/rows", Declared::Data),
+        ("/rows/*", Declared::Data),
+        ("/rows/*/kind", Declared::Data),
+        ("/rows/*/token", Declared::Secret),
+        ("/rows/*/token/part", Declared::No),
+        ("/rows/*/body/any/thing", Declared::Data),
+        ("/rows/*/other", Declared::No),
+        ("/rows/0/kind", Declared::No),
+        ("/rows/kind", Declared::No),
+        ("/name", Declared::Data),
+        ("/name/*", Declared::No),
+        ("/title", Declared::No),
+        ("/hint", Declared::No),
+        ("/auth/mode", Declared::Data),
+        ("/auth/mode/basic", Declared::No),
+        ("/auth/value", Declared::Data),
+        ("/auth/value/user", Declared::Data),
+        ("/auth/value/key", Declared::Secret),
+        ("/auth/user", Declared::No),
+        ("/channels", Declared::Data),
+        ("/channels/*", Declared::Data),
+        ("/channels/*/x", Declared::No),
+        ("/channels/x", Declared::No),
+        ("/format/*", Declared::No),
+        ("/attachments/*", Declared::Data),
+        ("/attachments/*/name", Declared::No),
+    ] {
+        let place = crate::ValuePath::from_pointer(pattern).unwrap();
+        assert_eq!(schema.declares(&place), declared, "{pattern}");
+    }
+
+    let any = ValidSchema::any();
+    let place = crate::ValuePath::from_pointer("/a/*/b").unwrap();
+    assert_eq!(any.declares(&place), Declared::Data);
+}
+
+/// A record with a mode, a list and a field that has another name.
+fn mail() -> ValidSchema {
+    Schema::builder()
+        .property(
+            Property::object(field_key!("message"))
+                .read_alias("msg")
+                .unwrap()
+                .property(
+                    Property::string(field_key!("title"))
+                        .read_alias("subject")
+                        .unwrap(),
+                ),
+        )
+        .property(
+            Property::list(field_key!("to")).item(
+                Property::mode(field_key!("recipient"))
+                    .variant(
+                        "person",
+                        "Person",
+                        Property::object(field_key!("person"))
+                            .property(Property::string(field_key!("name")))
+                            .property(Property::string(field_key!("key"))),
+                    )
+                    .variant(
+                        "service",
+                        "Service",
+                        Property::object(field_key!("service"))
+                            .property(Property::secret(field_key!("key"))),
+                    )
+                    .variant_empty("nobody", "Nobody")
+                    .default_variant("person"),
+            ),
+        )
+        .property(Property::select(field_key!("tags")).multiple())
+        .property(Property::json(field_key!("extra")))
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_written_value_is_read_with_the_variant_that_it_chooses() {
+    let schema = mail();
+    let place = |pointer: &str| crate::ValuePath::from_pointer(pointer).unwrap();
+    for (pattern, value, expected) in [
+        (
+            "/to",
+            json!([{"mode": "person", "value": {"name": "A", "key": "k"}}]),
+            None,
+        ),
+        ("/to", json!([{"value": {"key": "k"}}]), None),
+        (
+            "/to",
+            json!([{"mode": "service", "value": {"key": "k"}}]),
+            Some(("/to/*/value/key", Declared::Secret)),
+        ),
+        (
+            "/to/*",
+            json!({"mode": "service", "value": {"name": "A"}}),
+            Some(("/to/*/value/name", Declared::No)),
+        ),
+        (
+            "/to/*",
+            json!({"mode": "nobody", "value": {}}),
+            Some(("/to/*/value", Declared::No)),
+        ),
+        (
+            "/to/*",
+            json!({"kind": "person"}),
+            Some(("/to/*/kind", Declared::No)),
+        ),
+        // The value does not say which variant it is for.
+        ("/to/*/value", json!({"name": "A"}), None),
+        (
+            "/to/*/value/key",
+            json!("k"),
+            Some(("/to/*/value/key", Declared::Secret)),
+        ),
+        ("/to/*/mode", json!("person"), None),
+        ("/tags", json!([{"id": 1}]), None),
+        ("/extra/any", json!({"a b": [1]}), None),
+        (
+            "/message",
+            json!({"subject": "Hi"}),
+            Some(("/message/subject", Declared::No)),
+        ),
+        ("/other", json!(1), Some(("/other", Declared::No))),
+    ] {
+        let written = AuthoredValue::from_data(value.clone()).unwrap();
+        let expected = expected.map(|(pointer, declared)| (place(pointer), declared));
+        assert_eq!(
+            schema.undeclared_in(&place(pattern), &written),
+            expected,
+            "{pattern} {value}"
+        );
+    }
+}
+
+#[test]
+fn a_value_is_declared_by_the_variant_and_under_every_name() {
+    let schema = mail();
+    let values = AuthoredValue::from_data(json!({
+        "msg": {"title": "Hi", "subject": "Older"},
+        "to": [{"value": {"name": "A"}}, {"mode": "service", "value": {"name": "A"}}, {"mode": "nobody", "value": 1}],
+        "extra": {"a": 1}
+    }))
+    .unwrap();
+    let place = |pointer: &str| crate::ValuePath::from_pointer(pointer).unwrap();
+    for (pointer, declared) in [
+        ("/msg", false),
+        ("/msg/title", true),
+        ("/msg/subject", true),
+        ("/to/0", true),
+        ("/to/0/mode", true),
+        ("/to/0/other", false),
+        ("/to/0/value/name", true),
+        ("/to/1/mode", true),
+        ("/to/1/value", false),
+        ("/to/2/value", false),
+        ("/extra/a", true),
+        ("/other", false),
+    ] {
+        assert_eq!(
+            schema.declares_value_at(&values, &place(pointer)),
+            declared,
+            "{pointer}"
+        );
+    }
+    for (pointer, beside) in [
+        ("/message", Some("/msg")),
+        ("/msg", None),
+        ("/msg/title", Some("/msg/subject")),
+        ("/msg/subject", None),
+        ("/message/title", None),
+        ("/to", None),
+        ("", None),
+    ] {
+        let beside = beside.map(place);
+        assert_eq!(
+            schema.alias_beside(&values, &place(pointer)),
+            beside,
+            "{pointer}"
+        );
     }
 }

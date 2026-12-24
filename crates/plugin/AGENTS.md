@@ -19,6 +19,7 @@
 - `src/flavor_context.rs` — canonically ordered execution-facing view of a frozen registry.
 - `src/manifest.rs` — re-export of `nebula-metadata::PluginManifest`, not a second manifest definition.
 - `src/compiler.rs`, `src/compiler_validation.rs`, `src/plan.rs` — pure Graph-v1 compilation and checked recorded plans; `src/compatibility.rs` checks a plan against the exact frozen registry; `src/succession.rs` decides whether a plan may take the place of the one that another build activated.
+- `src/node_upgrade.rs` — moves a node to the version line of its action that the registry has. It writes only into the node of a stored document (`NodeUpgrade::write_to`) and notes versions there (`write_form_versions`, `NodeActionVersions::note_in`). Nothing about upgrades goes into a recorded plan or its hash.
 - `src/plugin_toml.rs` — existing marker parser; parsing is not signing, authentication, or process-isolation support.
 
 ## Conventions & never-do
@@ -45,7 +46,7 @@
 | Change | Relevant evidence |
 |--------|-------------------|
 | Registry snapshots and dependencies | [resolved_plugin](tests/resolved_plugin.rs), [frozen_registry](tests/frozen_registry.rs). |
-| Compilation and persisted identities | [graph_plan](tests/graph_plan.rs), [plan_succession](tests/plan_succession.rs), [effect_contract](tests/effect_contract.rs), [worker_flavor_record](tests/worker_flavor_record.rs). |
+| Compilation and persisted identities | [graph_plan](tests/graph_plan.rs), [plan_succession](tests/plan_succession.rs), [node_upgrade](tests/node_upgrade.rs), [effect_contract](tests/effect_contract.rs), [worker_flavor_record](tests/worker_flavor_record.rs). |
 | Derive or marker parsing | [derive_plugin](tests/derive_plugin.rs), SDK [derive_external_contract](../sdk/tests/derive_external_contract.rs), or [plugin_toml_parse](tests/plugin_toml_parse.rs), according to the changed surface. |
 
 ## See also

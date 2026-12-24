@@ -436,6 +436,9 @@ fn catalog_constructor_parity() {
         .add_link(link.clone())
         .with_deprecation(notice.clone());
     assert_eq!(action, action_dynamic);
+    let upgrade = nebula_sdk::action::ActionUpgrade::from_version(&version);
+    let upgraded = action.clone().with_upgrade(upgrade.move_value("/to", "/recipient"));
+    assert_ne!(upgraded, action_dynamic);
     let credential = Metadata::new(metadata_name!("Token"), "")
         .with_version(version.clone())
         .with_categories([category.clone()])

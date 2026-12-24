@@ -33,9 +33,12 @@ use utoipa_axum::{
 use crate::{
     access,
     domain::{
-        catalog::handler as catalog, credential::handler as credential,
-        execution::handler as execution, resource::handler as resource,
-        webhook::handler as webhook, workflow::handler as workflow,
+        catalog::handler as catalog,
+        credential::handler as credential,
+        execution::handler as execution,
+        resource::handler as resource,
+        webhook::handler as webhook,
+        workflow::{handler as workflow, node_upgrade},
         workspace_membership::handler as workspace_membership,
     },
     middleware::no_store_authority_response,
@@ -91,6 +94,10 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(access::protected(
             Permission::WorkflowWrite,
             routes!(workflow::discard_workflow_draft),
+        ))
+        .routes(access::protected(
+            Permission::WorkflowWrite,
+            routes!(node_upgrade::upgrade_workflow_node),
         ))
         .routes(access::protected(
             Permission::WorkflowWrite,

@@ -276,6 +276,15 @@ pub enum ApiError {
         errors: Vec<ValidationFieldError>,
     },
 
+    /// A node cannot be moved to the version of its action that this server has
+    /// (422).
+    #[classify(category = "validation", code = "API:NODE_UPGRADE_UNAVAILABLE")]
+    #[error("The node cannot be moved to the version of this server")]
+    NodeUpgradeUnavailable {
+        /// Why, at the node.
+        errors: Vec<ValidationFieldError>,
+    },
+
     /// Acceptance is known, but a checked persisted receipt could not be read.
     #[classify(category = "internal", code = "API:WORKFLOW_START_RECEIPT_UNAVAILABLE")]
     #[error("Accepted workflow start receipt is unavailable")]
@@ -583,6 +592,9 @@ impl ApiError {
             Self::WorkflowStartRejected { reason } => workflow_start_rejected_problem(reason),
             Self::WorkflowIncompatibleBuild { errors } => {
                 workflow_incompatible_build_problem(errors.clone())
+            },
+            Self::NodeUpgradeUnavailable { errors } => {
+                node_upgrade_unavailable_problem(errors.clone())
             },
             Self::WorkflowStartReceiptUnavailable { execution_id } => {
                 workflow_start_receipt_problem(execution_id)
@@ -926,6 +938,20 @@ fn workflow_incompatible_build_problem(
     (status, problem.with_errors(errors))
 }
 
+fn node_upgrade_unavailable_problem(
+    errors: Vec<ValidationFieldError>,
+) -> (StatusCode, ProblemDetails) {
+    let (status, problem) = standard_problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "node-upgrade-unavailable",
+        "Node Upgrade Unavailable",
+        Some(
+            "The node cannot be moved to the version of its action that this server has. `errors` says why.",
+        ),
+    );
+    (status, problem.with_errors(errors))
+}
+
 fn workflow_start_receipt_problem(execution_id: &str) -> (StatusCode, ProblemDetails) {
     let (status, problem) = standard_problem(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -1038,6 +1064,24 @@ impl From<nebula_engine::WorkflowActivationError> for ApiError {
 impl From<nebula_engine::WorkflowStartError> for ApiError {
     fn from(error: nebula_engine::WorkflowStartError) -> Self {
         Self::from(&error)
+    }
+}
+
+impl From<nebula_engine::NodeUpgradeFailure> for ApiError {
+    fn from(error: nebula_engine::NodeUpgradeFailure) -> Self {
+        use nebula_engine::NodeUpgradeFailure;
+        use nebula_error::ActivationDiagnostics;
+        match error {
+            NodeUpgradeFailure::Refused(error) => Self::NodeUpgradeUnavailable {
+                errors: error
+                    .activation_diagnostics()
+                    .iter()
+                    .map(problem::validation_error_from_diagnostic)
+                    .collect(),
+            },
+            NodeUpgradeFailure::Unavailable(error) => error.into(),
+            _ => Self::Internal("Unknown node upgrade failure".into()),
+        }
     }
 }
 

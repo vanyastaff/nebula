@@ -62,6 +62,14 @@ Actions, Resources, and Credentials need a versioned distribution unit — one t
   that another build activated, or names the components that changed (`PlanSuccessionError`).
   `check_continuation_of` asks the same for an execution that has begun, given its
   `ExecutionProgress`.
+- `FrozenPluginRegistry::outdated_nodes` and `upgrade_node` — the nodes of a workflow document
+  that were filled in for another version line of their action, and their parameters after the
+  steps that the action gives (`NodeUpgrade`). `NodeUpgradeError` says why a node has to stay.
+  The version of a node is what the caller says, else its `form_version`, else what the activated
+  plan has (`ExecutablePlanRevision::node_action_versions`), else its `interface_version`.
+  `write_form_versions` notes the versions of a new plan in the document, except where the steps
+  from an older `form_version` would still do something. So the document of an activation may say
+  an older version than its plan, and whoever reads both asks the document first.
 - `PlanCompilationError` / `ExecutablePlanIntegrityError` /
   `PlanRegistryCompatibilityError` — distinct compile, recorded-integrity, and registry
   compatibility boundaries. None proves retention, artifact authenticity, tenant authority, or
