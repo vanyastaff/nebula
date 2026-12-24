@@ -200,8 +200,11 @@ gets, after the transformers of its schema. When the source has a main port of i
 `error`, compilation refuses an edge from it, because the edge would fire for that port and
 for a failure of the node.
 
-Whole-output references into named scalar fields remain unsupported without a
-schema-to-field assignability proof. New trigger plans
+A reference to the whole output of a node needs a proof that the output fits the field:
+a record fits an object with those fields, a scalar fits a field of its type, and
+everything without a declared secret fits a `json` field. An output without a declared
+type fits only `json` and places that the schema leaves open; an expression reads it
+elsewhere. New trigger plans
 validate and retain the actual JSON root; only legacy plan checking retains null-to-object
 normalization. Node compilation and recorded-plan checking refuse parameters that already
 break a root rule. A root rule that waits for a source, such as "`data` is a list" with an
@@ -211,6 +214,10 @@ that reads only plain data is decided here, whatever the other parameters are. R
 rules without any parameters and a root rule over the whole object that is still open, such as
 `unique_by`. Compiler
 epochs 1 and 3 retain their blanket node root-rule rejection. Compilation never completes deferred root rules or grants runtime proofs.
+
+`FrozenPluginRegistry::refuse_plain_secrets` is the one check for a draft, which is stored
+as it is written. It names each secret field of a node or a trigger that holds plain text,
+also in a disabled node, and leaves everything else that is wrong to compilation.
 
 Parameters may hold only keys the schema declares, so that a misspelled key is
 refused. An object property that declares no fields takes any key: a condition, a row of data.

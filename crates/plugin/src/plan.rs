@@ -17,7 +17,7 @@ use nebula_schema::{
     Assignability, AuthoredValue, Declaration, DeferredReason, FieldKey, InputSchema, OutputSchema,
     PathWalk, PendingValidation, ProgramSyntax, Property, RequiredMode, ResolvedValue, RootShape,
     Schema, SchemaKind, ValidSchema, ValidationError, ValidationReport, ValuePath,
-    canonical_json_v1, explain_assignable, explain_field_assignable,
+    canonical_json_v1, explain_assignable, explain_field_assignable, explain_root_field_assignable,
 };
 use nebula_workflow::{NodeParameters, ValueSource};
 use semver::{BuildMetadata, Prerelease, Version};
@@ -2376,6 +2376,36 @@ fn rule_paths(rule: &nebula_schema::Rule) -> Vec<ValuePath> {
         .collect()
 }
 
+/// The secrets that the settings of an action write down.
+///
+/// Unlike a plan, a draft may still wait for its values, so an empty text and a
+/// `null` are none.
+pub(crate) fn draft_secrets(schema: &ValidSchema, settings: &Value) -> Vec<ParameterFault> {
+    plain_secrets(schema, settings)
+        .into_iter()
+        .filter(|place| match settings.pointer(place.as_str()) {
+            Some(Value::String(text)) => !text.is_empty(),
+            value => !matches!(value, None | Some(Value::Null)),
+        })
+        .map(|place| ParameterFault::plain_secret("draft.secret", place))
+        .collect()
+}
+
+/// The places in settings without sources where a secret stands as plain text.
+fn plain_secrets(schema: &ValidSchema, settings: &Value) -> Vec<ValuePath> {
+    let no_sources = NodeParameters::default();
+    let mut found = Vec::new();
+    for field in schema.properties() {
+        for key in std::iter::once(field.key()).chain(field.read_aliases()) {
+            if let Some(value) = settings.get(key.as_str()) {
+                let place = ValuePath::single(key.as_str());
+                secret_literals(field, value, place, &no_sources, &mut found);
+            }
+        }
+    }
+    found
+}
+
 /// The places in `value` where a secret stands as plain text. The place of a
 /// source holds none.
 fn secret_literals(
@@ -2569,18 +2599,8 @@ pub(crate) fn validate_trigger_configuration(
     {
         faults.push(ParameterFault::undeclared(SECTION, place));
     }
-    let mut secrets = Vec::new();
-    let no_sources = NodeParameters::default();
-    for field in schema.properties() {
-        for key in std::iter::once(field.key()).chain(field.read_aliases()) {
-            if let Some(value) = values.get(key.as_str()) {
-                let place = ValuePath::single(key.as_str());
-                secret_literals(field, &value.to_json(), place, &no_sources, &mut secrets);
-            }
-        }
-    }
     faults.extend(
-        secrets
+        plain_secrets(schema, &values.to_json())
             .into_iter()
             .map(|place| ParameterFault::plain_secret("triggers.configuration.secret", place)),
     );
@@ -3011,8 +3031,12 @@ fn validate_reference_schema(
         None => return Err(noncanonical("nodes.parameters.reference")),
     };
     if output_path.is_root() {
+        let producer = OutputSchema::new(producer_schema.clone());
         let Property::Object(object) = consumer_field else {
-            return Err(noncanonical("nodes.parameters.reference.root"));
+            return match explain_root_field_assignable(&producer, consumer_field) {
+                Assignability::Yes => Ok(()),
+                _ => Err(noncanonical("nodes.parameters.reference.root")),
+            };
         };
         if object.fields.is_empty() {
             return Err(noncanonical("nodes.parameters.reference.root"));
@@ -3021,7 +3045,6 @@ fn validate_reference_schema(
             .properties(object.fields.clone())
             .build()
             .map_err(|_| noncanonical("nodes.parameters.reference.root"))?;
-        let producer = OutputSchema::new(producer_schema.clone());
         let consumer = InputSchema::new(consumer_schema);
         if !matches!(explain_assignable(&producer, &consumer), Assignability::Yes) {
             return Err(noncanonical("nodes.parameters.reference.schema"));

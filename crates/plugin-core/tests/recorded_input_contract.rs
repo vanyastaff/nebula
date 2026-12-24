@@ -8,7 +8,8 @@ use nebula_plugin::{
     ResolvedPlugin,
 };
 use nebula_plugin_core::CorePlugin;
-use nebula_workflow::{Connection, NodeDefinition, WorkflowBuilder};
+use nebula_schema::ValuePath;
+use nebula_workflow::{Connection, NodeDefinition, WorkflowBuilder, WorkflowDefinition};
 use serde_json::{Value, json};
 
 fn core_registry() -> FrozenPluginRegistry {
@@ -35,14 +36,19 @@ fn node(id: NodeKey, action: &str, parameters: &Value) -> NodeDefinition {
 }
 
 fn assert_recorded_input(action: &str, parameters: Value) {
-    let registry = core_registry();
     let node = node(node_key!("step"), action, &parameters);
-    let workflow = WorkflowBuilder::new("Core input contract")
-        .add_node(node)
-        .build()
-        .unwrap();
+    assert_plan_loads_again(
+        &WorkflowBuilder::new("Core input contract")
+            .add_node(node)
+            .build()
+            .unwrap(),
+    );
+}
+
+fn assert_plan_loads_again(workflow: &WorkflowDefinition) {
+    let registry = core_registry();
     let plan = registry
-        .compile_graph_v1(WorkflowVersionId::new(), &workflow)
+        .compile_graph_v1(WorkflowVersionId::new(), workflow)
         .unwrap();
     let encoded = serde_json::to_vec(&RecordedExecutablePlanRevisionV1::from(&plan)).unwrap();
     let restored =
@@ -65,6 +71,28 @@ fn set_fields_literal_data_round_trips_through_the_recorded_plan() {
 #[test]
 fn array_empty_data_and_operations_round_trip_through_the_recorded_plan() {
     assert_recorded_input("array", json!({"data": [], "operations": []}));
+}
+
+#[test]
+fn data_takes_the_whole_output_of_another_node() {
+    let source = node(
+        node_key!("source"),
+        "set_fields",
+        &json!({"assignments": []}),
+    );
+    let target = node(
+        node_key!("target"),
+        "set_fields",
+        &json!({"assignments": []}),
+    )
+    .with_reference("data", source.id.clone(), ValuePath::root());
+    let workflow = WorkflowBuilder::new("Whole output")
+        .connect(source.id.clone(), target.id.clone())
+        .add_node(source)
+        .add_node(target)
+        .build()
+        .unwrap();
+    assert_plan_loads_again(&workflow);
 }
 
 /// What activation says about `source` followed by `set_fields` over `port`.

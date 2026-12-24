@@ -10,12 +10,13 @@ use nebula_core::{
     SlotKind, WorkflowVersionId,
 };
 use nebula_credential::AuthPattern;
-use nebula_schema::ValuePath;
+use nebula_schema::{ValidSchema, ValuePath};
 use nebula_workflow::{
     Connection, ErrorStrategy, NodeDefinition, RetryConfig, SlotBinding, TriggerBinding,
     WorkflowDefinition,
 };
 use semver::{BuildMetadata, Version};
+use serde_json::Value;
 
 use crate::plan::{
     ExecutablePlanRevision, INTRINSIC_ERROR_PORT, ParameterFault, PlanCompilationError, PlanEpoch,
@@ -28,8 +29,8 @@ use crate::plan::{
     RecordedNodeV1, RecordedOutputPortV1, RecordedParametersV1, RecordedPlanManifestV1,
     RecordedPlanProfileV1, RecordedPluginV1, RecordedRateLimitV1, RecordedResourceV1,
     RecordedRetryV1, RecordedSchemaV1, RecordedSemverV1, RecordedSlotV1, RecordedTriggerV1,
-    RecordedVariableV1, RecordedWorkflowConfigV1, RecordedWorkflowVersionV1, has_main_port,
-    takes_flow_payload, validate_node_parameters, validate_trigger_configuration,
+    RecordedVariableV1, RecordedWorkflowConfigV1, RecordedWorkflowVersionV1, draft_secrets,
+    has_main_port, takes_flow_payload, validate_node_parameters, validate_trigger_configuration,
 };
 use crate::resolved_plugin::{
     ActionContractSnapshot, CredentialContractSnapshot, ResourceContractSnapshot,
@@ -724,7 +725,7 @@ fn slot_sort_key(slot: &RecordedSlotV1) -> (&str, u8) {
     }
 }
 
-fn record_schema(schema: nebula_schema::ValidSchema) -> RecordedSchemaV1 {
+fn record_schema(schema: ValidSchema) -> RecordedSchemaV1 {
     RecordedSchemaV1::new(schema)
 }
 
@@ -2170,6 +2171,77 @@ impl FrozenPluginRegistry {
             },
         }
         result
+    }
+
+    /// Refuse a workflow document that writes a secret down.
+    ///
+    /// The document may be a draft: what is missing, unknown to this registry or
+    /// otherwise wrong is left to [`compile_graph_v1`](Self::compile_graph_v1).
+    /// Disabled nodes are checked too, because they are stored like the others.
+    ///
+    /// # Errors
+    ///
+    /// One diagnostic for each secret, with its place in the document and never
+    /// its value.
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            worker_flavor_revision_id = %self.revision().id(),
+            diagnostic_count = tracing::field::Empty,
+        )
+    )]
+    pub fn refuse_plain_secrets(&self, document: &Value) -> Result<(), PlanCompilationError> {
+        let mut diagnostics = Diagnostics::default();
+        for (place, node, schema) in self.authored_sites(document, "nodes") {
+            if let Some(data) = node.pointer("/parameters/data") {
+                diagnostics.push_faults(
+                    DiagnosticCode::InvalidParameterContract,
+                    &place.child("parameters"),
+                    DiagnosticValue::ValidParameterContract,
+                    Remediation::AlignParameterContract,
+                    &draft_secrets(&schema, data),
+                );
+            }
+        }
+        for (place, trigger, schema) in self.authored_sites(document, "trigger_bindings") {
+            // A config that the schema cannot read is not one an action gets, but
+            // it is stored all the same.
+            if let Some(config) = trigger.get("config") {
+                let settings = schema
+                    .values_from_wire(config.clone())
+                    .map_or_else(|_| config.clone(), |values| values.to_json());
+                diagnostics.push_faults(
+                    DiagnosticCode::InvalidTriggerConfiguration,
+                    &place.child("config"),
+                    DiagnosticValue::ValidTriggerConfiguration,
+                    Remediation::AlignTriggerConfiguration,
+                    &draft_secrets(&schema, &settings),
+                );
+            }
+        }
+        tracing::Span::current().record("diagnostic_count", diagnostics.values.len() as u64);
+        diagnostics.into_error().map_or(Ok(()), Err)
+    }
+
+    /// The entries of `list` whose action this registry has, with their address
+    /// and the schema of what they set.
+    fn authored_sites<'a>(
+        &'a self,
+        document: &'a Value,
+        list: &'static str,
+    ) -> impl Iterator<Item = (JsonPointer, &'a Value, ValidSchema)> {
+        let sites = document.get(list).and_then(Value::as_array);
+        let sites = sites.into_iter().flatten().enumerate();
+        sites.filter_map(move |(index, site)| {
+            let text = |key: &str| site.get(key).and_then(Value::as_str);
+            let plugin_key = text("plugin_key")?.parse::<PluginKey>().ok()?;
+            let authored = text("action_key")?.parse::<ActionKey>().ok()?;
+            let plugin = self.get(&plugin_key)?;
+            let action = plugin.action_contract(&qualify_action_key(&plugin_key, &authored)?)?;
+            let schema = action.definition().base().schema().clone();
+            let id = text("id").map_or_else(|| index.to_string(), ToOwned::to_owned);
+            Some((JsonPointer::root(list).child(&id), site, schema))
+        })
     }
 }
 

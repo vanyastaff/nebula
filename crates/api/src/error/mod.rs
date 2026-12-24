@@ -242,6 +242,11 @@ pub enum ApiError {
     #[error("Workflow compilation failed")]
     WorkflowCompilation(#[source] nebula_plugin::PlanCompilationError),
 
+    /// A workflow writes a secret down, and it would be stored like that.
+    #[classify(category = "validation", code = "API:WORKFLOW_PLAIN_SECRET")]
+    #[error("Workflow holds a secret as plain text")]
+    WorkflowPlainSecret(#[source] nebula_plugin::PlanCompilationError),
+
     /// Publication may have committed; these identify the original attempt.
     #[classify(category = "internal", code = "API:WORKFLOW_PUBLICATION_INDETERMINATE")]
     #[error("Workflow publication outcome is indeterminate")]
@@ -564,11 +569,11 @@ impl ApiError {
             },
             Self::WorkflowCompilation(error) => invalid_workflow_problem(
                 "The workflow cannot be compiled for the selected worker release.",
-                error
-                    .diagnostics()
-                    .iter()
-                    .map(problem::validation_error_from_diagnostic)
-                    .collect(),
+                compiler_field_errors(error),
+            ),
+            Self::WorkflowPlainSecret(error) => invalid_workflow_problem(
+                "The workflow was not saved: it holds a secret as plain text.",
+                compiler_field_errors(error),
             ),
             Self::WorkflowPublicationIndeterminate {
                 workflow_id,
@@ -852,6 +857,14 @@ fn storage_problem(error: &nebula_storage_port::StorageError) -> (StatusCode, Pr
         "Internal Server Error",
         None,
     )
+}
+
+fn compiler_field_errors(error: &nebula_plugin::PlanCompilationError) -> Vec<ValidationFieldError> {
+    error
+        .diagnostics()
+        .iter()
+        .map(problem::validation_error_from_diagnostic)
+        .collect()
 }
 
 fn invalid_workflow_problem(

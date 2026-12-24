@@ -200,3 +200,74 @@ async fn a_client_that_names_the_previous_format_can_still_create() {
         })
     );
 }
+
+const PASSWORD: &str = "hunter2-must-not-be-stored";
+
+/// The nodes of a draft whose only node has a secret field, with this value.
+fn login_nodes(password: &Value) -> Value {
+    json!([{
+        "id": "login",
+        "name": "Login",
+        "plugin_key": "core",
+        "action_key": "login",
+        "parameters": {"data": {"password": password}},
+    }])
+}
+
+fn assert_password_refused(status: u16, refused: &Value) {
+    assert_eq!(status, 422, "{refused}");
+    let error = &refused["errors"][0];
+    assert_eq!(error["path"], "/nodes/login/parameters/password");
+    assert_eq!(error["rule"], "secret.plain_text");
+    assert!(!refused.to_string().contains(PASSWORD));
+}
+
+#[tokio::test]
+async fn a_new_draft_cannot_hold_a_secret_as_plain_text() {
+    let (state, _) = create_state_with_port_handles().await;
+    let create = |definition: Value| {
+        let state = &state;
+        async move {
+            let body = json!({"name": "Draft", "definition": definition});
+            exchange(state, "POST", "/workflows", body).await
+        }
+    };
+
+    let (status, refused) = create(json!({"nodes": login_nodes(&json!(PASSWORD))})).await;
+    assert_password_refused(status, &refused);
+    let mut older = login_nodes(&Value::Null);
+    older[0]["parameters"] = json!({"password": {"type": "literal", "value": PASSWORD}});
+    let (status, refused) = create(json!({"schema_version": 2, "nodes": older})).await;
+    assert_password_refused(status, &refused);
+    let (_, saved) = exchange(&state, "GET", "/workflows", Value::Null).await;
+    assert_eq!(saved["workflows"], json!([]), "{saved}");
+
+    // The action needs a user, but a draft may be saved before it has one.
+    for unset in [Value::Null, json!("")] {
+        let (status, saved) = create(json!({"nodes": login_nodes(&unset)})).await;
+        assert_eq!(status, 201, "{saved}");
+    }
+}
+
+#[tokio::test]
+async fn a_saved_draft_cannot_get_a_secret_as_plain_text() {
+    let (state, handles) = create_state_with_port_handles().await;
+    let id = nebula_core::WorkflowId::new();
+    let mut stored = make_valid_workflow_definition(&id);
+    stored["nodes"] = login_nodes(&json!(PASSWORD));
+    handles.seed_workflow(id, stored).await;
+    let path = format!("/workflows/{id}");
+    let nodes = |password: Value| json!({"definition": {"nodes": login_nodes(&password)}});
+
+    let (status, refused) = exchange(&state, "PUT", &path, nodes(json!(PASSWORD))).await;
+    assert_password_refused(status, &refused);
+    let (_, unchanged) = exchange(&state, "GET", &path, Value::Null).await;
+    assert_eq!(unchanged["revision"], 1);
+
+    // An older draft that has one can still be renamed, and repaired.
+    let (status, renamed) = exchange(&state, "PUT", &path, json!({"name": "Renamed"})).await;
+    assert_eq!(status, 200, "{renamed}");
+    let (status, repaired) = exchange(&state, "PUT", &path, nodes(Value::Null)).await;
+    assert_eq!(status, 200, "{repaired}");
+    assert!(!repaired.to_string().contains(PASSWORD));
+}

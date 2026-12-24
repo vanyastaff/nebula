@@ -600,6 +600,75 @@ fn gradual_any_accepts_a_whole_output_reference_under_an_arbitrary_key() {
         .expect("a gradual Any input accepts a whole-output reference");
 }
 
+/// A field takes the whole output of a node when its type is proven to fit.
+#[test]
+fn a_reference_to_a_whole_output_is_checked_against_its_field() {
+    let record = |field: Property| Schema::builder().property(field).build().unwrap();
+    let name = || record(Property::string(field_key!("name")).into());
+    let token = || record(Property::secret(field_key!("token")).into());
+    let text = || nebula_schema::schema_of::<String>().unwrap();
+    let key = || field_key!("value");
+    let json = || Property::from(Property::json(key()));
+    let string = || Property::from(Property::string(key()));
+    let object = Property::object(key()).property(Property::string(field_key!("name")));
+
+    for (output, field, fits) in [
+        (name(), json(), true),
+        (ValidSchema::any(), json(), true),
+        (text(), json(), true),
+        (token(), json(), false),
+        (text(), string(), true),
+        (name(), string(), false),
+        (ValidSchema::any(), string(), false),
+        (name(), object.into(), true),
+    ] {
+        let case = format!("{:?} into {}", output.kind(), field.type_name());
+        let registry = frozen(vec![
+            action_factory(
+                "source",
+                ActionKind::Stateless,
+                ValidSchema::empty(),
+                output,
+            ),
+            action_factory(
+                "target",
+                ActionKind::Stateless,
+                record(field),
+                ValidSchema::empty(),
+            ),
+        ]);
+        let source = NodeDefinition::new(node_key!("source"), "Source", "demo", "source").unwrap();
+        let target = NodeDefinition::new(node_key!("target"), "Target", "demo", "target")
+            .unwrap()
+            .with_reference("value", node_key!("source"), ValuePath::root());
+        let workflow = WorkflowBuilder::new("Whole-output reference")
+            .add_node(source)
+            .add_node(target)
+            .connect(node_key!("source"), node_key!("target"))
+            .build()
+            .unwrap();
+
+        if fits {
+            registry
+                .compile_graph_v1(WorkflowVersionId::new(), &workflow)
+                .expect(&case);
+            continue;
+        }
+        let error = compile_error(&registry, &workflow);
+        let [refused] = error.diagnostics() else {
+            panic!("{case}: {error:?}");
+        };
+        assert_eq!(
+            [refused.code(), refused.path()],
+            [
+                "PLUGIN_PLAN_GRAPH_V1:INVALID_REFERENCE_CONTRACT",
+                "/nodes/target/parameters/value"
+            ],
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn gradual_any_accepts_an_existing_authored_path_under_an_arbitrary_key() {
     let output_schema = Schema::builder()
@@ -1078,6 +1147,84 @@ fn trigger_secret_configuration_is_rejected_at_exact_path() {
             && diagnostic.rule().unwrap().code() == "secret.plain_text"
     }));
     assert!(!format!("{error:?}").contains(SECRET_PAYLOAD));
+}
+
+/// The settings of a draft may be unfinished in every other way.
+#[test]
+fn a_draft_cannot_hold_a_secret_as_plain_text() {
+    let settings = || {
+        let token = || SecretField::new(field_key!("token"));
+        let row = ObjectField::new(field_key!("row")).property(token());
+        Schema::builder()
+            .property(Property::string(field_key!("text")).required())
+            .property(token().read_alias(field_key!("key")).unwrap())
+            .property(Property::list(field_key!("rows")).item(row))
+            .build()
+            .unwrap()
+    };
+    let empty = ValidSchema::empty;
+    let registry = frozen(vec![
+        action_factory("secret", ActionKind::Stateless, settings(), empty()),
+        action_factory("start", ActionKind::Trigger, settings(), empty()),
+    ]);
+    let refused = |document: Value| {
+        let Err(error) = registry.refuse_plain_secrets(&document) else {
+            return Vec::new();
+        };
+        assert!(!format!("{error:?} {error}").contains(SECRET_PAYLOAD));
+        for diagnostic in error.diagnostics() {
+            assert_eq!(diagnostic.rule().unwrap().code(), "secret.plain_text");
+        }
+        let places = error.diagnostics().iter();
+        places.map(|it| it.path().to_owned()).collect::<Vec<_>>()
+    };
+    let node = |parameters: Value| {
+        json!({"nodes": [{
+            "id": "login", "plugin_key": "demo", "action_key": "secret", "parameters": parameters
+        }]})
+    };
+
+    assert_eq!(
+        refused(node(json!({"data": {
+            "text": 5,
+            "unknown": SECRET_PAYLOAD,
+            "token": SECRET_PAYLOAD,
+            "rows": [{}, {"token": SECRET_PAYLOAD}, {"token": ""}],
+        }}))),
+        [
+            "/nodes/login/parameters/rows/1/token",
+            "/nodes/login/parameters/token"
+        ]
+    );
+    let mut disabled = node(json!({"data": {"key": SECRET_PAYLOAD}}));
+    disabled["nodes"][0]["enabled"] = json!(false);
+    disabled["nodes"][0].as_object_mut().unwrap().remove("id");
+    assert_eq!(refused(disabled), ["/nodes/0/parameters/key"]);
+    assert_eq!(
+        refused(json!({"trigger_bindings": [{
+            "id": "hook",
+            "plugin_key": "demo",
+            "action_key": "demo.start",
+            "config": {"token": SECRET_PAYLOAD},
+        }]})),
+        ["/trigger_bindings/hook/config/token"]
+    );
+
+    let nothing: [&str; 0] = [];
+    let expression = json!([{"kind": "expression", "path": "/token", "text": "$input.token"}]);
+    let mut other_action = node(json!({"data": {"token": SECRET_PAYLOAD}}));
+    other_action["nodes"][0]["action_key"] = json!("removed");
+    for draft in [
+        node(json!({})),
+        node(json!({"data": {"token": null, "rows": null}})),
+        node(json!({"data": {"token": ""}})),
+        node(json!({"data": {"token": null}, "sources": expression})),
+        other_action,
+        json!({"nodes": [5, {}], "trigger_bindings": {}}),
+        json!([]),
+    ] {
+        assert_eq!(refused(draft.clone()), nothing, "{draft}");
+    }
 }
 
 #[test]

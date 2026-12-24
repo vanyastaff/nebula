@@ -764,6 +764,17 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **A workflow does not store a secret as plain text.** Activation refused a text in
+  a secret field of a node or a trigger, but a draft with one was saved, and stayed
+  readable in the database and in every answer with the workflow. Creating or
+  changing a workflow now answers `422` and names the field
+  (`secret.plain_text`). A draft that already holds one can be opened and renamed;
+  its next save with nodes has to leave the text out.
+
+- **A field for any JSON takes the whole output of a node.** Activation refused a
+  reference to it, and only an expression worked. A field for a text, a number or a
+  boolean now takes the whole output of a node that returns just that.
+
 - **An active workflow keeps starting after an upgrade.** Until now no start
   worked on a new build until somebody activated the workflow again: a run by
   hand answered 500 "Stored workflow revisions are inconsistent", a webhook an
