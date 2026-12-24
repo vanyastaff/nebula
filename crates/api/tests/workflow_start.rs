@@ -216,3 +216,96 @@ async fn missing_start_owner_fails_closed_without_writes() {
     }
     assert!(handles.control_queue.snapshot().is_empty());
 }
+
+async fn send(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> serde_json::Value {
+    let request = Request::builder()
+        .method(method)
+        .uri(ws_path(path))
+        .header("authorization", format!("Bearer {}", create_test_jwt()))
+        .header("x-csrf-token", TEST_CSRF_TOKEN)
+        .header("cookie", TEST_CSRF_COOKIE)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = app::build_app(state.clone(), &ApiConfig::for_test())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap();
+    assert!(status.is_success(), "{method} {path}: {status} {body}");
+    body
+}
+
+#[tokio::test]
+async fn a_workflow_says_whether_it_starts_and_what_to_check_if_not() {
+    let (mut state, handles) = create_state_with_port_handles().await;
+    let nodes: Vec<_> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|id| {
+            serde_json::json!({
+                "id": id, "name": id, "plugin_key": "core", "action_key": "echo"
+            })
+        })
+        .collect();
+    let create = serde_json::json!({
+        "name": "Echoes", "definition": { "nodes": nodes, "connections": [] }
+    });
+    let created = send(&state, "POST", "/workflows", create).await;
+    assert_eq!(created["state"], "inactive");
+    let workflow = format!("/workflows/{}", created["id"].as_str().unwrap());
+
+    /// The state in the list and in the workflow itself.
+    async fn states(state: &AppState, workflow: &str) -> [serde_json::Value; 2] {
+        let mut list = send(state, "GET", "/workflows", serde_json::Value::Null).await;
+        assert_eq!(list["total"], 1);
+        let one = send(state, "GET", workflow, serde_json::Value::Null).await;
+        [list["workflows"][0].take(), one]
+    }
+    for shown in states(&state, &workflow).await {
+        assert_eq!(shown["state"], "inactive");
+        assert!(shown.get("errors").is_none(), "{shown}");
+    }
+
+    let activate = format!("{workflow}/activate");
+    let activated = send(&state, "POST", &activate, serde_json::Value::Null).await;
+    assert_eq!(activated["state"], "active");
+    let this_build = state.workflow_start.clone();
+    for starts in [this_build, Some(handles.start_on_another_build("1.1.0"))] {
+        state.workflow_start = starts;
+        for shown in states(&state, &workflow).await {
+            assert_eq!(shown["state"], "active");
+            assert!(shown.get("errors").is_none(), "{shown}");
+        }
+    }
+
+    state.workflow_start = Some(handles.start_on_another_build("2.0.0"));
+    let [listed, one] = states(&state, &workflow).await;
+    let paths = |shown: &serde_json::Value| -> Vec<_> {
+        assert_eq!(shown["state"], "needs_activation");
+        let errors = shown["errors"].as_array().unwrap();
+        errors.iter().map(|error| error["path"].clone()).collect()
+    };
+    assert_eq!(
+        paths(&one),
+        ["a", "b", "c", "d"].map(|id| format!("/nodes/{id}/action_key"))
+    );
+    assert_eq!(paths(&listed), paths(&one)[..3], "a list stays short");
+
+    state.workflow_start = None;
+    for shown in states(&state, &workflow).await {
+        assert!(shown.get("state").is_none(), "{shown}");
+    }
+
+    let rename = serde_json::json!({ "name": "Renamed" });
+    let saved = send(&state, "PUT", &workflow, rename).await;
+    assert_eq!(saved["state"], "inactive");
+}

@@ -65,6 +65,30 @@ pub struct UpdateWorkflowDocumentRequest {
     pub expected_revision: Option<u64>,
 }
 
+/// Whether the saved version of a workflow is activated for this build of the
+/// server. A start can still be refused for another reason, for example because
+/// a resource that the workflow uses was deleted.
+///
+/// More states may be added. One that this build does not know reads as
+/// [`Unknown`](Self::Unknown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum WorkflowState {
+    /// The saved version is not activated. It does not start.
+    Inactive,
+    /// The saved version is activated and fits this build.
+    Active,
+    /// The version was activated on another build of the server and does not
+    /// start on this one: something that it uses has changed. `errors` says
+    /// what to check before activating it again.
+    NeedsActivation,
+    /// A state that this build does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// Workflow response
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -84,6 +108,17 @@ pub struct WorkflowResponse {
 
     /// Updated at (timestamp)
     pub updated_at: i64,
+
+    /// Whether the workflow is activated for this build of the server. Absent if
+    /// the server cannot tell, for example because it does not start workflows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<WorkflowState>,
+
+    /// What to check in a workflow whose `state` is `needs_activation`, in the
+    /// shape that a refused start and a refused activation have. A list of
+    /// workflows gives the first three for each of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ValidationFieldError>,
 }
 
 /// Editable workflow snapshot. Revision is the storage CAS counter, not semver.

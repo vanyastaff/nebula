@@ -25,7 +25,6 @@ use super::execution::{SharedState, State};
 use crate::revision_catalog::{
     ArtifactLifecycle, delete_label, deleted_for, drain_label, draining_for, flavor_records_match,
     insert_label, load_label, plan_records_match, unavailable_for, validate_bounded_recorded_form,
-    validate_pair_recorded_form,
 };
 
 #[derive(Debug, Clone)]
@@ -255,7 +254,7 @@ fn insert_pair(
     catalog: &mut RevisionCatalogState,
     record: &PlanFlavorRevisionRecord,
 ) -> Result<RevisionInsertOutcome, RevisionCatalogError> {
-    validate_pair_recorded_form(record)?;
+    record.check_limits()?;
 
     let ids = record.ids();
     let plan_target = PlanFlavorRevisionTarget::ExecutablePlan(ids.plan());

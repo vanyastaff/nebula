@@ -1,7 +1,7 @@
 //! Egui presentation and host scheduling. Session/draft invariants live below this module.
 
 use crate::{
-    document::{Draft, source_kind},
+    document::{Draft, refresh_listed, source_kind},
     session::{DraftKey, RequestStamp, Session, SessionContext},
     theme,
     transport::{Connection, Failure, SignIn, SignedIn},
@@ -16,7 +16,7 @@ use nebula_api_contract::v1::{
     me::MeResponse,
     workflow::{
         ListWorkflowsResponse, UpdateWorkflowDocumentRequest, WorkflowDocumentResponse,
-        WorkflowResponse,
+        WorkflowResponse, WorkflowState,
     },
 };
 use std::sync::mpsc;
@@ -139,6 +139,17 @@ pub struct ClientApp {
     runtime: tokio::runtime::Runtime,
 }
 
+/// What keeps a listed workflow from running.
+const fn why_not_running(state: WorkflowState) -> Option<&'static str> {
+    match state {
+        WorkflowState::Inactive => Some("Not published"),
+        WorkflowState::NeedsActivation => {
+            Some("The server was updated. Check this workflow and publish it again.")
+        },
+        _ => None,
+    }
+}
+
 impl ClientApp {
     /// Create a workbench; native runtime construction is fallible.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, std::io::Error> {
@@ -232,6 +243,9 @@ impl ClientApp {
         while let Ok((stamp, kind, reply)) = self.rx.try_recv() {
             if !self.session.accept(stamp) {
                 continue;
+            }
+            if let Ok(Reply::Loaded(it) | Reply::Saved(it) | Reply::Published(it)) = &reply {
+                refresh_listed(&mut self.workflows, &it.workflow);
             }
             match reply {
                 Err(error) => {
@@ -508,6 +522,9 @@ impl ClientApp {
                     });
                     self.clear_selection();
                     self.dispatch(ui.ctx(), Operation::Load(workflow.id));
+                }
+                if let Some(text) = workflow.state.and_then(why_not_running) {
+                    theme::caption(ui, text);
                 }
             }
         });

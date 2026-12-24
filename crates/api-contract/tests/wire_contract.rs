@@ -9,7 +9,7 @@ use nebula_api_contract::v1::{
     problem::ProblemDetails,
     shared::{PaginatedResponse, PaginationParams},
     webhook::{RegisterWebhookRequest, RegisterWebhookResponse},
-    workflow::UpdateWorkflowRequest,
+    workflow::{UpdateWorkflowRequest, WorkflowResponse, WorkflowState},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -180,4 +180,23 @@ fn workflow_update_keeps_absence_distinct_from_explicit_null() {
         serde_json::from_value(json!({"definition":null})).unwrap();
     assert!(absent.definition.is_none());
     assert_eq!(explicit_null.definition, Some(Value::Null));
+}
+
+#[test]
+fn a_workflow_reads_from_an_older_and_from_a_newer_server() {
+    let mut wire = json!({
+        "id": "wf_1", "name": "Orders", "created_at": 1, "updated_at": 2
+    });
+    let older: WorkflowResponse = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(older.state, None);
+    assert_eq!(serde_json::to_value(&older).unwrap(), wire);
+
+    for (state, read) in [
+        ("needs_activation", WorkflowState::NeedsActivation),
+        ("a_state_of_tomorrow", WorkflowState::Unknown),
+    ] {
+        wire["state"] = json!(state);
+        let workflow: WorkflowResponse = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(workflow.state, Some(read));
+    }
 }

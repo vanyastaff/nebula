@@ -75,7 +75,12 @@ A workflow that no longer fits has to be changed before it is activated:
   not have;
 - the workflow, saved together with the forms of its components, is too large.
 
-Its starts then answer 422 `workflow-incompatible-build` with the places to check,
+To find these workflows after an upgrade, read the list of workflows of each
+workspace: their `state` is `needs_activation`. `errors` names the first three places to
+check; read the workflow itself (`GET .../workflows/{wf}`) for all of them. Neither read
+starts anything.
+
+Their starts answer 422 `workflow-incompatible-build` with all of these places,
 and the log has a warning `workflow does not carry over to this build`. Where the
 workflow no longer fits, the answer names only those places, so look at the other
 components that it uses too. A webhook answers 500, and most providers send such a

@@ -119,7 +119,10 @@ namespace; replay returns the original execution even after workflow republishin
 Unknown commit outcomes retain the original execution identity in a 503 response.
 A workflow that another build activated starts too, unless a component it uses changed:
 then the answer is 422 `workflow-incompatible-build`, and `errors` names the places to
-check before activating it again.
+check before activating it again. The reads of workflows say this in advance: `state` is
+`inactive`, `active` or `needs_activation`, the last with the same `errors` (a list has the
+first three of each workflow).
+Seam: `crates/api/src/domain/workflow/handler.rs` — `workflow_state`.
 The ordinary server installs the engine `ControlConsumer` through its supervised
 in-process worker. A 202 still proves durable admission, not completed consumption;
 clients observe progress through execution detail.

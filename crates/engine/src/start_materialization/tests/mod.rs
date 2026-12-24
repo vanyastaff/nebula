@@ -166,13 +166,34 @@ thread_local! {
     static RUN_VERSION: std::cell::Cell<&'static str> = const { std::cell::Cell::new("1.0.0") };
     /// Whether that build gives `start.run` one more output.
     static RUN_HAS_REPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How long the help of an optional field is that `start.run` has in that
+    /// build. Zero is no field.
+    static RUN_HELP_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct FixtureAction;
 
+#[derive(serde::Deserialize)]
+struct RunInput;
+
+impl HasSchema for RunInput {
+    fn schema() -> Result<ValidSchema, nebula_schema::ValidationReport> {
+        let help = "x".repeat(RUN_HELP_BYTES.get());
+        if help.is_empty() {
+            return Ok(ValidSchema::empty());
+        }
+        nebula_schema::Schema::builder()
+            .property(
+                nebula_schema::Property::string(nebula_schema::field_key!("note"))
+                    .description(help),
+            )
+            .build()
+    }
+}
+
 impl Action for FixtureAction {
     const KEY: &'static str = "start.run";
-    type Input = EmptyContract;
+    type Input = RunInput;
     type Output = EmptyContract;
 
     fn metadata() -> ActionMetadata {
@@ -197,10 +218,10 @@ impl Action for FixtureAction {
 impl StatelessAction for FixtureAction {
     async fn execute(
         &self,
-        input: EmptyContract,
+        _input: RunInput,
         _context: &(impl ActionContext + ?Sized),
     ) -> Result<ActionResult<EmptyContract>, ActionError> {
-        Ok(ActionResult::success(input))
+        Ok(ActionResult::success(EmptyContract))
     }
 }
 
