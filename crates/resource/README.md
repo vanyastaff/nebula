@@ -297,6 +297,15 @@ configs. Nonempty and tuple configs must declare `#[config(schema = external)]`
 and provide a real schema, usually with `#[derive(Schema)]` for named fields.
 The external option also permits an intentional custom override for empty configs.
 
+A credential can have a list of hosts it may be sent to. Implement
+`ResourceConfig::credential_hosts(&self, slot)` to say where a resource sends the
+credential of a slot, or name a function in the derive:
+`#[config(credential_hosts = my_hosts)]`. Give every host the credential itself
+goes to, as the configuration has it. Without it the resource works as before with
+credentials that have no list, and a credential with a list is refused. See "A
+credential that may not be sent to the host" in
+[`credential-rotation.md`](docs/credential-rotation.md).
+
 The per-resource **credential epoch** (an order-sensitive fold over every
 `#[credential]` slot's generation, used by the rotation reconcile) lives on a
 separate `HasCredentialSlots` trait, emitted by `#[derive(Resource)]` —

@@ -112,7 +112,10 @@ impl CredentialSuspension {
     }
 
     /// Each suspended slot with its reason, ordered by slot name.
-    pub fn slots(&self) -> impl ExactSizeIterator<Item = (&str, CredentialUnavailableReason)> {
+    pub fn slots(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&str, CredentialUnavailableReason)> + DoubleEndedIterator
+    {
         self.slots
             .iter()
             .map(|(slot, reason)| (slot.as_str(), *reason))
@@ -126,19 +129,19 @@ impl CredentialSuspension {
             .map(|(_, reason)| *reason)
     }
 
-    /// The reason reported to a refused caller: reauthentication when any
-    /// slot needs it (operator-paced, the longer wait), otherwise an
-    /// operation block.
+    /// The reason reported to a refused caller: what a person has to put right
+    /// (a new login first, then a host that is not allowed) before what passes
+    /// by itself.
     pub fn reason(&self) -> CredentialUnavailableReason {
-        if self
-            .slots
-            .iter()
-            .any(|(_, reason)| *reason == CredentialUnavailableReason::ReauthRequired)
-        {
-            CredentialUnavailableReason::ReauthRequired
-        } else {
-            CredentialUnavailableReason::OperationBlocked
-        }
+        self.leading().map_or(
+            CredentialUnavailableReason::OperationBlocked,
+            |(_, reason)| reason,
+        )
+    }
+
+    /// The slot that gives [`reason`](Self::reason), with it.
+    pub(crate) fn leading(&self) -> Option<(&str, CredentialUnavailableReason)> {
+        self.slots().rev().max_by_key(|(_, reason)| reason.rank())
     }
 }
 
@@ -165,6 +168,35 @@ mod tests {
     #[test]
     fn initializing_is_not_accepting() {
         assert!(!ResourcePhase::Initializing.is_accepting());
+    }
+
+    #[test]
+    fn a_suspension_is_told_by_what_a_person_has_to_do() {
+        use CredentialUnavailableReason::{HostNotAllowed, OperationBlocked, ReauthRequired};
+        let leading = |reasons: &[CredentialUnavailableReason]| {
+            let slots = reasons
+                .iter()
+                .zip(["a", "b", "c"])
+                .map(|(reason, slot)| (slot.to_owned(), *reason))
+                .collect();
+            let suspension = CredentialSuspension::new(slots);
+            let (slot, reason) = suspension.leading().expect("a slot is suspended");
+            assert_eq!(suspension.reason(), reason);
+            (slot.to_owned(), reason)
+        };
+        assert_eq!(
+            leading(&[OperationBlocked, HostNotAllowed, ReauthRequired]),
+            ("c".to_owned(), ReauthRequired)
+        );
+        assert_eq!(
+            leading(&[OperationBlocked, HostNotAllowed]),
+            ("b".to_owned(), HostNotAllowed)
+        );
+        // The first of several alike.
+        assert_eq!(
+            leading(&[OperationBlocked, OperationBlocked]),
+            ("a".to_owned(), OperationBlocked)
+        );
     }
 
     #[test]

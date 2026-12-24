@@ -126,7 +126,7 @@ pub(crate) struct CredentialAdmissionMetrics {
     cancelled: Counter,
     joined: Counter,
     read_seconds: Histogram,
-    denied: [Counter; 7],
+    denied: [Counter; 8],
 }
 
 impl CredentialAdmissionMetrics {
@@ -169,6 +169,7 @@ impl CredentialAdmissionMetrics {
                 denied(CredentialUnavailableReason::CheckUnavailable)?,
                 denied(CredentialUnavailableReason::Absent)?,
                 denied(CredentialUnavailableReason::Refused)?,
+                denied(CredentialUnavailableReason::HostNotAllowed)?,
             ],
         })
     }
@@ -202,6 +203,7 @@ impl CredentialAdmissionMetrics {
             CredentialUnavailableReason::CheckUnavailable => 4,
             CredentialUnavailableReason::Absent => 5,
             CredentialUnavailableReason::Refused => 6,
+            CredentialUnavailableReason::HostNotAllowed => 7,
         };
         self.denied[index].inc();
     }
@@ -234,6 +236,7 @@ impl CredentialAdmissionMetrics {
             CredentialUnavailableReason::CheckUnavailable,
             CredentialUnavailableReason::Absent,
             CredentialUnavailableReason::Refused,
+            CredentialUnavailableReason::HostNotAllowed,
         ];
         reasons
             .iter()
@@ -260,6 +263,9 @@ fn denied_reason_label(reason: CredentialUnavailableReason) -> &'static str {
         },
         CredentialUnavailableReason::Absent => credential_admission_denied_reason::ABSENT,
         CredentialUnavailableReason::Refused => credential_admission_denied_reason::REFUSED,
+        CredentialUnavailableReason::HostNotAllowed => {
+            credential_admission_denied_reason::HOST_NOT_ALLOWED
+        },
     }
 }
 

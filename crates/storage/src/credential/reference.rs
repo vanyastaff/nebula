@@ -555,11 +555,15 @@ impl CredentialPersistence for ReferenceCredentialPersistence {
                 current.material_epoch(),
                 current.refresh_retry_gate().cloned(),
             ),
+            CredentialMaterialTransition::Rewrite { .. } => (
+                current.material_epoch().next()?,
+                current.refresh_retry_gate().cloned(),
+            ),
             CredentialMaterialTransition::Advance { .. } => {
                 (current.material_epoch().next()?, None)
             },
         };
-        // Material columns change only for `Advance { Replace }`.
+        // Material columns change only for `Advance { Replace }` and `Rewrite`.
         let (data, state_kind, state_version, expires_at) =
             match replacement.material_transition().material() {
                 Some(material) => (

@@ -33,8 +33,9 @@ use nebula_core::ResourceKey;
 ///
 /// Only [`ReauthRequired`](Self::ReauthRequired) and
 /// [`OperationBlocked`](Self::OperationBlocked) — a denial at the current
-/// material — suspend a row and appear in a
-/// [`CredentialSuspension`](crate::state::CredentialSuspension). The other
+/// material — and [`HostNotAllowed`](Self::HostNotAllowed) — the row's own
+/// settings against the credential's list of hosts — suspend a row and appear
+/// in a [`CredentialSuspension`](crate::state::CredentialSuspension). The other
 /// reasons come from a strict manager's availability read — per acquire, and
 /// per attempt of a managed call unit — and refuse that one acquire or
 /// attempt without changing the row: the credential is
@@ -78,22 +79,43 @@ pub enum CredentialUnavailableReason {
     /// the new material. Not a refusal of the runtime, unlike every other
     /// reason.
     Refused,
+    /// The credential has a list of hosts it may be sent to, and the row's
+    /// settings send it elsewhere or do not say where
+    /// ([`ResourceConfig::credential_hosts`](crate::ResourceConfig::credential_hosts)).
+    /// Use resumes when a person changes the list or the settings.
+    HostNotAllowed,
 }
 
 impl CredentialUnavailableReason {
-    /// The wait before retrying a call refused for this reason: 30 s for
-    /// reauthentication and an absent credential (operator-paced), 40 s for a
-    /// refused one (the server looks for due refreshes every 30 s), 1 s
-    /// otherwise.
+    /// The wait before retrying a call refused for this reason: 30 s for what a
+    /// person has to put right (a new login, an absent credential, a host that
+    /// is not allowed), 40 s for a refused credential (the server looks for due
+    /// refreshes every 30 s), 1 s otherwise.
     #[must_use]
     pub fn retry_after(self) -> Duration {
         match self {
-            Self::ReauthRequired | Self::Absent => Duration::from_secs(30),
+            Self::ReauthRequired | Self::Absent | Self::HostNotAllowed => Duration::from_secs(30),
             Self::Refused => Duration::from_secs(40),
             Self::OperationBlocked
             | Self::RefreshInFlight
             | Self::Rebinding
             | Self::CheckUnavailable => Duration::from_secs(1),
+        }
+    }
+
+    /// Which reason is told when several slots refuse: the higher one, which is
+    /// the one that passes last by itself.
+    pub(crate) const fn rank(self) -> u8 {
+        match self {
+            Self::Absent => 8,
+            Self::ReauthRequired => 7,
+            Self::HostNotAllowed => 6,
+            Self::OperationBlocked => 5,
+            // Never read: it comes from a provider's answer.
+            Self::Refused => 4,
+            Self::Rebinding => 3,
+            Self::RefreshInFlight => 2,
+            Self::CheckUnavailable => 1,
         }
     }
 }
@@ -108,6 +130,7 @@ impl fmt::Display for CredentialUnavailableReason {
             Self::CheckUnavailable => "credential availability could not be checked",
             Self::Absent => "credential absent",
             Self::Refused => "credential refused by the provider and being renewed",
+            Self::HostNotAllowed => "credential may not be sent to the host of this resource",
         })
     }
 }
@@ -276,6 +299,8 @@ struct Text {
     message: String,
     /// For the record of the node that failed.
     detail: Option<&'static str>,
+    /// The credential slot at fault, when one is.
+    slot: Option<Box<str>>,
 }
 
 impl Error {
@@ -289,6 +314,7 @@ impl Error {
             text: Box::new(Text {
                 message: message.into(),
                 detail: None,
+                slot: None,
             }),
             resource_key: None,
             source: None,
@@ -318,6 +344,13 @@ impl Error {
         self.text.detail
     }
 
+    /// The credential slot whose credential the error is about, if it is about
+    /// one of them.
+    #[must_use]
+    pub fn credential_slot(&self) -> Option<&str> {
+        self.text.slot.as_deref()
+    }
+
     /// Returns the resource key, if set.
     pub fn resource_key(&self) -> Option<&ResourceKey> {
         self.resource_key.as_ref()
@@ -340,10 +373,9 @@ impl Error {
     /// - `Revoked` errors return a 100ms hint (re-registration is operator-paced;
     ///   a short floor avoids a hot retry loop without stalling recovery).
     /// - `CredentialUnavailable` errors return the reason's hint
-    ///   ([`CredentialUnavailableReason::retry_after`]): 30 s for
-    ///   reauthentication and an absent credential (operator-paced), 40 s for a
-    ///   refused one (the server renews it), 1 s otherwise (operations, refreshes
-    ///   and store outages settle quickly).
+    ///   ([`CredentialUnavailableReason::retry_after`]): 30 s for what a person
+    ///   has to put right, 40 s for a refused credential (the server renews it),
+    ///   1 s otherwise (operations, refreshes and store outages settle quickly).
     pub fn retry_after(&self) -> Option<Duration> {
         match &self.kind {
             ErrorKind::Exhausted { retry_after } => *retry_after,
@@ -370,6 +402,12 @@ impl Error {
     #[must_use]
     pub fn with_detail(mut self, detail: &'static str) -> Self {
         self.text.detail = Some(detail);
+        self
+    }
+
+    /// Names the credential slot the error is about.
+    pub(crate) fn in_credential_slot(mut self, slot: &str) -> Self {
+        self.text.slot = Some(slot.into());
         self
     }
 

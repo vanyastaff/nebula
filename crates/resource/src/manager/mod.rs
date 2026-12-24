@@ -1069,7 +1069,11 @@ impl Manager {
             // Reauthentication is operator-paced, so waiting out a
             // suspension here would only stall the caller: fail fast.
             if let Some(suspension) = managed.credential_suspension() {
-                return Err(Self::credential_unavailable_error(key, suspension.reason()));
+                let refused = Self::credential_unavailable_error(key, suspension.reason());
+                return Err(match suspension.leading() {
+                    Some((slot, _)) => refused.in_credential_slot(slot),
+                    None => refused,
+                });
             }
             let phase = managed.phase();
             if phase.is_accepting() {

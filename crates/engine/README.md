@@ -406,7 +406,8 @@ configuration, and process lifecycle.
   (stateful, per iteration), `Turned` (agent, per turn), `None` (control, stream and
   the rest).
 - `ExecutionEvent` — broadcast event type emitted via `nebula-eventbus`.
-- `EngineCredentialAccessor` — scoped credential accessor injected into action contexts.
+- `EngineCredentialAccessor` — scoped credential accessor injected into action contexts. It keeps
+  back a credential that has a list of hosts, because nothing says where an action sends it.
 - `EngineResourceAccessor` — scoped resource accessor injected into action contexts.
 - `NodeOutput` — per-node output threaded between execution levels.
 - `DEFAULT_EVENT_CHANNEL_CAPACITY` — default backpressure bound for the event channel.

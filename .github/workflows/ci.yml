@@ -362,9 +362,9 @@ jobs:
           mkdir -p "$root/observations"
           export NEBULA_OPENAPI_OBSERVATIONS="$root/observations"
           producer_binaries=(
-            openapi_runtime_conformance credential_e2e credential_reauthorize_e2e
-            credential_reconciliation_transport e2e_oauth2_flow
-            execution_terminate_e2e integration_tests me_e2e org_e2e
+            openapi_runtime_conformance credential_e2e credential_hosts_e2e
+            credential_reauthorize_e2e credential_reconciliation_transport
+            e2e_oauth2_flow execution_terminate_e2e integration_tests me_e2e org_e2e
             resource_handlers webhook_register_e2e workspace_membership_e2e
           )
           filter="binary(${producer_binaries[0]})"

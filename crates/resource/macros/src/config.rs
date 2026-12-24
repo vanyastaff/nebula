@@ -13,6 +13,8 @@
 //!     (`ConfigFingerprint::try_finish`); then, if `#[config(validate = path)]` is
 //!     present, delegates to `path(self)`. A fieldless config without `validate`
 //!     inherits the trait default `Ok(())`.
+//!   - `fn credential_hosts(&self, slot: &str) -> Option<Vec<String>>` — only with
+//!     `#[config(credential_hosts = path)]`; delegates to `path(self, slot)`.
 //! - Optionally `impl nebula_schema::HasSchema for T` returning a null schema for
 //!   unit structs and an empty-record schema for empty-braced structs,
 //!   UNLESS `#[config(schema = external)]` is specified, in which case no `HasSchema`
@@ -23,6 +25,8 @@
 //!
 //! Supported keys:
 //! - `validate = path` — calls `path(self)` in the emitted `validate` method.
+//! - `credential_hosts = path` — calls `path(self, slot)` in the emitted
+//!   `credential_hosts` method.
 //! - `schema = external` — uses the caller's `HasSchema` implementation.
 //!
 //! Unknown keys are rejected with a `compile_error!` at the key span.
@@ -65,6 +69,9 @@ pub(crate) fn derive(input: TokenStream) -> TokenStream {
 struct ContainerOptions {
     /// Optional `validate = path` — the path of a free function `fn(&T) -> Result<(), Error>`.
     validate_fn: Option<Path>,
+    /// Optional `credential_hosts = path` — the path of a free function
+    /// `fn(&T, &str) -> Option<Vec<String>>`.
+    credential_hosts_fn: Option<Path>,
     /// If `true`, the `HasSchema` impl is suppressed — the caller provides their own.
     schema_external: bool,
 }
@@ -72,6 +79,7 @@ struct ContainerOptions {
 impl ContainerOptions {
     fn parse(attrs: &[syn::Attribute]) -> syn::Result<Self> {
         let mut validate_fn: Option<Path> = None;
+        let mut credential_hosts_fn: Option<Path> = None;
         let mut schema_external = false;
 
         for attr in attrs {
@@ -82,17 +90,9 @@ impl ContainerOptions {
             // Parse `#[config(key = value, ...)]` or `#[config(flag)]`.
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("validate") {
-                    // `validate = path`
-                    let _eq: Token![=] = meta.input.parse()?;
-                    let path: Path = meta.input.parse()?;
-                    if validate_fn.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            &meta.path,
-                            "duplicate `validate` key in #[config(...)]",
-                        ));
-                    }
-                    validate_fn = Some(path);
-                    Ok(())
+                    set_path(&meta, "validate", &mut validate_fn)
+                } else if meta.path.is_ident("credential_hosts") {
+                    set_path(&meta, "credential_hosts", &mut credential_hosts_fn)
                 } else if meta.path.is_ident("schema") {
                     // `schema = external`
                     let _eq: Token![=] = meta.input.parse()?;
@@ -111,7 +111,7 @@ impl ContainerOptions {
                         &meta.path,
                         format!(
                             "unknown #[config(...)] key `{}`; supported keys: \
-                             `validate = path`, `schema = external`",
+                             `validate = path`, `credential_hosts = path`, `schema = external`",
                             meta.path
                                 .get_ident()
                                 .map(ToString::to_string)
@@ -124,9 +124,27 @@ impl ContainerOptions {
 
         Ok(Self {
             validate_fn,
+            credential_hosts_fn,
             schema_external,
         })
     }
+}
+
+/// Reads `= path` of the container key `name` into `target`, once.
+fn set_path(
+    meta: &syn::meta::ParseNestedMeta<'_>,
+    name: &str,
+    target: &mut Option<Path>,
+) -> syn::Result<()> {
+    let _eq: Token![=] = meta.input.parse()?;
+    let path: Path = meta.input.parse()?;
+    if target.replace(path).is_some() {
+        return Err(syn::Error::new_spanned(
+            &meta.path,
+            format!("duplicate `{name}` key in #[config(...)]"),
+        ));
+    }
+    Ok(())
 }
 
 // ── Field-level options ────────────────────────────────────────────────────
@@ -227,12 +245,24 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         },
     };
 
+    let credential_hosts_impl = opts.credential_hosts_fn.as_ref().map(|path| {
+        quote! {
+            fn credential_hosts(
+                &self,
+                slot: &str,
+            ) -> ::core::option::Option<::std::vec::Vec<::std::string::String>> {
+                #path(self, slot)
+            }
+        }
+    });
+
     let resource_config_impl = quote! {
         impl #impl_generics ::nebula_resource::ResourceConfig for #struct_name #ty_generics #where_clause {
             fn fingerprint(&self) -> u64 {
                 #fingerprint_body
             }
             #validate_impl
+            #credential_hosts_impl
         }
     };
 

@@ -45,6 +45,11 @@ impl ResourceConfig for LabelConfig {
         self.label.hash(&mut hasher);
         hasher.finish()
     }
+
+    /// Every slot is sent to the host named by the label.
+    fn credential_hosts(&self, _slot: &str) -> Option<Vec<String>> {
+        Some(vec![self.label.clone()])
+    }
 }
 
 #[derive(Clone)]
@@ -369,6 +374,8 @@ struct ScriptedResolver {
     admission: std::sync::Mutex<Option<u64>>,
     /// Fails every projection, whatever the observer answers.
     projection_failure: std::sync::Mutex<Option<CredentialSlotResolveError>>,
+    /// The hosts projected guards may be sent to.
+    hosts: std::sync::Mutex<Option<nebula_credential::AllowedHosts>>,
 }
 
 impl Default for ScriptedResolver {
@@ -384,6 +391,7 @@ impl Default for ScriptedResolver {
             blocked_material: std::sync::Mutex::new((1, 1)),
             admission: std::sync::Mutex::new(None),
             projection_failure: std::sync::Mutex::new(None),
+            hosts: std::sync::Mutex::new(None),
         }
     }
 }
@@ -451,6 +459,13 @@ impl ScriptedResolver {
         *self.outcome.lock().unwrap() = outcome;
     }
 
+    /// Replaces the material, limited to `hosts`.
+    fn limit_to(&self, material_epoch: u64, hosts: &[&str]) {
+        *self.hosts.lock().unwrap() =
+            Some(nebula_credential::AllowedHosts::parse(hosts).expect("hosts"));
+        self.answer(Ok((material_epoch, material_epoch)));
+    }
+
     /// Moves the use revision, as a backend does on every close-use write.
     fn admit_at(&self, admission_epoch: u64) {
         *self.admission.lock().unwrap() = Some(admission_epoch);
@@ -478,6 +493,7 @@ impl CredentialSlotResolver for ScriptedResolver {
     > {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         let admission = *self.admission.lock().unwrap();
+        let hosts = self.hosts.lock().unwrap().clone();
         let answer = match *self.projection_failure.lock().unwrap() {
             Some(failure) => Err(failure),
             None => *self.outcome.lock().unwrap(),
@@ -491,6 +507,10 @@ impl CredentialSlotResolver for ScriptedResolver {
             );
             let metadata = match admission {
                 Some(admission_epoch) => metadata.with_admission_epoch(admission_epoch),
+                None => metadata,
+            };
+            let metadata = match hosts {
+                Some(hosts) => metadata.with_allowed_hosts(hosts),
                 None => metadata,
             };
             nebula_credential::ErasedCredentialGuard::from_typed(
@@ -2002,6 +2022,81 @@ async fn with_an_observer_a_block_suspends_the_row_the_same_way() {
         CredentialUnavailableReason::ReauthRequired,
     )
     .await;
+}
+
+/// The failure recorded for the only row.
+fn recorded_failure(fixture: &Fixture) -> Option<ResourceStatusFailure> {
+    let view = crate::resource_status::ResourceStatusView::of(&fixture.activator, &fixture.manager);
+    view.live.into_iter().next()?.1.failure
+}
+
+fn assert_host_refused(result: Result<ActivatedResource, StoredResourceActivationError>) {
+    let error = result.expect_err("the credential may not be sent there");
+    std::assert_matches!(
+        &error,
+        StoredResourceActivationError::CredentialHost { slot } if slot == AUTH_SLOT
+    );
+    assert!(!error.is_retryable());
+}
+
+#[tokio::test]
+async fn a_row_that_sends_a_credential_elsewhere_does_not_start() {
+    let fixture = Fixture::new();
+    let (resource_id, key) = slotted_row(&fixture).await;
+    fixture.resolver.limit_to(1, &["b"]);
+    assert_host_refused(fixture.activate(resource_id, &key).await);
+    let failure = recorded_failure(&fixture).expect("the status says why");
+    assert_eq!(
+        failure.reason(),
+        nebula_storage_port::dto::ResourceFailureReason::CredentialUnusable
+    );
+    assert_eq!(failure.slot(), Some(AUTH_SLOT));
+    assert!(failure.message().contains("hosts on its list"));
+
+    fixture.resolver.limit_to(2, &["a", "b"]);
+    fixture
+        .activate(resource_id, &key)
+        .await
+        .expect("the list names the host now");
+    assert_eq!(recorded_failure(&fixture), None);
+}
+
+#[tokio::test]
+async fn a_new_list_suspends_a_running_row_and_a_wider_one_reopens_it() {
+    for observes in [false, true] {
+        let fixture = Fixture::new();
+        fixture.resolver.observes.store(observes, Ordering::SeqCst);
+        let (resource_id, key) = slotted_row(&fixture).await;
+        let activated = fixture.activate(resource_id, &key).await.unwrap();
+        let mut events = fixture.manager.subscribe_events();
+
+        fixture.resolver.limit_to(2, &["b"]);
+        for _ in 0..2 {
+            assert_host_refused(fixture.activate(resource_id, &key).await);
+            assert_eq!(
+                suspension(&fixture, &activated).and_then(|s| s.reason_for(AUTH_SLOT)),
+                Some(CredentialUnavailableReason::HostNotAllowed)
+            );
+            let failure = recorded_failure(&fixture).expect("the status says why");
+            assert_eq!(failure.slot(), Some(AUTH_SLOT));
+            assert!(failure.message().contains("hosts on its list"));
+        }
+        assert_eq!(installed_material(&fixture, &activated), Some(1));
+
+        fixture.resolver.limit_to(3, &["a"]);
+        assert_eq!(
+            fixture.activate(resource_id, &key).await.unwrap(),
+            activated
+        );
+        assert_eq!(installed_material(&fixture, &activated), Some(3));
+        assert!(suspension(&fixture, &activated).is_none());
+        assert_eq!(recorded_failure(&fixture), None);
+        assert_eq!(
+            drain(&mut events),
+            (0, 0),
+            "the registration was kept all along"
+        );
+    }
 }
 
 #[tokio::test]

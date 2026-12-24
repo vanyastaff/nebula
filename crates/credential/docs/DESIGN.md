@@ -234,6 +234,20 @@ as version 2 by the next write that installs material. A write that keeps materi
 ciphertext as is, so such a row stays bound to its ID alone until its material changes. The AEAD tag
 covers the AAD used, so removing or changing `aad` on a version-2 row cannot downgrade it.
 
+The hosts a credential may be sent to lie beside the state in the encrypted payload, not in a column
+or in the metadata. So whoever can write to the database cannot widen the list, a reader gets the
+material and the list from one read, and every consumer that has to have the new list learns of it as
+it learns of new material. Four rules keep it there:
+
+- A write that installs material copies the list of the row it replaces. A row whose list cannot be
+  read is refused by that write rather than written without it.
+- A change of the list is `CredentialMaterialTransition::Rewrite`: the same state in a new payload. It
+  advances the material epoch and leaves the expiry, the retry gate and an outstanding login alone.
+- A refresh that a change of the list overtakes is not lost. The write-back sees that the state it
+  renewed is still the stored one, takes over the new list and stores the renewed state with it.
+- The payload of a limited credential carries a changed schema fingerprint, so a build from before the
+  list refuses the row. It would have ignored the list and sent the secret anywhere.
+
 ## Validation boundary
 
 Runtime registration admits the schema-free `Credential::metadata()` value with the

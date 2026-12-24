@@ -370,6 +370,8 @@ impl OptionSource for Channels {
 - The action or the resource needs exactly one `#[credential]` slot of that type.
   Admission fails without one, and with two, because the form could not tell which
   is meant. The credential of a resource that an action uses is not available.
+- A credential that has a list of hosts it may be sent to is refused: a source sees
+  the values of the form and does not say where it sends the secret.
 - Whoever may edit the workflow or the resource sees the list. They can run the
   node with the same credential, so this shows nothing new. Return what a person
   needs to choose, and never the credential.
@@ -564,8 +566,9 @@ A `source` with a `credential` lists what an account can see:
 
 `400` with the pointer `/credential_bindings/{slot}` says that the slot has no
 credential (`credential.required`), or one that is not in this workspace
-(`credential.not_found`), is revoked (`credential.revoked`) or has another type
-(`credential.wrong_type`). `409` says that the account needs a new login or is
+(`credential.not_found`), is revoked (`credential.revoked`), has another type
+(`credential.wrong_type`) or may only be sent to certain hosts
+(`credential.limited`). `409` says that the account needs a new login or is
 blocked. The credential itself never leaves the server.
 
 ## Editing a stored resource

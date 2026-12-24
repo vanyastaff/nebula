@@ -428,10 +428,10 @@ pub enum MaterialUpdate {
 
 /// Explicit refresh-authority intent carried by a replacement.
 ///
-/// The shape makes an advanced material epoch with a retained or newly
-/// installed old-epoch retry gate unrepresentable: [`Self::Advance`] always
-/// clears the gate, while [`Self::Preserve`] carries the only admissible gate
-/// transition for the current epoch. Callers choose only this intent; adapters
+/// The shape makes new material with the retry gate of the old one
+/// unrepresentable: [`Self::Advance`] always clears the gate, while
+/// [`Self::Preserve`] carries the only admissible gate transition for the
+/// current epoch, and [`Self::Rewrite`] keeps the gate with the state it is for. Callers choose only this intent; adapters
 /// own the actual epoch value, initialize it at [`CredentialMaterialEpoch::MIN`],
 /// and fail closed with
 /// [`CredentialPersistenceError::MaterialEpochExhausted`] rather than wrapping.
@@ -439,8 +439,8 @@ pub enum MaterialUpdate {
 /// It also decides which material columns a replacement writes, and there
 /// is one invariant every adapter and decorator honours: **`Preserve`
 /// carries no bytes and leaves the stored material byte-identical**. Only
-/// `Advance { material: MaterialUpdate::Replace(..) }` writes material, and
-/// [`Self::Expire`] brings nothing but its expiry forward.
+/// `Advance { material: MaterialUpdate::Replace(..) }` and [`Self::Rewrite`]
+/// write material, and [`Self::Expire`] brings nothing but its expiry forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredentialMaterialTransition {
     /// Preserve refresh authority and the stored material while applying a
@@ -455,6 +455,14 @@ pub enum CredentialMaterialTransition {
     /// the retry gate stay, so a scheduled refresh is due as for any material
     /// that reached its expiry, and a pause in force still holds.
     Expire,
+    /// Write the same state in other bytes, because what is stored beside it
+    /// changed: the hosts it may be sent to. The epoch moves, so whoever holds
+    /// the old bytes has to read these. The retry gate stays, since a refresh
+    /// would send what it sent before. The caller passes the expiry of the row.
+    Rewrite {
+        /// The bytes to store, with the kind, version and expiry of the row.
+        material: CredentialMaterial,
+    },
     /// Advance refresh authority and unconditionally clear the prior epoch's gate.
     Advance {
         /// Whether new material is installed with the advance.
@@ -527,10 +535,10 @@ impl CredentialMaterialTransition {
         Self::Advance { material }
     }
 
-    /// Whether the replacement establishes new refresh authority.
+    /// Whether the replacement moves the material epoch.
     #[must_use]
     pub const fn advances_epoch(&self) -> bool {
-        matches!(self, Self::Advance { .. })
+        matches!(self, Self::Advance { .. } | Self::Rewrite { .. })
     }
 
     /// Borrow the current-epoch gate transition, if authority is preserved.
@@ -538,7 +546,7 @@ impl CredentialMaterialTransition {
     pub const fn refresh_retry_transition(&self) -> Option<&RefreshRetryTransition> {
         match self {
             Self::Preserve { refresh_retry } => Some(refresh_retry),
-            Self::Expire | Self::Advance { .. } => None,
+            Self::Expire | Self::Rewrite { .. } | Self::Advance { .. } => None,
         }
     }
 
@@ -554,7 +562,8 @@ impl CredentialMaterialTransition {
     #[must_use]
     pub const fn material(&self) -> Option<&CredentialMaterial> {
         match self {
-            Self::Advance {
+            Self::Rewrite { material }
+            | Self::Advance {
                 material: MaterialUpdate::Replace(material),
             } => Some(material),
             Self::Preserve { .. }
@@ -812,7 +821,7 @@ impl CredentialReplacement {
     /// `reauth_required` is `stored_reauth_required` advances the
     /// [`CredentialAdmissionEpoch`].
     ///
-    /// Every `Advance` does, and so does any change of `reauth_required`
+    /// Every `Advance` and `Rewrite` does, and so does any change of `reauth_required`
     /// (defensively, even under `Preserve`). A display edit or a retry-gate
     /// write does not: it leaves every admitted use valid.
     #[must_use]

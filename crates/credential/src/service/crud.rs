@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::{
     CredentialCreate, CredentialDisplay, CredentialId, CredentialPersistenceError,
     CredentialReplacement, CredentialTombstone, CredentialVersion, LAST_VALIDATED_AT_METADATA_KEY,
-    OWNER_ID_METADATA_KEY as OWNER_ID_KEY,
+    OWNER_ID_METADATA_KEY as OWNER_ID_KEY, StoredLiveCredential,
 };
 
 use super::acquire::map_acquisition_finalization_error;
@@ -111,7 +111,8 @@ impl CredentialService {
         );
         let create = CredentialCreate::new(
             credential_key.to_owned(),
-            resolved.data.clone().into(),
+            // A new credential has no list of hosts until it is given one.
+            resolved.data.limited_to(None).into(),
             resolved.state_kind,
             resolved.state_version,
             display.display_name.clone(),
@@ -193,6 +194,26 @@ impl CredentialService {
             .collect())
     }
 
+    /// The version a write over `existing` is fenced on: the one that was
+    /// loaded, which has to be the one the caller expects, if they said.
+    pub(super) fn fence_version(
+        id: &str,
+        existing: &StoredLiveCredential,
+        expected: Option<u64>,
+    ) -> Result<CredentialVersion, CredentialServiceError> {
+        let actual = existing.version();
+        match expected {
+            Some(expected) if expected != actual.get() as u64 => {
+                Err(CredentialServiceError::VersionConflict {
+                    id: id.to_owned(),
+                    expected,
+                    actual: actual.get() as u64,
+                })
+            },
+            _ => Ok(actual),
+        }
+    }
+
     /// Update a credential's stored state and/or display metadata.
     ///
     /// `props = Some(..)` re-runs the canonical validate→resolve pipeline
@@ -246,22 +267,7 @@ impl CredentialService {
         {
             return Err(CredentialServiceError::OperationBlocked { operation });
         }
-        let actual = existing.version();
-        let requested = expected_version.unwrap_or_else(|| actual.get() as u64);
-        let expected = CredentialVersion::try_from(requested).map_err(|_| {
-            CredentialServiceError::VersionConflict {
-                id: id.to_owned(),
-                expected: requested,
-                actual: actual.get() as u64,
-            }
-        })?;
-        if expected != actual {
-            return Err(CredentialServiceError::VersionConflict {
-                id: id.to_owned(),
-                expected: requested,
-                actual: actual.get() as u64,
-            });
-        }
+        let expected = Self::fence_version(id, &existing, expected_version)?;
 
         // Re-resolve only when new properties were supplied; a
         // display-only update carries the existing state through.
@@ -295,6 +301,7 @@ impl CredentialService {
             // existing stamp and bumps only `updated_at`, so it cannot postpone
             // the re-validation floor.
             Some(resolved) => {
+                let hosts = Self::stored_hosts(&existing)?;
                 metadata.insert(
                     LAST_VALIDATED_AT_METADATA_KEY.to_owned(),
                     Value::String(now.to_rfc3339()),
@@ -303,7 +310,7 @@ impl CredentialService {
                 (
                     crate::CredentialMaterialTransition::advance(crate::MaterialUpdate::Replace(
                         crate::CredentialMaterial::new(
-                            resolved.data.clone().into(),
+                            resolved.data.limited_to(hosts.as_ref()).into(),
                             resolved.state_kind,
                             resolved.state_version,
                             resolved.expires_at,

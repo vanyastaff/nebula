@@ -252,6 +252,27 @@ impl TestGateway {
                 decision,
                 evidence,
             },
+            CredentialGatewayCommand::GetHosts { credential_id } => CredentialCommand::GetHosts {
+                credential_id: Self::credential_id(&credential_id)?,
+            },
+            CredentialGatewayCommand::LimitHosts {
+                credential_id,
+                hosts,
+                version,
+            } => CredentialCommand::LimitHosts {
+                credential_id: Self::credential_id(&credential_id)?,
+                hosts,
+                expected_version: version,
+            },
+            CredentialGatewayCommand::SetHosts {
+                credential_id,
+                hosts,
+                version,
+            } => CredentialCommand::SetHosts {
+                credential_id: Self::credential_id(&credential_id)?,
+                hosts,
+                expected_version: version,
+            },
         })
     }
 
@@ -284,6 +305,10 @@ impl TestGateway {
                     evidence_digest: adjudication.evidence_digest,
                 })
             },
+            CredentialCommandResult::Hosts(hosts) => Ok(CredentialGatewayResult::Hosts {
+                hosts: hosts.hosts,
+                version: hosts.version,
+            }),
             _ => Err(CredentialGatewayError::Internal),
         }
     }
@@ -514,6 +539,7 @@ fn map_service_error(error: CredentialServiceError) -> CredentialGatewayError {
         CredentialServiceError::OperationBlocked { operation } => {
             CredentialGatewayError::OperationBlocked { operation }
         },
+        CredentialServiceError::HostsWidened => CredentialGatewayError::HostsWidened,
         CredentialServiceError::TypeUnknown { key } => CredentialGatewayError::TypeUnknown { key },
         CredentialServiceError::CapabilityUnsupported { capability, key } => {
             CredentialGatewayError::CapabilityUnsupported { capability, key }

@@ -1614,7 +1614,7 @@ impl CredentialPersistence for PgCredentialPersistence {
                 Err(error) => return rollback_as(transaction, error).await,
             };
 
-        // Material columns are written only for `Advance { Replace }`; every
+        // Material columns are written only for `Advance { Replace }` and `Rewrite`; every
         // other transition leaves them byte-identical (`$18 = false`), but for
         // the expiry that `Expire` brings forward (`$22 = true`).
         let material = replacement.material_transition().material();

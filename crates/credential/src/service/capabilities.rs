@@ -20,7 +20,7 @@ use crate::runtime::refresh::{
 };
 use crate::runtime::{RefreshDisposition, RefreshError, RefreshRecheck, RefreshRecheckError};
 use crate::{
-    CredentialMaterialTransition, CredentialPersistenceError, CredentialReplacement,
+    AllowedHosts, CredentialMaterialTransition, CredentialPersistenceError, CredentialReplacement,
     LAST_VALIDATED_AT_METADATA_KEY, RefreshRetryAdmission, StoredCredential,
 };
 
@@ -463,7 +463,6 @@ impl CredentialService {
                     };
 
                     let now = chrono::Utc::now();
-                    let refreshed_bytes: nebula_storage_port::SecretBytes = refreshed.clone().into();
                     // The names for people come from the row the write is based on,
                     // which is re-read when a rename landed during the
                     // provider call.
@@ -475,7 +474,7 @@ impl CredentialService {
                         );
                         metadata
                     };
-                    let build = |base: &StoredLiveCredential| {
+                    let build = |base: &StoredLiveCredential, hosts: Option<&AllowedHosts>| {
                         CredentialReplacement::new(
                             base.version(),
                             base.name().map(str::to_owned),
@@ -483,7 +482,7 @@ impl CredentialService {
                             validated(base),
                             CredentialMaterialTransition::advance(
                                 crate::MaterialUpdate::Replace(crate::CredentialMaterial::new(
-                                    refreshed_bytes.clone(),
+                                    refreshed.limited_to(hosts).into(),
                                     base.state_kind().to_owned(),
                                     // The row axis advances to the writing build's
                                     // state version (the erased refresh closure

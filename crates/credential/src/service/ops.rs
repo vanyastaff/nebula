@@ -15,14 +15,16 @@ use std::pin::Pin;
 
 use nebula_core::auth::{AuthPattern, AuthScheme, RefreshStrategyKind, SchemeFamily};
 use nebula_schema::{ValidSchema, ValidationError, ValidationReport};
-use zeroize::Zeroizing;
 
 use crate::contract::registry::RegisteredCredential;
 use crate::pending_store::PendingStateStore;
 use crate::resolve::{InteractionRequest, RefreshPolicy, TestResult, UserInput};
 use crate::runtime::executor::{execute_begin_with_intent, execute_continue_with_expectation};
 use crate::runtime::{ResolveResponse, dispatch_revoke, dispatch_test, execute_resolve};
-use crate::state_envelope::{StateEnvelopeError, decode_state_payload, encode_state_payload};
+use crate::state_envelope::{
+    EncodedState, StateEnvelopeError, decode_state_payload, encode_state_payload,
+    rewrap_state_payload,
+};
 use crate::{
     AccountName, Capabilities, Credential, CredentialContext, CredentialState, ErasedPendingStore,
     Interactive, PendingToken, ReauthReason, RefreshAttempt, RefreshNotAppliedContext, Refreshable,
@@ -68,6 +70,7 @@ impl<C: Credential> CredentialOperations<C> {
             table: ErasedOperations {
                 resolve: resolve::<C>,
                 project: project::<C>,
+                rewrap: rewrap::<C>,
                 interactive: None,
                 refresh: None,
                 revoke: None,
@@ -172,6 +175,9 @@ type PendingIntentFn =
 /// an opaque [`ErasedCredentialGuard`](crate::ErasedCredentialGuard).
 type ProjectFn = fn(StoredState<'_>) -> Result<Box<dyn Any + Send + Sync>, CredentialServiceError>;
 
+/// The stored state as it is, ready for another list of hosts.
+type RewrapFn = fn(StoredState<'_>) -> Result<EncodedState, CredentialServiceError>;
+
 type StoredStateFn<T> =
     for<'a> fn(StoredState<'a>, &'a CredentialContext) -> OperationFuture<'a, T>;
 
@@ -193,21 +199,12 @@ impl<'a> From<&'a crate::StoredLiveCredential> for StoredState<'a> {
     }
 }
 
-impl<'a> From<&'a ResolvedState> for StoredState<'a> {
-    fn from(resolved: &'a ResolvedState) -> Self {
-        Self {
-            data: &resolved.data,
-            kind: &resolved.state_kind,
-            version: resolved.state_version,
-        }
-    }
-}
-
 /// [`CredentialOperations`] without the type they came from.
 #[derive(Clone, Copy)]
 pub struct ErasedOperations {
     resolve: ResolveFn,
     pub(crate) project: ProjectFn,
+    pub(crate) rewrap: RewrapFn,
     interactive: Option<InteractiveOperations>,
     pub(crate) refresh: Option<RefreshOperation>,
     revoke: Option<StoredStateFn<Result<(), CredentialServiceError>>>,
@@ -316,9 +313,9 @@ impl RegisteredCredential {
 /// persist via the layered store (the `EncryptionLayer` ciphers `data`).
 pub(crate) struct ResolvedState {
     /// Serialized `C::State` bytes. Plaintext in-process (the store's
-    /// `EncryptionLayer` ciphers it at rest); held in `Zeroizing` so this
-    /// intermediate is wiped on drop per credential secrecy.
-    pub(crate) data: Zeroizing<Vec<u8>>,
+    /// `EncryptionLayer` ciphers it at rest); wiped on drop per credential
+    /// secrecy.
+    pub(crate) data: EncodedState,
     /// `<C::State as CredentialState>::KIND`.
     pub(crate) state_kind: String,
     /// `<C::State as CredentialState>::VERSION`.
@@ -396,7 +393,7 @@ pub(crate) enum RefreshExecutionResult {
     /// serialized state.
     Rewrote {
         /// Freshly serialized post-refresh `C::State` bytes.
-        data: Zeroizing<Vec<u8>>,
+        data: EncodedState,
         /// The version axis the service must stamp on the row's
         /// `state_version` column: `<C::State as CredentialState>::VERSION`,
         /// the same value the envelope's `interface_version` carries. The
@@ -525,6 +522,11 @@ fn project<C: Credential>(
             .into_state()
             .map_err(|_| CredentialServiceError::InvalidSlotState)?;
     Ok(Box::new(crate::CredentialGuard::new(C::project(&state))))
+}
+
+fn rewrap<C: Credential>(stored: StoredState<'_>) -> Result<EncodedState, CredentialServiceError> {
+    rewrap_state_payload::<C::State>(stored.data, stored.kind, stored.version)
+        .map_err(map_state_envelope_error_internal)
 }
 
 fn test<'a, C: Testable>(

@@ -12,6 +12,7 @@ mod account;
 pub(crate) mod any;
 mod capabilities;
 mod credential;
+mod hosts;
 mod interactive;
 mod pending;
 mod refresh_attempt;
@@ -28,6 +29,7 @@ pub use account::AccountName;
 pub use any::AnyCredential;
 pub use capabilities::Capabilities;
 pub use credential::Credential;
+pub use hosts::{AllowedHosts, AllowedHostsError};
 pub use interactive::Interactive;
 pub use pending::{NoPendingState, PendingState, PendingToken};
 pub use refresh_attempt::{

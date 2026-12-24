@@ -17,9 +17,10 @@ use nebula_core::{
     accessor::ResourceAccessor, node_key,
 };
 use nebula_credential::{
-    CredentialAvailability, CredentialAvailabilityObservation, CredentialAvailabilityObserver,
-    CredentialGuard, CredentialGuardMetadata, CredentialObserveError, CredentialRefusalOutcome,
-    ErasedCredentialGuard, IdentityPassword, OAuth2Token, SecretString, SecretToken, TenantScope,
+    AllowedHosts, CredentialAvailability, CredentialAvailabilityObservation,
+    CredentialAvailabilityObserver, CredentialGuard, CredentialGuardMetadata,
+    CredentialObserveError, CredentialRefusalOutcome, ErasedCredentialGuard, IdentityPassword,
+    OAuth2Token, SecretString, SecretToken, TenantScope,
 };
 use nebula_plugin::Plugin;
 use nebula_plugin_http::{AddressPolicy, HttpPlugin};
@@ -67,6 +68,18 @@ impl Bound {
 
     fn token(slot: &'static str, value: &str) -> Self {
         Self::new(slot, SecretToken::new(SecretString::new(value)))
+    }
+
+    /// The same credential with a list of hosts it may be sent to.
+    fn only_to<const N: usize>(self, hosts: [&str; N]) -> Self {
+        let hosts = AllowedHosts::parse(hosts).expect("hosts");
+        let metadata = self.guard.metadata().clone().with_allowed_hosts(hosts);
+        let token = self.guard.into_typed::<SecretToken>().expect("a token");
+        let token = SecretToken::new(SecretString::new(token.token().expose_secret()));
+        Self {
+            slot: self.slot,
+            guard: ErasedCredentialGuard::from_typed(CredentialGuard::new(token), metadata),
+        }
     }
 
     /// The account of a service that has a plugin.
@@ -309,6 +322,29 @@ async fn a_row_takes_one_credential() {
 
     let error = refused.err().expect("refused");
     assert!(error.contains("takes one credential"), "{error}");
+}
+
+#[tokio::test]
+async fn a_credential_with_a_list_goes_only_to_its_hosts() {
+    let server = server(ResponseTemplate::new(200)).await;
+    let config = json!({"base_url": server.uri()});
+    let token = || Bound::token("bearer_token", "t");
+
+    let elsewhere = vec![token().only_to(["api.example.com"])];
+    let refused = Row::new(AddressPolicy::Any, config.clone(), elsewhere).await;
+    let error = refused.err().expect("the row sends it to another host");
+    assert!(error.contains("credential"), "{error}");
+    assert!(!error.contains("api.example.com"), "{error}");
+
+    let here = vec![token().only_to(["api.example.com", "127.0.0.1"])];
+    let row = Row::new(AddressPolicy::Any, config, here)
+        .await
+        .expect("the host is on the list");
+    row.send(json!({"path": "/"})).await.expect("answers");
+    assert_eq!(
+        header(&seen(&server).await[0], "authorization"),
+        Some("Bearer t")
+    );
 }
 
 #[tokio::test]

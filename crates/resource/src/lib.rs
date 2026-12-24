@@ -249,6 +249,7 @@ mod config_fingerprint;
 pub mod context;
 #[cfg(feature = "rotation")]
 pub mod credential_fanout;
+mod credential_hosts;
 pub(crate) mod deadline;
 pub mod dedup;
 pub mod error;

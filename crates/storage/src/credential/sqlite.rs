@@ -1880,7 +1880,7 @@ impl SqliteCredentialPersistence {
 
         let retry_transition =
             retry_gate::encode_material_transition(replacement.material_transition())?;
-        // Material columns are written only for `Advance { Replace }`; every
+        // Material columns are written only for `Advance { Replace }` and `Rewrite`; every
         // other transition leaves them byte-identical (`?19 = 0`), but for the
         // expiry that `Expire` brings forward (`?23 = 1`).
         let material = replacement.material_transition().material();

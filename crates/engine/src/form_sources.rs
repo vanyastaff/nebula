@@ -80,6 +80,16 @@ pub enum FormSourceError {
         #[source]
         reason: CredentialSlotResolveError,
     },
+    /// The credential chosen for the slot has a list of hosts it may be sent to,
+    /// and nothing says where the source sends it.
+    #[error(
+        "the credential in the slot `{slot}` may only be sent to the hosts on its list, and a form \
+         source does not say where it sends it"
+    )]
+    LimitedCredential {
+        /// Name of the credential slot.
+        slot: String,
+    },
     /// This process cannot open credentials.
     #[error("this instance cannot open credentials for form sources")]
     NoCredentialStore,
@@ -282,7 +292,9 @@ impl FormSources {
     /// Opens the credential that the source behind `request.field` works with.
     ///
     /// The caller may edit what the form belongs to and could run it with any
-    /// credential of the workspace, so choosing one here gives no new right.
+    /// credential of the workspace, so choosing one here gives no new right. One
+    /// with a list of hosts stays here: a source sees the values of the form, and
+    /// the address it calls may be one of them.
     async fn granted(
         &self,
         scope: &Scope,
@@ -338,6 +350,16 @@ impl FormSources {
             )
             .await
             .map_err(unusable)?;
+        if guard.metadata().allowed_hosts().is_some() {
+            tracing::debug!(
+                credential_key = needed,
+                slot,
+                "credential with a list of hosts not given to a form source"
+            );
+            return Err(FormSourceError::LimitedCredential {
+                slot: slot.to_owned(),
+            });
+        }
         Ok(request.with_grant(SourceGrant::new(guard)))
     }
 

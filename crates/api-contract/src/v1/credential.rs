@@ -123,6 +123,55 @@ impl fmt::Debug for UpdateCredentialRequest {
     }
 }
 
+/// The hosts a credential may be sent to.
+///
+/// The `Debug` output tells how many there are and not which, since the names
+/// can say more about a network than belongs in a log.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CredentialHostsResponse {
+    /// Hosts such as `api.example.com`, or `*.example.com` for every host below
+    /// that domain. `null` if the credential may be sent to any host.
+    pub hosts: Option<Vec<String>>,
+    /// Version of the credential the list belongs to.
+    pub version: u64,
+}
+
+impl fmt::Debug for CredentialHostsResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CredentialHostsResponse")
+            .field("host_count", &self.hosts.as_ref().map(Vec::len))
+            .field("version", &self.version)
+            .finish()
+    }
+}
+
+/// Request body that limits a credential to some hosts.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct SetCredentialHostsRequest {
+    /// The whole list: hosts such as `api.example.com`, or `*.example.com` for
+    /// every host below that domain but not the domain itself. No scheme, port
+    /// or path.
+    #[cfg_attr(feature = "openapi", schema(min_items = 1, max_items = 64))]
+    pub hosts: Vec<String>,
+    /// Expected version of the credential. If it is there and the stored one
+    /// differs, the answer is 409.
+    #[serde(default)]
+    pub version: Option<u64>,
+}
+
+impl fmt::Debug for SetCredentialHostsRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SetCredentialHostsRequest")
+            .field("host_count", &self.hosts.len())
+            .field("version", &self.version)
+            .finish()
+    }
+}
+
 /// Full credential metadata response — **never includes secrets**.
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]

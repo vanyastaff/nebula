@@ -661,7 +661,10 @@ impl Manager {
     ///
     /// Returns an error, with the slot unchanged, when no such row is
     /// registered, the row was revoked or is shutting down, or the slot does
-    /// not accept the guard.
+    /// not accept the guard. When the credential may not be sent where the row's
+    /// configuration sends it, the error is
+    /// [`HostNotAllowed`](crate::CredentialUnavailableReason::HostNotAllowed)
+    /// and the row is suspended for it.
     pub fn install_credential_row(
         &self,
         key: &ResourceKey,
@@ -841,6 +844,22 @@ impl Manager {
             // Where resolving proved the credential usable, captured before
             // the guard moves into the slot.
             let observed = super::CredentialObservedAt::from(guard.metadata());
+            // Its owner may have listed the hosts it can be sent to. A row that
+            // sends it elsewhere stops at once: the material it holds is what the
+            // refused one replaces. A list older than that says nothing any more.
+            if let Err(refusal) = managed.check_credential_hosts(slot, guard.metadata())
+                && super::credential_gate::installed_mark(&*managed, slot)
+                    .is_none_or(|installed| epoch > installed.material_epoch())
+            {
+                self.suspend_under_admission(
+                    key,
+                    slot,
+                    crate::CredentialUnavailableReason::HostNotAllowed,
+                    Some(observed),
+                    &*managed,
+                )?;
+                return Err(refusal);
+            }
             let update = match expected_generation {
                 Some(generation) => {
                     managed.install_credential_slot_at_generation(slot, guard, generation)

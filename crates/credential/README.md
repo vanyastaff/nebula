@@ -180,6 +180,30 @@ identity and display metadata. Stale intent is rejected before provider work whe
 observable and checked again atomically at replacement. Callers never supply aggregate
 fences; the continuation's credential key is only a bound dispatch hint.
 
+### Hosts a credential may be sent to
+
+Whoever may edit a workspace can point a resource at a host of their own and bind any credential of
+the workspace to it. The list of hosts of a credential (`AllowedHosts`) takes that away: a resource
+that would send the credential elsewhere is refused before it gets the secret.
+
+- An entry is a host (`api.example.com`, `10.0.0.5`, `[::1]`) or `*.` and a domain, for every host
+  below that domain and not for the domain itself. A list has 1 to 64 entries. A credential without a
+  list may be sent anywhere.
+- `CredentialCommand::GetHosts` reads the list. `LimitHosts` needs `Permission::CredentialWrite` and
+  can only take hosts away (`CredentialServiceError::HostsWidened` otherwise). `SetHosts` changes or
+  drops the list and needs `Permission::CredentialHosts`, which only a workspace administrator has.
+  An update, a new login and a refresh keep the list.
+- The list travels with the material: `CredentialGuardMetadata::allowed_hosts` hands it to the
+  consumer, and a change of the list advances the material epoch, so every process that holds the
+  credential reads it again. The expiry, a retry gate and an outstanding login stay as they are.
+- `nebula-resource` compares the list with `ResourceConfig::credential_hosts`. A resource that does
+  not say where it sends a credential gets none with a list. Neither does a `#[credential]` slot of an
+  action or an option source of a form (`WithCredential`), because nothing says where they send it.
+
+The list is about what an integration does with the secret. It does not cover the requests of the
+credential type itself, such as the renewal of a token at its token URL or the check after a login.
+It is no sandbox either: a plugin is trusted code and could send a secret anywhere.
+
 ### Breaking technical API migration
 
 Direct `CredentialService::create`, `update`, `delete`, `test`, `refresh`, `revoke`, `resolve`,
@@ -379,6 +403,11 @@ material-update acknowledgements remain separate work.
 - Proactive pre-expiry refresh and some rotation behavior remain evolving.
 - A refused credential is reported by the calls of a managed resource. An action that holds the
   credential itself, in a `#[credential]` slot of its own, has no way to report it yet.
+- An action has no way to say where it sends the credential of its own slot, so such a slot refuses a
+  credential that has a list of hosts. The action can use the credential through a resource. A form
+  source has no way either, so a list of an account's data stays empty for a limited credential.
+- A credential whose stored payload cannot be read has no list anybody could change. It has to be
+  deleted and created again.
 - Material always comes from the encrypted local store. Reading it from an external secret
   manager (Vault and the like) and issuing short-lived leased secrets are not supported.
 - Production management composition (key policy, catalog, refresh transport, and

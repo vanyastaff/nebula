@@ -33,6 +33,8 @@ use crate::{Credential, CredentialGuard, ErasedCredentialGuard};
 /// It reads as the credential's [`Scheme`](Credential::Scheme) and is erased from
 /// memory when it is dropped. The form and the browser never get it. Admission
 /// refuses an action or a resource without a slot for a `C`, and one with several.
+/// A credential that has a list of [`AllowedHosts`](crate::AllowedHosts) is not given
+/// to a source, because nothing says where a source sends it.
 pub struct WithCredential<C: Credential>(CredentialGuard<C::Scheme>);
 
 impl<C: Credential> Deref for WithCredential<C> {

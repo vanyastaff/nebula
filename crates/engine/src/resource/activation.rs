@@ -162,6 +162,16 @@ pub enum StoredResourceActivationError {
         #[source]
         source: CredentialSlotResolveError,
     },
+    /// The credential has a list of hosts it may be sent to, and the row's
+    /// settings send it elsewhere or its kind does not say where.
+    #[error(
+        "credential for slot `{slot}` may only be sent to the hosts on its list, and this resource \
+         sends it elsewhere or does not say where"
+    )]
+    CredentialHost {
+        /// The slot whose credential was refused.
+        slot: String,
+    },
     /// Reading the row failed.
     #[error("resource storage read failed")]
     Storage(#[source] StorageError),
@@ -185,7 +195,8 @@ impl Classify for StoredResourceActivationError {
             | Self::UndeclaredSlot { .. }
             | Self::UndeclaredAccountSlot { .. }
             | Self::MissingRequiredSlot { .. }
-            | Self::InvalidCredentialSelector { .. } => ErrorCategory::Validation,
+            | Self::InvalidCredentialSelector { .. }
+            | Self::CredentialHost { .. } => ErrorCategory::Validation,
             Self::NoCredentialResolver { .. } => ErrorCategory::Unsupported,
             Self::Credential { source, .. } => match classify(source) {
                 CredentialClass::Transient | CredentialClass::Blocked(_) => {
@@ -216,6 +227,7 @@ impl Classify for StoredResourceActivationError {
             Self::InvalidCredentialSelector { .. } => "ENGINE:RESOURCE_SLOT_SELECTOR_INVALID",
             Self::NoCredentialResolver { .. } => "ENGINE:RESOURCE_CREDENTIAL_RESOLVER_MISSING",
             Self::Credential { .. } => "ENGINE:RESOURCE_CREDENTIAL_UNRESOLVED",
+            Self::CredentialHost { .. } => "ENGINE:RESOURCE_CREDENTIAL_HOST",
             Self::Storage(_) => "ENGINE:RESOURCE_ROW_READ",
             Self::Register(source) => return source.code(),
             Self::TimedOut(_) => "ENGINE:RESOURCE_ACTIVATION_TIMED_OUT",
@@ -1226,7 +1238,7 @@ async fn register_row(
         .registrars
         .register(&row.kind, context.manager, request)
         .await;
-    let outcome = outcome.map_err(StoredResourceActivationError::Register)?;
+    let outcome = outcome.map_err(registration_failed)?;
     let activated = ActivatedResource {
         resource_key: outcome.resource_key,
         scope: scope_level,
@@ -1255,7 +1267,7 @@ async fn register_row(
             )
             .await
             .map_err(|source| {
-                StoredResourceActivationError::Register(RegistrarError::Register {
+                registration_failed(RegistrarError::Register {
                     kind: row.kind.clone(),
                     source,
                 })
@@ -1263,6 +1275,30 @@ async fn register_row(
         unclaimed.claim();
     }
     Ok((activated, bindings))
+}
+
+fn registration_failed(error: RegistrarError) -> StoredResourceActivationError {
+    match &error {
+        RegistrarError::Register { source, .. }
+            if refused_for_host(source)
+                && let Some(slot) = source.credential_slot() =>
+        {
+            StoredResourceActivationError::CredentialHost {
+                slot: slot.to_owned(),
+            }
+        },
+        _ => StoredResourceActivationError::Register(error),
+    }
+}
+
+/// Whether the manager refused a credential because of its list of hosts.
+fn refused_for_host(error: &nebula_resource::Error) -> bool {
+    matches!(
+        error.kind(),
+        nebula_resource::ErrorKind::CredentialUnavailable {
+            reason: CredentialUnavailableReason::HostNotAllowed
+        }
+    )
 }
 
 /// Where a registration that could not be retired yet is kept for the next
@@ -1485,8 +1521,10 @@ async fn credentials_current(
 ///
 /// # Errors
 ///
-/// A credential that cannot be resolved now. Those installed before it stay
-/// installed: each slot stands on its own, as in the rotation fan-out.
+/// A credential that cannot be resolved now, or that may not be sent where the
+/// row sends it; the manager suspended the row for the second. Those installed
+/// before it stay installed: each slot stands on its own, as in the rotation
+/// fan-out.
 async fn install_changed(
     context: &ActivationContext<'_>,
     scope: &Scope,
@@ -1539,6 +1577,12 @@ async fn install_changed(
                     "refreshed credential installed; the registration is kept"
                 );
                 bound.at = (bound.at.0.max(at.0), bound.at.1.max(at.1));
+            },
+            // Registering the same settings again would be refused as well.
+            Err(error) if refused_for_host(&error) => {
+                return Err(StoredResourceActivationError::CredentialHost {
+                    slot: bound.slot.clone(),
+                });
             },
             Err(error) => {
                 tracing::debug!(
@@ -1850,6 +1894,9 @@ fn readmit_bound(
         .next()
         .map(|(slot, reason)| (slot.to_owned(), reason))
         .unwrap_or_else(|| (String::new(), suspension.reason()));
+    if reason == CredentialUnavailableReason::HostNotAllowed {
+        return Err(StoredResourceActivationError::CredentialHost { slot });
+    }
     Err(StoredResourceActivationError::Credential {
         slot,
         source: match reason {

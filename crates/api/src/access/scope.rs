@@ -55,6 +55,7 @@ pub fn permission_scope(permission: Permission) -> &'static str {
         // construction — a reconcile route panics without it. Session-only is
         // not expressible in this grant model.
         Permission::CredentialReconcile => "credentials:reconcile",
+        Permission::CredentialHosts => "credentials:hosts",
         Permission::ResourceRead => "resources:read",
         Permission::ResourceWrite => "resources:write",
         Permission::ResourceDelete => "resources:delete",
@@ -86,6 +87,7 @@ pub fn permission_from_scope(scope: &str) -> Result<Permission, ScopeParseError>
         "credentials:write" => Ok(Permission::CredentialWrite),
         "credentials:delete" => Ok(Permission::CredentialDelete),
         "credentials:reconcile" => Ok(Permission::CredentialReconcile),
+        "credentials:hosts" => Ok(Permission::CredentialHosts),
         "resources:read" => Ok(Permission::ResourceRead),
         "resources:write" => Ok(Permission::ResourceWrite),
         "resources:delete" => Ok(Permission::ResourceDelete),
@@ -229,6 +231,18 @@ mod tests {
         assert_eq!(
             permission_from_scope("credentials:reconcile"),
             Ok(Permission::CredentialReconcile)
+        );
+    }
+
+    #[test]
+    fn the_scope_for_the_hosts_of_a_credential_is_mapped_both_ways() {
+        assert_eq!(
+            permission_scope(Permission::CredentialHosts),
+            "credentials:hosts"
+        );
+        assert_eq!(
+            permission_from_scope("credentials:hosts"),
+            Ok(Permission::CredentialHosts)
         );
     }
 
