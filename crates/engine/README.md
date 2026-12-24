@@ -83,7 +83,16 @@ configuration, and process lifecycle.
   Recorded variables, per-node timeouts, non-default checkpoint cadence and
   unresolved binding requirements currently fail closed before instantiation.
 - `WorkflowActivationService` — compiles against one frozen registry, installs
-  the exact revisions and atomically publishes their workflow activation.
+  the exact revisions and atomically publishes their workflow activation. With a
+  binding resolver it also looks at what the slots of the workflow hold, so it refuses
+  what a start would refuse. `WorkflowFaults` has what the compiler refuses and every slot
+  that holds nothing the workflow can run with; `validate_definition` makes the same
+  checks and changes nothing.
+- `ExecutionBindingResolver` — the host finds the resource or the credential of every slot
+  of a plan. Its answer names all slots it cannot fill (`UnfilledSlots`), each with its
+  place in the workflow, the type it takes and a `SlotFault`: empty, not found,
+  ambiguous or incompatible. A store that does not answer is `Unavailable`, never an
+  empty slot, and an event whose start meets that is tried again.
 - `WorkflowStartService` — admits an activated workflow and persists its execution,
   contract bundle, live revision references and Start command in one owner transaction.
   Caller keys and trigger event identities occupy separate durable namespaces.

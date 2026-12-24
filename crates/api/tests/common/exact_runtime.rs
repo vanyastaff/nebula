@@ -126,17 +126,10 @@ pub(super) fn services(
 ) {
     let slow_started = Arc::new(tokio::sync::Notify::new());
     let frozen = build(0x63, Arc::clone(&slow_started));
-    let activation = Arc::new(WorkflowActivationService::new(
-        Arc::new(workflows.clone()),
-        Arc::clone(&versions),
-        Arc::clone(&frozen),
-        PlanFlavorRevisionInstaller::new(Arc::new(executions.plan_flavor_catalog())),
-        Arc::new(nebula_core::accessor::SystemClock),
-    ));
-    let start = start_service(workflows, versions, executions, Arc::clone(&frozen));
+    let (activation, start) = services_of(Arc::clone(&frozen), workflows, versions, executions);
     (
-        activation,
-        start,
+        Arc::new(activation),
+        Arc::new(start),
         RuntimeFixture {
             registry: frozen,
             loader: Arc::new(PlanFlavorRevisionLoader::new(Arc::new(
@@ -145,6 +138,24 @@ pub(super) fn services(
             slow_started,
         },
     )
+}
+
+/// Activation and start of a build of the test's own, on the stores of a harness.
+pub(super) fn services_of(
+    registry: Arc<nebula_plugin::FrozenPluginRegistry>,
+    workflows: &InMemoryWorkflowStore,
+    versions: Arc<dyn WorkflowVersionStore>,
+    executions: &InMemoryExecutionStore,
+) -> (WorkflowActivationService, WorkflowStartService) {
+    let activation = WorkflowActivationService::new(
+        Arc::new(workflows.clone()),
+        Arc::clone(&versions),
+        Arc::clone(&registry),
+        PlanFlavorRevisionInstaller::new(Arc::new(executions.plan_flavor_catalog())),
+        Arc::new(nebula_core::accessor::SystemClock),
+    );
+    let start = start_service(workflows, versions, executions, registry);
+    (activation, start)
 }
 
 /// Starts workflows on the same stores as [`services`], from a build that has
@@ -157,7 +168,7 @@ pub(super) fn start_on_another_build(
 ) -> Arc<WorkflowStartService> {
     ECHO_VERSION.set(echo_version);
     let registry = build(0x64, Arc::new(tokio::sync::Notify::new()));
-    start_service(workflows, versions, executions, registry)
+    Arc::new(start_service(workflows, versions, executions, registry))
 }
 
 /// Says what a build that has `core.echo` in another version thinks of the
@@ -221,25 +232,23 @@ fn start_service(
     versions: Arc<dyn WorkflowVersionStore>,
     executions: &InMemoryExecutionStore,
     registry: Arc<nebula_plugin::FrozenPluginRegistry>,
-) -> Arc<WorkflowStartService> {
-    Arc::new(
-        WorkflowStartService::new(
-            WorkflowStores {
-                workflow: Arc::new(workflows.clone()),
-                versions,
-            },
-            Arc::new(executions.clone()),
-            Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
-                executions,
-            )),
-            PlanFlavorRevisionLoader::new(Arc::new(executions.plan_flavor_catalog())),
-            PlanFlavorRevisionInstaller::new(Arc::new(executions.plan_flavor_catalog())),
-            registry,
-            Arc::new(nebula_core::accessor::SystemClock),
-            Default::default(),
-        )
-        .unwrap(),
+) -> WorkflowStartService {
+    WorkflowStartService::new(
+        WorkflowStores {
+            workflow: Arc::new(workflows.clone()),
+            versions,
+        },
+        Arc::new(executions.clone()),
+        Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
+            executions,
+        )),
+        PlanFlavorRevisionLoader::new(Arc::new(executions.plan_flavor_catalog())),
+        PlanFlavorRevisionInstaller::new(Arc::new(executions.plan_flavor_catalog())),
+        registry,
+        Arc::new(nebula_core::accessor::SystemClock),
+        Default::default(),
     )
+    .unwrap()
 }
 
 /// Action and plugin catalogs holding the same frozen fixture contracts, for

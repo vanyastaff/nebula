@@ -6,8 +6,8 @@ use nebula_action::{
 };
 use nebula_core::{ArtifactSetDigest, Dependencies, OrgId, WorkspaceId, node_key};
 use nebula_execution::{
-    BindingContractVersion, ExecutionBindingEntryV2, ExecutionBindingSiteV2,
-    ExecutionBindingTargetV2, ResourceBindingContractV2,
+    BindingContractVersion, ExecutionBindingEntryV2, ExecutionBindingManifestV2,
+    ExecutionBindingSiteV2, ExecutionBindingTargetV2, ResourceBindingContractV2,
 };
 use nebula_plugin::{Plugin, PluginManifest, PluginRegistry, ResolvedPlugin};
 use nebula_resource::{Component, kind};
@@ -28,6 +28,7 @@ use nebula_workflow::{NodeDefinition, WorkflowBuilder, WorkflowDefinition};
 use super::*;
 
 mod another_build;
+mod slots;
 mod started_execution;
 
 #[derive(Debug, Clone, Copy)]
@@ -401,6 +402,22 @@ impl Clock for FixedClock {
     }
 }
 
+/// The `client` slot of a node, filled with a `start.client` row.
+fn client(node: nebula_core::NodeKey, row: nebula_core::ResourceId) -> ExecutionBindingEntryV2 {
+    ExecutionBindingEntryV2::new(
+        ExecutionBindingSiteV2::Node(node),
+        "client",
+        ExecutionBindingTargetV2::Resource {
+            resource_id: row,
+            contract: ResourceBindingContractV2::new(
+                nebula_resource::key_of::<FixtureResource>(),
+                BindingContractVersion::parse("1.0.0").unwrap(),
+            ),
+        },
+    )
+    .unwrap()
+}
+
 /// Binds every slot to one `start.client` row.
 struct ClientResolver(nebula_core::ResourceId);
 
@@ -410,21 +427,9 @@ impl ExecutionBindingResolver for ClientResolver {
         _scope: &'a Scope,
         requirements: &'a [nebula_plugin::PlanBindingRequirement],
     ) -> crate::BindingResolutionFuture<'a> {
-        let contract = ResourceBindingContractV2::new(
-            nebula_resource::key_of::<FixtureResource>(),
-            BindingContractVersion::parse("1.0.0").unwrap(),
-        );
-        let entries = requirements.iter().map(|requirement| {
-            ExecutionBindingEntryV2::new(
-                ExecutionBindingSiteV2::Node(node_key!("resource_run")),
-                requirement.slot_key(),
-                ExecutionBindingTargetV2::Resource {
-                    resource_id: self.0,
-                    contract: contract.clone(),
-                },
-            )
-            .unwrap()
-        });
+        let entries = requirements
+            .iter()
+            .map(|_| client(node_key!("resource_run"), self.0));
         let manifest = ExecutionBindingManifestV2::new(entries).unwrap();
         Box::pin(std::future::ready(Ok(manifest)))
     }

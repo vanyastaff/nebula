@@ -960,7 +960,8 @@ mod tests {
     async fn service() -> Arc<CredentialService> {
         let key =
             Arc::new(EnvKeyProvider::from_base64(TEST_KEY_B64).expect("valid fixed test key"));
-        crate::credential_composition::compose_memory_service(key)
+        let types = crate::credential_composition::linked_credential_types();
+        crate::credential_composition::compose_memory_service(types, key)
             .await
             .expect("test credential service composes")
     }

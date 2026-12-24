@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::compiler::JsonPointer;
+
 pub(crate) const RECORD_VERSION_V1: u16 = 1;
 pub(crate) const COMPILER_VERSION_GRAPH_V1: u16 = 1;
 pub(crate) const COMPILER_VERSION_GRAPH_V3: u16 = 3;
@@ -218,6 +220,7 @@ impl PlanEpoch {
 #[error("workflow plan compilation failed")]
 pub struct PlanCompilationError {
     diagnostics: Box<[ActivationDiagnostic]>,
+    bindings: Box<[PlanBindingRequirement]>,
     #[source]
     metadata_source: Option<nebula_metadata::MetadataBuildError>,
 }
@@ -227,8 +230,17 @@ impl PlanCompilationError {
         let diagnostics = nebula_error::canonical_diagnostics(diagnostics);
         (!diagnostics.is_empty()).then(|| Self {
             diagnostics: diagnostics.into_boxed_slice(),
+            bindings: Box::default(),
             metadata_source: None,
         })
+    }
+
+    pub(crate) fn with_bindings(mut self, bindings: &[RecordedBindingV1]) -> Self {
+        self.bindings = bindings
+            .iter()
+            .filter_map(|binding| binding.try_into().ok())
+            .collect();
+        self
     }
 
     pub(crate) fn invalid_compiled_record() -> Self {
@@ -242,6 +254,7 @@ impl PlanCompilationError {
         .expect("the compiled-record diagnostic has five non-empty constant fields");
         Self {
             diagnostics: vec![diagnostic].into_boxed_slice(),
+            bindings: Box::default(),
             metadata_source: None,
         }
     }
@@ -256,6 +269,16 @@ impl PlanCompilationError {
     #[must_use]
     pub fn diagnostics(&self) -> &[ActivationDiagnostic] {
         &self.diagnostics
+    }
+
+    /// The slots that the compiler could read in the refused workflow.
+    ///
+    /// Whether they are filled is a question of its own, so somebody who repairs
+    /// the workflow can be told about both at once. A slot that the diagnostics
+    /// name is not among them.
+    #[must_use]
+    pub fn bindings(&self) -> &[PlanBindingRequirement] {
+        &self.bindings
     }
 }
 
@@ -355,6 +378,22 @@ impl PlanBindingRequirement {
     #[must_use]
     pub fn slot_key(&self) -> &str {
         &self.slot_key
+    }
+
+    /// RFC 6901 address of the slot in the workflow, the same one that the
+    /// diagnostics of a compilation use.
+    #[must_use]
+    pub fn pointer(&self) -> String {
+        match &self.site {
+            PlanBindingSite::Node(node) => JsonPointer::root("nodes")
+                .child(node.as_str())
+                .child("slot_bindings"),
+            PlanBindingSite::Trigger(trigger) => JsonPointer::root("trigger_bindings")
+                .child(trigger.as_str())
+                .child("bindings"),
+        }
+        .child(&self.slot_key)
+        .into_string()
     }
 
     /// Abstract author selector to resolve under authenticated scope.

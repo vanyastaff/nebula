@@ -22,15 +22,12 @@ use nebula_workflow::WorkflowDefinition;
 use parking_lot::Mutex;
 use serde_json::Value;
 
-use super::{WorkflowStartError, WorkflowStartService};
+use super::{WorkflowStartError, WorkflowStartService, logged_places};
 use crate::{LoadedPlanFlavorRevision, PlanFlavorRevisionBridgeError, PlanFlavorRevisionInstaller};
 
 /// How many workflow versions a service remembers something about. A forgotten
 /// one is compiled again, with the same result.
 const MAX_REMEMBERED: usize = 10_000;
-
-/// How many places a log line about an incompatible workflow names.
-const MAX_LOGGED_PLACES: usize = 10;
 
 /// Why a workflow that another build activated does not start on this one.
 ///
@@ -226,11 +223,7 @@ impl WorkflowStartService {
                 tracing::warn!(
                     reason = reason.reason(),
                     place_count = places.len(),
-                    places = ?places
-                        .iter()
-                        .take(MAX_LOGGED_PLACES)
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>(),
+                    places = ?logged_places(&places),
                     "workflow does not carry over to this build"
                 );
             },

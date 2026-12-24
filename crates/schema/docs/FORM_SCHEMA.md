@@ -724,6 +724,12 @@ it, and activation refuses a workflow with the same list `errors`:
   the whole form.
 - `rule` is the code of the rule that the value broke. Show `detail` next to the
   field, or a text of your own for a `rule` you know.
+- `/nodes/{key}/slot_bindings/{slot}` is a slot of the node, and `expected` the
+  type of the resource or the credential it takes. `rule` is `required` (nothing
+  is chosen), `not_found` (what is chosen does not exist in the workspace),
+  `ambiguous` (nothing is chosen, and several have the name of the slot) or
+  `incompatible` (what is chosen has another type). A start that is refused for
+  its slots has the same entries.
 - An entry without `rule` is about the workflow, such as a connection to a node
   that does not exist.
 - A field with an expression, a template or a reference has no value yet. Its

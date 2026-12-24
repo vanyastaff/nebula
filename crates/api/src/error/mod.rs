@@ -237,10 +237,11 @@ pub enum ApiError {
         errors: Vec<ValidationFieldError>,
     },
 
-    /// Exact compilation rejected a workflow; preserve its structured diagnostics.
-    #[classify(category = "validation", code = "API:WORKFLOW_COMPILATION")]
-    #[error("Workflow compilation failed")]
-    WorkflowCompilation(#[source] nebula_plugin::PlanCompilationError),
+    /// The compiler refuses a workflow, or its slots hold nothing they can run
+    /// with; preserve the structured diagnostics.
+    #[classify(category = "validation", code = "API:WORKFLOW_REFUSED")]
+    #[error("Workflow cannot run as it is")]
+    WorkflowRefused(#[source] nebula_engine::WorkflowFaults),
 
     /// A workflow writes a secret down, and it would be stored like that.
     #[classify(category = "validation", code = "API:WORKFLOW_PLAIN_SECRET")]
@@ -265,6 +266,9 @@ pub enum ApiError {
     WorkflowStartRejected {
         /// Fixed, payload-free admission explanation.
         reason: &'static str,
+        /// What to repair in the workflow, one entry for each place. Empty when
+        /// the reason is not about a place.
+        errors: Vec<ValidationFieldError>,
     },
 
     /// Another build activated the workflow, and it does not carry over to
@@ -567,20 +571,26 @@ impl ApiError {
             Self::InvalidWorkflowDefinition { detail, errors } => {
                 invalid_workflow_problem(detail, activation_field_errors(errors))
             },
-            Self::WorkflowCompilation(error) => invalid_workflow_problem(
-                "The workflow cannot be compiled for the selected worker release.",
-                compiler_field_errors(error),
+            Self::WorkflowRefused(faults) => invalid_workflow_problem(
+                if faults.compilation().is_some() {
+                    "The workflow cannot be compiled for the selected worker release."
+                } else {
+                    UNFILLED_SLOTS
+                },
+                workflow_field_errors(faults),
             ),
             Self::WorkflowPlainSecret(error) => invalid_workflow_problem(
                 "The workflow was not saved: it holds a secret as plain text.",
-                compiler_field_errors(error),
+                workflow_field_errors(error),
             ),
             Self::WorkflowPublicationIndeterminate {
                 workflow_id,
                 version,
                 workflow_revision,
             } => workflow_publication_problem(workflow_id, *version, workflow_revision),
-            Self::WorkflowStartRejected { reason } => workflow_start_rejected_problem(reason),
+            Self::WorkflowStartRejected { reason, errors } => {
+                workflow_start_rejected_problem(reason, errors.clone())
+            },
             Self::WorkflowIncompatibleBuild { errors } => {
                 workflow_incompatible_build_problem(errors.clone())
             },
@@ -859,9 +869,17 @@ fn storage_problem(error: &nebula_storage_port::StorageError) -> (StatusCode, Pr
     )
 }
 
-fn compiler_field_errors(error: &nebula_plugin::PlanCompilationError) -> Vec<ValidationFieldError> {
+/// What a person reads when nothing but the slots of a workflow is wrong.
+const UNFILLED_SLOTS: &str = "Slots of the workflow need a resource or a credential. `errors` names the node and the slot of each.";
+
+const BINDINGS_UNAVAILABLE: &str = "Workflow binding resolution is unavailable";
+
+/// The places to repair in a workflow, one entry each.
+pub(crate) fn workflow_field_errors(
+    error: &impl nebula_error::ActivationDiagnostics,
+) -> Vec<ValidationFieldError> {
     error
-        .diagnostics()
+        .activation_diagnostics()
         .iter()
         .map(problem::validation_error_from_diagnostic)
         .collect()
@@ -903,13 +921,20 @@ fn workflow_publication_problem(
     )
 }
 
-fn workflow_start_rejected_problem(reason: &str) -> (StatusCode, ProblemDetails) {
-    standard_problem(
+fn workflow_start_rejected_problem(
+    reason: &str,
+    errors: Vec<ValidationFieldError>,
+) -> (StatusCode, ProblemDetails) {
+    let (status, problem) = standard_problem(
         StatusCode::UNPROCESSABLE_ENTITY,
         "workflow-start-rejected",
         "Workflow Start Rejected",
         Some(reason),
-    )
+    );
+    if errors.is_empty() {
+        return (status, problem);
+    }
+    (status, problem.with_errors(errors))
 }
 
 fn workflow_incompatible_build_problem(
@@ -1007,7 +1032,7 @@ fn activation_field_errors(errors: &[nebula_workflow::WorkflowError]) -> Vec<Val
 
 impl From<nebula_engine::WorkflowActivationError> for ApiError {
     fn from(error: nebula_engine::WorkflowActivationError) -> Self {
-        use nebula_engine::WorkflowActivationError;
+        use nebula_engine::{BindingResolutionError, WorkflowActivationError};
         match error {
             WorkflowActivationError::MissingWorkflow => Self::NotFound("Workflow not found".into()),
             WorkflowActivationError::CasConflict => {
@@ -1016,7 +1041,13 @@ impl From<nebula_engine::WorkflowActivationError> for ApiError {
             WorkflowActivationError::InvalidDefinition => {
                 Self::validation_message("Invalid workflow definition")
             },
-            WorkflowActivationError::Compilation(error) => Self::WorkflowCompilation(error),
+            WorkflowActivationError::Refused(faults) => Self::WorkflowRefused(faults),
+            WorkflowActivationError::BindingResolution(BindingResolutionError::Unavailable) => {
+                Self::ServiceUnavailable(BINDINGS_UNAVAILABLE.into())
+            },
+            WorkflowActivationError::BindingResolution(_) => {
+                Self::Internal("Workflow binding resolution is inconsistent".into())
+            },
             WorkflowActivationError::UnsupportedRecordedSemantics => {
                 Self::validation_message("Workflow uses runtime semantics that cannot be recorded")
             },
@@ -1043,8 +1074,7 @@ impl From<nebula_engine::WorkflowStartError> for ApiError {
 
 impl From<&nebula_engine::WorkflowStartError> for ApiError {
     fn from(error: &nebula_engine::WorkflowStartError) -> Self {
-        use nebula_engine::WorkflowStartError;
-        use nebula_error::ActivationDiagnostics;
+        use nebula_engine::{BindingResolutionError, WorkflowStartError};
         match error {
             WorkflowStartError::InvalidScope
             | WorkflowStartError::InvalidKey
@@ -1054,26 +1084,31 @@ impl From<&nebula_engine::WorkflowStartError> for ApiError {
             WorkflowStartError::MissingWorkflow => Self::NotFound("Workflow not found".into()),
             WorkflowStartError::WorkflowNotActivated => Self::WorkflowStartRejected {
                 reason: "The workflow has no exact activation.",
+                errors: Vec::new(),
             },
             WorkflowStartError::UnsupportedBindings => Self::WorkflowStartRejected {
                 reason: "The workflow requires bindings that cannot be admitted.",
+                errors: Vec::new(),
             },
             WorkflowStartError::BindingResolution(source) => match source {
-                nebula_engine::BindingResolutionError::Unavailable => {
-                    Self::ServiceUnavailable("Workflow binding resolution is unavailable".into())
+                BindingResolutionError::Unfilled(slots) => Self::WorkflowStartRejected {
+                    reason: UNFILLED_SLOTS,
+                    errors: workflow_field_errors(slots),
+                },
+                BindingResolutionError::Unavailable => {
+                    Self::ServiceUnavailable(BINDINGS_UNAVAILABLE.into())
                 },
                 _ => Self::WorkflowStartRejected {
                     reason: "The workflow bindings could not be resolved.",
+                    errors: Vec::new(),
                 },
             },
             WorkflowStartError::UnsupportedRecordedSemantics => Self::WorkflowStartRejected {
                 reason: "The workflow contains unsupported runtime semantics.",
+                errors: Vec::new(),
             },
             WorkflowStartError::IncompatibleBuild(reason) => Self::WorkflowIncompatibleBuild {
-                errors: nebula_error::canonical_diagnostics(reason.activation_diagnostics())
-                    .iter()
-                    .map(problem::validation_error_from_diagnostic)
-                    .collect(),
+                errors: workflow_field_errors(reason.as_ref()),
             },
             WorkflowStartError::FingerprintMismatch => Self::StartConflict,
             WorkflowStartError::RevisionNotAdmitted(_) => {
