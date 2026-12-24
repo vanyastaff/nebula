@@ -98,6 +98,15 @@ impl TurnRecovery for InMemoryTurnHandoff {
     ) -> Result<nebula_storage_port::store::RecoverableTurnPage, StorageError> {
         super::turn_recovery::list(&self.inner, self.clock.as_ref(), flavor, after, limit)
     }
+    async fn list_left_behind(
+        &self,
+        flavor: nebula_core::WorkerFlavorRevisionId,
+        due_before: chrono::DateTime<chrono::Utc>,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<nebula_storage_port::store::LeftBehindExecution>, StorageError> {
+        super::left_behind::list(&self.inner, flavor, due_before, after, limit)
+    }
     async fn accept_recovery_turn(
         &self,
         handoff: &nebula_storage_port::store::RecoveryTurnHandoff<'_>,

@@ -1,7 +1,7 @@
 //! Execution journal for audit and replay.
 
 use chrono::{DateTime, Utc};
-use nebula_core::NodeKey;
+use nebula_core::{ExecutablePlanRevisionId, NodeKey, WorkerFlavorRevisionId};
 use serde::{Deserialize, Serialize};
 
 use crate::control_observation::ExecutionControlObservationV1;
@@ -90,6 +90,20 @@ pub enum JournalEntry {
         error: ErrorEnvelope,
     },
 
+    /// The execution goes on under another build of the server.
+    BuildChanged {
+        /// When the event occurred.
+        timestamp: DateTime<Utc>,
+        /// The plan that it ran before.
+        previous_executable_plan_revision_id: ExecutablePlanRevisionId,
+        /// The worker flavor that it belonged to before.
+        previous_worker_flavor_revision_id: WorkerFlavorRevisionId,
+        /// The plan that it runs from now on.
+        executable_plan_revision_id: ExecutablePlanRevisionId,
+        /// The worker flavor that it belongs to from now on.
+        worker_flavor_revision_id: WorkerFlavorRevisionId,
+    },
+
     /// A cancellation was requested.
     CancellationRequested {
         /// When the event occurred.
@@ -113,6 +127,7 @@ impl JournalEntry {
             | Self::NodeSkipped { timestamp, .. }
             | Self::ExecutionCompleted { timestamp, .. }
             | Self::ExecutionFailed { timestamp, .. }
+            | Self::BuildChanged { timestamp, .. }
             | Self::CancellationRequested { timestamp, .. } => *timestamp,
         }
     }
@@ -130,6 +145,7 @@ impl JournalEntry {
             | Self::ExecutionStarted { .. }
             | Self::ExecutionCompleted { .. }
             | Self::ExecutionFailed { .. }
+            | Self::BuildChanged { .. }
             | Self::CancellationRequested { .. } => None,
         }
     }
@@ -340,6 +356,13 @@ mod tests {
             JournalEntry::ExecutionFailed {
                 timestamp: ts,
                 error: failure("fatal"),
+            },
+            JournalEntry::BuildChanged {
+                timestamp: ts,
+                previous_executable_plan_revision_id: ExecutablePlanRevisionId::from_bytes([1; 32]),
+                previous_worker_flavor_revision_id: WorkerFlavorRevisionId::from_bytes([2; 32]),
+                executable_plan_revision_id: ExecutablePlanRevisionId::from_bytes([3; 32]),
+                worker_flavor_revision_id: WorkerFlavorRevisionId::from_bytes([4; 32]),
             },
             JournalEntry::CancellationRequested {
                 timestamp: ts,

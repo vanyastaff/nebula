@@ -5,10 +5,10 @@
 
 use std::time::Duration;
 
-use nebula_storage_port::StorageError;
 use nebula_storage_port::store::{
     StartAcceptanceStore, StartMaterialization, StartReservationMaintenance, StartRevisionRejection,
 };
+use nebula_storage_port::{StorageError, TransitionBatch, dto::ContractBundleRecord};
 use sqlx::{Row, SqlitePool};
 
 use crate::revision_catalog::ArtifactLifecycle;
@@ -113,7 +113,11 @@ impl StartAcceptanceStore for SqliteStartAcceptanceStore {
         .fetch_one(&mut *transaction)
         .await
         .map_err(sql_error)?;
-        crate::start_materialization::validate_catalog_header(start, &header, &plan)?;
+        crate::start_materialization::validate_catalog_header(
+            start.execution().workflow_id,
+            &header,
+            &plan,
+        )?;
         insert_created_execution(
             &mut transaction,
             start.scope(),
@@ -129,11 +133,7 @@ impl StartAcceptanceStore for SqliteStartAcceptanceStore {
         sqlx::query("INSERT INTO execution_control_queue (id, execution_id, workspace_id, org_id, command, status, w3c_traceparent, reclaim_count, resume_target) VALUES (?, ?, ?, ?, 'Start', 'Pending', ?, 0, NULL)")
             .bind(start.command().id.as_slice()).bind(start.execution_id()).bind(&start.scope().workspace_id).bind(&start.scope().org_id)
             .bind(start.command().w3c_traceparent.as_deref()).execute(&mut *transaction).await.map_err(sql_error)?;
-        let record_format = match start.bundle().format() {
-            nebula_storage_port::dto::ContractBundleFormat::V1Json => "v1_json",
-            nebula_storage_port::dto::ContractBundleFormat::V2Json => "v2_json",
-            _ => return Err(StartMaterializationError::InvalidEnvelope),
-        };
+        let record_format = crate::start_materialization::format_name(start.bundle())?;
         sqlx::query("INSERT INTO execution_contract_bundles (execution_id, workspace_id, org_id, bundle_id, executable_plan_id, worker_flavor_id, record_format, record_bytes, commitment_format, commitment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'v1_sha256', ?)")
             .bind(start.execution_id()).bind(&start.scope().workspace_id).bind(&start.scope().org_id)
             .bind(start.bundle().identity().bundle_id().as_bytes().as_slice()).bind(ids.plan().as_bytes().as_slice()).bind(ids.worker_flavor().as_bytes().as_slice())
@@ -216,12 +216,8 @@ impl StartAcceptanceStore for SqliteStartAcceptanceStore {
                 ),
             );
             let record = match format.as_str() {
-                "v1_json" => {
-                    nebula_storage_port::dto::ContractBundleRecord::v1_json(identity, bytes)
-                },
-                "v2_json" => {
-                    nebula_storage_port::dto::ContractBundleRecord::v2_json(identity, bytes)
-                },
+                "v1_json" => ContractBundleRecord::v1_json(identity, bytes),
+                "v2_json" => ContractBundleRecord::v2_json(identity, bytes),
                 _ => return Err(invalid()),
             }
             .map_err(|_| invalid())?;
@@ -306,4 +302,68 @@ async fn admit_exact_pair(
         Some(ArtifactLifecycle::Active) => Ok(None),
         _ => Ok(Some(StartRevisionRejection::PairNotAdmitted)),
     }
+}
+
+/// Give the execution of `batch` the contract that the batch carries, inside
+/// the transaction that commits the batch.
+///
+/// The original commitment stays: it says what was started, so that a repeated
+/// start of the same execution is still recognized.
+pub(super) async fn replace_contract(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    batch: &TransitionBatch,
+    contract: &ContractBundleRecord,
+) -> Result<(), StorageError> {
+    use crate::start_materialization::{
+        format_name, refused_contract, rejected_contract, validate_catalog_header,
+        validate_replacement,
+    };
+    let id = batch.execution_id();
+    let Some(current) = sqlx::query(
+        "SELECT b.record_bytes, e.workflow_id FROM execution_revision_references r \
+         JOIN execution_contract_bundles b ON b.execution_id = r.execution_id \
+         JOIN executions e ON e.id = r.execution_id \
+         WHERE r.execution_id = ? AND r.reference_state = 'live'",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage_error)?
+    else {
+        return Err(refused_contract("an execution without a live contract"));
+    };
+    let replaced: Vec<u8> = current.try_get("record_bytes").map_err(storage_error)?;
+    let workflow_id: String = current.try_get("workflow_id").map_err(storage_error)?;
+    let header = validate_replacement(batch, contract, &replaced)?;
+    let ids = contract.identity().revisions();
+    if let Some(rejection) = admit_exact_pair(tx, ids.plan(), ids.worker_flavor()).await? {
+        return Err(rejected_contract(rejection));
+    }
+    let plan: Vec<u8> = sqlx::query_scalar(
+        "SELECT record_bytes FROM executable_plan_revisions WHERE executable_plan_id = ?",
+    )
+    .bind(ids.plan().as_bytes().as_slice())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage_error)?;
+    validate_catalog_header(&workflow_id, &header, &plan)
+        .map_err(|_| refused_contract("its plan"))?;
+    let format = format_name(contract).map_err(|_| refused_contract("its form"))?;
+    let bundle_id = contract.identity().bundle_id();
+    sqlx::query(
+        "UPDATE execution_contract_bundles \
+         SET bundle_id = ?, executable_plan_id = ?, worker_flavor_id = ?, \
+             record_format = ?, record_bytes = ? \
+         WHERE execution_id = ?",
+    )
+    .bind(bundle_id.as_bytes().as_slice())
+    .bind(ids.plan().as_bytes().as_slice())
+    .bind(ids.worker_flavor().as_bytes().as_slice())
+    .bind(format)
+    .bind(contract.bytes())
+    .bind(id)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage_error)?;
+    Ok(())
 }

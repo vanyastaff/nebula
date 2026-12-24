@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use nebula_storage_port::dto::{DueTimer, DueTimerCursor, ExecutionRecord};
-use nebula_storage_port::store::{ExecutionRetention, ExecutionStore, IdempotencyGuard};
+use nebula_storage_port::store::{
+    ExecutionRetention, ExecutionStore, IdempotencyGuard, StartContractIdentity,
+};
 use nebula_storage_port::{
     ExecutionHistoryPage, ExecutionHistoryQuery, ExecutionListingStatus, ExecutionSummary,
     FencingToken, MicrosInstant, Scope, StorageError, TransitionBatch, TransitionOutcome,
@@ -321,8 +323,12 @@ impl ExecutionStore for PgExecutionStore {
         id: &str,
         token: FencingToken,
     ) -> Result<bool, StorageError> {
+        // A deadline in the past keeps when the lease was released. It is a
+        // millisecond back, the precision of an acceptance, so that the next
+        // owner need not wait.
         let res = sqlx::query(
-            "UPDATE executions SET lease_holder = NULL, lease_expires_at = NULL \
+            "UPDATE executions SET lease_holder = NULL, \
+                 lease_expires_at = clock_timestamp() - INTERVAL '1 millisecond' \
              WHERE org_id = $1 AND workspace_id = $2 AND id = $3 \
                AND fencing_generation = $4",
         )
@@ -551,6 +557,29 @@ impl PgIdempotencyGuard {
     }
 }
 
+/// Point the live reference of the execution at its new contract, whose bundle
+/// the same transaction has replaced.
+async fn move_reference(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+    contract: StartContractIdentity,
+) -> Result<(), StorageError> {
+    let ids = contract.revisions();
+    sqlx::query(
+        "UPDATE execution_revision_references \
+         SET execution_contract_bundle_id = $1, executable_plan_id = $2, worker_flavor_id = $3 \
+         WHERE execution_id = $4 AND reference_state = 'live'",
+    )
+    .bind(contract.bundle_id().as_bytes().as_slice())
+    .bind(ids.plan().as_bytes().as_slice())
+    .bind(ids.worker_flavor().as_bytes().as_slice())
+    .bind(id)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage_error)?;
+    Ok(())
+}
+
 async fn apply_reference_transition(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
@@ -695,6 +724,9 @@ pub(super) async fn commit_locked(
             actual: cur_version,
         });
     }
+    if batch.contract().is_some() && super::left_behind::is_command_claimed(tx, batch).await? {
+        return Ok(TransitionOutcome::FencedOut);
+    }
 
     let new_version = cur_version
         .checked_add(1)
@@ -803,6 +835,10 @@ pub(super) async fn commit_locked(
 
     if let Some(transition) = batch.reference_transition() {
         apply_reference_transition(tx, &id, transition).await?;
+    }
+    if let Some(contract) = batch.contract() {
+        super::start_acceptance::replace_contract(tx, batch, contract).await?;
+        move_reference(tx, &id, contract.identity()).await?;
     }
 
     tracing::debug!(

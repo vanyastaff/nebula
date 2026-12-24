@@ -21,6 +21,7 @@ tokio-util = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 rand = { workspace = true }
+chrono = { workspace = true }
 
 [dev-dependencies]
 nebula-credential = { path = "../credential" }
@@ -32,8 +33,8 @@ nebula-action = { path = "../action" }
 nebula-workflow = { path = "../workflow" }
 nebula-execution = { path = "../execution" }
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "test-util"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
-chrono = { workspace = true }
 sqlx = { workspace = true, features = ["sqlite", "postgres", "runtime-tokio"] }
 tempfile = { workspace = true }
 ulid = { workspace = true }

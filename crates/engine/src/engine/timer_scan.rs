@@ -32,6 +32,11 @@
 //! and nothing else acquires a parked execution before its own timer, so a row
 //! that is due with no overdue timer but a recorded cancel is cancelled here
 //! through `cancel_dangling_nodes` once its lease is free.
+//!
+//! An execution that belongs to **another build** is left alone, except for its
+//! recorded cancel: the timer of such a row fires on a worker of its own build,
+//! or here once the execution was carried over
+//! ([`ExecutionCarryOverService`](crate::ExecutionCarryOverService)).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,6 +84,7 @@ impl WorkflowEngine {
             return Ok(0);
         };
         let now = self.clock.now();
+        let flavor = self.worker_flavor_context().map(|it| it.revision_id());
         let mut redriven = 0usize;
         let mut after: Option<DueTimerCursor> = None;
         loop {
@@ -125,9 +131,14 @@ impl WorkflowEngine {
                     ns.state == NodeState::Waiting
                         && ns.next_attempt_at.is_some_and(|when| when <= now)
                 });
-                // Without an overdue timer the row is listed for a recorded
+                // Only a worker of the build that the execution belongs to can
+                // fire its timer. Every build can cancel it.
+                let is_of_another_build =
+                    flavor.is_some_and(|id| state.worker_flavor_revision_id != Some(id));
+                let timer_due = has_overdue_timer && !is_of_another_build;
+                // Without a timer to fire the row is listed for a recorded
                 // cancel (`request_cancel` makes a live row due at once).
-                let cancel_due = !has_overdue_timer
+                let cancel_due = !timer_due
                     && match stores
                         .execution
                         .cancel_requested(&record.scope, &record.id)
@@ -144,7 +155,7 @@ impl WorkflowEngine {
                             false
                         },
                     };
-                if !has_overdue_timer && !cancel_due {
+                if !timer_due && !cancel_due {
                     continue;
                 }
                 let Ok(execution_id) = record.id.parse::<ExecutionId>() else {

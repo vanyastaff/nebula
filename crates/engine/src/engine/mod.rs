@@ -185,6 +185,10 @@ pub(crate) enum CancelDanglingOutcome {
     /// or the execution reached a non-cancel terminal outcome before the cancel
     /// landed. The caller may ack.
     NothingToCancel,
+    /// The execution belongs to another build, whose state this one cannot
+    /// read, and nothing was changed. A worker of a build that can read it
+    /// carries out the recorded request.
+    LeftToItsBuild,
 }
 
 /// Default execution-lease TTL.
@@ -643,6 +647,7 @@ use outcome::*;
 pub use resume::{
     ClaimedStartOutcome, ClaimedStartRequest, RecoveryTurnOutcome, RecoveryTurnRequest,
 };
+pub(crate) use resume::{NextTurn, next_turn};
 pub use timer_scan::DEFAULT_TIMER_SCAN_INTERVAL;
 mod control_turn;
 pub use control_turn::{ClaimedControlTurnOutcome, ClaimedControlTurnRequest};

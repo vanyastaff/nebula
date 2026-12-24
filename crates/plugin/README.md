@@ -60,6 +60,8 @@ Actions, Resources, and Credentials need a versioned distribution unit — one t
   check; `validate_against` separately proves exact compatibility with a frozen registry.
   `check_successor_of` says whether the plan of one build may take the place of the plan
   that another build activated, or names the components that changed (`PlanSuccessionError`).
+  `check_continuation_of` asks the same for an execution that has begun, given its
+  `ExecutionProgress`.
 - `PlanCompilationError` / `ExecutablePlanIntegrityError` /
   `PlanRegistryCompatibilityError` — distinct compile, recorded-integrity, and registry
   compatibility boundaries. None proves retention, artifact authenticity, tenant authority, or

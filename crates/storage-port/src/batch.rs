@@ -18,7 +18,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::dto::ResumeTokenRow;
-use crate::dto::{ControlMsg, ExecutionListing, JournalEntry};
+use crate::dto::{ContractBundleRecord, ControlMsg, ExecutionListing, JournalEntry};
 use crate::ids::FencingToken;
 use crate::scope::Scope;
 
@@ -62,6 +62,9 @@ pub struct TransitionBatch {
     /// Optional execution-owned revision-reference mutation to apply in the
     /// same commit. `None` on non-terminal transitions.
     reference_transition: Option<ExecutionReferenceTransition>,
+    /// The contract that the execution runs under from this commit on. `None`
+    /// keeps the one it has.
+    contract: Option<ContractBundleRecord>,
 }
 
 impl TransitionBatch {
@@ -91,6 +94,7 @@ impl TransitionBatch {
             journal: Vec::new(),
             resume_tokens: Vec::new(),
             reference_transition: None,
+            contract: None,
         }
     }
 
@@ -127,6 +131,27 @@ impl TransitionBatch {
         transition: ExecutionReferenceTransition,
     ) -> Self {
         self.reference_transition = Some(transition);
+        self
+    }
+
+    /// A contract that takes the place of the execution's own in the same
+    /// commit, together with its live plan/flavor reference.
+    ///
+    /// This is how an execution goes on under another build. The commit is
+    /// refused with [`StorageError::InvalidInput`] and changes nothing unless
+    /// the contract names the plan and flavor in the new state, this tenant
+    /// and the workflow version of the contract it replaces, and the catalog
+    /// admits that plan and flavor, as it does for a start.
+    ///
+    /// It is answered with [`TransitionOutcome::FencedOut`] while a worker has
+    /// claimed a command of the execution and not accepted it yet. That worker
+    /// is about to take the execution, and would find a build that it does not
+    /// know. An interrupt does not count, as every build takes it.
+    ///
+    /// [`StorageError::InvalidInput`]: crate::StorageError::InvalidInput
+    #[must_use]
+    pub fn with_contract(mut self, contract: ContractBundleRecord) -> Self {
+        self.contract = Some(contract);
         self
     }
 
@@ -228,6 +253,12 @@ impl TransitionBatch {
     pub const fn reference_transition(&self) -> Option<ExecutionReferenceTransition> {
         self.reference_transition
     }
+
+    /// The contract that replaces the execution's own, if any.
+    #[must_use]
+    pub const fn contract(&self) -> Option<&ContractBundleRecord> {
+        self.contract.as_ref()
+    }
 }
 
 /// Result of `ExecutionStore::commit`.
@@ -245,5 +276,7 @@ pub enum TransitionOutcome {
     },
     /// The caller's fencing token was superseded by a newer lease
     /// generation; the transition was rejected even if the version matched.
+    /// For a batch with a contract also: somebody is about to take the
+    /// execution ([`TransitionBatch::with_contract`]).
     FencedOut,
 }

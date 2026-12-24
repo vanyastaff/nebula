@@ -55,9 +55,9 @@ does not assert that every connection task has already stopped.
 ## Changing the build
 
 `NEBULA_WORKER_ARTIFACT_SET_DIGEST` names the build. Give every release its own
-value: an execution belongs to the build that started it, and only a worker of the
-same build runs it. Workers of two builds with one value take each other's
-executions, and fail those that they cannot run.
+value: an execution belongs to one build at a time, and only a worker of that build
+runs it. Workers of two builds with one value take each other's executions, and
+fail those that they cannot run.
 
 An active workflow needs no new activation after an upgrade or a rollback. The
 first start on another build compiles the activated version again and remembers
@@ -87,10 +87,30 @@ components that it uses too. A webhook answers 500, and most providers send such
 call again. An event that arrives from a resource waits about a day for the
 activation.
 
-Executions that were running or waiting on the old build are not moved to the new
-one, and stand still until a worker of the old build runs again. Let them finish
-before you replace the build. On PostgreSQL the workers of both builds can run
-side by side until then.
+An execution that was running or waiting on the old build goes on under the new one,
+if its workflow would start there. A worker of the new build takes it over when
+something has been due for it for a minute, such as a timer or an answer, and no
+worker of the old build has come. On PostgreSQL the workers of both builds can run
+side by side; the old ones finish their executions. Version 0.44 does not record when a
+worker lets an execution go, so the new build may take over at once what a worker of 0.44
+was working on when it stopped.
+
+An execution stays with the old build in the cases above, and also if a node is in the
+middle of its work: it has made a call or finished a step, does not only wait for a timer
+or a signal, and the new build has any other version of its action or of a resource that
+it uses. `GET .../executions/{exec}` names the reasons in `blocked_by`. The log has a
+warning `an execution waits for a worker of the build that it belongs to`, but only once
+something is due for the execution. So read the unfinished executions before you remove
+the old build for good.
+
+To finish such an execution, run a worker of the old build again. Or cancel it, which a
+worker of any build can do, activate the workflow again if its `state` asks for it, and
+start it. If the read of an execution answers 500 because this build cannot read its saved
+state, only a build that can read it finishes or cancels it.
+
+A rollback carries executions back in the same way, but only to a build that can do this
+too. Version 0.44 and older can not: the executions that a newer build took over stand
+still there, and cannot be cancelled, until the newer build runs again.
 
 ## Offline first owner
 

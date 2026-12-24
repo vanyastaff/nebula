@@ -44,8 +44,8 @@ The journal table is `execution_journal`. Rows are appended through
 `nebula_storage_port::dto::JournalEntry` — an opaque `{seq, payload}` pair — in the
 same commit as the state transition (`TransitionBatch::journal`).
 
-**Only execution-control decisions are journaled today** (§4.1). `nebula-engine`
-does not yet fill the batch's journal rows for node and execution lifecycle events.
+**Only execution-control decisions and the change of a build are journaled today**
+(§4.1, §4.2). `nebula-engine` does not yet fill the batch's journal rows for node and execution lifecycle events.
 The schema below is the planned event shape for those (the closed `JournalEntry`
 variant set in `crates/execution/src/journal.rs`).
 
@@ -76,7 +76,7 @@ Principle (from Observability Engineering): append rich structured events first,
 
 ### 4.1 Execution-control operator outcomes (NS21)
 
-The one production journal writer today is the execution owner's control decision.
+The first of the two production journal writers is the execution owner's control decision.
 `JournalEntry::ControlObserved` (`event = "control_observed"`) carries a versioned
 `ExecutionControlObservationV1` (`crates/execution/src/control_observation.rs`):
 a closed `outcome`, a typed framework `reason` (no provider text), the retained
@@ -140,6 +140,18 @@ API contract exists; lifecycle journal production and its bounded typed read
 projection remain separate work. Node inspection instead reads the committed
 execution snapshot through the mounted detail route.
 
+### 4.2 Change of the build
+
+`JournalEntry::BuildChanged` (`event = "build_changed"`) records that an execution
+goes on under another build of the server. It names the plan and the worker flavor
+before and after, and is written in the commit that replaces them
+(`crates/engine/src/execution_carry_over.rs`). The span `carry_over` carries the
+`outcome` (`moved`, `not_needed`, `not_due`, `error`) and for an error a stable `error_code`
+(`EXECUTION_CARRY_OVER:*`). An execution that has to wait for its own build is not
+journaled: nothing about it changed. The worker logs a warning with the codes and
+places, and again every quarter of an hour while it waits (it remembers up to 100,000
+such executions; beyond that they are checked and logged at every pass).
+
 ## 5. Core analysis loop
 
 Operator procedure for any failed or stuck run:
@@ -186,7 +198,7 @@ Standard labels: `credential_key` (e.g. `"github_token"`), `outcome` (`"success"
 
 > **SEC-01/02 metric emission status (2026-04-27).** Per credential security hardening (archived sub-spec; see the maintainers' private design vault) §6, the metric *names* are reserved here as part of the doc-sync stage (`docs/PRODUCT_CANON.md` §3.5 and §4.5 operational honesty: a new error path must register its observability surface alongside the code that emits it). Emission wiring is deferred to the metric-bus integration cascade — the security-hardening fix surfaces the rejection paths via typed `TokenHttpError` (bounded reader) and the `[*_redacted]` placeholder (sanitizer). When the credential-metrics emitter is wired through `parse_token_response`, both counters get bumped at the existing `Err(...)` returns; no new error semantics are introduced in this stage.
 
-**Analysis loop integration:** when investigating credential-related failures, include credential metrics alongside `execution_journal` events (only execution-control decisions are journaled today, §4.1). A spike in `refresh_failed_total` or `tamper_detection_total` is an early signal before execution failures surface.
+**Analysis loop integration:** when investigating credential-related failures, include credential metrics alongside `execution_journal` events (only execution-control decisions and the change of a build are journaled today, §4.1 and §4.2). A spike in `refresh_failed_total` or `tamper_detection_total` is an early signal before execution failures surface.
 
 ## 7. Credential refresh coordinator (two-tier L1+L2)
 

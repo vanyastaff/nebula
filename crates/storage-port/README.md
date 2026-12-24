@@ -52,7 +52,8 @@ does **not** implement any backend.
   later payload changes, independently of caller keys.
 - **Exact control routing.** `ControlQueue::claim_pending_for_flavor` matches the
   retained execution reference and execution scope before applying the batch limit.
-  Unpinned and incompatible commands remain pending. Draining catalogs and released
+  Unpinned and incompatible commands remain pending. An interrupt (`Cancel`, `Terminate`)
+  is the exception: a worker of any flavor claims it. Draining catalogs and released
   terminal references remain routable for retained work and duplicate delivery.
 - **Atomic Control Start handoff.** `ExecutionTurnHandoff::accept_control_start`
   rechecks the scoped Start claim, exact retained flavor and execution version,

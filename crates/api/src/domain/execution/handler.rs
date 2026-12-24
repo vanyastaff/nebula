@@ -6,6 +6,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use nebula_core::{ExecutionId, TenantContext, WorkflowId};
+use nebula_storage_port::dto::ExecutionRecord;
 
 use crate::{
     domain::{
@@ -18,7 +19,10 @@ use crate::{
         },
         workflow::handler::extract_timestamp,
     },
-    error::{ApiError, ApiResult, ProblemDetails},
+    error::{
+        ApiError, ApiResult, ProblemDetails, ValidationFieldError,
+        problem::validation_error_from_diagnostic,
+    },
     extractors::{ApiJson, ApiQuery},
     state::AppState,
     trace_capture::w3c_trace_context_for_control_queue,
@@ -141,7 +145,34 @@ pub async fn get_execution(
         .execution_record_scoped(&scope, execution_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Execution {id} not found")))?;
-    Ok(Json(inspection::detail(record)?))
+    let blocked_by = blocked_by(&state, &record).await;
+    Ok(Json(ExecutionDetailResponse {
+        blocked_by,
+        ..inspection::detail(record)?
+    }))
+}
+
+/// What keeps an execution of another build from going on under this one.
+async fn blocked_by(state: &AppState, record: &ExecutionRecord) -> Vec<ValidationFieldError> {
+    let Some(service) = &state.execution_carry_over else {
+        return Vec::new();
+    };
+    match service.obstacles(record).await {
+        Ok(places) => places
+            .iter()
+            .map(validation_error_from_diagnostic)
+            .collect(),
+        // The execution itself is known, and that is what was asked for.
+        Err(error) => {
+            tracing::warn!(
+                execution_id = %record.id,
+                code = error.code(),
+                %error,
+                "cannot tell whether an execution can go on"
+            );
+            Vec::new()
+        },
+    }
 }
 
 /// Start workflow execution (enqueue and return 202 Accepted)

@@ -16,11 +16,11 @@ use super::*;
 
 /// The deployment's catalog, with what happens to it between two builds.
 #[derive(Debug)]
-struct SharedCatalog {
+pub(super) struct SharedCatalog {
     inner: InMemoryPlanFlavorCatalog,
     inserts: AtomicUsize,
     /// Why nothing can be inserted now.
-    refusal: Mutex<Option<RevisionCatalogError>>,
+    pub(super) refusal: Mutex<Option<RevisionCatalogError>>,
     /// A plan that is gone until somebody inserts it again.
     lost: Mutex<Option<ExecutablePlanRevisionId>>,
     /// What a build with another format writes differently into a plan.
@@ -28,7 +28,7 @@ struct SharedCatalog {
 }
 
 impl SharedCatalog {
-    fn of(fixture: &Fixture) -> Self {
+    pub(super) fn of(fixture: &Fixture) -> Self {
         Self {
             inner: fixture.executions.plan_flavor_catalog(),
             inserts: AtomicUsize::new(0),
@@ -36,6 +36,18 @@ impl SharedCatalog {
             lost: Mutex::new(None),
             rewrite: |_| {},
         }
+    }
+
+    /// The same catalog, with what a build of another format writes.
+    pub(super) fn rewritten(fixture: &Fixture, rewrite: fn(&mut Value)) -> Self {
+        Self {
+            rewrite,
+            ..Self::of(fixture)
+        }
+    }
+
+    pub(super) fn inserts(&self) -> usize {
+        self.inserts.load(Ordering::Relaxed)
     }
 }
 
@@ -77,12 +89,12 @@ impl PlanFlavorCatalogWriter for SharedCatalog {
 }
 
 /// A build with `start.run` in `version`.
-fn build(digest: u8, version: &'static str) -> Arc<FrozenPluginRegistry> {
+pub(super) fn build(digest: u8, version: &'static str) -> Arc<FrozenPluginRegistry> {
     RUN_VERSION.set(version);
     frozen_from(digest, false)
 }
 
-fn service(
+pub(super) fn service(
     fixture: &Fixture,
     registry: &Arc<FrozenPluginRegistry>,
     catalog: &Arc<SharedCatalog>,
@@ -90,7 +102,7 @@ fn service(
     fixture.service_on(registry.clone(), catalog.clone(), catalog.clone())
 }
 
-async fn start(
+pub(super) async fn start(
     fixture: &Fixture,
     service: &WorkflowStartService,
 ) -> Result<WorkflowStartReceipt, WorkflowStartError> {
@@ -195,7 +207,7 @@ async fn a_build_installs_its_plan_of_a_workflow_once() {
         first.bundle().executable_plan_revision_id(),
         second.bundle().executable_plan_revision_id()
     );
-    assert_eq!(catalog.inserts.load(Ordering::Relaxed), 1);
+    assert_eq!(catalog.inserts(), 1);
 
     // Another process of the same build arrives at the same plan.
     let on_replica = service(&fixture, &build(0x58, "1.0.0"), &catalog);
@@ -248,7 +260,7 @@ async fn a_changed_component_asks_for_a_new_activation() {
             "/nodes/run/action_key".to_owned()
         )]
     );
-    assert_eq!(catalog.inserts.load(Ordering::Relaxed), 0);
+    assert_eq!(catalog.inserts(), 0);
     assert_eq!(queued(&fixture).await, 0);
 
     WorkflowActivationService::new(
@@ -317,11 +329,11 @@ async fn builds_that_share_a_digest_are_told_apart_by_their_contracts() {
     start(&fixture, &service(&fixture, &without, &catalog))
         .await
         .unwrap();
-    assert_eq!(catalog.inserts.load(Ordering::Relaxed), 1);
+    assert_eq!(catalog.inserts(), 1);
     start(&fixture, &service(&fixture, &new(true), &catalog))
         .await
         .unwrap();
-    assert_eq!(catalog.inserts.load(Ordering::Relaxed), 1);
+    assert_eq!(catalog.inserts(), 1);
 }
 
 fn has_unsupported_format(error: &WorkflowStartError) -> bool {
@@ -344,7 +356,7 @@ async fn a_plan_in_a_format_of_another_build_asks_for_a_new_activation() {
         let error = start(&fixture, &on_build).await.unwrap_err();
         assert!(has_unsupported_format(&error));
     }
-    assert_eq!(catalog.inserts.load(Ordering::Relaxed), 0);
+    assert_eq!(catalog.inserts(), 0);
     assert_eq!(queued(&fixture).await, 0);
 }
 
@@ -455,7 +467,7 @@ async fn a_remembered_plan_that_is_gone_is_made_again() {
         first.bundle().executable_plan_revision_id(),
         second.bundle().executable_plan_revision_id()
     );
-    assert_eq!(catalog.inserts.load(Ordering::Relaxed), 2);
+    assert_eq!(catalog.inserts(), 2);
 }
 
 #[tokio::test]
@@ -501,7 +513,7 @@ async fn a_check_says_what_a_start_would_and_stores_nothing() {
     assert_eq!(check(&fixture, &on_old).await.unwrap(), [""; 0]);
     assert_eq!(check(&fixture, &on_new).await.unwrap(), [""; 0]);
     assert_eq!(check(&fixture, &on_major).await.unwrap(), run);
-    assert_eq!(catalog.inserts.load(Ordering::Relaxed), 0);
+    assert_eq!(catalog.inserts(), 0);
     assert_eq!(queued(&fixture).await, 0);
 
     // The version and the build stay what they are, so once is enough.

@@ -92,4 +92,4 @@ pub use plugin::Plugin;
 pub use registry::PluginRegistry;
 pub use registry::{FrozenPluginRegistry, RegistryFreezeError};
 pub use resolved_plugin::ResolvedPlugin;
-pub use succession::PlanSuccessionError;
+pub use succession::{ExecutionProgress, PlanSuccessionError};

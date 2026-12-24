@@ -21,6 +21,7 @@ mod execution_fence;
 mod identity;
 mod iteration_checkpoint;
 mod journal;
+mod left_behind;
 mod node_result;
 mod operation_ledger;
 mod plan_flavor_catalog;

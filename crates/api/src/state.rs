@@ -493,6 +493,9 @@ pub struct AppState {
     pub workflow_activation: Option<Arc<nebula_engine::WorkflowActivationService>>,
     /// Runtime-owned atomic start admission and original-command replay.
     pub workflow_start: Option<Arc<nebula_engine::WorkflowStartService>>,
+    /// Says what keeps an execution of another build from going on under this
+    /// one. Without it the read of an execution does not tell.
+    pub execution_carry_over: Option<Arc<nebula_engine::ExecutionCarryOverService>>,
 
     /// Spec-16 scoped node-result port handle (per-node output reads on
     /// the outputs endpoint).
@@ -699,6 +702,7 @@ impl AppState {
             start_reservation_maintenance,
             workflow_activation: None,
             workflow_start: None,
+            execution_carry_over: None,
             node_result_store,
             journal_reader,
             resource_store: None,
@@ -1095,6 +1099,17 @@ impl AppState {
         service: Arc<nebula_engine::WorkflowStartService>,
     ) -> Self {
         self.workflow_start = Some(service);
+        self
+    }
+
+    /// Let the read of an execution say what keeps it from going on under this
+    /// build.
+    #[must_use]
+    pub fn with_execution_carry_over(
+        mut self,
+        service: Arc<nebula_engine::ExecutionCarryOverService>,
+    ) -> Self {
+        self.execution_carry_over = Some(service);
         self
     }
 

@@ -788,6 +788,39 @@ async fn exact_control_claim(
         "incompatible workers must not claim and release the head"
     );
     queue.mark_completed(&wrong_claim[0].token).await.unwrap();
+    // The build that started an execution may be gone, so every build takes a
+    // cancel of it, and nothing else.
+    let mut others = wrong.command.clone();
+    for (row, command) in [
+        (7, ControlCommand::Restart),
+        (8, ControlCommand::Cancel),
+        (9, ControlCommand::Terminate),
+    ] {
+        others.id[15] = row;
+        others.command = command;
+        queue.enqueue(&others).await.unwrap();
+    }
+    let mine = matching.pair.ids().worker_flavor();
+    let interrupts = queue
+        .claim_pending_interrupts_for_flavor(&[97; 16], 1, mine)
+        .await
+        .unwrap();
+    let rest = queue
+        .claim_pending_for_flavor(&[97; 16], 16, mine)
+        .await
+        .unwrap();
+    assert_eq!((interrupts.len(), rest.len()), (1, 1));
+    assert_eq!(interrupts[0].msg.command, ControlCommand::Cancel);
+    assert_eq!(rest[0].msg.command, ControlCommand::Terminate);
+    let owner = queue
+        .claim_pending_for_flavor(&[93; 16], 16, wrong.pair.ids().worker_flavor())
+        .await
+        .unwrap();
+    assert_eq!(owner.len(), 1);
+    assert_eq!(owner[0].msg.command, ControlCommand::Restart);
+    for claim in interrupts.iter().chain(&rest).chain(&owner) {
+        queue.mark_completed(&claim.token).await.unwrap();
+    }
     let lease = executions
         .acquire_lease(
             &matching.scope,

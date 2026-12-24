@@ -96,6 +96,19 @@ configuration, and process lifecycle.
   builds of an upgrade start the workflow. `WorkflowStartError::IncompatibleBuild` carries
   what somebody has to look at before activating it again, and `check_activated` gives the
   same answer for a list of workflows without a start and without a write.
+- `ExecutionCarryOverService` — lets an execution that another build started go on under
+  this one. It compiles the workflow version of the execution again, checks the plan
+  (`ExecutablePlanRevision::check_continuation_of`: what a start asks for, and a node that
+  has recorded a call or a step, is not finished and does not only wait keeps the exact
+  versions of its action and its resources), and replaces the
+  contract, the pins in the state and the revision reference in one commit under the
+  execution's lease, with a `build_changed` entry in the journal. The input, the workflow
+  version and the chosen resources and credentials stay. `obstacles` says what is in the
+  way without a write. Without a move the execution waits for a worker of its own build;
+  a worker of any build that can read its state can cancel it. An execution that only waits
+  is not moved before something is due for it, or two builds that run side by side would
+  pass it back and forth. A Start, Resume or Restart that was claimed before the move goes
+  back to the queue for the build that has the execution now.
 - `FormSources` — loads the options of selects and the fields of dynamic records in
   action and resource forms through the loaders their factories declare, with a time
   limit per load and a limit per workspace. `with_credentials` lets it open the
@@ -116,7 +129,8 @@ configuration, and process lifecycle.
   (canon §12.2, ADR-0008). Its dispatch implementation supports all five
   commands — `Start` / `Resume` / `Restart` / `Cancel` / `Terminate` — via
   `EngineControlDispatch`. First-party workers use `for_flavor`, which
-  selects persisted exact revision references before applying the claim limit.
+  selects persisted exact revision references before applying the claim limit. `Cancel`
+  and `Terminate` are the exception: a worker of any flavor takes them.
   Optional
   `ControlQueueEntry::w3c_trace_context` restores an OpenTelemetry parent on the
   dispatch span (`control_trace`, ADR-0050).

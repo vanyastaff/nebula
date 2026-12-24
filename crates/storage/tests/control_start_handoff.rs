@@ -7,6 +7,9 @@
 #[path = "support/turn_recovery_oracle.rs"]
 mod recovery_oracle;
 
+#[path = "support/left_behind_oracle.rs"]
+mod left_behind_oracle;
+
 #[path = "support/control_turn_oracle.rs"]
 #[cfg_attr(
     not(feature = "sqlite"),

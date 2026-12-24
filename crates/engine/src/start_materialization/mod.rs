@@ -11,7 +11,7 @@ use nebula_execution::{
     ExecutionBindingManifestV2, ExecutionContractBundle, ExecutionContractBundleV2,
     ExecutionRevisions, ExecutionState, context::ExecutionBudget,
 };
-use nebula_plugin::FrozenPluginRegistry;
+use nebula_plugin::{ExecutablePlanRevision, FrozenPluginRegistry};
 use nebula_storage_port::{
     PlanFlavorRevisionIds, Scope,
     dto::{
@@ -35,6 +35,7 @@ mod carry_over;
 
 pub use carry_over::BuildIncompatibility;
 use carry_over::Remembered;
+pub(crate) use carry_over::compile_on_this_build;
 
 /// Whether this request created an execution or recovered an existing acceptance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -522,7 +523,6 @@ impl WorkflowStartService {
             .plan_on_this_build(activation, version.definition)
             .await?;
         let plan = loaded.plan();
-        let exact = PlanFlavorRevisionIds::new(plan.id(), plan.worker_flavor_revision_id());
         if plan.workflow_id() != workflow_id
             || plan.workflow_version_id() != activation.workflow_version_id()
         {
@@ -533,51 +533,20 @@ impl WorkflowStartService {
             .map_err(|_| WorkflowStartError::UnsupportedRecordedSemantics)?;
         crate::recorded_graph::validate_recorded_graph(&graph)
             .map_err(|_| WorkflowStartError::UnsupportedRecordedSemantics)?;
-        let (org_id, workspace_id) = tenant_ids(scope)?;
-        let revisions = ExecutionRevisions::new(
-            activation.workflow_version_id(),
-            plan.worker_flavor_revision_id(),
-        );
-        let record = if plan.bindings().is_empty() {
-            let bundle = ExecutionContractBundle::new_graph_v1(
-                ExecutionContractBundleId::new(),
-                org_id,
-                workspace_id,
-                plan.id(),
-                plan.plugin_set_id(),
-                revisions,
-                [],
-            );
-            ContractBundleRecord::v1_json(
-                StartContractIdentity::new(bundle.bundle_id(), exact),
-                serde_json::to_vec(&bundle).map_err(|_| WorkflowStartError::InvalidInput)?,
-            )
+        let manifest = if plan.bindings().is_empty() {
+            None
         } else {
             let resolver = self
                 .binding_resolver
                 .as_ref()
                 .ok_or(WorkflowStartError::UnsupportedBindings)?;
-            let manifest: ExecutionBindingManifestV2 = resolver
+            let manifest = resolver
                 .resolve(scope, plan.bindings())
                 .await
                 .map_err(WorkflowStartError::BindingResolution)?;
-            crate::binding_resolver::validate_manifest(plan.bindings(), &manifest)
-                .map_err(WorkflowStartError::BindingResolution)?;
-            let bundle = ExecutionContractBundleV2::new_graph_v2(
-                ExecutionContractBundleId::new(),
-                org_id,
-                workspace_id,
-                plan.id(),
-                plan.plugin_set_id(),
-                revisions,
-                manifest,
-            );
-            ContractBundleRecord::v2_json(
-                StartContractIdentity::new(bundle.bundle_id(), exact),
-                serde_json::to_vec(&bundle).map_err(|_| WorkflowStartError::InvalidInput)?,
-            )
-        }
-        .map_err(|_| WorkflowStartError::InvalidInput)?;
+            Some(manifest)
+        };
+        let record = contract_record(scope, plan, manifest)?;
         let execution_id = ExecutionId::new();
         let mut state = ExecutionState::new(execution_id, workflow_id, &[]);
         let now = self.clock.now();
@@ -717,6 +686,53 @@ impl WorkflowStartService {
             disposition,
         })
     }
+}
+
+/// The contract of an execution in `scope` that runs `plan`. A plan that binds
+/// resources or credentials needs a manifest of what they are.
+pub(crate) fn contract_record(
+    scope: &Scope,
+    plan: &ExecutablePlanRevision,
+    manifest: Option<ExecutionBindingManifestV2>,
+) -> Result<ContractBundleRecord, WorkflowStartError> {
+    let (org_id, workspace_id) = tenant_ids(scope)?;
+    let exact = PlanFlavorRevisionIds::new(plan.id(), plan.worker_flavor_revision_id());
+    let revisions =
+        ExecutionRevisions::new(plan.workflow_version_id(), plan.worker_flavor_revision_id());
+    let invalid = |_| WorkflowStartError::InvalidInput;
+    if plan.bindings().is_empty() {
+        let bundle = ExecutionContractBundle::new_graph_v1(
+            ExecutionContractBundleId::new(),
+            org_id,
+            workspace_id,
+            plan.id(),
+            plan.plugin_set_id(),
+            revisions,
+            [],
+        );
+        return ContractBundleRecord::v1_json(
+            StartContractIdentity::new(bundle.bundle_id(), exact),
+            serde_json::to_vec(&bundle).map_err(|_| WorkflowStartError::InvalidInput)?,
+        )
+        .map_err(invalid);
+    }
+    let manifest = manifest.ok_or(WorkflowStartError::UnsupportedBindings)?;
+    crate::binding_resolver::validate_manifest(plan.bindings(), &manifest)
+        .map_err(WorkflowStartError::BindingResolution)?;
+    let bundle = ExecutionContractBundleV2::new_graph_v2(
+        ExecutionContractBundleId::new(),
+        org_id,
+        workspace_id,
+        plan.id(),
+        plan.plugin_set_id(),
+        revisions,
+        manifest,
+    );
+    ContractBundleRecord::v2_json(
+        StartContractIdentity::new(bundle.bundle_id(), exact),
+        serde_json::to_vec(&bundle).map_err(|_| WorkflowStartError::InvalidInput)?,
+    )
+    .map_err(invalid)
 }
 
 fn tenant_ids(scope: &Scope) -> Result<(OrgId, WorkspaceId), WorkflowStartError> {

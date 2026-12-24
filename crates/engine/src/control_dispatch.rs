@@ -201,7 +201,7 @@ impl EngineControlDispatch {
                 scope,
                 execution_id,
                 crate::ClaimedControlTurnRequest {
-                    claim,
+                    claim: claim.clone(),
                     handoff: Arc::clone(&owner.handoff),
                     command,
                 },
@@ -223,12 +223,53 @@ impl EngineControlDispatch {
                     nebula_error::ErrorCategory::Validation | nebula_error::ErrorCategory::NotFound
                 );
                 Dispatch::NotAccepted(Err(if permanent {
-                    ControlDispatchError::Rejected(error.to_string())
+                    self.refuse(execution_id, &claim, &error).await
                 } else {
                     ControlDispatchError::Deferred(error.to_string())
                 }))
             },
         }
+    }
+
+    /// Refuse a claimed command for good, unless its execution belongs to
+    /// another build. Then the command goes back to the queue.
+    ///
+    /// It was claimed for this build, so another one has taken the execution
+    /// over since ([`ExecutionCarryOverService`](crate::ExecutionCarryOverService)),
+    /// and the command is for that build now. Nothing else would start the
+    /// execution, or bring it the answer that it waits for.
+    async fn refuse(
+        &self,
+        execution_id: ExecutionId,
+        claim: &nebula_storage_port::store::ControlClaimToken,
+        error: &EngineError,
+    ) -> ControlDispatchError {
+        use nebula_storage_port::store::{ControlFlavorRefusal, ControlFlavorRefusalOutcome};
+        if let Some(build) = self.engine.worker_flavor_context() {
+            let id = execution_id.to_string();
+            let refusal = ControlFlavorRefusal::new(claim, &id, build.revision_id());
+            let handoff = &self.control_start.handoff;
+            match handoff.record_control_flavor_refusal(&refusal).await {
+                Ok(ControlFlavorRefusalOutcome::FlavorMismatch { .. }) => {
+                    tracing::info!(
+                        %execution_id,
+                        "another build has taken the execution over; its command goes back to \
+                         the queue"
+                    );
+                    return ControlDispatchError::Deferred(error.to_string());
+                },
+                Ok(_) => {},
+                Err(unknown) => {
+                    tracing::warn!(
+                        %execution_id,
+                        error = %unknown,
+                        "could not read which build a refused command is for; deferring it"
+                    );
+                    return ControlDispatchError::Deferred(error.to_string());
+                },
+            }
+        }
+        ControlDispatchError::Rejected(error.to_string())
     }
 
     /// Read the persisted [`ExecutionStatus`] for an execution under the given
@@ -331,6 +372,41 @@ impl EngineControlDispatch {
                 "execution {execution_id}: transient store read error during control dispatch: \
                  {error}"
             ))),
+        }
+    }
+
+    /// Cancel an execution whose status this build could not read.
+    ///
+    /// If another build saved it, a worker of that build carries out the
+    /// recorded request. Otherwise the command fails with `unreadable`.
+    async fn cancel_without_status(
+        &self,
+        scope: &Scope,
+        execution_id: ExecutionId,
+        unreadable: ControlDispatchError,
+    ) -> Result<(), ControlDispatchError> {
+        let recorded = self
+            .execution
+            .request_cancel(scope, &execution_id.to_string())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    %execution_id,
+                    %error,
+                    "dispatch_cancel: could not record the cancel request"
+                );
+                false
+            });
+        match self.engine.cancel_dangling_nodes(scope, execution_id).await {
+            Ok(CancelDanglingOutcome::Cancelled(_) | CancelDanglingOutcome::NothingToCancel) => {
+                Ok(())
+            },
+            Ok(CancelDanglingOutcome::LeftToItsBuild) | Err(EngineError::Leased { .. })
+                if recorded =>
+            {
+                Ok(())
+            },
+            Ok(CancelDanglingOutcome::LeftToItsBuild) | Err(_) => Err(unreadable),
         }
     }
 
@@ -729,7 +805,7 @@ impl ControlDispatch for EngineControlDispatch {
                 scope,
                 execution_id,
                 crate::ClaimedStartRequest {
-                    claim,
+                    claim: claim.clone(),
                     handoff: owner.handoff.as_ref(),
                     holder: &owner.holder,
                     lease_ttl: owner.lease_ttl,
@@ -764,7 +840,7 @@ impl ControlDispatch for EngineControlDispatch {
                 Dispatch::NotAccepted(Err(if transient {
                     ControlDispatchError::Deferred(error.to_string())
                 } else {
-                    ControlDispatchError::Rejected(error.to_string())
+                    self.refuse(execution_id, &claim, &error).await
                 }))
             },
         }
@@ -1171,7 +1247,15 @@ impl ControlDispatch for EngineControlDispatch {
         // returns `false` without side effects. Signalling always is the
         // honest minimum: it closes the live-loop gap and is safe under
         // at-least-once redelivery.
-        match self.read_status(scope, execution_id).await? {
+        let status = match self.read_status(scope, execution_id).await {
+            Ok(status) => status,
+            Err(unreadable) => {
+                return self
+                    .cancel_without_status(scope, execution_id, unreadable)
+                    .await;
+            },
+        };
+        match status {
             // Producer bug: queue row written without the execution row (or a
             // row that disappeared between enqueue and drain). Surface so the
             // diagnosis lands on `execution_control_queue.error_message`.
@@ -1233,6 +1317,15 @@ impl ControlDispatch for EngineControlDispatch {
                         CancelDanglingOutcome::Cancelled(_)
                         | CancelDanglingOutcome::NothingToCancel,
                     ) => Ok(()),
+                    // The recorded request made the execution due, so the
+                    // timer sweep of a build that can read it cancels it.
+                    Ok(CancelDanglingOutcome::LeftToItsBuild) if recorded => Ok(()),
+                    Ok(CancelDanglingOutcome::LeftToItsBuild) => {
+                        Err(ControlDispatchError::Deferred(format!(
+                            "execution {execution_id} belongs to another build and its cancel \
+                             request was not recorded; deferred for redelivery"
+                        )))
+                    },
                     Err(EngineError::Leased { ref holder, .. }) if recorded => {
                         // A live owner holds the lease and is not listed
                         // here: it runs on another worker, or it is a turn of

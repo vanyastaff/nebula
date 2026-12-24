@@ -20,6 +20,17 @@ changes are expected between minor releases — call them out here.
   |---|---|
   | `WorkflowResponse { .., created_at, updated_at }` | also `state: Option<WorkflowState>` and `errors: Vec<ValidationFieldError>`; `None` and an empty list if there is nothing to say |
 
+- **An execution says what keeps it from going on.** The Rust type
+  `nebula_api_contract::v1::execution::ExecutionDetailResponse` has a new field.
+  Code that builds it adds it; code that reads the JSON needs no change. What it
+  means is under Added.
+
+  | Before | After |
+  |---|---|
+  | `ExecutionDetailResponse { .., total_output_bytes }` | also `blocked_by: Vec<ValidationFieldError>`; an empty list if nothing is in the way |
+  | `TurnRecovery` | an implementation adds `list_left_behind` |
+  | `WorkerRuntimeBuilder` | `with_execution_carry_over(service, patience)`; without it executions of other builds stay where they are |
+
 - **Checking a workflow names the field and the rule.** `POST
   .../workflows/{wf}/validate` returned texts such as `CODE at /nodes/a/…`. Its
   `errors` are now the entries that a refused activation has, so a form shows
@@ -498,6 +509,30 @@ changes are expected between minor releases — call them out here.
   written earlier keep their copies and still resume.
 
 ### Added
+
+- **An execution that had begun goes on after an update of the server.** It
+  belonged to the build that started it, so after an update every execution that
+  waited for a timer, a signal or a worker stood still for good, and could not
+  even be cancelled. Now a worker of the new build takes it over when something
+  has been due for it for about a minute, such as a timer or an answer, and no
+  worker of the old build has come.
+  - The condition is the one that a workflow has to start on another build: no
+    component has another major version, other effects, a changed result or
+    another slot. A node in the middle of its work, that is one that has made a
+    call or finished a step and does not only wait for a timer or a signal, also
+    needs the very same version of its action and its resources, so that nothing
+    is done twice.
+  - The workflow version, the input and the resources and credentials that were
+    chosen at the start stay. The journal has a new entry `build_changed`.
+  - An execution that cannot go on stays as it is, and a worker of its own build
+    can still finish it. `GET .../executions/{exec}` names the reasons in
+    `blocked_by`, and the log has a warning once something is due for it.
+  - A worker of any build takes a cancel. Only if it cannot read the saved state
+    of the execution does the cancel wait for a build that can.
+  - After a rollback it works the other way too, if the older build has this
+    feature. A build without it neither goes on with nor cancels the executions
+    that the new build took over: they wait until a build with this feature runs
+    again.
 
 - **A node can use two resources of one kind**, such as the database to copy
   from and the one to copy to. An action declares a `#[resource]` field for each,

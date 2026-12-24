@@ -118,6 +118,18 @@ impl TurnRecovery for FailingDiscovery {
         })
     }
 
+    async fn list_left_behind(
+        &self,
+        flavor: nebula_core::WorkerFlavorRevisionId,
+        due_before: chrono::DateTime<chrono::Utc>,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<nebula_storage_port::store::LeftBehindExecution>, StorageError> {
+        self.owner
+            .list_left_behind(flavor, due_before, after, limit)
+            .await
+    }
+
     async fn accept_recovery_turn(
         &self,
         request: &RecoveryTurnHandoff<'_>,
@@ -168,6 +180,19 @@ async fn wait_for_engine_drop(engine: std::sync::Weak<nebula_engine::WorkflowEng
     })
     .await
     .expect("all prior runtime adapters must be dropped before reconnect");
+}
+
+/// How often the journal says that the execution went to another build.
+async fn build_changes(backend: &Backend, admitted: &Admitted) -> usize {
+    let journal = backend.ports().stores.journal;
+    let entries = journal
+        .get_journal(&admitted.scope, &admitted.id.to_string())
+        .await
+        .unwrap();
+    entries
+        .iter()
+        .filter(|entry| entry.payload["event"] == "build_changed")
+        .count()
 }
 
 async fn assert_completed(backend: &Backend, admitted: &Admitted) {
@@ -240,7 +265,14 @@ async fn wait_for_effect_completion(backend: &Backend, admitted: &Admitted) {
     .expect("recovered remote effect must complete through the accepted-turn marker");
 }
 
-async fn worker_restart(kind: &str) {
+/// Who goes on with the turn that a worker has lost.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    SameBuild,
+    AnotherBuild,
+}
+
+async fn worker_restart(kind: &str, next: Next) {
     let Some(mut backend) = Backend::new(kind).await else {
         return;
     };
@@ -293,10 +325,18 @@ async fn worker_restart(kind: &str) {
         backend.delete_completed_delivery().await;
         backend.reconnect().await;
         backend.release_abandoned_lease(&admitted).await;
-        let (worker, weak) = support::worker(backend.ports(), &calls, false);
+        let ports = backend.ports();
+        let (worker, weak) = match next {
+            Next::SameBuild => support::worker(ports, &calls, false),
+            Next::AnotherBuild => support::worker_of_another_build(ports, &calls, &admitted),
+        };
         let shutdown = CancellationToken::new();
         let task = worker.spawn(shutdown.clone());
         assert_completed(&backend, &admitted).await;
+        assert_eq!(
+            build_changes(&backend, &admitted).await,
+            usize::from(next == Next::AnotherBuild)
+        );
         assert_eq!(
             calls.predecessor.load(Ordering::SeqCst),
             1,
@@ -403,7 +443,7 @@ async fn remote_effect_restart(kind: &str) {
 
 #[tokio::test]
 async fn memory_worker_recovers_accepted_cold_and_warm_turns() {
-    worker_restart("memory").await;
+    worker_restart("memory", Next::SameBuild).await;
 }
 
 #[tokio::test]
@@ -447,11 +487,24 @@ async fn persistent_discovery_failure_stops_the_supervised_worker() {
 }
 #[tokio::test]
 async fn sqlite_worker_recovers_accepted_cold_and_warm_turns_after_queue_retention() {
-    worker_restart("sqlite").await;
+    worker_restart("sqlite", Next::SameBuild).await;
 }
 #[tokio::test]
 async fn postgres_worker_recovers_accepted_cold_and_warm_turns_after_queue_retention() {
-    worker_restart("postgres").await;
+    worker_restart("postgres", Next::SameBuild).await;
+}
+
+#[tokio::test]
+async fn memory_worker_goes_on_with_a_turn_of_another_build() {
+    worker_restart("memory", Next::AnotherBuild).await;
+}
+#[tokio::test]
+async fn sqlite_worker_goes_on_with_a_turn_of_another_build() {
+    worker_restart("sqlite", Next::AnotherBuild).await;
+}
+#[tokio::test]
+async fn postgres_worker_goes_on_with_a_turn_of_another_build() {
+    worker_restart("postgres", Next::AnotherBuild).await;
 }
 
 #[tokio::test]

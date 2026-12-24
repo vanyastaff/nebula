@@ -81,6 +81,15 @@ impl TurnRecovery for SqliteTurnHandoff {
     ) -> Result<nebula_storage_port::store::RecoverableTurnPage, StorageError> {
         super::turn_recovery::list(&self.pool, flavor, after, limit).await
     }
+    async fn list_left_behind(
+        &self,
+        flavor: nebula_core::WorkerFlavorRevisionId,
+        due_before: chrono::DateTime<chrono::Utc>,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<nebula_storage_port::store::LeftBehindExecution>, StorageError> {
+        super::left_behind::list(&self.pool, flavor, due_before, after, limit).await
+    }
     async fn accept_recovery_turn(
         &self,
         handoff: &nebula_storage_port::store::RecoveryTurnHandoff<'_>,

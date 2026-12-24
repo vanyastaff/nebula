@@ -11,12 +11,12 @@
 use std::time::Duration;
 
 use nebula_core::id::ExecutionId;
-use nebula_storage_port::StorageError;
 use nebula_storage_port::store::{
     StartAcceptanceStore, StartMaterialization, StartReservationMaintenance, StartRevisionRejection,
 };
+use nebula_storage_port::{StorageError, TransitionBatch, dto::ContractBundleRecord};
 
-use super::execution::{QueuedMsg, SharedState, StartKeyReservation, insert_created_row};
+use super::execution::{QueuedMsg, SharedState, StartKeyReservation, State, insert_created_row};
 use super::plan_flavor_catalog::{
     InternalRevisionError, RetainDecision, RevisionReference, RevisionReferenceOwner,
     retain_exact_locked,
@@ -124,18 +124,15 @@ impl StartAcceptanceStore for InMemoryStartAcceptanceStore {
         if let Err(error) =
             super::plan_flavor_catalog::require_active_pair(&state.revision_catalog, ids)
         {
-            let rejection = match error {
-                InternalRevisionError::PlanUnavailable => StartRevisionRejection::PlanUnavailable,
-                InternalRevisionError::WorkerFlavorUnavailable => {
-                    StartRevisionRejection::WorkerFlavorUnavailable
-                },
-                _ => StartRevisionRejection::PairNotAdmitted,
-            };
-            return Ok(StartMaterialization::RevisionRejected(rejection));
+            return Ok(StartMaterialization::RevisionRejected(rejection_of(error)));
         }
         let plan = super::plan_flavor_catalog::load_pair(&state.revision_catalog, ids)
             .map_err(|_| StartMaterializationError::InvalidEnvelope)?;
-        crate::start_materialization::validate_catalog_header(start, &header, plan.plan_bytes())?;
+        crate::start_materialization::validate_catalog_header(
+            start.execution().workflow_id,
+            &header,
+            plan.plan_bytes(),
+        )?;
         let execution_id = start
             .execution_id()
             .parse::<ExecutionId>()
@@ -243,6 +240,74 @@ impl StartAcceptanceStore for InMemoryStartAcceptanceStore {
             .filter(|stored| stored.bundle.scope() == scope)
             .map(|stored| stored.bundle.clone()))
     }
+}
+
+const fn rejection_of(error: InternalRevisionError) -> StartRevisionRejection {
+    match error {
+        InternalRevisionError::PlanUnavailable => StartRevisionRejection::PlanUnavailable,
+        InternalRevisionError::WorkerFlavorUnavailable => {
+            StartRevisionRejection::WorkerFlavorUnavailable
+        },
+        _ => StartRevisionRejection::PairNotAdmitted,
+    }
+}
+
+/// Give the execution of `batch` the contract that the batch carries, while the
+/// caller holds the aggregate lock. Checks everything before the first write.
+///
+/// The original commitment stays: it says what was started, so that a repeated
+/// start of the same execution is still recognized.
+pub(super) fn replace_contract_locked(
+    state: &mut State,
+    batch: &TransitionBatch,
+    contract: &ContractBundleRecord,
+) -> Result<(), StorageError> {
+    use crate::start_materialization::{
+        refused_contract, rejected_contract, validate_catalog_header, validate_replacement,
+    };
+    let no_contract = || refused_contract("an execution without a live contract");
+    let execution_id = batch.execution_id();
+    let owner: ExecutionId = execution_id.parse().map_err(|_| no_contract())?;
+    let (Some(row), Some(started)) = (
+        state.rows.get(execution_id),
+        state.materialized_starts.get(execution_id),
+    ) else {
+        return Err(no_contract());
+    };
+    if super::plan_flavor_catalog::live_flavor(&state.revision_catalog, owner).is_none() {
+        return Err(no_contract());
+    }
+    let replaced = started.bundle.record();
+    let header = validate_replacement(batch, contract, replaced.bytes())?;
+    let ids = contract.identity().revisions();
+    super::plan_flavor_catalog::require_active_pair(&state.revision_catalog, ids)
+        .map_err(|error| rejected_contract(rejection_of(error)))?;
+    let misfit = |_| refused_contract("its plan");
+    let plan = super::plan_flavor_catalog::load_pair(&state.revision_catalog, ids)
+        .map_err(|_| refused_contract("its plan"))?;
+    validate_catalog_header(&row.workflow_id, &header, plan.plan_bytes()).map_err(misfit)?;
+    let bundle_id = contract.identity().bundle_id();
+    if state.materialized_bundle_owners.contains_key(&bundle_id) {
+        return Err(refused_contract("its identity"));
+    }
+
+    let replaced = replaced.identity().bundle_id();
+    state.materialized_bundle_owners.remove(&replaced);
+    state
+        .materialized_bundle_owners
+        .insert(bundle_id, execution_id.to_owned());
+    if let Some(started) = state.materialized_starts.get_mut(execution_id) {
+        started.bundle = nebula_storage_port::dto::StoredContractBundle::new(
+            batch.scope().clone(),
+            execution_id.to_owned(),
+            contract.clone(),
+        );
+    }
+    super::plan_flavor_catalog::replace_live_reference(
+        &mut state.revision_catalog,
+        RevisionReference::new(RevisionReferenceOwner::for_execution(owner), bundle_id, ids),
+    );
+    Ok(())
 }
 
 #[async_trait::async_trait]

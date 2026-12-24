@@ -531,7 +531,17 @@ PostgreSQL.
 
 Control-queue claims for a worker flavor require exact worker-flavor revision
 equality with the execution's live revision reference. Queue admission never
-invents a flavor.
+invents a flavor. An interrupt (`Cancel`, `Terminate`) is the exception: a worker of
+any flavor claims it, because ending an execution needs no plan.
+
+`TurnRecovery::list_left_behind` finds the executions of other flavors that something
+has been due for longer than their own workers would leave it, with no live lease. A
+`TransitionBatch` with a contract (`with_contract`) moves such an execution: the new
+state, the contract bundle and the live revision reference change together, under the
+version check and the fence of the batch, or not at all. It is refused as `FencedOut`
+while a worker holds a claim on a Start, Resume or Restart of the execution. A released
+lease ends at the moment of its release, so that the time without a worker is counted
+from there.
 The dispatch baseline `0005_dispatch.sql` creates a `job_dispatch_queue` table
 that `0014_drop_job_dispatch_queue.sql` drops again: the job-dispatch channel was
 removed as an unused second control path, and no adapter ever reads it.

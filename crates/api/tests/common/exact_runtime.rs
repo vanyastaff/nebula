@@ -160,6 +160,36 @@ pub(super) fn start_on_another_build(
     start_service(workflows, versions, executions, registry)
 }
 
+/// Says what a build that has `core.echo` in another version thinks of the
+/// executions of [`services`].
+pub(super) fn carry_over_on_another_build(
+    versions: Arc<dyn WorkflowVersionStore>,
+    executions: &InMemoryExecutionStore,
+    echo_version: &'static str,
+) -> Arc<nebula_engine::ExecutionCarryOverService> {
+    ECHO_VERSION.set(echo_version);
+    let catalog = Arc::new(executions.plan_flavor_catalog());
+    Arc::new(nebula_engine::ExecutionCarryOverService::new(
+        nebula_engine::ExecutionRecords {
+            versions,
+            executions: Arc::new(executions.clone()),
+            contracts: Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
+                executions,
+            )),
+            operations: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
+                executions,
+            )),
+            checkpoints: Arc::new(nebula_storage::inmem::InMemoryCheckpointStore::new(
+                executions,
+            )),
+        },
+        PlanFlavorRevisionLoader::new(catalog.clone()),
+        PlanFlavorRevisionInstaller::new(catalog),
+        build(0x64, Arc::new(tokio::sync::Notify::new())),
+        Arc::new(nebula_core::accessor::SystemClock),
+    ))
+}
+
 fn build(
     digest: u8,
     slow_started: Arc<tokio::sync::Notify>,

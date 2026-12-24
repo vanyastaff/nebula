@@ -67,6 +67,16 @@ fn execution_inspection_round_trips_optional_times_and_inline_null() {
             "output":{"type":"inline","value":null}
         }}
     }));
+    round_trip::<ExecutionDetailResponse>(json!({
+        "id":"exe_01", "workflow_id":"wf_01", "status":"running",
+        "created_at":"2026-10-07T00:00:00.000000Z",
+        "updated_at":"2026-10-07T00:00:00.000000Z",
+        "snapshot_version":0, "total_retries":0, "total_output_bytes":0, "nodes":{},
+        "blocked_by":[{
+            "code":"PLUGIN_PLAN_SUCCESSION:ACTION_CHANGED",
+            "detail":"changed", "path":"/nodes/step/action_key"
+        }]
+    }));
 }
 
 #[test]

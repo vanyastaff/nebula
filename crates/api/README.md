@@ -123,6 +123,10 @@ check before activating it again. The reads of workflows say this in advance: `s
 `inactive`, `active` or `needs_activation`, the last with the same `errors` (a list has the
 first three of each workflow).
 Seam: `crates/api/src/domain/workflow/handler.rs` — `workflow_state`.
+An execution of another build goes on under this one if its workflow would start on it and
+no node is in the middle of its work in another version of its action or its resources. If
+not, its read names the reasons in `blocked_by`. Seam:
+`crates/api/src/domain/execution/handler.rs` — `blocked_by`.
 The ordinary server installs the engine `ControlConsumer` through its supervised
 in-process worker. A 202 still proves durable admission, not completed consumption;
 clients observe progress through execution detail.

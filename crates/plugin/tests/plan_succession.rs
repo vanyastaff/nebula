@@ -10,8 +10,8 @@ use nebula_action::{
     effect::ActionEffectContract, port::default_output_ports,
 };
 use nebula_core::{
-    ArtifactSetDigest, Dependencies, SlotField, SlotKind, WorkflowId, WorkflowVersionId, node_key,
-    port_key,
+    ArtifactSetDigest, Dependencies, NodeKey, SlotField, SlotKind, WorkflowId, WorkflowVersionId,
+    node_key, port_key,
 };
 use nebula_credential::{
     AnyCredential, CredentialContext, CredentialError, SecretString, SecretToken,
@@ -19,7 +19,8 @@ use nebula_credential::{
 };
 use nebula_metadata::PluginManifest;
 use nebula_plugin::{
-    ExecutablePlanRevision, Plugin, PluginRegistry, ResolvedPlugin, RuntimeContractVersion,
+    ExecutablePlanRevision, ExecutionProgress, PlanSuccessionError, Plugin, PluginRegistry,
+    ResolvedPlugin, RuntimeContractVersion,
 };
 use nebula_resource::{
     Component, KindActivator, Metadata, Provider, Resident, ResidentConfig, ResidentProvider,
@@ -473,21 +474,47 @@ fn changes(activated: Build, now: Build) -> Vec<(String, String, String, String)
         digest: 0x02,
         ..now
     };
-    match plan(now).check_successor_of(&plan(activated)) {
-        Ok(()) => Vec::new(),
-        Err(error) => error
-            .diagnostics()
+    changes_of(plan(now).check_successor_of(&plan(activated)))
+}
+
+/// The places that keep an execution of `started` from going on under `now`,
+/// when its nodes `begun` have not finished and `filled` slots hold something.
+fn obstacles(
+    started: Build,
+    now: Build,
+    begun: &[NodeKey],
+    filled: &[(NodeKey, &str)],
+) -> Vec<(String, String, String, String)> {
+    let now = Build {
+        digest: 0x02,
+        ..now
+    };
+    let progress = ExecutionProgress::new(
+        begun.iter().cloned().collect(),
+        filled
             .iter()
-            .map(|entry| {
-                (
-                    entry.code().to_owned(),
-                    entry.path().to_owned(),
-                    entry.expected().to_owned(),
-                    entry.actual().to_owned(),
-                )
-            })
+            .map(|(node, slot)| (node.clone(), (*slot).to_owned()))
             .collect(),
-    }
+    );
+    changes_of(plan(now).check_continuation_of(&plan(started), &progress))
+}
+
+fn changes_of(result: Result<(), PlanSuccessionError>) -> Vec<(String, String, String, String)> {
+    let Err(error) = result else {
+        return Vec::new();
+    };
+    error
+        .diagnostics()
+        .iter()
+        .map(|entry| {
+            (
+                entry.code().to_owned(),
+                entry.path().to_owned(),
+                entry.expected().to_owned(),
+                entry.actual().to_owned(),
+            )
+        })
+        .collect()
 }
 
 fn change(
@@ -847,6 +874,114 @@ fn a_credential_counts_only_where_the_workflow_depends_on_it() {
             "/components/credentials/mail.proxy",
             "1.x",
             "2.0.0"
+        )]
+    );
+}
+
+#[test]
+fn a_node_that_has_begun_needs_the_very_same_version_of_its_action() {
+    let newer = Build {
+        action: "1.4.1",
+        ..Build::default()
+    };
+    let begun = [node_key!("second")];
+    assert_eq!(obstacles(Build::default(), newer.clone(), &[], &[]), []);
+    assert_eq!(
+        obstacles(Build::default(), Build::default(), &begun, &[]),
+        []
+    );
+    let in_progress = |expected, actual| {
+        [change(
+            "NODE_IN_PROGRESS",
+            "/nodes/second/action_key",
+            expected,
+            actual,
+        )]
+    };
+    assert_eq!(
+        obstacles(Build::default(), newer.clone(), &begun, &[]),
+        in_progress("1.4.0", "1.4.1")
+    );
+    let before = ("mail.send".parse().unwrap(), "1.4.0".parse().unwrap());
+    assert_eq!(
+        plan(newer.clone()).nodes_changed_since(&plan(Build::default())),
+        [
+            (node_key!("first"), before.clone()),
+            (node_key!("second"), before)
+        ]
+        .into()
+    );
+    let started = plan(Build::default());
+    assert_eq!(started.nodes_changed_since(&started), [].into());
+    assert_eq!(
+        obstacles(newer, Build::default(), &begun, &[]),
+        in_progress("1.4.1", "1.4.0"),
+        "a rollback"
+    );
+    let other_line = Build {
+        action: "2.0.0",
+        ..Build::default()
+    };
+    assert_eq!(
+        obstacles(Build::default(), other_line.clone(), &begun, &[]),
+        changes(Build::default(), other_line),
+        "a new version line says it all"
+    );
+}
+
+#[test]
+fn a_node_that_has_begun_needs_the_very_same_version_of_its_resources() {
+    let newer = Build {
+        resource: "1.4.1",
+        ..Build::default()
+    };
+    let begun = [node_key!("second")];
+    assert_eq!(obstacles(Build::default(), newer.clone(), &[], &[]), []);
+    assert_eq!(
+        obstacles(Build::default(), newer.clone(), &begun, &[]),
+        ["archive", "mailbox"].map(|slot| change(
+            "NODE_IN_PROGRESS",
+            &format!("/nodes/second/slot_bindings/{slot}"),
+            "resource mail.mailbox 1.4.0",
+            "resource mail.mailbox 1.4.1",
+        ))
+    );
+    let changed = plan(newer).nodes_changed_since(&plan(Build::default()));
+    assert_eq!(
+        changed.into_keys().collect::<Vec<_>>(),
+        [node_key!("first"), node_key!("second")]
+    );
+    let credential = Build {
+        credential: "1.4.1",
+        ..Build::default()
+    };
+    assert_eq!(
+        obstacles(Build::default(), credential, &begun, &[]),
+        [],
+        "a call is of a stored credential, whatever its version"
+    );
+}
+
+#[test]
+fn a_filled_slot_does_not_get_lost_on_the_way() {
+    let mut newer = Build {
+        action: "1.5.0",
+        ..Build::default()
+    };
+    newer.slots.push(("footer", Takes::Login, false));
+    let filled = [
+        (node_key!("first"), "footer"),
+        (node_key!("second"), "login"),
+    ];
+    assert_eq!(obstacles(newer.clone(), newer.clone(), &[], &filled), []);
+    assert_eq!(obstacles(newer.clone(), Build::default(), &[], &[]), []);
+    assert_eq!(
+        obstacles(newer, Build::default(), &[], &filled),
+        [change(
+            "SLOT_CHANGED",
+            "/nodes/first/slot_bindings/footer",
+            "credential mail.login",
+            "<no-such-slot>",
         )]
     );
 }

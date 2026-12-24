@@ -822,6 +822,12 @@ impl ClientApp {
                     .strong()
                     .color(color),
             );
+            if !status.blocked_by.is_empty() {
+                theme::caption(
+                    ui,
+                    "This execution began on another version of the server, and only that version can finish it. If it no longer runs anywhere, cancel the execution through the API and run the workflow again.",
+                );
+            }
             for (name, node) in &status.nodes {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(name).strong());
