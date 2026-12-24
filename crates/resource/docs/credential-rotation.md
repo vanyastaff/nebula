@@ -311,8 +311,9 @@ never reopens.
 
 A suspended or tainted row keeps its `ResourcePhase`, so the phase alone does
 not say whether the row serves: read
-`ManagedResourceView::{credential_suspension, credential_revoked}` with it. The
-status a worker publishes does, and calls such a row `failed`.
+`ManagedResourceView::{credential_suspension, revoked_credential_slot}` with it.
+The status a worker publishes does: it calls such a row `failed` and names the
+slot and the reason.
 
 #### Use revision
 

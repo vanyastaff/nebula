@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 pub mod activation;
 mod bound_rows;
+pub(crate) mod failure;
 
 pub use activation::{
     ActivatedResource, ActivationContext, ActiveResourceRow, RETIRE_SWEEP_BATCH, RowState,

@@ -11,7 +11,8 @@
 //! *definitions* (`list`/`get`/`create`/`update` (CAS)/`delete` (soft)),
 //! the stored settings for whoever may change them
 //! ([`handler::get_resource_config`]) and a **read-only** runtime-status
-//! projection ([`handler::get_resource_status`]). Resource lifecycle
+//! projection ([`handler::get_resource_status`]) with the reason of a failed
+//! one ([`handler::get_resource_failures`]). Resource lifecycle
 //! (acquire/refresh/revoke/drain/reload) is engine-owned and is
 //! intentionally NOT exposed over HTTP — there is deliberately no
 //! acquire/release/drain route (INTEGRATION_MODEL integration seam.1). These endpoints

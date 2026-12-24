@@ -1105,6 +1105,7 @@ above for the enforcement guarantee.
 | `DELETE` | `/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}`                      | Delete a resource (soft)                                                   |
 | `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/config`               | Settings of a resource to edit, without secrets; needs `resources:write`   |
 | `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status`               | Runtime status of a resource (read-only)                                   |
+| `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status/failures`      | Why a resource is `failed`, and in how many workers                        |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/resolve`                  | Start credential acquisition (facade; complete / pending / retry)          |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/resolve/continue`         | Continue multi-step credential acquisition (facade)                        |
 | `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/credentials`                          | List credentials (metadata only)                                           |

@@ -13,8 +13,8 @@
 
 use std::{
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -233,16 +233,17 @@ pub struct ManagedResource<R: Provider> {
     /// The row's limit: consumed on every acquire, handed to
     /// `Provider::create` through the context, exposed on the guard.
     pub(crate) rate_limiter: Arc<crate::rate_limit::ResourceLimiter>,
-    /// Resource-level taint flag set by [`taint`](Self::taint).
+    /// The credential slot whose revoke tainted the row, set once by
+    /// [`taint`](Self::taint).
     ///
-    /// When `true`, the manager's acquire paths reject new acquires for
+    /// When set, the manager's acquire paths reject new acquires for
     /// this resource. Used by `Manager::revoke_slot` to stop handing out
     /// leases on a revoked credential *before* draining in-flight work and
     /// invoking the revoke hook. This is the resource-scoped analogue of
     /// the per-handle taint on [`ResourceGuard`](crate::guard::ResourceGuard)
     /// and the manager-wide `shutting_down` flag — one shared mechanism,
     /// not a parallel one.
-    pub(crate) tainted: AtomicBool,
+    pub(crate) revoked_slot: OnceLock<String>,
     /// Admission generations: each acquire captures the current one under
     /// `Manager.admission` and its guard observes that generation's closing
     /// token. Retired by taint, removal, shutdown and manager drop; a benign
@@ -284,7 +285,7 @@ pub struct ManagedResource<R: Provider> {
     /// use, shared by every facade of the row and handed on to a
     /// same-identity replacement; `None` for a topology that admits any
     /// number of leases.
-    pub(crate) row_gate: std::sync::OnceLock<Option<Arc<LeaseBudget>>>,
+    pub(crate) row_gate: OnceLock<Option<Arc<LeaseBudget>>>,
     /// Keeps a [single-instance](Topology::single_instance) topology to one
     /// instance across this row and those it replaced.
     pub(crate) sole_instance: super::sole_instance::SoleInstance,
@@ -298,7 +299,7 @@ impl<R: Provider> std::fmt::Debug for ManagedResource<R> {
         f.debug_struct("ManagedResource")
             .field("key", &crate::key_of::<R>())
             .field("generation", &self.generation.load(Ordering::Relaxed))
-            .field("tainted", &self.tainted.load(Ordering::Relaxed))
+            .field("revoked_slot", &self.revoked_slot.get())
             .field(
                 "maintenance_sweeps",
                 &self.maintenance_sweeps.load(Ordering::Relaxed),
@@ -487,7 +488,9 @@ impl<R: Provider> ManagedResource<R> {
         self.phase_changed.notify_waiters();
     }
 
-    /// Marks the resource tainted so the manager rejects new acquires.
+    /// Marks the resource tainted, because the credential of `slot` was
+    /// revoked, so the manager rejects new acquires. The first revoke stays
+    /// the one the row reports.
     ///
     /// Phase 1 of the two-phase revoke: `Manager::revoke_slot` calls this
     /// synchronously, before draining, reusing the same "stop new leases"
@@ -498,8 +501,8 @@ impl<R: Provider> ManagedResource<R> {
     /// Retires the row's admission generations before returning, so every
     /// lease already handed out observes closing by the time the caller
     /// proceeds to drain.
-    pub(crate) fn taint(&self) {
-        self.tainted.store(true, Ordering::Release);
+    pub(crate) fn taint(&self, slot: &str) {
+        self.revoked_slot.get_or_init(|| slot.to_owned());
         self.admission.retire();
         self.phase_changed.notify_waiters();
         // As in `begin_close`: the revoke waits for the acquires in flight.
@@ -508,7 +511,7 @@ impl<R: Provider> ManagedResource<R> {
 
     /// Returns `true` if [`taint`](Self::taint) has been called.
     pub(crate) fn is_tainted(&self) -> bool {
-        self.tainted.load(Ordering::Acquire)
+        self.revoked_slot.get().is_some()
     }
 
     /// Whether the row may build instances now: it is not tainted, no bound

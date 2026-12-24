@@ -392,8 +392,8 @@ Migration `0007_resources.sql` defines the resource aggregate on the database
 standard: `resources` (stored definitions) and `shared_resources` belong to their
 workspace (`ON DELETE CASCADE`; creating either requires a live workspace);
 `resource_status_snapshots` belong to their stored resource (publishing requires it live,
-an archived resource has no live status) and `resource_status_heartbeats` are the
-publishing workers' leases; `resource_subscriptions`, `resource_source_leases`,
+an archived resource has no live status), with why a row failed since migration 0018,
+and `resource_status_heartbeats` are the publishing workers' leases; `resource_subscriptions`, `resource_source_leases`,
 `resource_events`, `resource_deliveries` and `resource_execution_handoffs` cascade from
 their shared resource. An occurrence is unique per resource in the schema; a shared
 resource's identity exceeds a B-tree key, so its uniqueness stays the adapter's,

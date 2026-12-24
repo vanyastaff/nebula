@@ -1488,7 +1488,7 @@ async fn the_erased_facade_refuses_a_tainted_row_and_a_shutting_down_manager() {
     let manager = Arc::new(Manager::new());
     pooled(&manager, 1, None);
     let options = AcquireOptions::default();
-    runtime::<StrictPooled>(&manager).taint();
+    runtime::<StrictPooled>(&manager).taint("auth");
     let error = erased_row(
         &manager,
         &crate::key_of::<StrictPooled>(),

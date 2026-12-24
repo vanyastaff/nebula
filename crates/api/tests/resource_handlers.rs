@@ -29,7 +29,9 @@ use axum::{
 use common::*;
 use nebula_api::{ApiConfig, AppState, app};
 use nebula_core::ResourceId;
-use nebula_engine::{EngineResourceStatus, ResourceRuntimeStatus, ResourceStatusError};
+use nebula_engine::{
+    EngineResourceStatus, ResourceRuntimeFailure, ResourceRuntimeStatus, ResourceStatusError,
+};
 use nebula_storage_port::{Scope, StorageError, dto::ResourceRow, store::ResourceStore};
 use tower::ServiceExt;
 
@@ -1658,6 +1660,7 @@ impl FakeResourceStatus {
                 healthy: true,
                 accepting: true,
                 instances: 1,
+                failures: Vec::new(),
             },
             last_query: Mutex::new(None),
         }
@@ -1704,11 +1707,15 @@ impl EngineResourceStatus for FakeResourceStatus {
 }
 
 async fn get_status_request(app: axum::Router, res_id: &str) -> axum::http::Response<Body> {
+    get_status_path(app, &format!("/resources/{res_id}/status")).await
+}
+
+async fn get_status_path(app: axum::Router, path: &str) -> axum::http::Response<Body> {
     let token = create_test_jwt();
     app.oneshot(
         Request::builder()
             .method("GET")
-            .uri(ws_path(&format!("/resources/{res_id}/status")))
+            .uri(ws_path(path))
             .header("authorization", format!("Bearer {token}"))
             .header("x-csrf-token", TEST_CSRF_TOKEN)
             .header("cookie", TEST_CSRF_COOKIE)
@@ -1737,6 +1744,7 @@ async fn get_resource_status_owned_active_is_200_with_dto() {
             healthy: true,
             accepting: true,
             instances: 2,
+            failures: Vec::new(),
         },
     ));
     let state = state_with_store(&api_config, store).with_resource_status(Arc::clone(&status) as _);
@@ -1822,6 +1830,7 @@ async fn get_resource_status_cross_workspace_is_404_no_status_oracle() {
             healthy: true,
             accepting: true,
             instances: 2,
+            failures: Vec::new(),
         },
     ));
     let state = state_with_store(&api_config, store).with_resource_status(Arc::clone(&status) as _);
@@ -1879,6 +1888,7 @@ async fn get_resource_status_soft_deleted_is_404_no_status_oracle() {
             healthy: true,
             accepting: true,
             instances: 2,
+            failures: Vec::new(),
         },
     ));
     let state = state_with_store(&api_config, store).with_resource_status(Arc::clone(&status) as _);
@@ -2046,11 +2056,147 @@ async fn get_resource_status_without_store_is_503() {
     );
 }
 
+// ── get_resource_failures (why a resource is `failed`) ───────────────────────
+
+/// `(status, body)` of the failures read of `id`, for an app that serves `row`
+/// and the runtime status `seam` gives.
+async fn get_failures(
+    row: Option<ResourceRow>,
+    seam: Option<Arc<FakeResourceStatus>>,
+    id: &str,
+) -> (StatusCode, serde_json::Value) {
+    let api_config = ApiConfig::for_test();
+    let store: Arc<dyn ResourceStore> = Arc::new(FakeResourceStore::with_get(row));
+    let mut state = state_with_store(&api_config, store);
+    if let Some(seam) = seam {
+        state = state.with_resource_status(seam as _);
+    }
+    let app = app::build_app(state, &api_config);
+    let response = get_status_path(app, &format!("/resources/{id}/status/failures")).await;
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).expect("a JSON body"))
+}
+
+/// Each failure the workers report is one entry with its reason, slot, text and
+/// number of workers. One without a reason is `unknown`, not left out.
+#[tokio::test]
+async fn get_resource_failures_says_why_a_resource_failed() {
+    use nebula_storage_port::dto::{ResourceFailureReason, ResourceStatusFailure};
+    let id = ResourceId::new();
+    let failure = |failure, workers| ResourceRuntimeFailure { failure, workers };
+    let mut failures: Vec<_> = ResourceFailureReason::ALL
+        .into_iter()
+        .map(|reason| failure(Some(ResourceStatusFailure::new(reason, "text")), 1))
+        .collect();
+    failures[0] = failure(
+        Some(
+            ResourceStatusFailure::new(ResourceFailureReason::CredentialMissing, "it is gone")
+                .in_slot("auth"),
+        ),
+        2,
+    );
+    failures.push(failure(None, 1));
+    let seam = Arc::new(FakeResourceStatus::resolving(
+        &id.to_string(),
+        ResourceRuntimeStatus {
+            phase: "failed",
+            healthy: false,
+            accepting: false,
+            instances: 0,
+            failures,
+        },
+    ));
+    let row = get_entry(id, TEST_WS.to_owned(), "HTTP Pool", "http_pool", 3, false);
+
+    let (status, body) = get_failures(Some(row), Some(Arc::clone(&seam)), &id.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], id.to_string());
+    let entries = body["failures"].as_array().expect("a list");
+    assert_eq!(
+        entries[0],
+        serde_json::json!({
+            "reason": "credential_missing",
+            "slot": "auth",
+            "message": "it is gone",
+            "workers": 2,
+        })
+    );
+    let reasons: Vec<_> = entries
+        .iter()
+        .map(|entry| entry["reason"].as_str().expect("a token"))
+        .collect();
+    let mut expected: Vec<_> = ResourceFailureReason::ALL
+        .map(ResourceFailureReason::as_str)
+        .to_vec();
+    expected.push("unknown");
+    assert_eq!(reasons, expected, "the contract names every reason");
+    assert_eq!(
+        seam.queried_scoped(),
+        Some((TEST_WS.to_owned(), id.to_string()))
+    );
+}
+
+/// A resource that serves, or that no worker runs, has nothing to explain.
+#[tokio::test]
+async fn get_resource_failures_is_empty_for_a_resource_that_did_not_fail() {
+    let id = ResourceId::new();
+    let ready = FakeResourceStatus::resolving(&id.to_string(), FakeResourceStatus::empty().status);
+    for seam in [ready, FakeResourceStatus::empty()] {
+        let row = get_entry(id, TEST_WS.to_owned(), "HTTP Pool", "http_pool", 3, false);
+        let (status, body) = get_failures(Some(row), Some(Arc::new(seam)), &id.to_string()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["failures"], serde_json::json!([]));
+    }
+}
+
+/// SECURITY (tenant isolation): a resource of another workspace, a deleted one,
+/// an unknown and an unparsable id are one 404, and the status backend is not
+/// asked about any of them.
+#[tokio::test]
+async fn get_resource_failures_of_a_resource_that_is_not_the_callers_is_404() {
+    let id = ResourceId::new();
+    let other_workspace = nebula_core::WorkspaceId::new().to_string();
+    let foreign = get_entry(id, other_workspace, "Foreign Pool", "http_pool", 9, false);
+    let deleted = get_entry(id, TEST_WS.to_owned(), "Deleted Pool", "http_pool", 4, true);
+    let id = id.to_string();
+    for (row, asked) in [
+        (Some(foreign), id.as_str()),
+        (Some(deleted), id.as_str()),
+        (None, id.as_str()),
+        (None, "not-a-valid-resource-id"),
+    ] {
+        let seam = Arc::new(FakeResourceStatus::resolving(
+            &id,
+            FakeResourceStatus::empty().status,
+        ));
+        let (status, body) = get_failures(row, Some(Arc::clone(&seam)), asked).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(seam.queried(), None);
+        assert_eq!(
+            body["detail"],
+            format!("Resource {asked} not found"),
+            "the answer tells the caller nothing but their own question"
+        );
+    }
+}
+
+/// Without a status backend the reason is not known: a 503, not an empty list.
+#[tokio::test]
+async fn get_resource_failures_without_status_backend_is_503() {
+    let id = ResourceId::new();
+    let row = get_entry(id, TEST_WS.to_owned(), "HTTP Pool", "http_pool", 3, false);
+    let (status, _) = get_failures(Some(row), None, &id.to_string()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
 /// Resource lifecycle is NOT exposed over HTTP (INTEGRATION_MODEL
 /// integration seam.1). There is deliberately **no**
 /// `POST .../resources/{res}/acquire` route (nor release/drain): the only
-/// `{res}/...` sub-routes are the read-only `{res}/config` and `{res}/status`
-/// GETs.
+/// `{res}/...` sub-routes are the read-only `{res}/config`, `{res}/status` and
+/// `{res}/status/failures` GETs.
 ///
 /// The guarantee under test is *route absence*: a lifecycle POST must be
 /// rejected exactly like any path that names no route — it must NEVER be
@@ -2076,6 +2222,7 @@ async fn post_resource_acquire_route_does_not_exist() {
             healthy: true,
             accepting: true,
             instances: 2,
+            failures: Vec::new(),
         },
     ));
     let state = state_with_store(&api_config, store).with_resource_status(status as _);

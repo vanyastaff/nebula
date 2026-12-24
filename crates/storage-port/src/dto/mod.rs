@@ -106,8 +106,9 @@ pub use resource_recovery::{
     ClaimResourceRuntimeWorkRequest, ScopedClaimedResourceDelivery, ScopedClaimedResourceHandoff,
 };
 pub use resource_status::{
-    LiveResourceStatus, MAX_STATUS_WORKER_ID_BYTES, ResourceStatusPhase, ResourceStatusSnapshot,
-    ResourceStatusValueError, StatusWorkerId,
+    LiveResourceStatus, MAX_FAILURE_MESSAGE_BYTES, MAX_FAILURE_SLOT_BYTES,
+    MAX_STATUS_WORKER_ID_BYTES, ResourceFailureReason, ResourceStatusFailure, ResourceStatusPhase,
+    ResourceStatusSnapshot, ResourceStatusValueError, StatusWorkerId,
 };
 pub use resource_subscription::{
     PutResourceSubscriptionOutcome, PutResourceSubscriptionRequest, ResourceConsumerIdentity,

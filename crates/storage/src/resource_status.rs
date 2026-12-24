@@ -11,7 +11,8 @@ use std::time::Duration;
 use nebula_storage_port::StorageError;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use nebula_storage_port::dto::{
-    LiveResourceStatus, ResourceStatusPhase, ResourceStatusSnapshot, StatusWorkerId,
+    LiveResourceStatus, ResourceFailureReason, ResourceStatusFailure, ResourceStatusPhase,
+    ResourceStatusSnapshot, StatusWorkerId,
 };
 
 /// Longest heartbeat TTL a store honours; a longer one is clipped so a
@@ -36,6 +37,46 @@ pub(crate) fn row_version_to_stored(row_version: u64) -> Result<i64, StorageErro
     })
 }
 
+/// The persisted columns of one snapshot's failure; every one is `NULL` when
+/// it has none.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) struct StoredFailure<T> {
+    pub(crate) reason: Option<T>,
+    pub(crate) slot: Option<T>,
+    pub(crate) message: Option<T>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+impl<'a> StoredFailure<&'a str> {
+    /// The columns to write for `failure`.
+    pub(crate) fn encode(failure: Option<&'a ResourceStatusFailure>) -> Self {
+        Self {
+            reason: failure.map(|failure| failure.reason().as_str()),
+            slot: failure.and_then(ResourceStatusFailure::slot),
+            message: failure.map(ResourceStatusFailure::message),
+        }
+    }
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+impl StoredFailure<String> {
+    fn decode(self) -> Result<Option<ResourceStatusFailure>, StorageError> {
+        let Some(reason) = self.reason else {
+            return Ok(None);
+        };
+        let reason = ResourceFailureReason::parse(&reason)
+            .map_err(|error| StorageError::Serialization(format!("resource status: {error}")))?;
+        let message = self.message.ok_or_else(|| {
+            StorageError::Serialization("resource status failure has no message".to_owned())
+        })?;
+        let failure = ResourceStatusFailure::new(reason, message);
+        Ok(Some(match self.slot {
+            Some(slot) => failure.in_slot(slot),
+            None => failure,
+        }))
+    }
+}
+
 /// Rebuilds one live snapshot from its persisted columns, rejecting any value
 /// the migration constraints should have made impossible.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -46,6 +87,7 @@ pub(crate) fn decode_live(
     healthy: bool,
     accepting: bool,
     row_version: i64,
+    failure: StoredFailure<String>,
 ) -> Result<LiveResourceStatus, StorageError> {
     let worker_id = StatusWorkerId::new(worker_id)
         .map_err(|error| StorageError::Serialization(format!("resource status: {error}")))?;
@@ -62,6 +104,7 @@ pub(crate) fn decode_live(
             healthy,
             accepting,
             row_version,
+            failure: failure.decode()?,
         },
     })
 }

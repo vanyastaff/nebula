@@ -83,6 +83,7 @@ fn snapshot(resource_id: &str) -> ResourceStatusSnapshot {
         healthy: true,
         accepting: true,
         row_version: 1,
+        failure: None,
     }
 }
 

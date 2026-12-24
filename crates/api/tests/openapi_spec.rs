@@ -894,6 +894,11 @@ async fn selected_operations_publish_expected_permissions() {
             "/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status",
             "resources:read",
         ),
+        (
+            "get",
+            "/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status/failures",
+            "resources:read",
+        ),
         // Form sources
         (
             "post",
@@ -1165,8 +1170,8 @@ async fn drift_smoke_known_paths_are_present() {
         // config-CRUD surface is drift-detected alongside the
         // collection and status paths.
         "/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}",
-        // The settings and the runtime status are the only `{res}`
-        // sub-routes, and both are GET-only: resource lifecycle
+        // The settings, the runtime status and why it failed are the only
+        // `{res}` sub-routes, and all are GET-only: resource lifecycle
         // (acquire/release/drain/reload) is engine-owned and
         // deliberately never exposed over HTTP (INTEGRATION_MODEL
         // integration seam.1). Pinning the paths here makes that
@@ -1175,6 +1180,7 @@ async fn drift_smoke_known_paths_are_present() {
         // change is visible against this list.
         "/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/config",
         "/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status",
+        "/api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status/failures",
         // Form sources.
         "/api/v1/orgs/{org}/workspaces/{ws}/actions/{key}/options",
         "/api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/options",

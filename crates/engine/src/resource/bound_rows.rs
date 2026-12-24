@@ -10,7 +10,7 @@ use std::{borrow::Cow, collections::HashMap, time::Duration};
 
 use nebula_core::{CoreError, NodeKey, ResourceKey};
 use nebula_error::{Classify, ErrorCode};
-use nebula_resource::{RegistrarError, SlotIdentity};
+use nebula_resource::SlotIdentity;
 
 use super::StoredResourceActivationError;
 
@@ -48,19 +48,8 @@ enum Retry {
 impl RowRefusal {
     /// The row could not be activated.
     pub(crate) fn activation_failed(error: &StoredResourceActivationError) -> Self {
-        let detail = match error {
-            // The typed registration's own text may quote the config; the
-            // detail its author gave cannot.
-            StoredResourceActivationError::Register(source) => match source {
-                RegistrarError::Register { source, .. } if let Some(detail) = source.detail() => {
-                    format!("{error}: {detail} ({})", source.code())
-                },
-                _ => format!("{error} ({})", source.code()),
-            },
-            _ => error.to_string(),
-        };
         Self {
-            detail: detail.into(),
+            detail: error.disclosed().into(),
             code: error.code(),
             retry: if error.is_retryable() {
                 Retry::After(error.retry_hint().and_then(|hint| hint.after))
@@ -132,6 +121,7 @@ impl RowRefusal {
 #[cfg(test)]
 mod tests {
     use nebula_credential::CredentialSlotResolveError;
+    use nebula_resource::RegistrarError;
 
     use super::*;
 

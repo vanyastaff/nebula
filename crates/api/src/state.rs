@@ -1357,7 +1357,7 @@ impl AppState {
     }
 
     /// Attach the **read-only** resource runtime-status port backing
-    /// `GET .../resources/{res}/status`.
+    /// `GET .../resources/{res}/status` and `.../status/failures`.
     ///
     /// Projects a live resource's lifecycle phase in api-safe types — it
     /// observes a phase and cannot mutate a resource (no

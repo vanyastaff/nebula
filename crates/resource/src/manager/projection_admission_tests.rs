@@ -611,7 +611,7 @@ async fn until_accepting_follows_a_row_out_of_initializing() {
     row.set_phase(ResourcePhase::Initializing);
     let revoked = wait(None);
     tokio::task::yield_now().await;
-    row.taint();
+    row.taint("auth");
     let error = revoked
         .await
         .expect("waiter task")

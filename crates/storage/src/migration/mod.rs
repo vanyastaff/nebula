@@ -1276,6 +1276,14 @@ mod tests {
     /// `NULL`. A retained claim of an earlier unknown outcome is not touched:
     /// it still waits for its reconciliation. A build that predates 0017
     /// refuses the schema, so none can overlook the gate.
+    ///
+    /// 0018 adds the nullable `failure_reason`, `failure_slot` and
+    /// `failure_message` to `resource_status_snapshots`. Every admitted prefix
+    /// reaches 0017 first; the new checks hold for `NULL`, which is what an
+    /// existing snapshot reads as: its worker gave no reason. Snapshots are
+    /// diagnostic and live as long as their worker's heartbeat, so no admitted
+    /// state changes. A build that predates 0018 refuses the schema as with
+    /// every new head.
     #[test]
     fn new_catalog_head_requires_explicit_admission_policy_review() {
         use crate::migration_catalog::REVIEWED_HEAD;

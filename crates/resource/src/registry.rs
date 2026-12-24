@@ -109,9 +109,13 @@ pub(crate) trait ManagedHandle: Send + Sync + 'static {
     ///
     /// `Manager::revoke_slot` takes a `ResourceKey`, not a generic `R`, so
     /// it taints through the erased registry view. Forwards to
-    /// `ManagedResource::taint`, which sets the same flag the typed
-    /// `acquire_*` funnel checks.
-    fn taint(&self);
+    /// `ManagedResource::taint`, which sets what the typed `acquire_*`
+    /// funnel checks: the `slot` whose credential was revoked.
+    fn taint(&self, slot: &str);
+
+    /// The slot whose credential was revoked; `None` while the row is not
+    /// tainted.
+    fn revoked_slot(&self) -> Option<&str>;
 
     /// Whether credential revoke already fenced this row's refresh admission.
     fn is_tainted(&self) -> bool;
@@ -414,8 +418,12 @@ where
         ManagedResource::topology_tag(self)
     }
 
-    fn taint(&self) {
-        ManagedResource::taint(self);
+    fn taint(&self, slot: &str) {
+        ManagedResource::taint(self, slot);
+    }
+
+    fn revoked_slot(&self) -> Option<&str> {
+        self.revoked_slot.get().map(String::as_str)
     }
 
     fn bump_revoke_epoch(&self) {
@@ -665,11 +673,12 @@ impl ManagedResourceView {
         self.managed.credential_suspension()
     }
 
-    /// Returns whether a bound credential was revoked or deleted. Such a row
-    /// refuses every acquire for good, whatever its [`phase`](Self::phase);
-    /// only registering it again replaces it.
-    pub fn credential_revoked(&self) -> bool {
-        self.managed.is_tainted()
+    /// Returns the slot whose credential was revoked or deleted, the first
+    /// one if several were. Such a row refuses every acquire for good,
+    /// whatever its [`phase`](Self::phase); only registering it again replaces
+    /// it.
+    pub fn revoked_credential_slot(&self) -> Option<&str> {
+        self.managed.revoked_slot()
     }
 
     /// Returns where the credential installed in `slot` was read: its
@@ -708,7 +717,7 @@ impl std::fmt::Debug for ManagedResourceView {
             .field("topology_tag", &self.topology_tag())
             .field("admission_phase", &self.admission_phase())
             .field("credential_suspension", &self.credential_suspension())
-            .field("credential_revoked", &self.credential_revoked())
+            .field("revoked_credential_slot", &self.revoked_credential_slot())
             .field("rate_limit_profile", &self.rate_limit_profile())
             .field(
                 "credential_admission_profile",

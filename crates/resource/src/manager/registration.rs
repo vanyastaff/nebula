@@ -363,7 +363,7 @@ impl Manager {
             phase_changed: Notify::new(),
             recovery_gate,
             rate_limiter,
-            tainted: std::sync::atomic::AtomicBool::new(false),
+            revoked_slot: std::sync::OnceLock::new(),
             admission: Arc::new(crate::runtime::admission::AdmissionCell::new(
                 self.cancel.child_token(),
             )),
