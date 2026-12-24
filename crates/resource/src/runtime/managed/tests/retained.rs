@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 use arc_swap::ArcSwap;
@@ -218,7 +218,7 @@ fn managed_with_workers(
         generation: AtomicU64::new(0),
         status: ArcSwap::from_pointee(ResourceStatus::ready()),
         recovery_gate: None,
-        tainted: AtomicBool::new(false),
+        revoked_slot: std::sync::OnceLock::new(),
         admission: Default::default(),
         in_flight: Arc::new((AtomicU64::new(0), Notify::new())),
         maintenance_sweeps: AtomicU64::new(0),

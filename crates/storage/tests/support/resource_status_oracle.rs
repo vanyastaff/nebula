@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use nebula_storage_port::Scope;
 use nebula_storage_port::dto::{
-    LiveResourceStatus, ResourceRow, ResourceStatusPhase, ResourceStatusSnapshot, StatusWorkerId,
+    LiveResourceStatus, MAX_FAILURE_MESSAGE_BYTES, MAX_FAILURE_SLOT_BYTES, ResourceFailureReason,
+    ResourceRow, ResourceStatusFailure, ResourceStatusPhase, ResourceStatusSnapshot,
+    StatusWorkerId,
 };
 use nebula_storage_port::store::{ResourceStatusStore, ResourceStore};
 
@@ -80,6 +82,7 @@ fn snapshot(
         healthy: phase == ResourceStatusPhase::Ready,
         accepting: true,
         row_version,
+        failure: None,
     }
 }
 
@@ -183,6 +186,7 @@ pub(crate) async fn publish_replaces_previous_view(store: impl ResourceStatusSto
         healthy: false,
         accepting: false,
         row_version: 2,
+        failure: None,
     };
     store
         .publish(&scope(), &alpha, &replacement)
@@ -369,6 +373,7 @@ pub(crate) async fn values_round_trip(store: impl ResourceStatusStore) {
                 healthy,
                 accepting,
                 row_version,
+                failure: None,
             };
             store
                 .publish(&scope(), &alpha, &published)
@@ -394,6 +399,40 @@ pub(crate) async fn values_round_trip(store: impl ResourceStatusStore) {
     );
 }
 
+pub(crate) async fn a_failure_is_kept_until_the_next_view(store: impl ResourceStatusStore) {
+    let alpha = worker("worker-alpha");
+    store.heartbeat(&alpha, LIVE_TTL).await.expect("heartbeat");
+    let failed = snapshot(RESOURCE, ResourceStatusPhase::Failed, 1);
+    let mut views: Vec<ResourceStatusSnapshot> = ResourceFailureReason::ALL
+        .into_iter()
+        .flat_map(|reason| {
+            // The longest values a failure can have, two bytes a letter.
+            let longest = ResourceStatusFailure::new(reason, "ж".repeat(MAX_FAILURE_MESSAGE_BYTES))
+                .in_slot("ж".repeat(MAX_FAILURE_SLOT_BYTES / 2));
+            assert_eq!(longest.message().len(), MAX_FAILURE_MESSAGE_BYTES);
+            assert_eq!(longest.slot().map(str::len), Some(MAX_FAILURE_SLOT_BYTES));
+            [longest, ResourceStatusFailure::new(reason, "")]
+        })
+        .map(|failure| ResourceStatusSnapshot {
+            failure: Some(failure),
+            ..failed.clone()
+        })
+        .collect();
+    // A worker that gives no reason, and one that serves again: neither keeps
+    // the reason of the view before it.
+    views.insert(1, failed);
+    views.push(snapshot(RESOURCE, ResourceStatusPhase::Ready, 1));
+    for view in views {
+        store
+            .publish(&scope(), &alpha, &view)
+            .await
+            .expect("publish");
+        let statuses = live(&store, &scope()).await;
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].snapshot, view);
+    }
+}
+
 macro_rules! resource_status_conformance_suite {
     ($factory:expr) => {
         resource_status_conformance_suite!(@cases $factory;
@@ -404,7 +443,8 @@ macro_rules! resource_status_conformance_suite {
             withdraw_removes_one_view,
             withdraw_worker_removes_everything,
             snapshot_without_heartbeat_is_not_live,
-            values_round_trip;
+            values_round_trip,
+            a_failure_is_kept_until_the_next_view;
             expired_heartbeat_hides_snapshots,
             long_dead_heartbeat_is_pruned_with_its_snapshots
         );

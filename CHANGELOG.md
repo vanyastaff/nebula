@@ -465,6 +465,15 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A failed resource says why.**
+  `GET /orgs/{org}/workspaces/{ws}/resources/{res}/status/failures` answers with
+  what has to happen before the resource can serve again: `credential_missing`,
+  `credential_login_required`, `credential_busy`, `credential_unusable`,
+  `settings_refused`, `temporary` or `installation`, with the credential slot it
+  is about, a text to show and the number of workers that report it. It needs
+  `resources:read`, as the status does. The worker publishes the reason with the
+  status (migration 0018).
+
 - **The settings of a stored resource can be read back to edit them.**
   `GET /orgs/{org}/workspaces/{ws}/resources/{res}/config` answers with what an
   update takes: the config, credential bindings, topology, resilience override
@@ -630,7 +639,7 @@ changes are expected between minor releases — call them out here.
   healthy too. Both are now `failed`, within about 40 seconds and without a run.
   The other way round, a resource that a run had found waiting for a new login
   stayed `failed` after the login until the next run; it is `ready` again on its
-  own now. `ManagedResourceView::credential_revoked` and
+  own now. `ManagedResourceView::revoked_credential_slot` and
   `ResourceHealthSnapshot::credential_revoked` say so to a host.
 
 - **A pooled resource can hold credentials.** `Pooled` asked its resource to be

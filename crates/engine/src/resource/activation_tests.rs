@@ -2195,6 +2195,20 @@ fn reported(fixture: &Fixture) -> (&'static str, bool, bool) {
     (status.phase.as_str(), status.healthy, status.accepting)
 }
 
+/// `(reason, slot)` of the failure this worker publishes for its only row.
+#[cfg(feature = "rotation")]
+fn reported_failure(fixture: &Fixture) -> Option<(&'static str, Option<String>)> {
+    let view = crate::resource_status::ResourceStatusView::of(&fixture.activator, &fixture.manager);
+    let (_, status) = view.live.into_iter().next().expect("one row is reported");
+    let failure = status.failure?;
+    Some((failure.reason().as_str(), failure.slot().map(str::to_owned)))
+}
+
+#[cfg(feature = "rotation")]
+fn auth_slot(reason: &'static str) -> Option<(&'static str, Option<String>)> {
+    Some((reason, Some(AUTH_SLOT.to_owned())))
+}
+
 /// Lets the fan-out reread every credential once more. Run on a paused clock.
 #[cfg(feature = "rotation")]
 async fn next_fanout_scan() {
@@ -2210,17 +2224,23 @@ const FAILED: (&str, bool, bool) = ("failed", false, false);
 /// the fan-out finds that its credential was deleted or denies use.
 #[cfg(feature = "rotation")]
 #[rstest::rstest]
-#[case::deleted(CredentialSlotResolveError::Revoked, FAILED)]
-#[case::needs_a_new_login(CredentialSlotResolveError::ReauthRequired, READY)]
+#[case::deleted(CredentialSlotResolveError::Revoked, "credential_missing", FAILED)]
+#[case::needs_a_new_login(
+    CredentialSlotResolveError::ReauthRequired,
+    "credential_login_required",
+    READY
+)]
 #[case::operation_unfinished(
     CredentialSlotResolveError::OperationBlocked {
         operation: nebula_credential::CredentialOperationKind::Revoke,
     },
+    "credential_busy",
     READY
 )]
 #[tokio::test(start_paused = true)]
 async fn an_idle_row_is_not_ready_while_its_credential_denies_use(
     #[case] denial: CredentialSlotResolveError,
+    #[case] reason: &'static str,
     #[case] once_usable_again: (&'static str, bool, bool),
 ) {
     let mut fixture = Fixture::new();
@@ -2232,10 +2252,49 @@ async fn an_idle_row_is_not_ready_while_its_credential_denies_use(
     fixture.resolver.answer(Err(denial));
     next_fanout_scan().await;
     assert_eq!(reported(&fixture), FAILED);
+    assert_eq!(reported_failure(&fixture), auth_slot(reason));
 
     fixture.resolver.answer(Ok((1, 1)));
     next_fanout_scan().await;
     assert_eq!(reported(&fixture), once_usable_again);
+    let still_failed = once_usable_again == FAILED;
+    assert_eq!(
+        reported_failure(&fixture),
+        auth_slot(reason).filter(|_| still_failed)
+    );
+}
+
+/// What an activation recorded and what the registry row says about the same
+/// credential are one failure, so two workers that met it differently do not
+/// look like two problems.
+#[cfg(feature = "rotation")]
+#[rstest::rstest]
+#[case(CredentialSlotResolveError::Revoked)]
+#[case(CredentialSlotResolveError::ReauthRequired)]
+#[case(CredentialSlotResolveError::OperationBlocked {
+    operation: nebula_credential::CredentialOperationKind::Refresh,
+})]
+#[tokio::test(start_paused = true)]
+async fn a_denial_reads_the_same_whoever_met_it(#[case] denial: CredentialSlotResolveError) {
+    let failure = |fixture: &Fixture| {
+        let view =
+            crate::resource_status::ResourceStatusView::of(&fixture.activator, &fixture.manager);
+        view.live.into_iter().next().unwrap().1.failure.unwrap()
+    };
+
+    let mut registered = Fixture::new();
+    let _driver = registered.start_fanout();
+    let (resource_id, key) = slotted_row(&registered).await;
+    registered.activate(resource_id, &key).await.unwrap();
+    registered.resolver.answer(Err(denial));
+    next_fanout_scan().await;
+
+    let never_registered = Fixture::new();
+    let (resource_id, key) = slotted_row(&never_registered).await;
+    never_registered.resolver.answer(Err(denial));
+    assert!(never_registered.activate(resource_id, &key).await.is_err());
+
+    assert_eq!(failure(&registered), failure(&never_registered));
 }
 
 /// The turn that met the denial failed, but the registration was kept: once
@@ -2253,6 +2312,10 @@ async fn a_denial_an_activation_met_ends_with_the_denial() {
         .answer(Err(CredentialSlotResolveError::ReauthRequired));
     assert!(fixture.activate(resource_id, &key).await.is_err());
     assert_eq!(reported(&fixture), FAILED);
+    assert_eq!(
+        reported_failure(&fixture),
+        auth_slot("credential_login_required")
+    );
     next_fanout_scan().await;
     assert_eq!(
         reported(&fixture),

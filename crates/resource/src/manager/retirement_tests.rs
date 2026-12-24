@@ -80,7 +80,10 @@ impl ManagedHandle for DeferredRetirementHandle {
         TopologyTag::Resident
     }
 
-    fn taint(&self) {}
+    fn taint(&self, _slot: &str) {}
+    fn revoked_slot(&self) -> Option<&str> {
+        None
+    }
     fn is_tainted(&self) -> bool {
         false
     }

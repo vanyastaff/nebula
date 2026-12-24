@@ -10,7 +10,8 @@
 //! `EngineControlDispatch::dispatch_terminate`, control-queue terminate dispatch / cooperative cancel) —
 //! it is no longer a stub. The resource catalog surface
 //! (`resource::{list,get,create,update,delete}_resource` +
-//! `resource::get_resource_config` + `resource::get_resource_status`) is likewise fully implemented:
+//! `resource::get_resource_config` + `resource::get_resource_status` +
+//! `resource::get_resource_failures`) is likewise fully implemented:
 //! config-CRUD + CAS + a read-only runtime-status projection (resource runtime status) —
 //! it is no longer a stub. `execution::restart_execution` is still
 //! stubbed (501) and carries `#[deprecated]` so the OpenAPI spec flags it
@@ -142,8 +143,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         // the READ-ONLY runtime-status projection. Resource lifecycle
         // (acquire/release/drain/reload) is engine-owned and deliberately
         // NOT exposed over HTTP (INTEGRATION_MODEL integration seam.1):
-        // `{res}/config` and `{res}/status` are the only `{res}/...`
-        // sub-routes, and both are a GET only — there is intentionally no
+        // `{res}/config`, `{res}/status` and `{res}/status/failures` are the
+        // only `{res}/...` sub-routes, each a GET only — there is
+        // intentionally no
         // acquire/release/drain route. The settings take the permission to
         // write, because they are for the form that writes them back.
         .routes(access::protected(
@@ -161,6 +163,10 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(access::protected(
             Permission::ResourceRead,
             routes!(resource::get_resource_status),
+        ))
+        .routes(access::protected(
+            Permission::ResourceRead,
+            routes!(resource::get_resource_failures),
         ))
         .routes(access::protected(
             Permission::ResourceWrite,

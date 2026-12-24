@@ -149,8 +149,8 @@ pub use resource_fanout::{
     WorkflowTriggerConsumerCodecError, WorkflowTriggerTarget,
 };
 pub use resource_status::{
-    DEFAULT_STATUS_PUBLISH_INTERVAL, EngineResourceStatus, ResourceRuntimeStatus,
-    ResourceStatusError, ResourceStatusPublisher, StoredResourceStatus,
+    DEFAULT_STATUS_PUBLISH_INTERVAL, EngineResourceStatus, ResourceRuntimeFailure,
+    ResourceRuntimeStatus, ResourceStatusError, ResourceStatusPublisher, StoredResourceStatus,
 };
 pub use result::ExecutionResult;
 pub use revision_catalog::{

@@ -62,7 +62,11 @@ use nebula_resource::{
     RegisterRequest, RegistrarError, ResourceActivatorRegistry, ResourceConfigInput, SlotBinding,
     SlotIdentity,
 };
-use nebula_storage_port::{Scope, StorageError, dto::ResourceRow, store::ResourceStore};
+use nebula_storage_port::{
+    Scope, StorageError,
+    dto::{ResourceRow, ResourceStatusFailure},
+    store::ResourceStore,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Default upper bound on one row activation (storage read, credential
@@ -303,6 +307,8 @@ pub enum RowState {
         resource_id: ResourceId,
         /// Stored version that failed to activate.
         version: u64,
+        /// Why it failed.
+        failure: ResourceStatusFailure,
         /// Registration of that same version, kept but suspended because a
         /// bound credential denied use. The rotation fan-out reopens it once
         /// the credential is usable again, with no activation in between, so
@@ -406,9 +412,10 @@ impl TrackedRow {
     }
 
     /// Records that activating stored version `version` failed with `error`.
-    const fn fail(&mut self, version: u64, error: &StoredResourceActivationError) {
+    fn fail(&mut self, version: u64, error: &StoredResourceActivationError) {
         self.failure = Some(RowFailure {
             version,
+            shown: error.status_failure(),
             credential_denied: matches!(
                 error,
                 StoredResourceActivationError::Credential { source, .. }
@@ -419,10 +426,12 @@ impl TrackedRow {
 }
 
 /// Why a row's last activation left it without a usable registration.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct RowFailure {
     /// Stored version that failed to activate.
     version: u64,
+    /// What the row's status says about it.
+    shown: ResourceStatusFailure,
     /// A bound credential denied use at its current material, which it may
     /// allow again without another activation.
     credential_denied: bool,
@@ -612,11 +621,12 @@ impl StoredResourceActivator {
                         resource_id: *resource_id,
                     });
                 };
-                if let Some(failure) = guard.failure {
+                if let Some(failure) = &guard.failure {
                     return Some(RowState::Failed {
                         scope: scope.clone(),
                         resource_id: *resource_id,
                         version: failure.version,
+                        failure: failure.shown.clone(),
                         suspended: guard
                             .active
                             .as_ref()
@@ -1656,7 +1666,7 @@ async fn observe_binding(
 }
 
 /// How a credential resolution failure bears on the row that uses it.
-enum CredentialClass {
+pub(super) enum CredentialClass {
     /// Only for now (the store or source unavailable, a refresh still in
     /// flight, the call cancelled): the row is kept as it is. A refresh in
     /// flight must not retire the registration that serves the credential.
@@ -1669,7 +1679,7 @@ enum CredentialClass {
 }
 
 /// The one classification both the re-check and the registration use.
-const fn classify(error: &CredentialSlotResolveError) -> CredentialClass {
+pub(super) const fn classify(error: &CredentialSlotResolveError) -> CredentialClass {
     match error {
         CredentialSlotResolveError::Unavailable
         | CredentialSlotResolveError::RefreshInFlight { .. }

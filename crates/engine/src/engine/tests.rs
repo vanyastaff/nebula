@@ -7474,6 +7474,7 @@ async fn status_publisher_writes_changes_only_and_withdraws_retired_rows() {
             healthy: true,
             accepting: true,
             row_version: 0,
+            failure: None,
         },
     );
     publisher.tick(&engine, &mut published).await;

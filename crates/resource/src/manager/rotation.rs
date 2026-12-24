@@ -1754,7 +1754,7 @@ impl Manager {
         // function is not `async`, so the store has already happened by the
         // time control returns and a subsequently-dropped drain-tail timeout
         // future cannot un-apply it.
-        managed.taint();
+        managed.taint(slot);
         // Phase-1 revoke-epoch bump, in the *same* synchronous pre-`.await`
         // step as the taint, so the pooled return-to-idle paths fence any
         // instance authenticated with the now-revoked credential before the

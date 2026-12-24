@@ -1,4 +1,5 @@
 use nebula_resource::state::ResourcePhase;
+use nebula_storage_port::dto::ResourceFailureReason;
 
 use super::*;
 
@@ -16,8 +17,21 @@ fn live(
             healthy,
             accepting,
             row_version: 1,
+            failure: None,
         },
     }
+}
+
+fn needs_a_login() -> ResourceStatusFailure {
+    ResourceStatusFailure::new(ResourceFailureReason::CredentialLoginRequired, "log in")
+        .in_slot("auth")
+}
+
+/// A worker that cannot serve the row, for `failure`.
+fn failed(worker: &str, failure: Option<ResourceStatusFailure>) -> LiveResourceStatus {
+    let mut status = live(worker, ResourceStatusPhase::Failed, false, false);
+    status.snapshot.failure = failure;
+    status
 }
 
 #[test]
@@ -57,6 +71,30 @@ fn aggregate_reports_the_least_healthy_phase_across_workers() {
 }
 
 #[test]
+fn equal_failures_are_one_with_the_number_of_workers() {
+    let storage = ResourceStatusFailure::new(ResourceFailureReason::Temporary, "storage");
+    let status = aggregate(&[
+        failed("a", Some(needs_a_login())),
+        live("b", ResourceStatusPhase::Ready, true, true),
+        failed("c", None),
+        failed("d", Some(storage.clone())),
+        failed("e", Some(needs_a_login())),
+    ])
+    .expect("workers report the row");
+    assert_eq!(status.phase, "failed");
+    assert_eq!(
+        status.failures,
+        [(Some(needs_a_login()), 2), (None, 1), (Some(storage), 1)]
+            .map(|(failure, workers)| ResourceRuntimeFailure { failure, workers }),
+        "a worker that gives no reason still counts as one that failed"
+    );
+
+    let serving = aggregate(&[live("a", ResourceStatusPhase::Ready, true, true)])
+        .expect("a worker serves the row");
+    assert_eq!(serving.failures, []);
+}
+
+#[test]
 fn every_persisted_phase_has_a_severity() {
     for phase in ResourceStatusPhase::ALL {
         assert!(
@@ -76,18 +114,28 @@ fn projection_matches_canonical_display_and_phase_predicates() {
         ResourcePhase::ShuttingDown,
         ResourcePhase::Failed,
     ] {
-        let (persisted, healthy, accepting) = project(phase, false);
+        let status = project(phase, None);
         assert_eq!(
-            persisted.as_str(),
+            status.phase.as_str(),
             phase.to_string(),
             "persisted token must equal nebula-resource's Display for {phase:?}"
         );
-        assert_eq!(healthy, matches!(phase, ResourcePhase::Ready));
-        assert_eq!(accepting, phase.is_accepting());
+        assert_eq!(status.healthy, matches!(phase, ResourcePhase::Ready));
+        assert_eq!(status.accepting, phase.is_accepting());
+        assert_eq!(
+            status.failure.is_some(),
+            matches!(phase, ResourcePhase::Failed),
+            "a failed row says why, and no other does ({phase:?})"
+        );
 
         assert_eq!(
-            project(phase, true),
-            (ResourceStatusPhase::Failed, false, false),
+            project(phase, Some(needs_a_login())),
+            RowStatus {
+                phase: ResourceStatusPhase::Failed,
+                healthy: false,
+                accepting: false,
+                failure: Some(needs_a_login()),
+            },
             "a row its credential keeps from serving is neither ready nor healthy ({phase:?})"
         );
     }
@@ -124,6 +172,7 @@ async fn stored_status_reads_what_live_workers_published_and_forgets_withdrawn_o
                     healthy,
                     accepting: healthy,
                     row_version: 3,
+                    failure: None,
                 },
             )
             .await

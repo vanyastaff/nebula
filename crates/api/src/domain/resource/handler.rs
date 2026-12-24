@@ -34,14 +34,17 @@ use axum::{
     http::StatusCode,
 };
 use nebula_core::{Principal, ResourceId, TenantContext};
-use nebula_engine::{RegistrarError, WithheldReason};
+use nebula_engine::{
+    RegistrarError, ResourceRuntimeFailure, ResourceRuntimeStatus, WithheldReason,
+};
 use nebula_storage_port::{Scope, dto::ResourceRow, store::ResourceStore};
 
 use crate::{
     domain::{
         resource::dto::{
             CreateResourceRequest, CreateResourceResponse, ListResourcesResponse,
-            ResourceConfigResponse, ResourcePhase, ResourceStatusDto, ResourceSummary,
+            ResourceConfigResponse, ResourceFailure, ResourceFailureReason,
+            ResourceFailuresResponse, ResourcePhase, ResourceStatusDto, ResourceSummary,
             UpdateResourceRequest, UpdateResourceResponse, WithheldConfigReason,
             WithheldConfigValue,
         },
@@ -152,6 +155,37 @@ fn phase_from_seam(phase: &str) -> ResourcePhase {
         "shutting_down" => ResourcePhase::ShuttingDown,
         "failed" => ResourcePhase::Failed,
         _ => ResourcePhase::Unknown,
+    }
+}
+
+/// Maps one failure of the engine's status seam to the contract. A worker that
+/// gave no reason, and a reason this build does not name, are `unknown`: never
+/// left out, so a failed resource always has a failure to show.
+fn failure_from_seam(reported: ResourceRuntimeFailure) -> ResourceFailure {
+    use nebula_storage_port::dto::ResourceFailureReason as Reported;
+    let ResourceRuntimeFailure { failure, workers } = reported;
+    let Some(failure) = failure else {
+        return ResourceFailure {
+            reason: ResourceFailureReason::Unknown,
+            slot: None,
+            message: "the worker did not say why".to_owned(),
+            workers,
+        };
+    };
+    ResourceFailure {
+        reason: match failure.reason() {
+            Reported::CredentialMissing => ResourceFailureReason::CredentialMissing,
+            Reported::CredentialLoginRequired => ResourceFailureReason::CredentialLoginRequired,
+            Reported::CredentialBusy => ResourceFailureReason::CredentialBusy,
+            Reported::CredentialUnusable => ResourceFailureReason::CredentialUnusable,
+            Reported::SettingsRefused => ResourceFailureReason::SettingsRefused,
+            Reported::Temporary => ResourceFailureReason::Temporary,
+            Reported::Installation => ResourceFailureReason::Installation,
+            _ => ResourceFailureReason::Unknown,
+        },
+        slot: failure.slot().map(str::to_owned),
+        message: failure.message().to_owned(),
+        workers,
     }
 }
 
@@ -874,6 +908,61 @@ pub async fn delete_resource(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The runtime status of a resource the caller's workspace owns, with the
+/// resource's canonical id: the one way a status read reaches the status seam.
+///
+/// `None` means that no live worker serves the resource.
+async fn owned_runtime_status(
+    state: &AppState,
+    tenant: &TenantContext,
+    res: &str,
+) -> ApiResult<(String, Option<ResourceRuntimeStatus>)> {
+    let scope = crate::middleware::tenancy::request_scope(tenant)?;
+    let store = state.resource_store.as_ref().ok_or_else(|| {
+        ApiError::ServiceUnavailable("Resource catalog backend not configured".into())
+    })?;
+
+    // Tenant-isolation boundary FIRST (the single audited by-id fetch;
+    // scoped store). A foreign / missing /
+    // soft-deleted / unparsable target collapses to the same 404 —
+    // resolved *before* the status seam is ever consulted, so a status
+    // request can never be an existence/content/status oracle for
+    // another workspace's resource.
+    let row = fetch_owned_resource(&**store, &scope, res).await?;
+
+    // Ownership confirmed. The runtime-status backend is checked only
+    // now (after isolation) so an absent backend reports 503 without
+    // ever revealing whether a *foreign* resource exists.
+    let status_port = state.resource_status.as_ref().ok_or_else(|| {
+        ApiError::ServiceUnavailable("Resource runtime-status backend not configured".into())
+    })?;
+
+    // Canonical `res_<ULID>` echo of the (already isolation-verified)
+    // path id — single shared definition; see `canonical_res_id`.
+    let id = canonical_res_id(res)?;
+
+    // The confirmed row's own id and scope key the status read — never an
+    // attacker-influenced value. `None` = the resource exists as a
+    // definition but no live worker serves it (never activated, retired,
+    // or its workers are gone): a well-defined `inactive` status in a 200
+    // body — NOT a 404 (the config row exists; absence of a *live runtime*
+    // is a status, not a missing resource). An unreadable status backend
+    // is a 503, never a fabricated status. Only workers running the row's
+    // current version count.
+    let status = status_port
+        .runtime_status(&scope, &row.id, row.version)
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                target: "nebula_api::resource",
+                %error,
+                "resource runtime status could not be read"
+            );
+            ApiError::ServiceUnavailable("Resource runtime status is unavailable".into())
+        })?;
+    Ok((id, status))
+}
+
 /// `GET /api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status` —
 /// **read-only** runtime-status projection of one resource.
 ///
@@ -921,7 +1010,7 @@ pub async fn delete_resource(
         ("res" = String, Path, description = "Resource identifier (`res_<ULID>`)."),
     ),
     responses(
-        (status = 200, description = "Read-only runtime status (phase/health only; no raw config). A configured-but-never-activated resource reports an `inactive` phase here, not a 404.", body = ResourceStatusDto),
+        (status = 200, description = "Read-only runtime status (phase/health only; no raw config). A configured-but-never-activated resource reports an `inactive` phase here, not a 404. Why a resource is `failed` is a read of its own, `status/failures`.", body = ResourceStatusDto),
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
         (status = 404, description = "Resource does not exist (also returned for a resource in another workspace, a soft-deleted resource, or an unparsable id — no cross-tenant leak).", body = ProblemDetails),
@@ -934,49 +1023,7 @@ pub async fn get_resource_status(
     Extension(tenant): Extension<TenantContext>,
     Path((_org, _ws, res)): Path<(String, String, String)>,
 ) -> ApiResult<Json<ResourceStatusDto>> {
-    let scope = crate::middleware::tenancy::request_scope(&tenant)?;
-    let store = state.resource_store.as_ref().ok_or_else(|| {
-        ApiError::ServiceUnavailable("Resource catalog backend not configured".into())
-    })?;
-
-    // Tenant-isolation boundary FIRST (the single audited by-id fetch;
-    // scoped store). A foreign / missing /
-    // soft-deleted / unparsable target collapses to the same 404 —
-    // resolved *before* the status seam is ever consulted, so a status
-    // request can never be an existence/content/status oracle for
-    // another workspace's resource.
-    let row = fetch_owned_resource(&**store, &scope, &res).await?;
-
-    // Ownership confirmed. The runtime-status backend is checked only
-    // now (after isolation) so an absent backend reports 503 without
-    // ever revealing whether a *foreign* resource exists.
-    let status_port = state.resource_status.as_ref().ok_or_else(|| {
-        ApiError::ServiceUnavailable("Resource runtime-status backend not configured".into())
-    })?;
-
-    // Canonical `res_<ULID>` echo of the (already isolation-verified)
-    // path id — single shared definition; see `canonical_res_id`.
-    let id = canonical_res_id(&res)?;
-
-    // The confirmed row's own id and scope key the status read — never an
-    // attacker-influenced value. `None` = the resource exists as a
-    // definition but no live worker serves it (never activated, retired,
-    // or its workers are gone): a well-defined `inactive` status in a 200
-    // body — NOT a 404 (the config row exists; absence of a *live runtime*
-    // is a status, not a missing resource). An unreadable status backend
-    // is a 503, never a fabricated status. Only workers running the row's
-    // current version count.
-    let status = status_port
-        .runtime_status(&scope, &row.id, row.version)
-        .await
-        .map_err(|error| {
-            tracing::warn!(
-                target: "nebula_api::resource",
-                %error,
-                "resource runtime status could not be read"
-            );
-            ApiError::ServiceUnavailable("Resource runtime status is unavailable".into())
-        })?;
+    let (id, status) = owned_runtime_status(&state, &tenant, &res).await?;
     let dto = match status {
         Some(s) => ResourceStatusDto {
             id,
@@ -995,6 +1042,54 @@ pub async fn get_resource_status(
     };
 
     Ok(Json(dto))
+}
+
+/// `GET /api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status/failures` —
+/// why a resource is `failed`.
+///
+/// The status says that a resource cannot serve; this says what has to happen
+/// before it can: a new login, another credential, other settings. It is a
+/// read of its own because the response of the status is closed.
+///
+/// Every worker that cannot serve the resource published its own failure, and
+/// equal ones are one entry. The text is the engine's: ids, kinds, slot names,
+/// codes and what the author of the kind wrote for the purpose. It holds no
+/// config and no credential material.
+///
+/// Ownership is checked as for the status, by the same code: a resource of
+/// another workspace is an indistinguishable **404**, and the status backend is
+/// never asked about it. A resource that is not failed, or that no worker
+/// serves, is a **200** with no failures.
+#[utoipa::path(
+    get,
+    path = "/orgs/{org}/workspaces/{ws}/resources/{res}/status/failures",
+    tag = "workspaces.resources",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("res" = String, Path, description = "Resource identifier (`res_<ULID>`)."),
+    ),
+    responses(
+        (status = 200, description = "Why the resource is `failed`, each failure once with the number of workers that report it. No failures when it is in another phase or no worker serves it.", body = ResourceFailuresResponse),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
+        (status = 404, description = "Resource does not exist (also returned for a resource in another workspace, a soft-deleted resource, or an unparsable id — no cross-tenant leak).", body = ProblemDetails),
+        (status = 500, description = "Resource store error.", body = ProblemDetails),
+        (status = 503, description = "Resource catalog backend or the runtime-status backend is not configured or unavailable.", body = ProblemDetails),
+    ),
+)]
+pub async fn get_resource_failures(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, res)): Path<(String, String, String)>,
+) -> ApiResult<Json<ResourceFailuresResponse>> {
+    let (id, status) = owned_runtime_status(&state, &tenant, &res).await?;
+    let failures = status.map(|status| status.failures).unwrap_or_default();
+    Ok(Json(ResourceFailuresResponse {
+        id,
+        failures: failures.into_iter().map(failure_from_seam).collect(),
+    }))
 }
 
 #[cfg(test)]

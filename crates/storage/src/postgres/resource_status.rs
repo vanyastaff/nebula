@@ -17,7 +17,7 @@ use nebula_storage_port::{Scope, StorageError};
 use sqlx::{PgPool, Row as _};
 
 use crate::resource_status::{
-    HEARTBEAT_RETENTION_MS, decode_live, heartbeat_ttl_ms, row_version_to_stored,
+    HEARTBEAT_RETENTION_MS, StoredFailure, decode_live, heartbeat_ttl_ms, row_version_to_stored,
 };
 use crate::sql_error::storage_error;
 
@@ -84,6 +84,7 @@ impl ResourceStatusStore for PgResourceStatusStore {
         snapshot: &ResourceStatusSnapshot,
     ) -> Result<(), StorageError> {
         let row_version = row_version_to_stored(snapshot.row_version)?;
+        let failure = StoredFailure::encode(snapshot.failure.as_ref());
         let mut transaction = self.pool.begin().await.map_err(storage_error)?;
         // Share-lock the live resource, so a concurrent archive serializes
         // with the snapshot (the foreign key proves existence only).
@@ -106,11 +107,14 @@ impl ResourceStatusStore for PgResourceStatusStore {
         }
         sqlx::query(
             "INSERT INTO resource_status_snapshots (org_id, workspace_id, resource_id, \
-             worker_id, phase, healthy, accepting, row_version) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             worker_id, phase, healthy, accepting, row_version, failure_reason, failure_slot, \
+             failure_message) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
              ON CONFLICT (org_id, workspace_id, resource_id, worker_id) DO UPDATE SET \
              phase = EXCLUDED.phase, healthy = EXCLUDED.healthy, \
-             accepting = EXCLUDED.accepting, row_version = EXCLUDED.row_version",
+             accepting = EXCLUDED.accepting, row_version = EXCLUDED.row_version, \
+             failure_reason = EXCLUDED.failure_reason, failure_slot = EXCLUDED.failure_slot, \
+             failure_message = EXCLUDED.failure_message",
         )
         .bind(&scope.org_id)
         .bind(&scope.workspace_id)
@@ -120,6 +124,9 @@ impl ResourceStatusStore for PgResourceStatusStore {
         .bind(snapshot.healthy)
         .bind(snapshot.accepting)
         .bind(row_version)
+        .bind(failure.reason)
+        .bind(failure.slot)
+        .bind(failure.message)
         .execute(&mut *transaction)
         .await
         .map_err(storage_error)?;
@@ -173,7 +180,8 @@ impl ResourceStatusStore for PgResourceStatusStore {
         // bytes, as the other backends do, whatever the database's default
         // collation.
         let rows = sqlx::query(
-            "SELECT s.worker_id, s.phase, s.healthy, s.accepting, s.row_version \
+            "SELECT s.worker_id, s.phase, s.healthy, s.accepting, s.row_version, \
+             s.failure_reason, s.failure_slot, s.failure_message \
              FROM resource_status_snapshots s \
              JOIN resource_status_heartbeats h ON h.worker_id = s.worker_id \
              JOIN resources r ON r.org_id = s.org_id AND r.workspace_id = s.workspace_id \
@@ -197,6 +205,11 @@ impl ResourceStatusStore for PgResourceStatusStore {
                     row.try_get("healthy").map_err(storage_error)?,
                     row.try_get("accepting").map_err(storage_error)?,
                     row.try_get("row_version").map_err(storage_error)?,
+                    StoredFailure {
+                        reason: row.try_get("failure_reason").map_err(storage_error)?,
+                        slot: row.try_get("failure_slot").map_err(storage_error)?,
+                        message: row.try_get("failure_message").map_err(storage_error)?,
+                    },
                 )
             })
             .collect()

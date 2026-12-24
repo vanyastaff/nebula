@@ -150,13 +150,13 @@ fn managed(resource: Mock, config: PoolConfig) -> Arc<ManagedResource<Mock>> {
         generation: AtomicU64::new(0),
         status: ArcSwap::from_pointee(ResourceStatus::ready()),
         recovery_gate: None,
-        tainted: AtomicBool::new(false),
+        revoked_slot: OnceLock::new(),
         admission: Default::default(),
         in_flight: Arc::new((AtomicU64::new(0), Notify::new())),
         maintenance_sweeps: AtomicU64::new(0),
         maintenance: Default::default(),
         credential_reads: None,
-        row_gate: std::sync::OnceLock::new(),
+        row_gate: OnceLock::new(),
         sole_instance: crate::runtime::sole_instance::SoleInstance::default(),
         rate_limiter: crate::rate_limit::ResourceLimiter::detached(),
     })
@@ -608,7 +608,7 @@ async fn a_tainted_row_stops_its_warmup() {
         async move { mr.warmup(&test_ctx()).await }
     });
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    mr.taint();
+    mr.taint("auth");
     let started = tokio::time::Instant::now();
     let warmed = warming.await.unwrap().expect("no hook fault");
     assert!(

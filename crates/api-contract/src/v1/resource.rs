@@ -300,6 +300,7 @@ pub enum ResourcePhase {
     /// credential it uses was deleted or revoked, needs a new login, or waits
     /// for an unfinished operation. The last two end on their own once the
     /// credential is usable again; a deleted or revoked one has to be replaced.
+    /// [`ResourceFailuresResponse`] says which it is.
     Failed,
     /// Unrecognised future engine phase (fail-safe, not fabricated).
     Unknown,
@@ -340,4 +341,73 @@ pub struct ResourceStatusDto {
     /// requires all of them healthy and `accepting` any of them accepting.
     /// `0` for an inactive resource.
     pub instances: u32,
+}
+
+/// `GET /api/v1/orgs/{org}/workspaces/{ws}/resources/{res}/status/failures`
+/// response: why the resource is `failed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ResourceFailuresResponse {
+    /// `res_<ULID>` identifier of the resource the failures are of.
+    pub id: String,
+    /// What the workers that cannot serve the resource say, each failure once.
+    /// Empty when the resource is in any other phase than `failed`.
+    pub failures: Vec<ResourceFailure>,
+}
+
+/// One failure of a resource, and how many workers met it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ResourceFailure {
+    /// What has to happen before the resource can serve again.
+    pub reason: ResourceFailureReason,
+    /// The credential slot the failure is about, if it is about one: the key
+    /// of [`CreateResourceRequest::credential_bindings`].
+    pub slot: Option<String>,
+    /// What went wrong, for a person to read. It may change between releases;
+    /// decide by `reason`.
+    #[cfg_attr(
+        feature = "openapi",
+        schema(example = "credential for slot `auth` needs a new login")
+    )]
+    pub message: String,
+    /// Number of live worker processes that report the failure.
+    pub workers: u32,
+}
+
+/// What has to happen before a failed resource can serve again.
+///
+/// More reasons may be added. One that this build does not know reads as
+/// [`Unknown`](Self::Unknown), and [`ResourceFailure::message`] still says what
+/// went wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ResourceFailureReason {
+    /// A credential slot has no credential to use: none is bound, or the bound
+    /// one was deleted or revoked. Choose another one.
+    CredentialMissing,
+    /// The bound credential needs a new login. The resource serves again after
+    /// it; the resource itself does not change.
+    CredentialLoginRequired,
+    /// An operation on the bound credential has not finished. The resource
+    /// serves again once it has. If the outcome of the operation is unknown, an
+    /// administrator has to settle it.
+    CredentialBusy,
+    /// The bound credential cannot be used in its slot: it is of another type,
+    /// lacks what the slot asks for, or its stored state was refused. Choose
+    /// another one.
+    CredentialUnusable,
+    /// The kind refused the settings of the resource. Change them.
+    SettingsRefused,
+    /// Something that passes, such as a database that did not answer. The next
+    /// execution that uses the resource tries again.
+    Temporary,
+    /// This installation cannot run the resource as it is set up, for example
+    /// because the kind is not installed. Changing the resource does not help.
+    Installation,
+    /// The worker did not say why, or gave a reason this build does not know.
+    #[serde(other)]
+    Unknown,
 }

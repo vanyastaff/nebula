@@ -28,7 +28,8 @@
 //!
 //! Reads are keyed by the row's own `(workspace, org)` scope and id, and the
 //! API consults this seam only after its owned-row check. A snapshot carries
-//! lifecycle state only — never configuration or credential material.
+//! the lifecycle state and why a row failed — never configuration or
+//! credential material.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -41,12 +42,15 @@ use std::{
 
 use nebula_storage_port::{
     Scope, StorageError,
-    dto::{LiveResourceStatus, ResourceStatusPhase, ResourceStatusSnapshot, StatusWorkerId},
+    dto::{
+        LiveResourceStatus, ResourceStatusFailure, ResourceStatusPhase, ResourceStatusSnapshot,
+        StatusWorkerId,
+    },
     store::ResourceStatusStore,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::resource::{ActivatedResource, RowState, StoredResourceActivator};
+use crate::resource::{ActivatedResource, RowState, StoredResourceActivator, failure};
 
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -64,6 +68,19 @@ pub struct ResourceRuntimeStatus {
     /// Number of live workers serving the row; a worker whose activation of
     /// it failed reports the failure in `phase` but is not counted.
     pub instances: u32,
+    /// What the workers that cannot serve the row say, each failure once.
+    /// Empty unless `phase` is `failed`.
+    pub failures: Vec<ResourceRuntimeFailure>,
+}
+
+/// One failure of a stored resource row, and how many workers met it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceRuntimeFailure {
+    /// Why they cannot serve the row; `None` when they did not say, as a
+    /// worker of an older build does not.
+    pub failure: Option<ResourceStatusFailure>,
+    /// Live workers that report it.
+    pub workers: u32,
 }
 
 /// Why a status read could not be answered.
@@ -160,6 +177,22 @@ fn aggregate(live: &[LiveResourceStatus]) -> Option<ResourceRuntimeStatus> {
         .iter()
         .map(|status| status.snapshot.phase)
         .min_by_key(|phase| severity(*phase))?;
+    let mut failures: Vec<ResourceRuntimeFailure> = Vec::new();
+    for LiveResourceStatus { snapshot, .. } in live {
+        if snapshot.phase != ResourceStatusPhase::Failed {
+            continue;
+        }
+        match failures
+            .iter_mut()
+            .find(|known| known.failure == snapshot.failure)
+        {
+            Some(known) => known.workers = known.workers.saturating_add(1),
+            None => failures.push(ResourceRuntimeFailure {
+                failure: snapshot.failure.clone(),
+                workers: 1,
+            }),
+        }
+    }
     Some(ResourceRuntimeStatus {
         phase: worst.as_str(),
         healthy: live.iter().all(|status| status.snapshot.healthy),
@@ -172,7 +205,30 @@ fn aggregate(live: &[LiveResourceStatus]) -> Option<ResourceRuntimeStatus> {
                 .count(),
         )
         .unwrap_or(u32::MAX),
+        failures,
     })
+}
+
+/// What a snapshot says about one registered row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RowStatus {
+    pub(crate) phase: ResourceStatusPhase,
+    pub(crate) healthy: bool,
+    pub(crate) accepting: bool,
+    /// Present exactly when `phase` is `failed`.
+    pub(crate) failure: Option<ResourceStatusFailure>,
+}
+
+impl RowStatus {
+    /// A row that cannot serve because of `failure`.
+    const fn failed(failure: ResourceStatusFailure) -> Self {
+        Self {
+            phase: ResourceStatusPhase::Failed,
+            healthy: false,
+            accepting: false,
+            failure: Some(failure),
+        }
+    }
 }
 
 /// Maps a `nebula_resource` lifecycle phase to the persisted vocabulary and
@@ -181,19 +237,19 @@ fn aggregate(live: &[LiveResourceStatus]) -> Option<ResourceRuntimeStatus> {
 /// `ResourcePhase` is `#[non_exhaustive]`: a variant this build does not
 /// name maps to `unknown` and is conservatively reported not healthy.
 ///
-/// `credential_denied` is whether a bound credential keeps the row from
-/// serving: it was revoked or deleted, needs a new login, or an operation on
-/// it is unfinished. The registration keeps its lifecycle phase then (its
+/// `credential_denied` is why a bound credential keeps the row from serving,
+/// if one does: it was revoked or deleted, needs a new login, or an operation
+/// on it is unfinished. The registration keeps its lifecycle phase then (its
 /// connections may be reused), so the phase alone would call a row `ready`
 /// that refuses every acquire. It is reported as failed, as an activation
 /// that met the same denial reports it.
 pub(crate) fn project(
     phase: nebula_resource::state::ResourcePhase,
-    credential_denied: bool,
-) -> (ResourceStatusPhase, bool, bool) {
+    credential_denied: Option<ResourceStatusFailure>,
+) -> RowStatus {
     use nebula_resource::state::ResourcePhase;
-    if credential_denied {
-        return (ResourceStatusPhase::Failed, false, false);
+    if let Some(denied) = credential_denied {
+        return RowStatus::failed(denied);
     }
     let persisted = match phase {
         ResourcePhase::Initializing => ResourceStatusPhase::Initializing,
@@ -201,14 +257,15 @@ pub(crate) fn project(
         ResourcePhase::Reloading => ResourceStatusPhase::Reloading,
         ResourcePhase::Draining => ResourceStatusPhase::Draining,
         ResourcePhase::ShuttingDown => ResourceStatusPhase::ShuttingDown,
-        ResourcePhase::Failed => ResourceStatusPhase::Failed,
+        ResourcePhase::Failed => return RowStatus::failed(failure::abandoned_in_shutdown()),
         _ => ResourceStatusPhase::Unknown,
     };
-    (
-        persisted,
-        matches!(phase, ResourcePhase::Ready),
-        phase.is_accepting(),
-    )
+    RowStatus {
+        phase: persisted,
+        healthy: matches!(phase, ResourcePhase::Ready),
+        accepting: phase.is_accepting(),
+        failure: None,
+    }
 }
 
 /// Default interval between heartbeats and status diffs.
@@ -282,10 +339,13 @@ impl ResourceStatusView {
                     &activated.slot_identity,
                 )
                 .map(|row| {
-                    project(
-                        row.phase(),
-                        row.credential_revoked() || row.credential_suspension().is_some(),
-                    )
+                    let denied = match row.revoked_credential_slot() {
+                        Some(slot) => Some(failure::credential_revoked(slot)),
+                        None => row
+                            .credential_suspension()
+                            .and_then(|by| failure::credential_suspended(by.slots())),
+                    };
+                    project(row.phase(), denied)
                 })
         };
         for state in activator.row_states() {
@@ -304,17 +364,22 @@ impl ResourceStatusView {
                     scope,
                     resource_id,
                     version,
+                    failure,
                     suspended,
                 } => {
-                    let status = suspended.as_ref().and_then(status_of).unwrap_or((
-                        ResourceStatusPhase::Failed,
-                        false,
-                        false,
-                    ));
+                    let status = suspended
+                        .as_ref()
+                        .and_then(status_of)
+                        .unwrap_or_else(|| RowStatus::failed(failure));
                     (scope, resource_id, version, status)
                 },
             };
-            let (phase, healthy, accepting) = status;
+            let RowStatus {
+                phase,
+                healthy,
+                accepting,
+                failure,
+            } = status;
             view.live.push((
                 scope,
                 ResourceStatusSnapshot {
@@ -323,6 +388,7 @@ impl ResourceStatusView {
                     healthy,
                     accepting,
                     row_version,
+                    failure,
                 },
             ));
         }
@@ -423,6 +489,19 @@ impl ResourceStatusPublisher {
             }
             match self.store.publish(&key.0, &self.worker, &snapshot).await {
                 Ok(()) => {
+                    let known = published.get(&key).map(|known| &known.failure);
+                    if let Some(failure) = &snapshot.failure
+                        && known != Some(&snapshot.failure)
+                    {
+                        tracing::warn!(
+                            target: "nebula_engine::resource_status",
+                            resource_id = %snapshot.resource_id,
+                            row_version = snapshot.row_version,
+                            reason = failure.reason().as_str(),
+                            slot = failure.slot(),
+                            "stored resource cannot serve"
+                        );
+                    }
                     published.insert(key, snapshot);
                 },
                 Err(error) => {
