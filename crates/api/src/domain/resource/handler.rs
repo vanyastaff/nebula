@@ -50,7 +50,7 @@ use crate::{
         },
         shared::PaginationParams,
     },
-    error::{ApiError, ApiResult, ProblemDetails},
+    error::{ApiError, ApiResult, ProblemDetails, ValidationCode, ValidationFieldError},
     extractors::{ApiJson, ApiQuery},
     state::AppState,
 };
@@ -407,10 +407,11 @@ pub async fn get_resource_config(
 /// - unknown `kind` ⇒ **409 Conflict** (closed-allowlist miss; a
 ///   non-retryable caller fault, classified exactly as
 ///   `RegistrarError::UnknownKind`);
-/// - schema / closed-set failure ⇒ **422** with a generic detail. The
-///   validator's raw report can restate submitted field values, so it is
-///   logged server-side and never echoed to the client (no secret echo). The
-///   detail the kind's author gave a refusal is static, so it is added.
+/// - schema / closed-set failure ⇒ **422** that names each refused setting
+///   with a code and a text of the API. The validator's raw report can restate
+///   submitted field values, so it is logged server-side and never echoed to
+///   the client (no secret echo). The detail the kind's author gave a refusal
+///   is static, so it is added.
 fn validate_resource_config(
     state: &AppState,
     kind: &str,
@@ -434,10 +435,21 @@ fn validate_resource_config(
                 "resource config rejected by schema/closed-set validation"
             );
             let refused = format!("resource configuration is invalid for kind `{kind}`");
-            ApiError::Unprocessable(match source.detail() {
-                Some(detail) => format!("{refused}: {detail}"),
-                None => refused,
-            })
+            ApiError::InvalidResourceConfig {
+                detail: match source.detail() {
+                    Some(detail) => format!("{refused}: {detail}"),
+                    None => refused,
+                },
+                errors: source
+                    .schema_errors()
+                    .map(|error| {
+                        let code = ValidationCode::find(error.code())
+                            .unwrap_or(ValidationCode::INVALID_RESOURCE);
+                        let pointer = format!("/config{}", error.path());
+                        ValidationFieldError::field(code.as_str(), code.message(), pointer)
+                    })
+                    .collect(),
+            }
         },
         // `RegistrarError` is `#[non_exhaustive]`. Any future variant
         // means validation did not conclusively succeed, so fail closed

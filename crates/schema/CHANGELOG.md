@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fields take any key.
 - `ValidSchema::prepare_data` returns data as its consumer gets it, without
   validating it.
+- `ValidSchema::declared_part` cuts a place where the schema stops declaring it,
+  so that it can be shown without a key that somebody made up.
 
 ### Added: Conditions in a List Row
 

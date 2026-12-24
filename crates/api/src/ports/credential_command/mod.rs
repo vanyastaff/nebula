@@ -10,7 +10,9 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU64};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use nebula_credential::{AccountName, AllowedHosts};
+use nebula_credential::{
+    AccountName, AllowedHosts, CredentialValidationIssue, CredentialValidationReport,
+};
 use nebula_storage_port::{
     Scope,
     store::{
@@ -25,8 +27,9 @@ use crate::{
         AcquisitionInteraction, ContinueResolveRequest, CreateCredentialRequest,
         ReauthorizeCredentialRequest, ResolveCredentialRequest, UpdateCredentialRequest,
     },
+    error::ValidationCode,
     middleware::auth::AuthenticatedPrincipal,
-    ports::credential_schema::{CredentialValidationCode, CredentialValidationLocation},
+    ports::credential_schema::CredentialValidationLocation,
 };
 
 /// Authenticated public credential intent.
@@ -394,27 +397,24 @@ impl fmt::Debug for CredentialGatewayResult {
 ///
 /// The gateway deliberately carries no validator message, parameters, source
 /// error, or submitted value. The API owns the user-facing copy for each
-/// stable machine code.
+/// stable machine code, and the place names only declared fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialGatewayValidationIssue {
     location: CredentialValidationLocation,
-    code: CredentialValidationCode,
+    code: ValidationCode,
 }
 
 impl CredentialGatewayValidationIssue {
     /// Construct a value-free validation issue in a first-party gateway
     /// adapter.
     #[must_use]
-    pub const fn new(
-        location: CredentialValidationLocation,
-        code: CredentialValidationCode,
-    ) -> Self {
+    pub const fn new(location: CredentialValidationLocation, code: ValidationCode) -> Self {
         Self { location, code }
     }
 
-    /// API-owned RFC 6901 pointer.
+    /// RFC 6901 pointer into the request body.
     #[must_use]
-    pub const fn path(&self) -> &'static str {
+    pub fn path(&self) -> String {
         self.location.pointer()
     }
 
@@ -451,7 +451,7 @@ impl CredentialGatewayValidationReport {
 
     /// Construct a one-issue report.
     #[must_use]
-    pub fn single(location: CredentialValidationLocation, code: CredentialValidationCode) -> Self {
+    pub fn single(location: CredentialValidationLocation, code: ValidationCode) -> Self {
         Self::new(
             CredentialGatewayValidationIssue::new(location, code),
             Vec::new(),
@@ -461,6 +461,26 @@ impl CredentialGatewayValidationReport {
     /// Iterate over every issue in report order.
     pub fn issues(&self) -> impl Iterator<Item = &CredentialGatewayValidationIssue> {
         std::iter::once(&self.first).chain(self.related.iter())
+    }
+}
+
+impl From<&CredentialValidationIssue> for CredentialGatewayValidationIssue {
+    fn from(issue: &CredentialValidationIssue) -> Self {
+        let location = match issue.field() {
+            Some(field) => CredentialValidationLocation::Field(field.to_owned()),
+            None => CredentialValidationLocation::Data,
+        };
+        let code = ValidationCode::find(issue.code()).unwrap_or(ValidationCode::INVALID_CREDENTIAL);
+        Self::new(location, code)
+    }
+}
+
+impl From<&CredentialValidationReport> for CredentialGatewayValidationReport {
+    fn from(report: &CredentialValidationReport) -> Self {
+        Self {
+            first: report.primary().into(),
+            related: report.issues().skip(1).map(Into::into).collect(),
+        }
     }
 }
 

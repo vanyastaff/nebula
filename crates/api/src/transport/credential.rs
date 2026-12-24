@@ -134,7 +134,7 @@ fn map_gateway_err(err: CredentialGatewayError, cred: &str) -> ApiError {
                     crate::error::ValidationFieldError::field(
                         issue.code().to_owned(),
                         issue.message().to_owned(),
-                        issue.path().to_owned(),
+                        issue.path(),
                     )
                 })
                 .collect(),

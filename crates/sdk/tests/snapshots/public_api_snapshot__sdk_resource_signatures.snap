@@ -692,6 +692,7 @@ impl Error {
     pub fn kind(&self) -> &ErrorKind;
     pub fn detail(&self) -> Option<&'static str>;
     pub fn credential_slot(&self) -> Option<&str>;
+    pub fn schema_errors(&self) -> impl Iterator<Item = &ValidationError>;
     pub fn resource_key(&self) -> Option<&ResourceKey>;
     pub fn is_retryable(&self) -> bool;
     pub fn retry_after(&self) -> Option<Duration>;

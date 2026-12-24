@@ -17,8 +17,10 @@
 
 pub mod classify;
 pub mod problem;
+mod validation_code;
 
 pub use problem::{ProblemDetails, ValidationFieldError};
+pub use validation_code::ValidationCode;
 
 use std::num::NonZeroU64;
 
@@ -223,6 +225,16 @@ pub enum ApiError {
         /// its code, the element it is about, the contract it required, what
         /// was found, and how to fix it.
         errors: Vec<nebula_workflow::WorkflowError>,
+    },
+
+    /// The kind of a resource refused its configuration (RFC 9457 **422**).
+    #[classify(category = "validation", code = "API:INVALID_RESOURCE_CONFIG")]
+    #[error("Invalid resource configuration: {detail}")]
+    InvalidResourceConfig {
+        /// Which kind refused it, with the static reason its author gave.
+        detail: String,
+        /// The refused settings, with a pointer into the request body each.
+        errors: Vec<ValidationFieldError>,
     },
 
     /// Exact compilation rejected a workflow; preserve its structured diagnostics.
@@ -597,6 +609,15 @@ impl ApiError {
                 "Unprocessable Entity",
                 Some(message),
             ),
+            Self::InvalidResourceConfig { detail, errors } => {
+                let (status, problem) = standard_problem(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "unprocessable",
+                    "Unprocessable Entity",
+                    Some(detail),
+                );
+                (status, problem.with_errors(errors.clone()))
+            },
             Self::AccountLocked(message) => standard_problem(
                 StatusCode::LOCKED,
                 "account-locked",

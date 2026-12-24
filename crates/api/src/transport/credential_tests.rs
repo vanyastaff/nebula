@@ -4,7 +4,7 @@ use super::*;
 use crate::ports::credential_command::{
     CredentialGatewayValidationIssue, CredentialGatewayValidationReport,
 };
-use crate::ports::credential_schema::{CredentialValidationCode, CredentialValidationLocation};
+use crate::{error::ValidationCode, ports::credential_schema::CredentialValidationLocation};
 use nebula_credential::AccountName;
 use nebula_storage::credential::EnvKeyProvider;
 use nebula_storage::inmem::{
@@ -452,7 +452,7 @@ fn gateway_error_mapping_statuses() {
             CredentialGatewayError::ValidationFailed {
                 report: CredentialGatewayValidationReport::single(
                     CredentialValidationLocation::Data,
-                    CredentialValidationCode::Required,
+                    ValidationCode::REQUIRED,
                 ),
             },
             "cred_x"
@@ -610,7 +610,7 @@ fn gateway_error_contract_cannot_carry_dynamic_reason_payloads() {
             report: CredentialGatewayValidationReport::new(
                 CredentialGatewayValidationIssue::new(
                     CredentialValidationLocation::Data,
-                    CredentialValidationCode::Required,
+                    ValidationCode::REQUIRED,
                 ),
                 Vec::new(),
             ),

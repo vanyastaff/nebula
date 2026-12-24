@@ -166,7 +166,8 @@ runtime proof and must not be used as a properties declaration.
 - `CredentialTenantAuthority`, `CredentialActor`, `CredentialOperation`, and
   `AuthorizationDecision` for injected policy.
 - `CredentialServiceError` with a non-empty, secret-safe `CredentialValidationReport` carrying only
-  RFC 6901 paths and stable codes.
+  RFC 6901 paths and stable codes. An issue of the properties names the refused `field` of the form,
+  never a key that the form does not have.
 
 The service does not expose a store handle or any unscoped read. Runtime construction remains a
 composition concern rather than an integration-author API.

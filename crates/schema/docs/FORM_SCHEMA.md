@@ -663,8 +663,11 @@ it, and activation refuses a workflow with the same list `errors`:
 - A field with an expression, a template or a reference has no value yet. Its
   value is checked when the node runs.
 
-A refused credential or resource does not name the field: its entry is about
-the properties as a whole.
+A refused credential or resource names its fields by a `pointer` into the
+request, `/data/api_key` or `/config/retry/delay_ms`. The rule is then the
+`code`. `detail` never quotes what was submitted, so it has no numbers either:
+the `constraints` of the field have them, and `rules` have the texts of their
+author. `/data` or `/config` alone is the form as a whole.
 
 ## Compatibility
 

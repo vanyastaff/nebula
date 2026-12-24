@@ -541,11 +541,26 @@ async fn preparation_reports_structural_errors_without_input_material() {
         assert_eq!(
             report
                 .issues()
-                .map(|issue| (issue.code(), issue.path()))
+                .map(|issue| (issue.code(), issue.field()))
                 .collect::<Vec<_>>(),
-            [(code, "/token")]
+            [(code, Some("/token"))]
         );
     }
+}
+
+/// A key that the form does not have may be a secret in the wrong place.
+#[test]
+fn a_refused_property_is_named_only_as_far_as_the_form_goes() {
+    let schema = NormalizedProperties::schema().unwrap();
+    let issue = |place: &str| {
+        let place = nebula_schema::ValuePath::from_pointer(place).unwrap();
+        let error = ValidationError::builder("invalid_key").at(place).build();
+        CredentialValidationIssue::property(&schema, &error)
+    };
+    assert_eq!(issue("/token/SECRET_CANARY").field(), Some("/token"));
+    let unknown = issue("/SECRET_CANARY");
+    assert_eq!((unknown.field(), unknown.path()), (None, ""));
+    assert!(!format!("{unknown:?}").contains("SECRET_CANARY"));
 }
 
 #[test]
