@@ -424,9 +424,9 @@ pub mod __private {
     //! unrenamed `serde_json` dependency of its own.
     pub use crate::embed::{
         embedded_record, embedded_text, embedded_union, flatten_into, list_item_record,
-        list_item_union, patch_field, union_payload,
+        list_item_union, narrowed_field, patch_field, union_payload,
     };
-    pub use crate::has_schema::{RecordKeys, choice_schema};
+    pub use crate::has_schema::{Presence, RecordField, RecordKeys, choice_schema};
     pub use crate::key::LiteralFieldKey;
     pub use nebula_validator as validator;
     pub use {serde_json, tracing};

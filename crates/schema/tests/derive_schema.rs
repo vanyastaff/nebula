@@ -893,3 +893,41 @@ fn a_type_that_derives_both_keeps_the_two_sets_of_rules_apart() {
     assert!(form_takes("a") && !value_takes("a"));
     assert!(!form_takes("abcdef") && value_takes("abcdef"));
 }
+
+#[derive(Schema)]
+#[expect(dead_code, reason = "fields are exercised via HasSchema::schema")]
+struct Keys {
+    #[property(display(widget = textarea), input(secret))]
+    private_key: Option<TestSecret>,
+    #[property(display(widget = textarea), validate(items(max = 2), each(non_empty)))]
+    certificates: Vec<String>,
+}
+
+#[test]
+fn a_key_and_a_list_of_texts_have_several_lines() {
+    let schema = Keys::schema().unwrap();
+    let Property::Secret(private_key) = &schema.properties()[0] else {
+        panic!("a secret stays one, whatever its widget");
+    };
+    assert_eq!(private_key.widget, SecretWidget::Multiline);
+
+    let form = serde_json::to_value(schema.form().unwrap()).unwrap();
+    let input = |place: &str| form.pointer(place).cloned().unwrap();
+    assert_eq!(
+        input("/root/fields/0/input"),
+        json!({"type": "secret", "widget": "multiline"})
+    );
+    assert_eq!(input("/root/fields/1/input/widget"), "plain");
+    assert_eq!(input("/root/fields/1/input/item/input/widget"), "multiline");
+
+    // The line breaks are part of the value, the last one too.
+    let data = json!({"certificates": ["-----BEGIN-----\nabc\n-----END-----\n"]});
+    let read = schema
+        .validate(AuthoredValue::from_data(data.clone()).unwrap())
+        .unwrap()
+        .resolve_data()
+        .unwrap()
+        .into_typed::<serde_json::Value>()
+        .unwrap();
+    assert_eq!(read, data);
+}

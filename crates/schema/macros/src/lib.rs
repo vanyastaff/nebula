@@ -84,7 +84,10 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 ///     format, items(..), unique, unique_by(..), each(..), file(..), max_bytes)`;
 ///   - `options(source = Type, depends_on(field, ..))`, where `Type` implements
 ///     `OptionSource`, or `fields(source = Type, depends_on(field, ..))` for a map
-///     whose fields come from a `FieldSource`.
+///     whose fields come from a `FieldSource`;
+///   - `within(name(display(visible_when(C)), input(required_when(C))), ..)` on a
+///     field that holds a struct: conditions of this record on the fields of that
+///     one. They hold together with the field's own ones.
 ///
 ///   `C` is a condition over the record's own fields, for example
 ///   `eq(field(mode), "custom")`, `set(field(address))` or `condition(name)`.

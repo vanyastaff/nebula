@@ -622,6 +622,17 @@ changes are expected between minor releases — call them out here.
   them, with their labels, conditions and rules
   ([authoring](crates/schema/docs/FORM_SCHEMA.md#authoring)).
 
+- **Options that depend on the rest of the form.** A record says with
+  `#[property(within(temperature(display(visible_when(..)))))]` when a field of a
+  struct inside it applies, for example an option that only some models take.
+  Before, a condition could read only the fields next to its own
+  ([authoring](crates/schema/docs/FORM_SCHEMA.md#conditions-on-the-fields-of-a-nested-struct)).
+
+- **Keys and certificates keep their lines.** `display(widget = textarea)` works on
+  a secret and on a list of texts too, so a form can take a private key as it is.
+  The extra root certificates of the `http.api` resource use it: their form had
+  one line for each, which breaks a PEM text.
+
 - **Dates, times and exact numbers in forms.** A `NaiveDate`, `NaiveTime` or
   `DateTime` member of a derived schema is a text that the server checks, and
   `#[property(validate(format = decimal))]` does the same for a `String`, also

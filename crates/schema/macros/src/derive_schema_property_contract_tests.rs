@@ -305,3 +305,15 @@ fn a_choice_refuses_what_only_a_text_or_a_list_has() {
         .replace(' ', "");
     assert!(rendered.contains("CHOICES.is_none()"), "{rendered}");
 }
+
+#[test]
+fn only_a_text_has_several_lines() {
+    for ty in ["u32", "bool", "Vec<u32>", "Vec<Method>", "Method"] {
+        let declaration = format!("struct C {{ #[property(display(widget = textarea))] x: {ty} }}");
+        rejects(&declaration, "applies only to text and secret properties");
+    }
+    rejects(
+        "struct C { #[property(input(secret), display(widget = text))] x: SecretString }",
+        "applies only to non-secret text properties",
+    );
+}

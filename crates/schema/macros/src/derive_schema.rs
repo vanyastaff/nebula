@@ -6,14 +6,14 @@
 use proc_macro2::{Literal, Span, TokenStream as TokenStream2};
 use quote::{quote, quote_spanned};
 use syn::{
-    Data, DataStruct, DeriveInput, Field, Fields, Ident, Token, Type, ext::IdentExt,
+    Data, DataStruct, DeriveInput, Expr, Field, Fields, Ident, Token, Type, ext::IdentExt,
     punctuated::Punctuated, spanned::Spanned,
 };
 
 use crate::{
     attrs::{
-        DefaultLit, FieldAttrs, FileLimits, PropertyExpressionMode, PropertyWidget,
-        RangeUpperBound, RenameRule, SchemaStructAttrs, SerdeAttrs, ValidateAttrs,
+        DefaultLit, FieldAttrs, FileLimits, NestedCondition, PropertyExpressionMode,
+        PropertyWidget, RangeUpperBound, RenameRule, SchemaStructAttrs, SerdeAttrs, ValidateAttrs,
         check_skipped_attributes, reject_field_attributes,
     },
     named_conditions::FieldConditionScope,
@@ -103,6 +103,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     let mut default_checks = Vec::new();
     let mut loaders = Vec::new();
     let mut field_keys: Vec<(String, Span)> = Vec::with_capacity(fields.len());
+    let mut record_fields = Vec::with_capacity(fields.len());
     // Read-aliases (from `#[serde(alias)]`), each tagged with the owning field's
     // canonical key so a reserved-key collision can name the alias as the culprit.
     let mut read_aliases: Vec<AliasUse> = Vec::new();
@@ -137,6 +138,11 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         let kind = classify(&f.ty);
         let key_str = resolve_field_key(field_name, &serde, container_serde.rename_all)?;
         field_keys.push((key_str.clone(), field_name.span()));
+        record_fields.push(record_field(
+            field_name,
+            &key_str,
+            &presence(&kind, &field_attr, &validate),
+        ));
         // Read-aliases are exactly the `#[serde(alias)]` keys — serde deserializes
         // them into this field, so the schema accepting them keeps schema and wire
         // in sync. (A schema-only alias serde would not deserialize is the very
@@ -202,10 +208,40 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         },
         Some(quote! {{
             const __FLATTENED: &[#crate_path::__private::RecordKeys] = &[#(#keys),*];
-            #crate_path::__private::RecordKeys::new(&[#(#own_keys),*], __FLATTENED)
+            #crate_path::__private::RecordKeys::new(
+                &[#(#own_keys),*],
+                &[#(#record_fields),*],
+                __FLATTENED,
+            )
         }}),
         &loaders,
     ))
+}
+
+/// The `Presence` of a field, which decides what `within(..)` may add to it.
+fn presence(kind: &FieldKind, field_attr: &FieldAttrs, validate: &ValidateAttrs) -> TokenStream2 {
+    let crate_path = crate::crate_path();
+    let presence = if !kind.is_optional() || validate.required || field_attr.hidden {
+        quote! { Fixed }
+    } else if field_attr.required_when.is_some() {
+        quote! { RequiredWhen }
+    } else {
+        quote! { Optional }
+    };
+    quote! { #crate_path::__private::Presence::#presence }
+}
+
+/// The entry of a field in the `KEYS` of its record.
+fn record_field(name: &Ident, key: &str, presence: &TokenStream2) -> TokenStream2 {
+    let crate_path = crate::crate_path();
+    let name = name.unraw().to_string();
+    quote! {
+        #crate_path::__private::RecordField {
+            name: #name,
+            key: #key,
+            presence: #presence,
+        }
+    }
 }
 
 /// Refuse a flattened field whose attributes or type say something that a group
@@ -584,15 +620,118 @@ enum NestedPosition<'a> {
     ItemOf(&'a TokenStream2),
 }
 
+/// What a field says about the value of the type it holds.
+struct Nested<'a> {
+    /// Name of the value's builder while the field's own settings are applied.
+    binding: Ident,
+    file_limits: Option<&'a FileLimits>,
+    /// Arguments of `narrowed_field`, one group for each entry of `within(..)`.
+    narrowed: Vec<TokenStream2>,
+}
+
+impl<'a> Nested<'a> {
+    fn new(
+        field_name: &Ident,
+        ty: Option<&Type>,
+        field_attr: &FieldAttrs,
+        validate: &'a ValidateAttrs,
+        conditions: &FieldConditionScope<'_>,
+    ) -> syn::Result<Self> {
+        let narrowed = match ty {
+            _ if field_attr.within.is_empty() => Vec::new(),
+            Some(ty) => field_attr
+                .within
+                .iter()
+                .map(|entry| narrowed_field(ty, entry, conditions))
+                .collect::<syn::Result<_>>()?,
+            None => {
+                return Err(syn::Error::new_spanned(
+                    field_name,
+                    "`within(..)` applies to a struct that derives `Schema`, and to `Option`, \
+                     `Patch` or `Vec` of one",
+                ));
+            },
+        };
+        Ok(Self {
+            binding: Ident::new("__nebula_nested", Span::mixed_site()),
+            file_limits: validate.file.as_ref(),
+            narrowed,
+        })
+    }
+}
+
+/// The key of a nested field and the conditions that this record adds to it.
+///
+/// The conditions read this record, whose fields are declared here. Those of the
+/// nested struct are not, so the generated code looks the name up in its `KEYS`.
+fn narrowed_field(
+    ty: &Type,
+    entry: &NestedCondition,
+    conditions: &FieldConditionScope<'_>,
+) -> syn::Result<TokenStream2> {
+    let crate_path = crate::crate_path();
+    let lower = |condition: &Option<Expr>| {
+        condition.as_ref().map_or_else(
+            || Ok(quote! { ::core::option::Option::None }),
+            |condition| {
+                let rule = conditions.lower(condition)?;
+                Ok::<_, syn::Error>(quote! { ::core::option::Option::Some(#rule) })
+            },
+        )
+    };
+    let visible = lower(&entry.visible_when)?;
+    let required = lower(&entry.required_when)?;
+    let name = entry.field.unraw().to_string();
+    let unknown = format!("the struct has no field `{name}` of its own");
+    let fixed = format!(
+        "`{name}` is always required or always hidden, and a condition cannot change that; \
+         it needs a visible `Option<T>` or `Patch<T>`"
+    );
+    let unguarded = format!(
+        "`{name}` has a `required_when(..)` of its own and would be required while it is hidden; \
+         say `input(required_when(..))` here too"
+    );
+    let hidden_while_required = entry.visible_when.is_some() && entry.required_when.is_none();
+    let refuse_unguarded = hidden_while_required.then(|| {
+        quote_spanned! {entry.field.span()=>
+            #crate_path::__private::Presence::RequiredWhen => ::core::panic!(#unguarded),
+        }
+    });
+    let key = quote_spanned! {entry.field.span()=> {
+        const __KEY: &::core::primitive::str = {
+            let ::core::option::Option::Some(__keys) = <#ty as #crate_path::HasSchema>::KEYS
+            else {
+                ::core::panic!(
+                    "`within(..)` needs a struct with named fields that derives `Schema`"
+                )
+            };
+            let ::core::option::Option::Some(__field) = __keys.field(#name) else {
+                ::core::panic!(#unknown)
+            };
+            match __field.presence {
+                #crate_path::__private::Presence::Fixed => ::core::panic!(#fixed),
+                #refuse_unguarded
+                _ => __field.key,
+            }
+        };
+        __KEY
+    }};
+    Ok(quote! { #key, #visible, #required })
+}
+
 fn nested_field_expr(
     ty: &Type,
     key: &TokenStream2,
-    binding: &Ident,
+    nested: &Nested<'_>,
     field_property: &TokenStream2,
     position: NestedPosition<'_>,
-    file_limits: Option<&FileLimits>,
     crate_path: &TokenStream2,
 ) -> TokenStream2 {
+    let Nested {
+        binding,
+        file_limits,
+        narrowed,
+    } = nested;
     let file_check = file_limits.map(|_| {
         quote_spanned! {ty.span()=>
             const _: () = ::core::assert!(
@@ -632,6 +771,8 @@ fn nested_field_expr(
                 }
                 #crate_path::RootShape::Record(record) => {
                     let #binding = #object;
+                    #( let #binding =
+                        #crate_path::__private::narrowed_field(#binding, #narrowed)?; )*
                     #field_property
                 }
                 #crate_path::RootShape::Union(union) => {
@@ -885,9 +1026,10 @@ fn value_field_expr(
         #crate_path::FieldKey::new(#key_str)?
     };
     let inner = kind.inner();
-    let nested_binding = Ident::new("__nebula_nested_field", Span::mixed_site());
+    let named_type = named_type(inner, field_attr);
 
     ensure_field_attr_combinations(field_name, kind, field_attr, validate)?;
+    let nested = Nested::new(field_name, named_type, field_attr, validate, conditions)?;
 
     let decorate = |base: TokenStream2, shape: FieldShape| -> syn::Result<TokenStream2> {
         let mut property_builder = apply_presentation_decorators(base, field_attr);
@@ -930,7 +1072,6 @@ fn value_field_expr(
         )
     };
 
-    let named_type = named_type(inner, field_attr);
     if let Some(ty) = named_type
         && let Some(setting) = setting_of_choice(field_attr)
     {
@@ -952,13 +1093,7 @@ fn value_field_expr(
         FieldShape::OfType
     };
     let base = base_property_expr(
-        &key,
-        field,
-        inner,
-        field_attr,
-        validate,
-        &nested_binding,
-        crate_path,
+        &key, field, inner, field_attr, validate, &nested, crate_path,
     )?;
     let field_property = decorate(base, shape)?;
     if field_attr.secret {
@@ -979,10 +1114,9 @@ fn value_field_expr(
         nested_field_expr(
             ty,
             &key,
-            &nested_binding,
+            &nested,
             &field_property,
             NestedPosition::Member,
-            validate.file.as_ref(),
             crate_path,
         )
     };
@@ -1274,7 +1408,7 @@ fn base_property_expr(
     inner: &FieldKind,
     field_attr: &FieldAttrs,
     validate: &ValidateAttrs,
-    nested_binding: &Ident,
+    nested: &Nested<'_>,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     if let Some(options) = &field_attr.options {
@@ -1318,7 +1452,10 @@ fn base_property_expr(
         FieldKind::IntegerNumber(ty) => integer_field_expr(ty, key, crate_path),
         FieldKind::FloatNumber(ty) => float_field_expr(ty, key, crate_path),
         FieldKind::List(item_kind) => {
-            list_field_expr(field_name, key_str, item_kind, validate, crate_path)?
+            let multiline = matches!(field_attr.widget, Some(PropertyWidget::Textarea));
+            list_field_expr(
+                field_name, key_str, item_kind, validate, nested, multiline, crate_path,
+            )?
         },
         FieldKind::Optional(_) | FieldKind::Patch(_) => {
             // Cannot nest `Option<Option<T>>`; classify already flattened one layer.
@@ -1327,7 +1464,10 @@ fn base_property_expr(
                 "nested `Option<Option<..>>` is not supported",
             ));
         },
-        FieldKind::UserDefined(_) => quote! { #nested_binding },
+        FieldKind::UserDefined(_) => {
+            let binding = &nested.binding;
+            quote! { #binding }
+        },
         FieldKind::UnsupportedInteger(name) => {
             return Err(syn::Error::new_spanned(
                 field_name,
@@ -1390,9 +1530,14 @@ fn apply_property_widget(
         PropertyWidget::Text if matches!(inner, FieldKind::String) && !secret => {
             Ok(quote! { #property_builder.widget(#crate_path::StringWidget::Plain) })
         },
-        PropertyWidget::Textarea if matches!(inner, FieldKind::String) && !secret => {
+        PropertyWidget::Textarea if secret => {
+            Ok(quote! { #property_builder.widget(#crate_path::SecretWidget::Multiline) })
+        },
+        PropertyWidget::Textarea if matches!(inner, FieldKind::String) => {
             Ok(quote! { #property_builder.widget(#crate_path::StringWidget::Multiline) })
         },
+        // Each item has the several lines, see `list_field_expr`.
+        PropertyWidget::Textarea if is_text_list(inner) => Ok(property_builder),
         PropertyWidget::Password if secret => {
             Ok(quote! { #property_builder.widget(#crate_path::SecretWidget::Plain) })
         },
@@ -1416,8 +1561,12 @@ fn apply_property_widget(
         PropertyWidget::KeyValue if matches!(inner, FieldKind::List(_)) => {
             Ok(quote! { #property_builder.widget(#crate_path::ListWidget::KeyValue) })
         },
-        PropertyWidget::Text | PropertyWidget::Textarea => Err(unsupported(
-            "`display(widget = text|textarea)` applies only to non-secret text properties",
+        PropertyWidget::Text => Err(unsupported(
+            "`display(widget = text)` applies only to non-secret text properties",
+        )),
+        PropertyWidget::Textarea => Err(unsupported(
+            "`display(widget = textarea)` applies only to text and secret properties, and to a \
+             `Vec` of texts",
         )),
         PropertyWidget::Password => Err(unsupported(
             "`display(widget = password)` is presentation only; add `input(secret)` to protect the property",
@@ -1439,6 +1588,11 @@ fn apply_property_widget(
             "`display(widget = list|key_value)` applies only to list properties",
         )),
     }
+}
+
+/// Whether the value is a list of plain texts.
+fn is_text_list(kind: &FieldKind) -> bool {
+    matches!(kind, FieldKind::List(item) if matches!(**item, FieldKind::String))
 }
 
 /// Default stage: apply `input(default = ..)`, a literal lowered per the field
@@ -1763,6 +1917,8 @@ fn list_field_expr(
     key_str: &str,
     item_kind: &FieldKind,
     validate: &ValidateAttrs,
+    nested: &Nested<'_>,
+    multiline: bool,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     let item_key_str = format!("{key_str}_item");
@@ -1776,19 +1932,22 @@ fn list_field_expr(
         #crate_path::FieldKey::new(#item_key_str)?
     };
     let item_expr = match item_kind {
-        FieldKind::String => quote! { #crate_path::Property::string(#item_key) },
+        FieldKind::String => {
+            let multiline =
+                multiline.then(|| quote! { .widget(#crate_path::StringWidget::Multiline) });
+            quote! { #crate_path::Property::string(#item_key) #multiline }
+        },
         FieldKind::Boolean => quote! { #crate_path::Property::boolean(#item_key) },
         FieldKind::IntegerNumber(ty) => integer_field_expr(ty, &item_key, crate_path),
         FieldKind::FloatNumber(ty) => float_field_expr(ty, &item_key, crate_path),
         FieldKind::UserDefined(ty) => {
-            let binding = Ident::new("__nebula_nested_item", Span::mixed_site());
+            let binding = &nested.binding;
             let item = nested_field_expr(
                 ty,
                 &item_key,
-                &binding,
+                nested,
                 &quote! { #binding.into_property() },
                 NestedPosition::ItemOf(&key),
-                validate.file.as_ref(),
                 crate_path,
             );
             return Ok(quote! { #crate_path::Property::list(#key).item(#item) });

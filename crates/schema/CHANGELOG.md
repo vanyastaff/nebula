@@ -57,6 +57,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compile. A key that two of the structs read is a compile error, and a secret in a
   flattened struct is reported as `derive.flattened_secret`.
 
+### Added: Conditions on the Fields of a Nested Struct
+
+- `#[property(within(name(display(visible_when(C)), input(required_when(C))), ..))]`
+  on a field that holds a struct, or an `Option`, `Patch` or `Vec` of one, says when
+  the fields of that struct apply. `C` reads the outer record. Before, only the
+  fields next to it could decide about a field. The stored schema and the form
+  document have the conditions as any other, so neither changes its version.
+
+### Added: Texts of Several Lines
+
+- `#[property(display(widget = textarea))]` on a secret, such as a private key, and
+  on a `Vec<String>`, where it is the input of each item. Before, neither
+  compiled, and a form offered one line that drops the line breaks.
+
 ### Added: Rules Between Fields
 
 - `#[schema(at_least_one(a, b))]`, `exactly_one(..)`, `at_most_one(..)` and

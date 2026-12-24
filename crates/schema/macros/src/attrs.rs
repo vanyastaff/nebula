@@ -1,9 +1,9 @@
 //! Attribute parsers for `#[derive(Schema)]` / `#[derive(EnumSelect)]`.
 //!
 //! `#[property(...)]` is the only attribute of a field: its sections are
-//! `display`, `input`, `validate`, `options` and `fields`. What the Rust type or
-//! serde already says has no key here: the wire name, a skipped field, the list
-//! of values of an enum.
+//! `display`, `input`, `validate`, `options`, `fields` and `within`. What the Rust
+//! type or serde already says has no key here: the wire name, a skipped field, the
+//! list of values of an enum.
 //!
 //! Struct-level `#[schema(...)]` on `#[derive(Schema)]` supports `reserved("...")` and
 //! `condition(name, expression)`.
@@ -49,6 +49,8 @@ pub(crate) struct FieldAttrs {
     /// Where a dynamic record gets its fields, a type that implements
     /// `FieldSource`.
     pub fields: Option<PropertySource>,
+    /// Conditions on the fields of the struct that this field holds.
+    pub within: Vec<NestedCondition>,
 }
 
 impl FieldAttrs {
@@ -65,6 +67,17 @@ pub(crate) struct PropertySource {
     pub source: syn::Path,
     /// Fields of the same record whose values the source reads.
     pub depends_on: Vec<syn::Ident>,
+}
+
+/// One entry of `within(..)`: what a record says about a field of the struct
+/// that one of its own fields holds.
+#[derive(Debug)]
+pub(crate) struct NestedCondition {
+    /// The field by its Rust name in the nested struct.
+    pub field: syn::Ident,
+    /// Conditions over the record around the nested struct.
+    pub visible_when: Option<Expr>,
+    pub required_when: Option<Expr>,
 }
 
 /// Widget tokens accepted by `#[property(display(widget = ...))]`.
@@ -170,6 +183,7 @@ impl FieldAttrs {
             validate: _,
             options,
             fields,
+            within,
         } = PropertyAttrs::from_attrs(attrs)?;
         let PropertyDisplay {
             label,
@@ -203,6 +217,7 @@ impl FieldAttrs {
             default,
             options,
             fields,
+            within: within.unwrap_or_default(),
         })
     }
 }
@@ -270,7 +285,8 @@ impl VariantAttrs {
         let only_display = property.input.is_none()
             && property.validate.is_none()
             && property.options.is_none()
-            && property.fields.is_none();
+            && property.fields.is_none()
+            && property.within.is_none();
         let shown = property.display.unwrap_or_default();
         let supported = only_display
             && (allow_description || shown.description.is_none())
@@ -309,6 +325,7 @@ struct PropertyAttrs {
     validate: Option<ValidateAttrs>,
     options: Option<PropertySource>,
     fields: Option<PropertySource>,
+    within: Option<Vec<NestedCondition>>,
 }
 
 #[derive(Default, Debug)]
@@ -359,6 +376,7 @@ enum PropertySection {
     Validate(ValidateAttrs),
     Options(PropertySource),
     Fields(PropertySource),
+    Within(Vec<NestedCondition>),
 }
 
 impl PropertySection {
@@ -369,6 +387,7 @@ impl PropertySection {
             Self::Validate(section) => set_section(&mut out.validate, section, "validate"),
             Self::Options(section) => set_section(&mut out.options, section, "options"),
             Self::Fields(section) => set_section(&mut out.fields, section, "fields"),
+            Self::Within(section) => set_section(&mut out.within, section, "within"),
         }
     }
 }
@@ -398,10 +417,11 @@ impl Parse for PropertySection {
             "fields" => {
                 PropertySource::parse_section(&content, &name, "FieldSource").map(Self::Fields)
             },
+            "within" => NestedCondition::parse_section(&content, &name).map(Self::Within),
             other => Err(syn::Error::new(
                 name.span(),
                 format!(
-                    "unknown #[property(..)] section `{other}`; expected display(...), input(...), validate(...), options(...), or fields(...)"
+                    "unknown #[property(..)] section `{other}`; expected display(...), input(...), validate(...), options(...), fields(...), or within(...)"
                 ),
             )),
         }
@@ -453,6 +473,88 @@ impl PropertySource {
         })?;
         Ok(Self { source, depends_on })
     }
+}
+
+impl NestedCondition {
+    fn parse_section(input: ParseStream, section: &syn::Ident) -> syn::Result<Vec<Self>> {
+        let entries = Punctuated::<Self, Token![,]>::parse_terminated(input)?;
+        if entries.is_empty() {
+            return Err(syn::Error::new(
+                section.span(),
+                "`within(..)` names at least one field of the nested struct",
+            ));
+        }
+        let mut seen = HashSet::new();
+        for entry in &entries {
+            let name = entry.field.unraw().to_string();
+            record_setting(&mut seen, &name, entry.field.span())?;
+        }
+        Ok(entries.into_iter().collect())
+    }
+}
+
+impl Parse for NestedCondition {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let field: syn::Ident = input.parse()?;
+        let content;
+        syn::parenthesized!(content in input);
+        let mut said = PropertyAttrs::default();
+        for section in Punctuated::<PropertySection, Token![,]>::parse_terminated(&content)? {
+            section.apply(&mut said)?;
+        }
+        let PropertyAttrs {
+            display,
+            input: entered,
+            validate: None,
+            options: None,
+            fields: None,
+            within: None,
+        } = said
+        else {
+            return Err(only_conditions(&field));
+        };
+        let PropertyDisplay {
+            label: None,
+            description: None,
+            placeholder: None,
+            hint: None,
+            group: None,
+            widget: None,
+            hidden: false,
+            visible_when,
+        } = display.unwrap_or_default()
+        else {
+            return Err(only_conditions(&field));
+        };
+        let PropertyInput {
+            required: false,
+            required_when,
+            secret: false,
+            expressions: None,
+            default: None,
+        } = entered.unwrap_or_default()
+        else {
+            return Err(only_conditions(&field));
+        };
+        if visible_when.is_none() && required_when.is_none() {
+            return Err(only_conditions(&field));
+        }
+        Ok(Self {
+            field,
+            visible_when,
+            required_when,
+        })
+    }
+}
+
+fn only_conditions(field: &syn::Ident) -> syn::Error {
+    syn::Error::new(
+        field.span(),
+        format!(
+            "`within({field}(..))` takes `display(visible_when(..))` and \
+             `input(required_when(..))`; everything else is said where the field is declared"
+        ),
+    )
 }
 
 fn missing_condition(name: &syn::Ident) -> syn::Error {

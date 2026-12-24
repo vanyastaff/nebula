@@ -68,6 +68,7 @@ pub struct ApiConfig {
     /// PEM certificates trusted in addition to the platform's roots.
     #[property(display(
         label = "Extra root certificates (PEM)",
+        widget = textarea,
         description = "For an API behind a private certificate authority."
     ))]
     pub extra_root_certificates_pem: Option<Vec<String>>,

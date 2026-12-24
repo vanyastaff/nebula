@@ -44,6 +44,35 @@ pub(crate) fn record_object(key: &FieldKey, record: &RecordShape) -> ObjectField
     object
 }
 
+/// The object with the conditions that the record around it puts on its field
+/// `key`. They hold together with the field's own ones, and they speak about the
+/// record around, so nothing moves.
+///
+/// # Errors
+///
+/// Returns `derive.unknown_nested_field` when the object has no such field and
+/// `schema.condition.rebase` when the conditions together exceed the rule budget.
+#[tracing::instrument(name = "schema.embed.narrow", level = "trace", skip_all, fields(key = %key))]
+pub fn narrowed_field(
+    mut object: ObjectField,
+    key: &str,
+    visible: Option<Rule>,
+    required: Option<Rule>,
+) -> Result<ObjectField, ValidationReport> {
+    let field = object
+        .fields
+        .iter_mut()
+        .find(|field| field.key().as_str() == key)
+        .ok_or_else(|| {
+            ValidationError::builder("derive.unknown_nested_field")
+                .param("field", key.to_owned())
+                .message(format!("`{}` has no field `{key}`", object.key))
+                .build()
+        })?;
+    field.narrow(visible, required).map_err(over_budget)?;
+    Ok(object)
+}
+
 fn moved_object(mut object: ObjectField, to: Location) -> Result<ObjectField, ValidationReport> {
     let relocation = Relocation {
         from: Location::root(),
@@ -358,7 +387,7 @@ impl Relocation {
 
 fn over_budget(error: RuleBuildError) -> ValidationReport {
     ValidationError::builder("schema.condition.rebase")
-        .message("a nested condition exceeds the rule budget at its embedded path")
+        .message("a condition of a nested field exceeds the rule budget where it is embedded")
         .source(error)
         .build()
         .into()

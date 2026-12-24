@@ -93,7 +93,9 @@ when the current node is a list.
 - `#[property(...)]` is the only attribute of a field in `#[derive(Schema)]`.
   `display(...)` maps labels, descriptions, placeholders, hints,
   groups, widgets and hidden-state annotations; `input(...)` maps requiredness,
-  expression policy and secret protection; `validate(...)` maps non-empty,
+  expression policy and secret protection. `widget = textarea` gives several lines to
+  a text, to each item of a `Vec<String>` and to a secret, such as a private key;
+  `validate(...)` maps non-empty,
   length, range, pattern, URL and email rules, `format = date` and the other
   [text formats](docs/FORM_SCHEMA.md#dates-times-and-exact-numbers), plus `items(min = ..., max = ...)`,
   `unique` and `unique_by(key)` for lists, and
@@ -126,6 +128,10 @@ when the current node is a list.
   record whose fields `S: FieldSource` describes at run time, such as the columns
   of a chosen table. `ValidSchema::load_record_fields` serves them in the form's
   own format.
+- `#[property(within(name(display(visible_when(C)))))]` on a field that holds a
+  struct puts a condition of this record on a field of that one, such as an option
+  that only some models take. A name that the struct does not have is a compile
+  error; see `docs/FORM_SCHEMA.md`.
 - `ValidSchema::root_shape()` is the authoritative `RootShape`: `Any`,
   `Scalar(ScalarSchema)`, `Record(RecordShape)`, or `Union(UnionShape)`.
   Kind, declarations, and root rules are derived views, not independent state.

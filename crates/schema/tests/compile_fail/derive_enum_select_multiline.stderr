@@ -1,4 +1,4 @@
-error: `display(widget = text|textarea)` applies only to non-secret text properties
+error: `display(widget = textarea)` applies only to text and secret properties, and to a `Vec` of texts
   --> tests/compile_fail/derive_enum_select_multiline.rs:12:5
    |
 12 |     c: Color,
