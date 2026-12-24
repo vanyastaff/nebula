@@ -6,6 +6,18 @@ expression: resource_signatures(&workspace)
 exported as nebula_sdk::integration::resource::DEFAULT_MAX_PENALTY
 pub const DEFAULT_MAX_PENALTY: Duration = Duration::from_mins(5);
 
+## enum nebula_resource::address::AddressPolicy
+exported as nebula_sdk::integration::resource::http::AddressPolicy
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum AddressPolicy {
+    #[default] Any,
+    PublicOnly,
+}
+impl AddressPolicy {
+    pub fn allows(self, address: IpAddr) -> bool;
+}
+
 ## enum nebula_resource::call::cost::Effect
 exported as nebula_sdk::integration::resource::Effect
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -309,18 +321,6 @@ impl TopologyTag {
     pub fn as_str(self) -> &'static str;
 }
 impl fmt::Display for TopologyTag
-
-## enum nebula_sdk::integration::resource::http::address::AddressPolicy [cfg(feature = "resource-http")]
-exported as nebula_sdk::integration::resource::http::AddressPolicy
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum AddressPolicy {
-    #[default] Any,
-    PublicOnly,
-}
-impl AddressPolicy {
-    pub fn allows(self, address: IpAddr) -> bool;
-}
 
 ## fn nebula_component::component::key_of
 exported as nebula_sdk::integration::resource::key_of
@@ -1308,6 +1308,7 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
 exported as nebula_sdk::integration::resource::PoolProvider
 exported as nebula_sdk::prelude::PoolProvider
 pub trait PoolProvider: Provider {
+    fn pool_defaults() -> config::Config { .. }
     fn is_broken(&self, _instance: &Self::Instance) -> BrokenCheck { .. }
     fn recycle(&self, _instance: &Self::Instance, _metrics: &InstanceMetrics) -> impl Future<Output = Result<RecycleDecision, crate::Error>> + Send { .. }
     fn prepare(&self, _instance: &Self::Instance, _ctx: &ResourceContext) -> impl Future<Output = Result<(), crate::Error>> + Send { .. }

@@ -4,9 +4,7 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use nebula_core::ArtifactSetDigest;
-use nebula_deployment::{
-    AddressPolicy, HTTP_PRIVATE_NETWORK_ENV, InvalidHttpPrivateNetwork, http_addresses,
-};
+use nebula_deployment::{InvalidPrivateNetwork, ResourceAddresses};
 
 /// Hex-encode a processor-id byte slice for structured log fields.
 fn hex_id(bytes: &[u8]) -> String {
@@ -98,9 +96,10 @@ pub struct WorkerConfig {
     /// Control-queue polling (`NEBULA_WORKER_CONTROL_*`).
     pub control_polling: ControlPollingConfig,
 
-    /// Where `http.api` resources may connect (`NEBULA_HTTP_PRIVATE_NETWORK`):
-    /// public addresses only unless it is `allow`.
-    pub http_addresses: AddressPolicy,
+    /// Where `http.api` and `postgres.database` resources may connect
+    /// (`NEBULA_HTTP_PRIVATE_NETWORK`, `NEBULA_POSTGRES_PRIVATE_NETWORK`): public
+    /// addresses only unless it is `allow`.
+    pub resource_addresses: ResourceAddresses,
 
     /// 16-byte processor identity, hex-encoded (32 hex chars).
     ///
@@ -129,7 +128,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("db_path", &self.db_path)
             .field("db_max_connections", &self.db_max_connections)
             .field("control_polling", &self.control_polling)
-            .field("http_addresses", &self.http_addresses)
+            .field("resource_addresses", &self.resource_addresses)
             .field("processor_id", &self.processor_id)
             .finish()
     }
@@ -192,9 +191,10 @@ pub enum WorkerConfigError {
     /// `NEBULA_WORKER_CONTROL_BATCH_SIZE` is not an integer in the accepted range.
     #[error("NEBULA_WORKER_CONTROL_BATCH_SIZE must be an integer from 1 to 1000")]
     ControlBatchSize,
-    /// `NEBULA_HTTP_PRIVATE_NETWORK` is neither `allow` nor `deny`.
+    /// `NEBULA_HTTP_PRIVATE_NETWORK` or `NEBULA_POSTGRES_PRIVATE_NETWORK` is
+    /// neither `allow` nor `deny`.
     #[error(transparent)]
-    HttpPrivateNetwork(#[from] InvalidHttpPrivateNetwork),
+    PrivateNetwork(#[from] InvalidPrivateNetwork),
 }
 
 impl WorkerConfig {
@@ -222,7 +222,7 @@ impl WorkerConfig {
             std::env::var("NEBULA_WORKER_CONTROL_BATCH_SIZE"),
         )?;
 
-        let http_addresses = http_addresses(std::env::var(HTTP_PRIVATE_NETWORK_ENV))?;
+        let resource_addresses = ResourceAddresses::read(std::env::var)?;
 
         let processor_id = match std::env::var("NEBULA_WORKER_PROCESSOR_ID") {
             Ok(raw) => parse_processor_id(&raw)?,
@@ -235,7 +235,7 @@ impl WorkerConfig {
             db_path,
             db_max_connections,
             control_polling,
-            http_addresses,
+            resource_addresses,
             processor_id,
         })
     }

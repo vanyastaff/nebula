@@ -4,11 +4,11 @@
 use std::{fmt, sync::Arc, time::Duration};
 
 use http::HeaderName;
-use nebula_resource::{ConfigFingerprint, Error, ResourceConfig};
+use nebula_resource::{AddressPolicy, ConfigFingerprint, Error, ResourceConfig};
 use reqwest::{Url, header::HeaderValue};
 use serde::Deserialize;
 
-use super::address::{AddressPolicy, PublicResolver, literal_address};
+use super::address::{PublicResolver, literal_address};
 
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;

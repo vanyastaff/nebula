@@ -21,6 +21,22 @@ fn empty_pool_settings_keep_every_default() {
 }
 
 #[test]
+fn an_absent_field_keeps_what_the_kind_set() {
+    let of_the_kind = PoolConfig {
+        min_size: 0,
+        test_on_checkout: true,
+        ..PoolConfig::default()
+    };
+    let settings = PoolSettings {
+        min_size: Some(3),
+        ..PoolSettings::default()
+    };
+    let config = settings.into_config_over(of_the_kind).expect("valid");
+    assert_eq!(config.min_size, 3, "the operator's word");
+    assert!(config.test_on_checkout, "the kind's");
+}
+
+#[test]
 fn pool_settings_map_every_field() {
     let config = pool(json!({
         "min_size": 2,

@@ -220,7 +220,7 @@ nebula_sdk::integration::resource::Topology => nebula_resource::topology::Topolo
 nebula_sdk::integration::resource::TopologyTag => nebula_resource::TopologyTag [use]
 nebula_sdk::integration::resource::Unavailable => nebula_resource::topology::Unavailable [use]
 nebula_sdk::integration::resource::http => mod [local] [cfg(feature = "resource-http")]
-nebula_sdk::integration::resource::http::AddressPolicy => address::AddressPolicy [use] [cfg(feature = "resource-http")]
+nebula_sdk::integration::resource::http::AddressPolicy => nebula_resource::AddressPolicy [use] [cfg(feature = "resource-http")]
 nebula_sdk::integration::resource::http::AsWrite => request::AsWrite [use] [cfg(feature = "resource-http")]
 nebula_sdk::integration::resource::http::Authorize => auth::Authorize [use] [cfg(feature = "resource-http")]
 nebula_sdk::integration::resource::http::BearerMaterial => auth::BearerMaterial [use] [cfg(feature = "resource-http")]

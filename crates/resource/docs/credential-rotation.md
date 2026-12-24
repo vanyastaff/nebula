@@ -15,8 +15,8 @@ credential state and its owning runtime remain authoritative.
 
 The worker starts reconciliation before consuming execution commands. Stored rows
 activate lazily through the linked plugins' factories and bind their resolved
-credential slots before becoming discoverable. The linked `http` plugin contributes
-one kind, `http.api`.
+credential slots before becoming discoverable. Two kinds are linked: `http.api`
+of the `http` plugin and `postgres.database` of the `postgres` plugin.
 
 The driver can run without the hint bus. Closing it leaves resolver-backed
 durable scans running. Startup input or manager-affinity errors are typed failures;

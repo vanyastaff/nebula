@@ -18,7 +18,6 @@ use crate::{
     resource::Provider,
     runtime::managed::ManagedResource,
     topology::Topology,
-    topology_tag::TopologyTag,
 };
 
 impl Manager {
@@ -335,22 +334,6 @@ impl Manager {
         // store stays empty). Read before moving `topology` in.
         let store_capacity = <R::Topology as Topology<R>>::store_capacity(&topology);
         let store_strategy = <R::Topology as Topology<R>>::queue_strategy(&topology);
-
-        // Tier-3 foolproofing (ADR-0093): a credentialed *Pooled* resource is
-        // safe by default — `PoolProvider::recycle` DISCARDS on release, so the
-        // pool never reuses a session-stateful instance and never bleeds a
-        // `SET`/`PRAGMA`/open-txn across leases. The cost is that this pool gets
-        // no reuse at all. This dev-time nudge points authors at the override
-        // that re-enables pooling once they wipe per-lease state. Keyed on the
-        // *type-level* slot signal (`declares_credential_slots`) rather than the
-        // runtime epoch, which is `0` for both slot-less and declared-but-unbound
-        // resources.
-        if Topology::<R>::tag(&topology) == TopologyTag::Pool && R::declares_credential_slots() {
-            tracing::warn!(
-                resource.key = %crate::key_of::<R>(),
-                "credentialed pooled resource: `recycle` DISCARDS by default (safe — no cross-lease state bleed), so this pool never reuses instances. Override `PoolProvider::recycle` to wipe per-lease session state (SET/PRAGMA/txn) and return Keep to enable pooling. See ADR-0093."
-            );
-        }
 
         let managed = Arc::new(ManagedResource {
             pending_projection_hooks: Default::default(),

@@ -1,0 +1,49 @@
+[package]
+name = "nebula-plugin-postgres"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+authors.workspace = true
+description = "First-party `postgres` plugin for Nebula: a PostgreSQL database resource and the actions that read and change it"
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme = "README.md"
+
+[dependencies]
+nebula-action = { path = "../action" }
+nebula-core = { path = "../core" }
+nebula-credential = { path = "../credential" }
+nebula-metadata = { path = "../metadata" }
+nebula-plugin = { path = "../plugin" }
+nebula-resource = { path = "../resource" }
+nebula-schema = { path = "../schema" }
+nebula-workflow = { path = "../workflow" }
+
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sqlx = { workspace = true, features = [
+  "postgres",
+  "runtime-tokio",
+  # Pure-Rust TLS over the platform's trust store, as `nebula-storage` has it.
+  "tls-rustls-ring-native-roots",
+] }
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+nebula-expression = { path = "../expression" }
+
+rstest = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio-util = { workspace = true }
+
+[lints]
+workspace = true

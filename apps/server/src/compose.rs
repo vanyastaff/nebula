@@ -40,9 +40,9 @@ pub(crate) enum ServerRunError {
     Config(#[from] ApiConfigError),
     #[error("separate workers require PostgreSQL deployment storage")]
     SeparateWorkersRequirePostgres,
-    /// The network policy of `http.api` resources is not one of its two values.
+    /// The network policy of a resource kind is not one of its two values.
     #[error(transparent)]
-    HttpPrivateNetwork(#[from] nebula_deployment::InvalidHttpPrivateNetwork),
+    PrivateNetwork(#[from] nebula_deployment::InvalidPrivateNetwork),
     #[error("in-process worker assembly failed")]
     WorkerComposition(#[source] Box<nebula_deployment::worker::ComposeError>),
     #[error("in-process worker construction failed")]
@@ -410,9 +410,7 @@ impl ServerRuntime {
         let registry =
             crate::transport::worker_registry(std::env::var("NEBULA_WORKER_ARTIFACT_SET_DIGEST"))
                 .map_err(TransportInitError::from)?;
-        let http_addresses = nebula_deployment::http_addresses(std::env::var(
-            nebula_deployment::HTTP_PRIVATE_NETWORK_ENV,
-        ))?;
+        let resource_addresses = nebula_deployment::ResourceAddresses::read(std::env::var)?;
         let credential_callback_url = crate::credential_callback::callback_url(std::env::var(
             crate::credential_callback::CALLBACK_URL_VAR,
         ))
@@ -576,7 +574,7 @@ impl ServerRuntime {
                     crate::execution_runtime::ExecutionTopology::InProcess => {
                         let resource_fanout = projection
                             .resource_fanout
-                            .with_http_addresses(http_addresses);
+                            .with_resource_addresses(resource_addresses);
                         let (builder, _) = nebula_deployment::worker::build_core_flavor_runtime(
                             projection.execution_stores,
                             projection.turn_handoff,
