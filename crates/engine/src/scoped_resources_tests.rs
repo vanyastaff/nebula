@@ -96,6 +96,20 @@ impl ResourceAccessor for TestGlobalAccessor {
             Ok(None)
         }
     }
+
+    /// Serves the marker of the slot it is asked for: the length of its name.
+    fn resource_slot_any(&self, slot: &str, key: &ResourceKey) -> Result<ScopedLookup, CoreError> {
+        self.resource_handle_any(key)?;
+        Ok(Box::new(slot.len() as u64) as ScopedLookup)
+    }
+
+    fn try_resource_slot_any(
+        &self,
+        slot: &str,
+        key: &ResourceKey,
+    ) -> Result<Option<ScopedLookup>, CoreError> {
+        self.resource_slot_any(slot, key).map(Some)
+    }
 }
 
 fn rk(key: &str) -> ResourceKey {
@@ -368,6 +382,27 @@ fn a_scoped_key_shadows_the_global_row_at_the_same_key() {
         "the scoped layer must win, failing closed"
     );
     assert!(layered.try_resource_handle_any(&key).is_err());
+    assert_eq!(global.hits.load(Ordering::SeqCst), 0, "never bypassed");
+}
+
+/// The slot reaches the accessor that knows the node's bindings. A key a branch
+/// scope holds is refused by slot as it is by kind.
+#[test]
+fn a_lookup_by_slot_passes_the_slot_on() {
+    let key = rk("postgres");
+    let unscoped = Arc::new(OneKeyScopedMap::new(rk("redis"), 0xaaaa));
+    let global = Arc::new(TestGlobalAccessor::new(key.clone(), 0xbbbb));
+    let layered = LayeredResourceAccessor::new(unscoped, global);
+    let row = layered.resource_slot_any("source", &key).unwrap();
+    assert_eq!(marker(row), 6);
+    let row = layered.try_resource_slot_any("copy", &key).unwrap();
+    assert_eq!(marker(row.expect("served")), 4);
+
+    let global = Arc::new(TestGlobalAccessor::new(key.clone(), 0xbbbb));
+    let scoped = Arc::new(OneKeyScopedMap::new(key.clone(), 0xaaaa));
+    let layered = LayeredResourceAccessor::new(scoped, global.clone());
+    assert!(layered.resource_slot_any("source", &key).is_err());
+    assert!(layered.try_resource_slot_any("source", &key).is_err());
     assert_eq!(global.hits.load(Ordering::SeqCst), 0, "never bypassed");
 }
 

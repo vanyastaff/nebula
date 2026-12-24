@@ -134,6 +134,9 @@ pub(super) struct RowShared<R: Provider> {
     pub(super) managed: Arc<ManagedResource<R>>,
     pub(super) link: AcquireLink,
     pub(super) key: ResourceKey,
+    /// The slot of an action the row serves, see
+    /// [`ResourceHandle::for_slot`].
+    pub(super) slot: Option<&'static str>,
     /// The context each checkout's create and prepare hooks see.
     ctx: ResourceContext,
     /// The row gate; `None` for a topology that admits any number of leases.
@@ -154,6 +157,7 @@ impl<R: Provider> fmt::Debug for ResourceHandle<R> {
         formatter
             .debug_struct("ResourceHandle")
             .field("resource_key", &self.shared.key)
+            .field("slot", &self.shared.slot)
             .finish_non_exhaustive()
     }
 }
@@ -174,6 +178,7 @@ impl<R: Provider> ResourceHandle<R> {
                 managed,
                 link,
                 key: crate::key_of::<R>(),
+                slot: None,
                 ctx: ctx.clone_for_acquire(),
                 gate,
             }),
@@ -188,10 +193,39 @@ impl<R: Provider> ResourceHandle<R> {
         self
     }
 
+    /// The facade as the resource slot `slot` of an action holds it: the spans
+    /// and the errors of its units name the slot beside the row's key, which two
+    /// slots of one node may share.
+    ///
+    /// The factory of `#[derive(Action)]` does this; a hand-written one passes
+    /// the [`slot_key`](nebula_core::SlotField::slot_key) it declares.
+    #[must_use]
+    pub fn for_slot(self, slot: &'static str) -> Self {
+        let row = &self.shared;
+        Self {
+            shared: Arc::new(RowShared {
+                managed: Arc::clone(&row.managed),
+                link: row.link.clone(),
+                key: row.key.clone(),
+                slot: Some(slot),
+                ctx: row.ctx.clone_for_acquire(),
+                gate: row.gate.clone(),
+            }),
+            scope: self.scope,
+        }
+    }
+
     /// The row's key.
     #[must_use]
     pub fn resource_key(&self) -> &ResourceKey {
         &self.shared.key
+    }
+
+    /// The slot of an action the facade serves, if [it was
+    /// told](Self::for_slot).
+    #[must_use]
+    pub fn slot(&self) -> Option<&'static str> {
+        self.shared.slot
     }
 
     /// The row every unit of this facade runs against.

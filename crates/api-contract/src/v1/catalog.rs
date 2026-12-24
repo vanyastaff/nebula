@@ -122,6 +122,33 @@ pub struct CredentialSlotInfo {
     pub purpose: Option<String>,
 }
 
+/// Response for `GET /actions/{key}/resource-slots`: the resources that a node
+/// with the action can be given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ResourceSlotsResponse {
+    /// Slots in the order to show them. Empty when no resource is taken.
+    pub slots: Vec<ResourceSlotInfo>,
+}
+
+/// One resource slot of an action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ResourceSlotInfo {
+    /// Name of the slot, the key to use in the `slot_bindings` of a workflow
+    /// node.
+    pub name: String,
+    /// Resource type that the slot takes: the `kind` of a resource, and the key
+    /// of `GET /resource-types/{key}/form`. Two slots may take the same type,
+    /// for example the database to read from and the one to write to.
+    pub kind: String,
+    /// Whether the workflow cannot start while a node leaves this slot empty.
+    pub required: bool,
+    /// Short text to show with the choice, when the author gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+}
+
 /// Request for `POST .../actions/{key}/options` and
 /// `POST .../resource-types/{key}/options` of a workspace.
 #[derive(Clone, Serialize, Deserialize)]

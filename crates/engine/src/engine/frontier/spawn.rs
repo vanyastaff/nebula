@@ -35,7 +35,6 @@ use crate::engine::{
 };
 use crate::error::EngineError;
 use crate::resolver::NodeInputRequest;
-use crate::resource::BoundRow;
 use crate::resource_accessor::EngineResourceAccessor;
 use crate::scoped_resources::EmptyScopedResourceMap;
 
@@ -287,37 +286,25 @@ impl WorkflowEngine {
                 workspace_id: extra.workspace_id,
                 ..Default::default()
             };
-            let mut slot_identities = self
+            let slot_identities = self
                 .resource_slot_identities_by_execution
                 .get(&execution_id)
                 .map(|entry| Arc::clone(entry.value()))
-                .unwrap_or_else(|| Arc::new(HashMap::new()));
+                .unwrap_or_default();
             // Stored rows this node binds take precedence over the scope
-            // snapshot: the manifest names the exact row, and a kind it cannot
-            // get is refused rather than served by another row.
-            let mut refused_rows = HashMap::new();
-            if let Some(rows) = self.resource_rows_by_execution.get(&execution_id)
-                && let Some(node_rows) = rows.get(&node_key)
-            {
-                let mut merged = (*slot_identities).clone();
-                for (key, row) in node_rows {
-                    match row {
-                        BoundRow::Registered(id) => {
-                            merged.insert(key.clone(), id.clone());
-                        },
-                        BoundRow::Refused(refusal) => {
-                            refused_rows.insert(key.clone(), refusal.clone());
-                        },
-                    }
-                }
-                slot_identities = Arc::new(merged);
-            }
+            // snapshot: the manifest names the exact row of a slot, and a slot
+            // that cannot get it is refused rather than served by another row.
+            let node_rows = self
+                .resource_rows_by_execution
+                .get(&execution_id)
+                .and_then(|rows| rows.get(&node_key).cloned())
+                .unwrap_or_default();
             // Resource handle units are cancelled with the node until their
             // first grant and bounded by the execution's wall-clock budget.
             let accessor =
                 EngineResourceAccessor::new(Arc::clone(manager), scope, cancel_token.clone())
                     .with_slot_identities_arc(slot_identities)
-                    .with_refused_rows(refused_rows)
+                    .with_node_rows(node_rows)
                     .with_deadline(execution_deadline);
             // A journaled node derives its handles from the same layers,
             // adding its effect journal (or its refusal detail) to the

@@ -20,8 +20,8 @@ use crate::{
 /// attempt may have been applied is only retried when its effect is replay
 /// safe.
 ///
-/// Secret-free by construction: the detail is a `&'static str`, and
-/// converting a resource [`Error`] keeps its kind and resource key only,
+/// Secret-free by construction: the detail and the slot are `&'static str`,
+/// and converting a resource [`Error`] keeps its kind and resource key only,
 /// never its message or source (a provider error may echo request data).
 /// For the same reason it has no [`source`](std::error::Error::source).
 ///
@@ -70,6 +70,8 @@ pub struct OperationError {
     sent: SentState,
     effect: Effect,
     resource_key: Option<ResourceKey>,
+    /// The slot of the action the row serves, when it was bound to one.
+    slot: Option<&'static str>,
     signal: Signal,
     /// An execution owner refused a step of the unit: authoritative, never
     /// masked by an earlier attempt's error.
@@ -116,6 +118,7 @@ impl OperationError {
             sent: SentState::NotSent,
             effect: Effect::Write,
             resource_key: None,
+            slot: None,
             signal: Signal::Unclassified,
             owner_refusal: false,
         }
@@ -324,6 +327,14 @@ impl OperationError {
         self.resource_key.as_ref()
     }
 
+    /// The slot of the action whose row the unit ran against, once settled:
+    /// a node may hold two resources of one kind, and the key names both.
+    /// `None` for a row that serves no slot.
+    #[must_use]
+    pub fn slot(&self) -> Option<&'static str> {
+        self.slot
+    }
+
     /// The static detail given when the error was raised.
     #[must_use]
     pub fn detail(&self) -> &'static str {
@@ -371,6 +382,15 @@ impl OperationError {
         self
     }
 
+    /// Says which slot of an action the row `key` of the unit serves. An error
+    /// a session passes on from a unit of another row keeps its own.
+    pub(crate) fn in_slot(mut self, key: &ResourceKey, slot: Option<&'static str>) -> Self {
+        if self.slot.is_none() && self.resource_key.as_ref() == Some(key) {
+            self.slot = slot;
+        }
+        self
+    }
+
     /// Whether this error hides an effect that may have been applied: its
     /// kind is [`ErrorKind::OutcomeUnknown`] (an execution owner said so),
     /// or the kind invites a retry but the unit is not safe to retry.
@@ -404,6 +424,7 @@ impl From<Error> for OperationError {
             sent: SentState::NotSent,
             effect: Effect::Write,
             resource_key: error.resource_key().cloned(),
+            slot: None,
             signal: Signal::Unclassified,
             owner_refusal: false,
         }
@@ -444,7 +465,10 @@ impl From<OperationError> for Error {
 impl fmt::Display for OperationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(key) = &self.resource_key {
-            write!(formatter, "[{key}] ")?;
+            match self.slot {
+                Some(slot) => write!(formatter, "[{key}, slot `{slot}`] ")?,
+                None => write!(formatter, "[{key}] ")?,
+            }
         }
         write!(formatter, "{} ({}; {})", self.detail, self.kind, self.sent)
     }

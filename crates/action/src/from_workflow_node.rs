@@ -6,11 +6,10 @@
 //! calls [`from_workflow_node`](FromWorkflowNode::from_workflow_node) once at
 //! dispatch time:
 //!
-//! 1. Resolve each declared slot through the [`ActionContext`] helpers: a
-//!    resource by the id the node selects
-//!    ([`resource_handle_by_id`](crate::context::ActionContextExt::resource_handle_by_id)),
-//!    a credential by its slot
-//!    ([`credential_by_slot`](crate::context::ActionContextExt::credential_by_slot)).
+//! 1. Resolve each declared slot through the [`ActionContext`] helpers, by the
+//!    name of the slot
+//!    ([`resource_handle_by_slot`](crate::context::ActionContextExt::resource_handle_by_slot),
+//!    [`credential_by_slot`](crate::context::ActionContextExt::credential_by_slot)).
 //! 2. Assemble `Self` with the resource and credential handles.
 //!
 //! `#[derive(Action)]` (Phase 3 / Session 3) generates the body of

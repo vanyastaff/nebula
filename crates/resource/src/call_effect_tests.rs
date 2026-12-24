@@ -979,6 +979,11 @@ impl Fixture {
     }
 
     fn owned(&self) -> ResourceHandle<StrictPooled> {
+        self.owned_at(&tenant())
+    }
+
+    /// The journaled handle of the row registered under `identity`.
+    fn owned_at(&self, identity: &SlotIdentity) -> ResourceHandle<StrictPooled> {
         let owner = Arc::clone(&self.owner) as Arc<dyn EffectJournal>;
         *self
             .manager
@@ -986,7 +991,7 @@ impl Fixture {
                 &crate::key_of::<StrictPooled>(),
                 &self.ctx(),
                 &AcquireOptions::default(),
-                &tenant(),
+                identity,
                 owner,
             )
             .expect("owned row")
@@ -1108,6 +1113,49 @@ async fn the_intent_carries_the_derived_declaration() {
     assert_eq!(
         fixture.owner.log().last(),
         Some(&Step::Settle("applied_without_output"))
+    );
+}
+
+/// The two databases of a node that copies are of one kind. Their effects take
+/// positions of one sequence, and each says which of them it is for, so a replay
+/// never gives the answer of the one to the other.
+#[tokio::test(start_paused = true)]
+async fn effects_on_two_rows_of_one_kind_are_told_apart() {
+    let fixture = Fixture::new(None);
+    let other = SlotIdentity::from_bindings([("db", "tenant-b")]);
+    let second = StrictPooled::new();
+    fixture
+        .manager
+        .register(RegistrationSpec {
+            resource: second.clone(),
+            config: config(1),
+            scope: nebula_core::ScopeLevel::Global,
+            slot_identity: other.clone(),
+            topology: Pooled::new(PoolConfig::default(), config(1).fingerprint()),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+        .expect("register");
+    bind(&second.db, credential_id(), 1, 1);
+    let source = fixture.owned();
+    let target = fixture.owned_at(&other);
+
+    let calls = Arc::new(Calls::default());
+    for row in [&source, &target, &source] {
+        row.submit(Pay::<false>::new(&calls, vec![Reply::Ok(1)]))
+            .await
+            .expect("paid");
+    }
+
+    let seen: Vec<_> = fixture
+        .owner
+        .intents()
+        .into_iter()
+        .map(|intent| (intent.occurrence, intent.binding))
+        .collect();
+    assert_eq!(
+        seen,
+        [(pay(0), tenant()), (pay(1), other), (pay(2), tenant())]
     );
 }
 

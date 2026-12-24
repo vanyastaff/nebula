@@ -64,6 +64,17 @@ impl Dependencies {
                 SlotKind::Resource { .. } => None,
             })
     }
+
+    /// The declared resource slots, each with the key of the resource type it
+    /// takes. Two slots may take the same type.
+    pub fn resource_slots(&self) -> impl Iterator<Item = (&SlotField, &ResourceKey)> {
+        self.slot_fields
+            .iter()
+            .filter_map(|field| match &field.kind {
+                SlotKind::Resource { key, .. } => Some((field, key)),
+                SlotKind::Credential { .. } => None,
+            })
+    }
 }
 
 /// A single slot-binding field declared by an action.
@@ -373,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn credential_slots_leave_out_resource_slots() {
+    fn slots_are_listed_by_what_they_take() {
         let slot = |slot_key, kind| SlotField {
             slot_key,
             default_id: slot_key,
@@ -405,6 +416,11 @@ mod tests {
             .map(|(field, key)| (field.slot_key, key.as_str()))
             .collect();
         assert_eq!(slots, [("login", "basic_auth")]);
+        let slots: Vec<_> = deps
+            .resource_slots()
+            .map(|(field, key)| (field.slot_key, key.as_str()))
+            .collect();
+        assert_eq!(slots, [("pool", "fake_resource")]);
     }
 
     #[test]

@@ -705,9 +705,8 @@ impl fmt::Debug for TriggerRuntimeContext {
 ///
 /// `FromWorkflowNode::from_workflow_node` (the auto-generated factory)
 /// resolves each `#[resource]` / `#[credential]` field by calling these
-/// methods with the concrete resource id or credential slot key. Credential
-/// selectors are resolved during start admission; dispatch looks up the
-/// checked durable manifest by slot key.
+/// methods with the field's slot key. Selectors are resolved during start
+/// admission; dispatch looks up the checked durable manifest by slot key.
 ///
 /// Plugin authors normally do not call these methods directly; the
 /// derive macro emits the call sites. They are public so authors who
@@ -717,13 +716,14 @@ pub trait ActionContextExt: HasResources + HasCredentials {
     /// of the resource bound to `id`.
     ///
     /// The derive-generated factory calls this for a `#[resource]` field
-    /// of type `ResourceHandle<R>` — the only resource capability an action
-    /// can name. Nothing is checked out at resolution: each unit submitted
-    /// on the row checks out an instance
-    /// per attempt, after its quota and row-gate waits. The facade is bound
-    /// to this context: its units are cancelled with the execution until
-    /// their first grant (`Cancelled`, `NotSent`) and bounded by the
-    /// execution deadline; a granted unit runs on to its deadline.
+    /// whose node still names its resource, which is so without a durable
+    /// store; otherwise it asks [by slot](Self::resource_handle_by_slot).
+    /// Such a facade is the only resource capability an action can name.
+    /// Nothing is checked out at resolution: each unit submitted on the row checks
+    /// out an instance per attempt, after its quota and row-gate waits. The facade
+    /// is bound to this context: its units are cancelled with the execution until
+    /// their first grant (`Cancelled`, `NotSent`) and bounded by the execution
+    /// deadline; a granted unit runs on to its deadline.
     ///
     /// # Errors
     ///
@@ -740,19 +740,7 @@ pub trait ActionContextExt: HasResources + HasCredentials {
         R: nebula_resource::resource::Provider,
     {
         let key = ResourceKey::new(id).map_err(|_| ActionError::fatal("invalid resource id"))?;
-        let boxed = self
-            .resources()
-            .resource_handle_any(&key)
-            .map_err(ActionError::from)?;
-        boxed
-            .downcast::<nebula_resource::call::ResourceHandle<R>>()
-            .map(|row| *row)
-            .map_err(|_| {
-                ActionError::fatal(format!(
-                    "resource type mismatch (expected ResourceHandle<{ty}>)",
-                    ty = std::any::type_name::<R>(),
-                ))
-            })
+        typed_handle(self.resources().resource_handle_any(&key)?)
     }
 
     /// Tries to resolve the per-unit checkout facade of the resource bound
@@ -777,19 +765,60 @@ pub trait ActionContextExt: HasResources + HasCredentials {
     {
         let key = ResourceKey::new(id).map_err(|_| ActionError::fatal("invalid resource id"))?;
         self.resources()
-            .try_resource_handle_any(&key)
-            .map_err(ActionError::from)?
-            .map(|boxed| {
-                boxed
-                    .downcast::<nebula_resource::call::ResourceHandle<R>>()
-                    .map(|row| *row)
-                    .map_err(|_| {
-                        ActionError::fatal(format!(
-                            "resource type mismatch (expected ResourceHandle<{ty}>)",
-                            ty = std::any::type_name::<R>(),
-                        ))
-                    })
-            })
+            .try_resource_handle_any(&key)?
+            .map(typed_handle)
+            .transpose()
+    }
+
+    /// The per-unit checkout facade of the resource bound to the slot `slot`,
+    /// as [`resource_handle_by_id`](Self::resource_handle_by_id) gives it.
+    ///
+    /// The derive-generated factory calls this for a `#[resource]` field. The
+    /// slot key names the slot of this node, never a resource: which resource it
+    /// is was decided when the execution was admitted. A node may therefore hold
+    /// two resources of one kind, for example the database to read from and the
+    /// one to write to. The errors of the facade's units name the slot.
+    ///
+    /// # Errors
+    ///
+    /// [`ActionError::Fatal`] when the accessor serves something other than a
+    /// `ResourceHandle<R>` (the error names the expected type only). The
+    /// accessor's own refusal converts through `From<CoreError>`: a missing
+    /// resource is fatal, a revoked or suspended one retryable with its hint.
+    fn resource_handle_by_slot<R>(
+        &self,
+        slot: &'static str,
+    ) -> Result<nebula_resource::call::ResourceHandle<R>, ActionError>
+    where
+        R: nebula_resource::resource::Provider,
+    {
+        let key = nebula_resource::key_of::<R>();
+        typed_handle::<R>(self.resources().resource_slot_any(slot, &key)?)
+            .map(|row| row.for_slot(slot))
+    }
+
+    /// The per-unit checkout facade of the resource bound to the slot `slot`,
+    /// or `None` when nothing is bound.
+    ///
+    /// The optional-slot counterpart of
+    /// [`resource_handle_by_slot`](Self::resource_handle_by_slot): only an
+    /// unbound slot becomes `Ok(None)`, also when another slot of the node holds
+    /// a resource of this kind.
+    ///
+    /// # Errors
+    ///
+    /// As [`resource_handle_by_slot`](Self::resource_handle_by_slot).
+    fn try_resource_handle_by_slot<R>(
+        &self,
+        slot: &'static str,
+    ) -> Result<Option<nebula_resource::call::ResourceHandle<R>>, ActionError>
+    where
+        R: nebula_resource::resource::Provider,
+    {
+        let key = nebula_resource::key_of::<R>();
+        self.resources()
+            .try_resource_slot_any(slot, &key)?
+            .map(|boxed| typed_handle::<R>(boxed).map(|row| row.for_slot(slot)))
             .transpose()
     }
 
@@ -860,6 +889,24 @@ pub trait ActionContextExt: HasResources + HasCredentials {
                 .transpose()
         })
     }
+}
+
+/// The facade a resource accessor answered with, which it hands out erased.
+fn typed_handle<R>(
+    boxed: Box<dyn std::any::Any + Send + Sync>,
+) -> Result<nebula_resource::call::ResourceHandle<R>, ActionError>
+where
+    R: nebula_resource::resource::Provider,
+{
+    boxed
+        .downcast::<nebula_resource::call::ResourceHandle<R>>()
+        .map(|row| *row)
+        .map_err(|_| {
+            ActionError::fatal(format!(
+                "resource type mismatch (expected ResourceHandle<{ty}>)",
+                ty = std::any::type_name::<R>(),
+            ))
+        })
 }
 
 /// What a `#[credential]` slot of type `C` holds: the ready-to-use material of

@@ -32,6 +32,8 @@ pub(super) fn decode(name: &str, value: Value) -> Option<bool> {
         "ComponentFormResponse" => decode::<v1::catalog::ComponentFormResponse>(value),
         "CredentialSlotsResponse" => decode::<v1::catalog::CredentialSlotsResponse>(value),
         "CredentialSlotInfo" => decode::<v1::catalog::CredentialSlotInfo>(value),
+        "ResourceSlotsResponse" => decode::<v1::catalog::ResourceSlotsResponse>(value),
+        "ResourceSlotInfo" => decode::<v1::catalog::ResourceSlotInfo>(value),
         "FormOptionsRequest" => decode::<v1::catalog::FormOptionsRequest>(value),
         "FormOptionsResponse" => decode::<v1::catalog::FormOptionsResponse>(value),
         "FormOption" => decode::<v1::catalog::FormOption>(value),

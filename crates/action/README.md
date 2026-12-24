@@ -196,6 +196,30 @@ An optional slot is `None` only when the workflow names nothing for it. If the c
 it names was deleted, the execution does not start; if it cannot be used, the node fails.
 An action must not go on unauthenticated because a login expired.
 
+Resources are chosen by the slot as well, so an action may have several slots of one
+type, and a workflow fills each with a resource of its own:
+
+```rust,ignore
+#[derive(Action)]
+#[action(key = "db.copy", input = CopyInput, output = CopyReport)]
+struct CopyRows {
+    #[resource(purpose = "The database to read from")]
+    source: ResourceHandle<Postgres>,
+    #[resource(purpose = "The database to write to")]
+    target: ResourceHandle<Postgres>,
+    #[resource]
+    log: Option<ResourceHandle<Postgres>>, // `None` unless the workflow names one
+}
+```
+
+`GET /actions/{key}/resource-slots` tells an editor the slots, with the type and the
+`purpose` of each. The error of a call names the slot beside the type:
+``[postgres.pool, slot `target`] the database refused the row (permanent; sent)``. So does
+the record of a node whose resource could not be prepared.
+
+A resource that the action asks for by its key with `ctx.resources()` is found only while
+the node holds one resource of that type.
+
 `Lazy<…>` around either handle is refused at compile time, because a slot has nothing to
 defer. So is `CredentialGuard<S>`, which names the material and not the credential type,
 and `ResourceGuard<R>` in any wrapper, with the 0.27.0 migration hint.
@@ -215,7 +239,7 @@ pub trait FromWorkflowNode: Sized + Send + 'static {
 }
 ```
 
-`#[derive(Action)]` emits the body — call `ctx.resource_handle_by_id::<R>(id)` with the node's binding, or the provider's contract key when the node has none, and `ctx.credential_by_slot::<C>(slot)` (the `try_` forms for an optional slot), assemble `Self`. Plugin authors never write the body by hand.
+`#[derive(Action)]` emits the body — call `ctx.resource_handle_by_slot::<R>(slot)` and `ctx.credential_by_slot::<C>(slot)` (the `try_` forms for an optional slot), assemble `Self`. Start admission has already turned the selectors of the workflow into bindings of the slots. A run without a durable store has no such bindings; its node still names a resource by the key of its type, and the body asks `ctx.resource_handle_by_id::<R>(id)` for it. Plugin authors never write the body by hand.
 
 ### Engine-side dispatch — `ActionFactory` + `ActionHandle`
 
@@ -241,11 +265,11 @@ Generic factories (`GenericStatelessFactory<A>`, `GenericStatefulFactory<A>`, �
 - `ActionResult` — execution result with flow-control intent (Success, Skip, Branch, Wait, Stop, Fail).
 - `ActionOutput` — first-class output type: value, binary data, reference, deferred result, collection. The next node reads binary data as a `nebula_schema::File`; an action can also put a `File` in its own `Output`. A node that reads a deferred result or a reference fails, because the engine neither waits nor reads external storage yet.
 - `ActionError`, `RetryHintCode` — typed error distinguishing retryable from fatal.
-- `Context`, `ActionContext`, `TriggerContext`, `ActionContextExt` — execution context traits + extension helpers (`resource_handle_by_id`, `try_resource_handle_by_id`, `credential_by_slot`, `try_credential_by_slot`). `ActionRuntimeContext::has_resource` checks a key; there is no raw resource accessor on the context since 0.27.0.
+- `Context`, `ActionContext`, `TriggerContext`, `ActionContextExt` — execution context traits + extension helpers (`resource_handle_by_slot`, `try_resource_handle_by_slot`, `resource_handle_by_id`, `try_resource_handle_by_id`, `credential_by_slot`, `try_credential_by_slot`). `ActionRuntimeContext::has_resource` checks a key; there is no raw resource accessor on the context since 0.27.0.
 - `Dependencies`, `SlotField`, `SlotKind` (re-exported from `nebula-core`) — declarative slot metadata.
 - `WebhookConfig`, `SignaturePolicy`, `RequiredPolicy`, `SignatureScheme` — ADR-0022 signature enforcement.
 - `IsolationLevel`, `ActionKind` — in-process capability gating and node-taxonomy classification (also drives UI grouping / validation / audit).
-- `TestContextBuilder`, `StatefulTestHarness`, `TriggerTestHarness`, `SpyEmitter`, `SpyLogger`, `SpyScheduler` — testing utilities. To unit-test an action with credential slots, bind material with `TestContextBuilder::with_credential::<C>(slot, material)`. For resource slots, register the rows on a real `nebula_resource::Manager` and pass it to `TestContextBuilder::with_resource_manager`: the built context serves `ResourceHandle<R>`s by key (unbound slot identity, bound to the context's cancellation). Test handles carry library effect semantics — every unit runs, unjournaled; assert the engine's journaled / read-only routing in an engine test.
+- `TestContextBuilder`, `StatefulTestHarness`, `TriggerTestHarness`, `SpyEmitter`, `SpyLogger`, `SpyScheduler` — testing utilities. To unit-test an action with credential slots, bind material with `TestContextBuilder::with_credential::<C>(slot, material)`. For resource slots, register the rows on a real `nebula_resource::Manager` and pass it to `TestContextBuilder::with_resource_manager`: the built context serves the row of each slot's type that is registered under `SlotIdentity::Unbound`, bound to the context's cancellation. For two slots of one type, register each row under an identity of its own and name it with `TestContextBuilder::with_resource_slot(slot, identity)`. Test handles carry library effect semantics — every unit runs, unjournaled; assert the engine's journaled / read-only routing in an engine test.
 
 ### Macros
 

@@ -95,6 +95,13 @@ impl<R: Provider> RowShared<R> {
         self.link.metrics()
     }
 
+    /// The `error` a unit of this row ends with.
+    fn settled(&self, error: OperationError, sent: SentState, effect: Effect) -> OperationError {
+        error
+            .settled(sent, effect, &self.key)
+            .in_slot(&self.key, self.slot)
+    }
+
     fn record_attempt(&self, granted: bool) {
         if let Some(metrics) = self.metrics() {
             metrics.record_call_attempt(granted);
@@ -380,6 +387,7 @@ where
     let span = tracing::info_span!(
         "nebula.resource.unit",
         key = %key,
+        slot = host.slot,
         operation = declared.name,
         occurrence = tracing::field::Empty,
         attempts = tracing::field::Empty,
@@ -416,11 +424,9 @@ where
                                 detail = refusal.detail(),
                                 "managed row refused a unit at submit"
                             );
-                            Err(refusal.settled(SentState::NotSent, effect, &host.key))
+                            Err(host.settled(refusal, SentState::NotSent, effect))
                         },
-                        Err(cancelled) => {
-                            Err(cancelled.settled(SentState::NotSent, effect, &host.key))
-                        },
+                        Err(cancelled) => Err(host.settled(cancelled, SentState::NotSent, effect)),
                     };
                     host.record_settled(&denied_span, &result, SentState::NotSent, 0);
                     result
@@ -841,7 +847,7 @@ where
         if let Some(owned) = shared.effect() {
             owned.conclude();
         }
-        let result = Err(refusal.settled(SentState::NotSent, effect, &host.key));
+        let result = Err(host.settled(refusal, SentState::NotSent, effect));
         host.record_settled(&span, &result, SentState::NotSent, 0);
         return result;
     }
@@ -862,7 +868,7 @@ where
                 },
                 Prepared::Refused(refusal, sent) => {
                     owned.conclude();
-                    let result = Err(refusal.settled(sent, effect, &host.key));
+                    let result = Err(host.settled(refusal, sent, effect));
                     host.record_settled(&span, &result, sent, 0);
                     return result;
                 },
@@ -870,7 +876,7 @@ where
         },
         _ => None,
     };
-    let key = host.key.clone();
+    let row = Arc::clone(&host);
     // Boxed, because starting and ending a task moves its future about ten
     // times, and the future of a unit takes 8 KB.
     let unit = Box::pin(run_unit::<R, W>(
@@ -891,11 +897,11 @@ where
             if let Some(owned) = shared.effect() {
                 owned.conclude();
             }
-            Err(OperationError::new(
+            let stopped = OperationError::new(
                 ErrorKind::Cancelled,
                 "the runtime stopped before the unit settled",
-            )
-            .settled(shared.fold(true), effect, &key))
+            );
+            Err(row.settled(stopped, shared.fold(true), effect))
         },
     }
 }
@@ -926,7 +932,7 @@ where
                 }
                 owned.conclude();
             }
-            let result = Err(refusal.settled(SentState::NotSent, effect, &host.key));
+            let result = Err(host.settled(refusal, SentState::NotSent, effect));
             host.record_settled(&span, &result, SentState::NotSent, 0);
             return result;
         },
@@ -1000,7 +1006,7 @@ where
     if let Some(owned) = shared.effect() {
         owned.conclude();
     }
-    let result = result.map_err(|error| error.settled(sent, effect, &host.key));
+    let result = result.map_err(|error| host.settled(error, sent, effect));
     host.record_settled(&span, &result, sent, shared.attempts());
     result
 }

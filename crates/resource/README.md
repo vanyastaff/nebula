@@ -20,7 +20,7 @@ An action cannot do that by itself. It lives for one node of one run, so a clien
 3. **Keep credentials current.** A refreshed secret goes into the running row without closing it: work in progress goes on, and an instance that still uses the old secret is brought up to date or replaced before anyone gets it. A revoked one stops new acquires before the revoke call returns.
 4. **Account for every call.** Each call knows whether it was sent. An interrupted write is reported as unknown instead of being repeated.
 
-The crate defines how a resource lives, not which resources exist. A provider crate implements `Provider` for its client; an operator stores a row with its config and credentials; the engine activates that row for an execution; the action asks for it by type. One kind ships with the workspace: `http.api` of [`nebula-plugin-http`](../plugin-http/README.md), any HTTP API with its credential. Another kind needs a plugin that is linked into the binaries (`apps/deployment`), or a host that embeds the engine and registers its own factories. Lease caps hold per process: two workers with a pool of ten open up to twenty connections. Rate limits hold across workers when the host gives the manager a shared limit store, and per process otherwise.
+The crate defines how a resource lives, not which resources exist. A provider crate implements `Provider` for its client; an operator stores a row with its config and credentials; the workflow puts that row into a slot of an action; the engine activates it for an execution and hands it to the slot. One kind ships with the workspace: `http.api` of [`nebula-plugin-http`](../plugin-http/README.md), any HTTP API with its credential. Another kind needs a plugin that is linked into the binaries (`apps/deployment`), or a host that embeds the engine and registers its own factories. Lease caps hold per process: two workers with a pool of ten open up to twenty connections. Rate limits hold across workers when the host gives the manager a shared limit store, and per process otherwise.
 
 Actions receive a `ResourceHandle<R>` and submit units on it; each attempt checks out a healthy instance and releases it, and the engine journals the unit's effects. A `ResourceGuard` that derefs to `R::Instance` and releases on drop is the host-side lease (manager, engine, tests) — never an action route.
 
@@ -838,10 +838,12 @@ struct Audit {
 ```
 
 The factory resolves it synchronously through
-`ActionContextExt::resource_handle_by_id`, over the type-erased
-`ResourceAccessor::resource_handle_any` seam that the engine's accessor serves
+`ActionContextExt::resource_handle_by_slot`, over the type-erased
+`ResourceAccessor::resource_slot_any` seam that the engine's accessor serves
 with `Manager::handle_any_read_only`: the row is looked up by key, scope and the
-node's recorded slot identity, nothing is checked out, and a missing row is
+identity of the row that the node binds to that slot, so two slots of one kind
+hold two rows. The handle is told its slot (`ResourceHandle::for_slot`), and the
+errors and spans of its units name it. Nothing is checked out, and a missing row is
 fatal at resolution (`Lazy<ResourceHandle<R>>` is rejected: there is nothing to
 defer). Because `read_only` grants generic action dispatch without
 effect-owner authority, the engine serves this facade read-only: only

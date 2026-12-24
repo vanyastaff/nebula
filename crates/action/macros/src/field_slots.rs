@@ -310,11 +310,11 @@ pub(crate) fn emit_slot_field_registrations(slots: &[ParsedSlotField]) -> TokenS
 
 /// Generate the field-resolution body for `FromWorkflowNode::from_workflow_node`.
 ///
-/// Each emitted statement reads the authored slot binding from the node for
-/// diagnostics, then calls into `ActionContextExt` and binds the result to a
-/// local matching the field name. Credential
-/// slots resolve through the declared slot key because start admission already
-/// resolved any authored selector into the durable binding manifest.
+/// Each emitted statement calls into `ActionContextExt` and binds the result to
+/// a local matching the field name. Slots resolve through the declared slot key,
+/// because start admission already resolved any authored selector into the
+/// durable binding manifest. A resource selector that is still on the node, in a
+/// run without a durable store, names the row by its kind.
 pub(crate) fn emit_slot_resolution_block(slots: &[ParsedSlotField]) -> (TokenStream2, Vec<Ident>) {
     let mut stmts = Vec::with_capacity(slots.len());
     let mut idents = Vec::with_capacity(slots.len());
@@ -328,57 +328,36 @@ pub(crate) fn emit_slot_resolution_block(slots: &[ParsedSlotField]) -> (TokenStr
         let optional = slot.optional;
 
         // A resource slot is always a `ResourceHandle<R>`: it checks nothing
-        // out, so its resolution is synchronous. Resource handles already
-        // return the action-layer error classification chosen by the
-        // accessor. Preserve it verbatim: wrapping a revoked or suspended
-        // row in `fatal` would disable the engine retry policy. An optional
-        // row uses the typed try seam so only genuine absence is `None`;
-        // lifecycle and type failures still propagate. A durable execution
-        // graph carries no concrete selectors on its projected node, so the
-        // no-binding path addresses the activated row by the provider
-        // contract key rather than by the authored field name.
+        // out, so its resolution is synchronous. The action-layer error keeps
+        // the class the accessor chose: wrapping a revoked or suspended row in
+        // `fatal` would disable the engine retry policy. A durable execution
+        // graph carries no selectors on its projected node: start admission
+        // turned them into the binding manifest, which the accessor reads by the
+        // slot. A node that still has one names the row itself, and then a
+        // missing row is an error for an optional slot too. Otherwise only
+        // genuine absence is `None`.
         if slot.kind == SlotKind::Resource {
-            let binding_call = quote! { node.resource_binding(#slot_key_lit) };
-            let stmt = if optional {
-                quote! {
-                    let #field = {
-                        if let Some(slot_id) = #binding_call {
-                            match <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
-                                ::resource_handle_by_id::<#inner_ty>(ctx, slot_id)
-                            {
-                                Ok(row) => Some(row),
-                                Err(error) => return Err(error),
-                            }
-                        } else {
-                            let resource_key = ::nebula_resource::key_of::<#inner_ty>();
-                            match <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
-                                ::try_resource_handle_by_id::<#inner_ty>(ctx, resource_key.as_str())
-                            {
-                                Ok(row) => row,
-                                Err(error) => return Err(error),
-                            }
-                        }
-                    };
-                }
-            } else {
-                quote! {
-                    let #field = {
-                        let resolved = if let Some(slot_id) = #binding_call {
-                            <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
-                                ::resource_handle_by_id::<#inner_ty>(ctx, slot_id)
-                        } else {
-                            let resource_key = ::nebula_resource::key_of::<#inner_ty>();
-                            <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
-                                ::resource_handle_by_id::<#inner_ty>(ctx, resource_key.as_str())
-                        };
-                        match resolved {
-                            Ok(row) => row,
-                            Err(error) => return Err(error),
-                        }
-                    };
-                }
+            let by_id = quote! {
+                <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
+                    ::resource_handle_by_id::<#inner_ty>(ctx, slot_id)?
+                    .for_slot(#slot_key_lit)
             };
-            stmts.push(stmt);
+            let (by_id, by_slot) = if optional {
+                (
+                    quote! { ::core::option::Option::Some(#by_id) },
+                    quote! { try_resource_handle_by_slot },
+                )
+            } else {
+                (by_id, quote! { resource_handle_by_slot })
+            };
+            stmts.push(quote! {
+                let #field = if let Some(slot_id) = node.resource_binding(#slot_key_lit) {
+                    #by_id
+                } else {
+                    <dyn ::nebula_action::ActionContext as ::nebula_action::ActionContextExt>
+                        ::#by_slot::<#inner_ty>(ctx, #slot_key_lit)?
+                };
+            });
             idents.push(field.clone());
             continue;
         }
@@ -555,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn a_row_field_resolves_synchronously_through_resource_handle_by_id() {
+    fn a_row_field_resolves_synchronously_by_its_slot() {
         for optional in [false, true] {
             let row = ParsedSlotField {
                 field_ident: format_ident!("db"),
@@ -570,18 +549,21 @@ mod tests {
                 "{expanded}"
             );
             assert!(
-                expanded.contains(":: nebula_resource :: key_of :: < Db > ()"),
+                expanded.contains("resource_handle_by_slot :: < Db > (ctx , \"db\")"),
                 "{expanded}"
             );
-            assert!(expanded.contains("resource_key . as_str ()"), "{expanded}");
             assert!(!expanded.contains("acquire_resource_by_id"), "{expanded}");
             assert!(!expanded.contains(". await"), "{expanded}");
             assert_eq!(
-                expanded.contains("try_resource_handle_by_id :: < Db >"),
+                expanded.contains("try_resource_handle_by_slot :: < Db >"),
                 optional,
                 "{expanded}"
             );
-            assert_eq!(expanded.contains("Some (row)"), optional, "{expanded}");
+            assert_eq!(
+                expanded.contains("Option :: Some (< dyn"),
+                optional,
+                "{expanded}"
+            );
             assert_eq!(idents, [format_ident!("db")]);
         }
     }

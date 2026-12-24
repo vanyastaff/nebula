@@ -532,6 +532,54 @@ async fn a_nested_session_on_the_same_row_is_refused_permanently() {
     assert!(!inner.is_retryable());
 }
 
+/// An action that copies from one database to another holds two rows of one
+/// kind. A session on the first may await units on the second, and an error that
+/// comes through it says which of the two failed.
+#[tokio::test]
+async fn a_session_may_use_another_row_of_its_kind() {
+    let manager = Manager::new();
+    pooled(&manager);
+    let other = crate::SlotIdentity::from_bindings([("db", "tenant-b")]);
+    let second = StrictPooled::new();
+    manager
+        .register(RegistrationSpec {
+            resource: second.clone(),
+            config: config(1),
+            scope: ScopeLevel::Global,
+            slot_identity: other.clone(),
+            topology: Pooled::new(pool(), config(1).fingerprint()),
+            recovery_gate: None,
+            rate_limit: None,
+        })
+        .expect("register");
+    bind(&second.db, credential_id(), 1, 1);
+    let source = facade::<StrictPooled>(&manager).for_slot("source");
+    let target = manager
+        .handle_for_identity::<StrictPooled>(&context(), &other)
+        .expect("row facade")
+        .for_slot("target");
+    let copy = || {
+        let target = target.clone();
+        source.session(write(), move |_tx, _cx| {
+            Box::pin(async move { add(&target, write(), 3).await })
+        })
+    };
+
+    copy().await.expect("both sessions commit");
+    assert_eq!(second.probe.opens(), 1, "the second row's own instance");
+
+    second.probe.fail_next_open();
+    let error = copy().await.expect_err("the inner session fails");
+    assert_eq!(error.slot(), Some("target"), "{error}");
+    let error = source
+        .session(write(), |_tx, _cx| {
+            Box::pin(async { Err::<(), _>(OperationError::new(ErrorKind::Transient, "body")) })
+        })
+        .await
+        .expect_err("the outer body fails");
+    assert_eq!(error.slot(), Some("source"), "{error}");
+}
+
 // ── observability ────────────────────────────────────────────────────────
 
 #[tokio::test(start_paused = true)]
@@ -585,10 +633,11 @@ async fn a_session_runs_in_a_unit_span_named_by_its_spec() {
     let _default = tracing::subscriber::set_default(capture.clone());
     let manager = Manager::new();
     pooled(&manager);
-    let row = facade::<StrictPooled>(&manager);
+    let row = facade::<StrictPooled>(&manager).for_slot("db");
     add(&row, write(), 0).await.expect("committed");
 
     let span = "nebula.resource.unit";
+    assert_eq!(capture.field(span, "slot").as_deref(), Some("db"));
     assert_eq!(
         capture.field(span, "operation").as_deref(),
         Some("ledger.add")

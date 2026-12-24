@@ -490,6 +490,20 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A node can use two resources of one kind**, such as the database to copy
+  from and the one to copy to. An action declares a `#[resource]` field for each,
+  and a workflow fills every slot with a resource of its own. Such a node failed
+  before with "the node binds several stored resources of this kind".
+  - `GET /actions/{key}/resource-slots` lists the slots of an action with the
+    type of the resource, whether it is required and what it is for, so an editor
+    can offer the resources that fit.
+  - The record of a failed node says which of them failed: "[postgres.pool, slot
+    `target`] …".
+  - In Rust, `ResourceHandle::for_slot` and `slot`, `OperationError::slot`,
+    `ActionContextExt::resource_handle_by_slot` and
+    `TestContextBuilder::with_resource_slot`. An action that has one slot of a
+    kind stays as it is.
+
 - **A resource stops calling a service that does not answer.** While a service
   was down, every node that needed it called it, waited for a timeout, and tried
   again. After five calls in a row without an answer the resource now holds the
@@ -774,6 +788,11 @@ changes are expected between minor releases — call them out here.
 - **A field for any JSON takes the whole output of a node.** Activation refused a
   reference to it, and only an expression worked. A field for a text, a number or a
   boolean now takes the whole output of a node that returns just that.
+
+- **An optional resource slot takes only the resource it was given.** A slot that
+  the workflow left empty got the resource of another slot of the same kind. It
+  is empty now. A slot whose resource is no longer there fails the node instead
+  of looking empty, so an action does not go on without it.
 
 - **An active workflow keeps starting after an upgrade.** Until now no start
   worked on a new build until somebody activated the workflow again: a run by

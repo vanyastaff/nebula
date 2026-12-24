@@ -9,7 +9,7 @@
 //! own node; every other loop phase stays in `super`, which awaits it inline
 //! — never spawned or raced (it holds only borrows).
 
-use std::{cmp::Reverse, collections::HashMap, sync::Arc};
+use std::{cmp::Reverse, collections::HashMap};
 
 use nebula_action::ActionError;
 use nebula_core::NodeKey;
@@ -197,9 +197,8 @@ impl WorkflowEngine {
         let rows = self
             .resource_rows_by_execution
             .get(&execution_id)
-            .map(|rows| Arc::clone(rows.value()));
-        let err_envelope =
-            durable_error_envelope_for(err, rows.as_deref().and_then(|rows| rows.get(&node_key)));
+            .and_then(|rows| rows.get(&node_key).cloned());
+        let err_envelope = durable_error_envelope_for(err, rows.as_deref());
         let err_envelope = mark_node_failed_as(ctx.exec_state, node_key.clone(), err, err_envelope);
         // In-process projection for the event, retry, and OnError-payload
         // surfaces, which are plain strings by contract.

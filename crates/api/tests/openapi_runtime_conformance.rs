@@ -815,6 +815,19 @@ async fn catalog_read_models_return_their_contract_types() {
         200,
     )
     .await;
+    exchange(
+        &app,
+        &spec,
+        "get_action_resource_slots",
+        request(
+            "GET",
+            "/api/v1/actions/core.echo/resource-slots",
+            Some(&jwt),
+            None,
+        ),
+        200,
+    )
+    .await;
     let (_, listed) = exchange(
         &app,
         &spec,
