@@ -25,6 +25,7 @@
 use std::{fmt, time::Duration};
 
 use nebula_core::ResourceKey;
+use nebula_schema::{ValidationError, ValidationReport};
 
 /// Why a bound credential refuses a new unit of work.
 ///
@@ -349,6 +350,18 @@ impl Error {
     #[must_use]
     pub fn credential_slot(&self) -> Option<&str> {
         self.text.slot.as_deref()
+    }
+
+    /// What the schema of a configuration refused in it, with the place and the
+    /// code of each mistake. Empty for any other error.
+    ///
+    /// A message may quote a submitted value, so it is for logs.
+    pub fn schema_errors(&self) -> impl Iterator<Item = &ValidationError> {
+        let source = self.source.as_deref();
+        let one = source.and_then(|source| source.downcast_ref::<ValidationError>());
+        let report = source.and_then(|source| source.downcast_ref::<ValidationReport>());
+        one.into_iter()
+            .chain(report.into_iter().flat_map(ValidationReport::errors))
     }
 
     /// Returns the resource key, if set.

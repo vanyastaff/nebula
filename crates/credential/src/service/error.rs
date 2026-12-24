@@ -11,6 +11,8 @@ use std::fmt;
 use nebula_storage_port::RefreshRetryBlock;
 use thiserror::Error;
 
+use nebula_schema::{ValidSchema, ValidationError};
+
 use crate::{
     ReauthReason, RefreshFailureSpec, RefreshNotAppliedContext, RetryAdvice, RetryDelay,
     StateEnvelopeError,
@@ -26,6 +28,7 @@ use crate::{
 pub struct CredentialValidationIssue {
     path: String,
     code: String,
+    in_properties: bool,
 }
 
 impl CredentialValidationIssue {
@@ -33,7 +36,27 @@ impl CredentialValidationIssue {
         Self {
             path: path.into(),
             code: code.into(),
+            in_properties: false,
         }
+    }
+
+    /// An issue of the submitted properties. The place keeps only what the
+    /// credential's schema declares: a key that it does not know is submitted
+    /// text, and may be a secret in the wrong place.
+    pub(crate) fn property(schema: &ValidSchema, error: &ValidationError) -> Self {
+        Self {
+            path: schema.declared_part(error.path()).to_string(),
+            code: error.code().to_owned(),
+            in_properties: true,
+        }
+    }
+
+    /// The field of the credential's form that was refused, as an RFC 6901
+    /// pointer into the properties. `None` when the issue is about the
+    /// properties as a whole or about something else.
+    #[must_use]
+    pub fn field(&self) -> Option<&str> {
+        (self.in_properties && !self.path.is_empty()).then_some(self.path.as_str())
     }
 
     /// RFC 6901 pointer to the rejected field; an empty string denotes the

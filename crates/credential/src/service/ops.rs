@@ -645,22 +645,19 @@ fn prepare_properties<C>(
 where
     C: Credential,
 {
-    let values = schema.values_from_wire(props).map_err(property_error)?;
-    let prepared = schema.validate(values).map_err(property_report)?;
-    let resolved = prepared.resolve_data().map_err(property_report)?;
-    resolved
-        .into_typed_exposing_secrets()
-        .map_err(property_error)
+    let refused = |error| property_errors(schema, std::iter::once(&error));
+    let report = |report: ValidationReport| property_errors(schema, report.errors());
+    let values = schema.values_from_wire(props).map_err(refused)?;
+    let prepared = schema.validate(values).map_err(report)?;
+    let resolved = prepared.resolve_data().map_err(report)?;
+    resolved.into_typed_exposing_secrets().map_err(refused)
 }
 
-fn property_error(error: ValidationError) -> CredentialServiceError {
-    CredentialServiceError::validation(error.path().to_string(), error.code().to_owned())
-}
-
-fn property_report(report: ValidationReport) -> CredentialServiceError {
-    let mut issues = report.errors().map(|error| {
-        CredentialValidationIssue::new(error.path().to_string(), error.code().to_owned())
-    });
+fn property_errors<'e>(
+    schema: &ValidSchema,
+    errors: impl Iterator<Item = &'e ValidationError>,
+) -> CredentialServiceError {
+    let mut issues = errors.map(|error| CredentialValidationIssue::property(schema, error));
     let Some(first) = issues.next() else {
         return CredentialServiceError::Internal(
             "schema validation returned an empty error report".to_owned(),

@@ -706,6 +706,63 @@ async fn one_setting_of_a_stored_resource_is_changed_and_the_others_stay() {
     assert_eq!(again["version"], updated["version"]);
 }
 
+/// The form puts each text next to its field, and nothing submitted comes back.
+#[tokio::test]
+async fn refused_settings_are_named_one_by_one() {
+    let installed = Installed::today(&InMemoryResourceStore::new());
+    let refused = async |config: Value| {
+        let resource = json!({
+            "slug": "search",
+            "display_name": "Search",
+            "kind": "example.search",
+            "config": config,
+        });
+        let (status, answer) = resources(&installed, "POST", "", Some(resource)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(!answer.to_string().contains("canary"), "{answer}");
+        let mut errors: Vec<_> = answer["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|error| {
+                assert!(!error["detail"].as_str().unwrap().is_empty());
+                [&error["pointer"], &error["code"]]
+                    .map(|member| member.as_str().unwrap().to_owned())
+            })
+            .collect();
+        errors.sort();
+        errors
+    };
+    assert_eq!(
+        refused(json!({
+            "endpoint": "canary",
+            "retry": {"strategy": "fixed", "delay_ms": 0},
+        }))
+        .await,
+        [
+            ["/config/endpoint", "invalid_format"],
+            ["/config/index", "required"],
+            ["/config/retry/delay_ms", "min"],
+        ]
+    );
+    let mut valid = json!({
+        "endpoint": "https://search.example",
+        "index": "main",
+        "retry": {"strategy": "none"},
+    });
+    valid["legacy_token"] = json!("canary");
+    assert_eq!(
+        refused(valid.clone()).await,
+        [["/config/legacy_token", "secret.plain_text"]]
+    );
+    valid["legacy_token"].take();
+    valid["retry"]["pause"] = json!("canary");
+    assert_eq!(
+        refused(valid).await,
+        [["/config/retry/pause", "field.not_found"]]
+    );
+}
+
 /// The first version of the kind took both tokens as plain settings. Since then
 /// the kind made one a secret and dropped the other.
 #[tokio::test]

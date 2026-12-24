@@ -295,3 +295,45 @@ fn public_projection_checks_raw_depth_before_the_recursive_walk() {
         "type_mismatch"
     );
 }
+
+#[test]
+fn a_place_is_cut_where_the_schema_does_not_declare_it() {
+    let row = Property::object(field_key!("row"))
+        .property(Property::string(field_key!("kind")))
+        .property(Property::json(field_key!("body")));
+    let schema = Schema::builder()
+        .property(Property::list(field_key!("rows")).item(row))
+        .property(
+            Property::string(field_key!("name"))
+                .read_alias(field_key!("title"))
+                .unwrap(),
+        )
+        .property(
+            Property::mode(field_key!("auth"))
+                .variant(
+                    "basic",
+                    "Basic",
+                    Property::object(field_key!("basic"))
+                        .property(Property::string(field_key!("user"))),
+                )
+                .variant_empty("none", "None"),
+        )
+        .build()
+        .unwrap();
+    for (place, declared) in [
+        ("", ""),
+        ("/rows/12/kind", "/rows/12/kind"),
+        ("/rows/12/canary", "/rows/12"),
+        ("/rows/canary/kind", "/rows"),
+        ("/rows/0/body/canary", "/rows/0/body"),
+        ("/title", "/title"),
+        ("/name/canary", "/name"),
+        ("/auth/mode", "/auth/mode"),
+        ("/auth/value/user", "/auth/value/user"),
+        ("/auth/canary", "/auth"),
+        ("/canary/kind", ""),
+    ] {
+        let place = crate::ValuePath::from_pointer(place).unwrap();
+        assert_eq!(schema.declared_part(&place).as_str(), declared, "{place}");
+    }
+}

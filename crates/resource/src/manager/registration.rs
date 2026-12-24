@@ -1361,14 +1361,25 @@ fn check_config_fields<E>(
         return Err(Error::permanent(format!(
             "validate_config_value: config field `{unknown}` is not declared by the schema; \
              secrets must not be inlined into ResourceConfig - bind them through a typed credential slot instead"
-        )));
+        ))
+        .with_source(refused_at(unknown, "field.not_found")));
     }
     if let Some(path) = values.first_secret_path() {
         return Err(Error::permanent(format!(
             "validate_config_value: secret at `{path}` must be bound through a typed credential slot"
-        )));
+        ))
+        .with_source(refused_at(path, "secret.plain_text")));
     }
     Ok(())
+}
+
+fn refused_at(
+    place: nebula_schema::ValuePath,
+    code: &'static str,
+) -> nebula_schema::ValidationError {
+    nebula_schema::ValidationError::builder(code)
+        .at(place)
+        .build()
 }
 
 #[tracing::instrument(level = "debug", skip_all, fields(resource_key = %crate::key_of::<R>()), err)]

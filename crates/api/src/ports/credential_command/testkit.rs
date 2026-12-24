@@ -28,13 +28,13 @@ use super::{
     CredentialCommandGateway, CredentialGatewayAcquisition, CredentialGatewayCommand,
     CredentialGatewayError, CredentialGatewayLifecycleState, CredentialGatewayRecord,
     CredentialGatewayRefreshRetry, CredentialGatewayResult, CredentialGatewayTestFailure,
-    CredentialGatewayTestResult, CredentialGatewayValidationIssue,
-    CredentialGatewayValidationReport,
+    CredentialGatewayTestResult, CredentialGatewayValidationReport,
 };
 use crate::{
     domain::credential::dto::{AcquisitionInteraction, FormPostField},
+    error::ValidationCode,
     middleware::auth::{AuthenticatedPrincipal, AuthenticatedPrincipalKind},
-    ports::credential_schema::{CredentialValidationCode, CredentialValidationLocation},
+    ports::credential_schema::CredentialValidationLocation,
 };
 
 /// Build the test-only authenticated gateway around a composed service.
@@ -158,7 +158,7 @@ impl TestGateway {
         CredentialKey::new(value).map_err(|_| CredentialGatewayError::ValidationFailed {
             report: CredentialGatewayValidationReport::single(
                 CredentialValidationLocation::CredentialKey,
-                CredentialValidationCode::InvalidKey,
+                ValidationCode::INVALID_KEY,
             ),
         })
     }
@@ -230,7 +230,7 @@ impl TestGateway {
                         CredentialGatewayError::ValidationFailed {
                             report: CredentialGatewayValidationReport::single(
                                 CredentialValidationLocation::UserInput,
-                                CredentialValidationCode::UserInputInvalid,
+                                ValidationCode::USER_INPUT_INVALID,
                             ),
                         }
                     })?;
@@ -515,22 +515,7 @@ fn map_service_error(error: CredentialServiceError) -> CredentialGatewayError {
         CredentialServiceError::VersionExhausted => CredentialGatewayError::VersionExhausted,
         CredentialServiceError::ValidationFailed { report } => {
             CredentialGatewayError::ValidationFailed {
-                report: CredentialGatewayValidationReport::new(
-                    CredentialGatewayValidationIssue::new(
-                        CredentialValidationLocation::Data,
-                        CredentialValidationCode::from_untrusted(report.primary().code()),
-                    ),
-                    report
-                        .issues()
-                        .skip(1)
-                        .map(|issue| {
-                            CredentialGatewayValidationIssue::new(
-                                CredentialValidationLocation::Data,
-                                CredentialValidationCode::from_untrusted(issue.code()),
-                            )
-                        })
-                        .collect(),
-                ),
+                report: (&report).into(),
             }
         },
         CredentialServiceError::StateEnvelopeRefused(_) => {

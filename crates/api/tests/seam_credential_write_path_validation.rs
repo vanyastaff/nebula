@@ -51,8 +51,8 @@ async fn create_credential_rejects_invalid_data_secret_safe() {
     );
     let text = body_string(resp).await;
     assert!(
-        text.contains("/data") && text.contains("required"),
-        "400 body must carry the API-owned coarse path+code; got: {text}"
+        text.contains(r#""pointer":"/data/api_key""#) && text.contains(r#""code":"required""#),
+        "400 body must name the field of the form and the code; got: {text}"
     );
     assert!(
         !text.contains(NEVER_LEAK),
@@ -299,7 +299,9 @@ async fn update_credential_rejects_invalid_data_secret_safe() {
     );
     let text = body_string(resp).await;
     assert!(
-        text.contains("/data") && text.contains("required") && !text.contains(NEVER_LEAK),
+        text.contains(r#""pointer":"/data/api_key""#)
+            && text.contains(r#""code":"required""#)
+            && !text.contains(NEVER_LEAK),
         "update 400 must carry path+code and echo no value (symmetric with the \
          create-path contract); got: {text}"
     );

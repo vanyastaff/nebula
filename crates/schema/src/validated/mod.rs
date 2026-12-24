@@ -857,6 +857,19 @@ impl ValidSchema {
         preparation::scope_at(self, values, place).declaration()
     }
 
+    /// `place` as far as this schema declares it: the keys of its fields, their
+    /// aliases, the rows of a list and the two parts of a mode.
+    ///
+    /// What is left has no text of a submitted value, so it may be shown where
+    /// the value may not. Every variant of a mode counts;
+    /// [`declaration_at`](Self::declaration_at) looks at the chosen one.
+    #[must_use]
+    pub fn declared_part(&self, place: &ValuePath) -> ValuePath {
+        let segments: Vec<_> = place.segments().collect();
+        let depth = declared_depth(self.properties(), &segments);
+        ValuePath::from_segments(&segments[..depth])
+    }
+
     /// Whether this schema is a concrete [`Record`](SchemaKind::Record), the
     /// gradual-typing [`Any`](SchemaKind::Any), or a tagged
     /// [`Union`](SchemaKind::Union).
@@ -1587,6 +1600,47 @@ enum KeySet {
     Closed,
     /// Any key is fine.
     OpenObjects,
+}
+
+/// How many of the segments name declared places, counted from the fields of an
+/// object. A schema is not deeper than `MAX_SCHEMA_DEPTH`.
+fn declared_depth(fields: &[Property], segments: &[impl AsRef<str>]) -> usize {
+    let Some((key, rest)) = segments.split_first() else {
+        return 0;
+    };
+    fields
+        .iter()
+        .filter(|field| {
+            std::iter::once(field.key())
+                .chain(field.read_aliases())
+                .any(|name| name.as_str() == key.as_ref())
+        })
+        .map(|field| 1 + declared_depth_in(field, rest))
+        .max()
+        .unwrap_or(0)
+}
+
+fn declared_depth_in(field: &Property, segments: &[impl AsRef<str>]) -> usize {
+    let Some((segment, rest)) = segments.split_first() else {
+        return 0;
+    };
+    let segment = segment.as_ref();
+    match field {
+        Property::Object(object) => declared_depth(&object.fields, segments),
+        Property::List(list) if segment.parse::<u32>().is_ok() => {
+            let item = list.item.as_deref();
+            1 + item.map_or(0, |item| declared_depth_in(item, rest))
+        },
+        Property::Mode(_) if segment == MODE_SELECTOR_KEY => 1,
+        Property::Mode(mode) if segment == MODE_PAYLOAD_KEY => {
+            let payloads = mode.variants.iter();
+            1 + payloads
+                .map(|variant| declared_depth_in(&variant.field, rest))
+                .max()
+                .unwrap_or(0)
+        },
+        _ => 0,
+    }
 }
 
 /// Iterative depth-first traversal avoids both a recursive stack overflow and

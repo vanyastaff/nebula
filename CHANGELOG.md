@@ -645,6 +645,11 @@ changes are expected between minor releases — call them out here.
   `.../resource-types/{key}/options`. A load may take 10 seconds, and a workspace
   runs at most 8 at once. An action, resource or credential whose form names a
   source that is not available to it fails admission.
+- **A refused credential or resource names its fields.** Both answers said only
+  that the data as a whole was wrong. `errors` now has a pointer for each refused
+  field, such as `/data/api_key` or `/config/retry/delay_ms`, with the code of the
+  rule and a text of the API. A submitted value still never comes back, nor does a
+  key that a credential's form does not have.
 - **A refused parameter says what is wrong with it.** Activation and `/validate`
   said only `expected <valid-parameter-contract>` for every mistake. An entry now
   has the code of the broken rule in `rule` and its text in `detail`, for each
