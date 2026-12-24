@@ -344,21 +344,18 @@ enum GuardedAdjacent {
 }
 
 #[test]
-fn union_newtype_payloads_cannot_silently_drop_record_root_rules() {
-    assert_eq!(schema_of::<GuardedPayload>().unwrap().root_rules().len(), 1);
-    for report in [
-        schema_of::<GuardedExternal>().unwrap_err(),
-        schema_of::<GuardedAdjacent>().unwrap_err(),
+fn union_newtype_payloads_keep_the_root_rules_of_their_record() {
+    let rules = schema_of::<GuardedPayload>().unwrap().root_rules().len();
+    assert_eq!(rules, 1);
+    for schema in [
+        schema_of::<GuardedExternal>().unwrap(),
+        schema_of::<GuardedAdjacent>().unwrap(),
     ] {
-        assert_eq!(
-            report.errors().next().unwrap().code(),
-            "union.newtype_root_rules"
-        );
+        let [Property::Mode(mode)] = schema.properties() else {
+            panic!("a union is one mode");
+        };
+        assert_eq!(mode.variants[0].field.rules().len(), rules);
     }
-    assert_eq!(
-        serde_json::to_value(schema_of::<GuardedExternal>().unwrap_err()).unwrap(),
-        serde_json::to_value(schema_of::<GuardedExternal>().unwrap_err()).unwrap(),
-    );
 }
 
 #[test]

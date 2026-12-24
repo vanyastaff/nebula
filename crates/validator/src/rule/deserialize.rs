@@ -3,8 +3,8 @@
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{
-    DeferredRule, Predicate, Rule, RuleBuildError, RulePattern, RuleView, ValueRule,
-    limits::RuleBudgetState,
+    DeferredRule, Predicate, Relation, RelationKind, Rule, RuleBuildError, RulePattern, RuleView,
+    ValueRule, limits::RuleBudgetState,
 };
 use crate::foundation::FieldPath;
 
@@ -229,6 +229,11 @@ impl<'de> Visitor<'de> for RuleVisitor<'_> {
                 })?;
                 admitted(Rule::not(inner))?
             },
+            RuleKey::Relation(kind) => {
+                let fields = map.next_value_seed(PathListSeed { budget })?;
+                let relation = Relation::new(kind, fields).map_err(de::Error::custom)?;
+                admitted(Rule::relation(relation))?
+            },
             RuleKey::UniqueBy => {
                 let path = next_path(&mut map, budget)?;
                 admitted(Rule::unique_by(path.as_str()))?
@@ -276,12 +281,62 @@ enum RuleKey {
     Contains,
     Matches,
     In,
+    Relation(RelationKind),
     All,
     Any,
     Not,
     UniqueBy,
     Described,
     Unknown,
+}
+
+/// The wire key of every rule. The deserializer knows no other.
+const RULE_KEYS: [(&str, RuleKey); 35] = [
+    ("min_length", RuleKey::MinLength),
+    ("max_length", RuleKey::MaxLength),
+    ("max_bytes", RuleKey::MaxBytes),
+    ("format", RuleKey::Format),
+    ("pattern", RuleKey::Pattern),
+    ("min", RuleKey::Min),
+    ("max", RuleKey::Max),
+    ("greater_than", RuleKey::GreaterThan),
+    ("less_than", RuleKey::LessThan),
+    ("one_of", RuleKey::OneOf),
+    ("min_items", RuleKey::MinItems),
+    ("max_items", RuleKey::MaxItems),
+    ("email", RuleKey::Email),
+    ("url", RuleKey::Url),
+    ("eq", RuleKey::Eq),
+    ("ne", RuleKey::Ne),
+    ("gt", RuleKey::Gt),
+    ("gte", RuleKey::Gte),
+    ("lt", RuleKey::Lt),
+    ("lte", RuleKey::Lte),
+    ("is_true", RuleKey::IsTrue),
+    ("is_false", RuleKey::IsFalse),
+    ("set", RuleKey::Set),
+    ("empty", RuleKey::Empty),
+    ("contains", RuleKey::Contains),
+    ("matches", RuleKey::Matches),
+    ("in", RuleKey::In),
+    ("at_least_one", RuleKey::Relation(RelationKind::AtLeastOne)),
+    ("exactly_one", RuleKey::Relation(RelationKind::ExactlyOne)),
+    ("at_most_one", RuleKey::Relation(RelationKind::AtMostOne)),
+    ("all", RuleKey::All),
+    ("any", RuleKey::Any),
+    ("not", RuleKey::Not),
+    ("unique_by", RuleKey::UniqueBy),
+    ("described", RuleKey::Described),
+];
+
+impl Rule {
+    /// The key of every rule in its wire form, `{"min_length": 3}`.
+    ///
+    /// Whoever translates rules into another language can check with it that no
+    /// rule is forgotten.
+    pub fn wire_keys() -> impl Iterator<Item = &'static str> {
+        RULE_KEYS.iter().map(|(name, _)| *name)
+    }
 }
 
 struct RuleKeySeed;
@@ -304,41 +359,10 @@ impl Visitor<'_> for RuleKeyVisitor {
     }
 
     fn visit_str<E: de::Error>(self, key: &str) -> Result<Self::Value, E> {
-        Ok(match key {
-            "min_length" => RuleKey::MinLength,
-            "max_length" => RuleKey::MaxLength,
-            "max_bytes" => RuleKey::MaxBytes,
-            "format" => RuleKey::Format,
-            "pattern" => RuleKey::Pattern,
-            "min" => RuleKey::Min,
-            "max" => RuleKey::Max,
-            "greater_than" => RuleKey::GreaterThan,
-            "less_than" => RuleKey::LessThan,
-            "one_of" => RuleKey::OneOf,
-            "min_items" => RuleKey::MinItems,
-            "max_items" => RuleKey::MaxItems,
-            "email" => RuleKey::Email,
-            "url" => RuleKey::Url,
-            "eq" => RuleKey::Eq,
-            "ne" => RuleKey::Ne,
-            "gt" => RuleKey::Gt,
-            "gte" => RuleKey::Gte,
-            "lt" => RuleKey::Lt,
-            "lte" => RuleKey::Lte,
-            "is_true" => RuleKey::IsTrue,
-            "is_false" => RuleKey::IsFalse,
-            "set" => RuleKey::Set,
-            "empty" => RuleKey::Empty,
-            "contains" => RuleKey::Contains,
-            "matches" => RuleKey::Matches,
-            "in" => RuleKey::In,
-            "all" => RuleKey::All,
-            "any" => RuleKey::Any,
-            "not" => RuleKey::Not,
-            "unique_by" => RuleKey::UniqueBy,
-            "described" => RuleKey::Described,
-            _ => RuleKey::Unknown,
-        })
+        Ok(RULE_KEYS
+            .iter()
+            .find_map(|(name, rule)| (*name == key).then_some(*rule))
+            .unwrap_or(RuleKey::Unknown))
     }
 
     fn visit_string<E: de::Error>(self, key: String) -> Result<Self::Value, E> {
@@ -526,6 +550,37 @@ fn next_path<'de, M: MapAccess<'de>>(
     budget: &mut RuleBudgetState,
 ) -> Result<FieldPath, M::Error> {
     map.next_value_seed(PathSeed { budget })
+}
+
+struct PathListSeed<'a> {
+    budget: &'a mut RuleBudgetState,
+}
+
+impl<'de> DeserializeSeed<'de> for PathListSeed<'_> {
+    type Value = Vec<FieldPath>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for PathListSeed<'_> {
+    type Value = Vec<FieldPath>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a bounded list of field paths")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
+        let mut paths = Vec::new();
+        while let Some(path) = sequence.next_element_seed(PathSeed {
+            budget: &mut *self.budget,
+        })? {
+            self.budget.add_operands(1).map_err(de::Error::custom)?;
+            paths.push(path);
+        }
+        Ok(paths)
+    }
 }
 
 struct BoundedJsonSeed<'a> {

@@ -102,6 +102,9 @@ pub enum RuleBuildError {
     /// A field path is invalid.
     #[error("invalid rule field path")]
     InvalidFieldPath,
+    /// A relation names fewer than two fields, or one of them twice.
+    #[error("a relation needs two or more different fields")]
+    InvalidRelation,
 }
 
 impl RuleBuildError {
@@ -115,7 +118,7 @@ impl RuleBuildError {
             Self::JsonNodeLimit { limit } => Some((RuleBudget::JsonNodes, limit)),
             Self::JsonDepthLimit { limit } => Some((RuleBudget::JsonDepth, limit)),
             Self::TextLimit { limit } => Some((RuleBudget::TextBytes, limit)),
-            Self::InvalidPattern | Self::InvalidFieldPath => None,
+            Self::InvalidPattern | Self::InvalidFieldPath | Self::InvalidRelation => None,
         }
     }
 }
@@ -374,7 +377,10 @@ pub(super) fn measure_parts(nodes: &[RuleNode], root: usize) -> Result<RuleStats
             },
             RuleNode::Not(child) => pending.push((*child, child_depth)),
             RuleNode::Described { inner, .. } => pending.push((*inner, child_depth)),
-            RuleNode::Value(_) | RuleNode::Predicate(_) | RuleNode::Deferred(_) => {},
+            RuleNode::Value(_)
+            | RuleNode::Predicate(_)
+            | RuleNode::Relation(_)
+            | RuleNode::Deferred(_) => {},
         }
     }
 
@@ -385,6 +391,13 @@ fn account_node(node: &RuleNode, budget: &mut RuleBudgetState) -> Result<(), Rul
     match node {
         RuleNode::Value(value) => account_value_rule(value, budget),
         RuleNode::Predicate(predicate) => account_predicate(predicate, budget),
+        RuleNode::Relation(relation) => {
+            budget.add_operands(relation.fields().len())?;
+            relation
+                .fields()
+                .iter()
+                .try_for_each(|field| budget.add_text(field.as_str()))
+        },
         RuleNode::All(children) | RuleNode::Any(children) => budget.add_operands(children.len()),
         RuleNode::Not(_) => budget.add_operands(1),
         RuleNode::Deferred(DeferredRule::UniqueBy(path)) => budget.add_text(path.as_str()),

@@ -14,6 +14,7 @@ mod limits;
 mod logic;
 mod pattern;
 pub mod predicate;
+mod relation;
 pub mod value;
 
 mod constructors;
@@ -33,6 +34,7 @@ pub use limits::{
 };
 pub use pattern::RulePattern;
 pub use predicate::Predicate;
+pub use relation::{Relation, RelationKind};
 use serde::{Serialize, ser::SerializeMap};
 pub use value::ValueRule;
 
@@ -48,6 +50,7 @@ type NodeId = usize;
 pub(super) enum RuleNode {
     Value(ValueRule),
     Predicate(Predicate),
+    Relation(Relation),
     All(Vec<NodeId>),
     Any(Vec<NodeId>),
     Not(NodeId),
@@ -65,7 +68,7 @@ impl RuleNode {
             },
             Self::Not(child) => *child += offset,
             Self::Described { inner, .. } => *inner += offset,
-            Self::Value(_) | Self::Predicate(_) | Self::Deferred(_) => {},
+            Self::Value(_) | Self::Predicate(_) | Self::Relation(_) | Self::Deferred(_) => {},
         }
     }
 }
@@ -104,6 +107,8 @@ pub enum RuleView<'a> {
     Value(&'a ValueRule),
     /// A context predicate.
     Predicate(&'a Predicate),
+    /// How many fields of a group have a value.
+    Relation(&'a Relation),
     /// A conjunction and its direct children.
     All(RuleChildren<'a>),
     /// A disjunction and its direct children.
@@ -175,6 +180,7 @@ impl std::fmt::Debug for RuleView<'_> {
         match self {
             Self::Value(_) => formatter.write_str("Value(<protected>)"),
             Self::Predicate(_) => formatter.write_str("Predicate(<protected>)"),
+            Self::Relation(relation) => relation.fmt(formatter),
             Self::All(children) => formatter
                 .debug_struct("All")
                 .field("children", &children.len())
@@ -211,6 +217,7 @@ impl Serialize for RuleRef<'_> {
         match self.view() {
             RuleView::Value(value) => value.serialize(serializer),
             RuleView::Predicate(predicate) => predicate.serialize(serializer),
+            RuleView::Relation(relation) => relation.serialize(serializer),
             RuleView::All(children) => {
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry("all", &SerializableChildren(children))?;
@@ -314,6 +321,7 @@ impl Rule {
         match self.node(node) {
             RuleNode::Value(value) => RuleView::Value(value),
             RuleNode::Predicate(predicate) => RuleView::Predicate(predicate),
+            RuleNode::Relation(relation) => RuleView::Relation(relation),
             RuleNode::All(children) => RuleView::All(self.children_at(children)),
             RuleNode::Any(children) => RuleView::Any(self.children_at(children)),
             RuleNode::Not(inner) => RuleView::Not(self.ref_at(*inner)),
@@ -371,6 +379,7 @@ impl Rule {
             match current.view() {
                 RuleView::Value(_) => return RuleKind::Value,
                 RuleView::Predicate(_) => return RuleKind::Predicate,
+                RuleView::Relation(_) => return RuleKind::Relation,
                 RuleView::All(_) | RuleView::Any(_) | RuleView::Not(_) => return RuleKind::Logic,
                 RuleView::Deferred(_) => return RuleKind::Deferred,
                 RuleView::Described { inner, .. } => current = inner,
@@ -384,12 +393,16 @@ impl Rule {
         matches!(self.kind(), RuleKind::Deferred)
     }
 
-    /// Collects all field IDs referenced by context predicates in this rule.
+    /// Collects the paths of all fields that predicates and relations of this
+    /// rule read.
     pub fn field_references<'a>(&'a self, out: &mut Vec<&'a str>) {
         let mut pending = vec![self.as_ref()];
         while let Some(rule) = pending.pop() {
             match rule.view() {
                 RuleView::Predicate(predicate) => out.push(predicate.field().as_str()),
+                RuleView::Relation(relation) => {
+                    out.extend(relation.fields().iter().map(FieldPath::as_str));
+                },
                 RuleView::All(children) | RuleView::Any(children) => pending.extend(children),
                 RuleView::Not(inner) | RuleView::Described { inner, .. } => pending.push(inner),
                 RuleView::Value(_) | RuleView::Deferred(_) => {},
@@ -397,9 +410,9 @@ impl Rule {
         }
     }
 
-    /// Returns this rule with every predicate reference moved under `prefix`.
+    /// Returns this rule with every field reference moved under `prefix`.
     ///
-    /// Predicates address the evaluated context from its root. A rule written
+    /// Predicates and relations address the evaluated context from its root. A rule written
     /// against a record that later becomes a member of a larger value must be
     /// rebased onto the member's path, or it would read an unrelated sibling
     /// of the new root. Value and deferred rules carry no context reference and
@@ -411,7 +424,7 @@ impl Rule {
         self.moved(&FieldPath::root(), prefix)
     }
 
-    /// Returns this rule with the predicate references under `from` moved under
+    /// Returns this rule with the field references under `from` moved under
     /// `to`; other references keep their path.
     ///
     /// [`rebased`](Self::rebased) covers a value that gains a parent. This also
@@ -422,8 +435,12 @@ impl Rule {
     pub fn moved(&self, from: &FieldPath, to: &FieldPath) -> Result<Self, RuleBuildError> {
         let mut nodes = self.nodes.clone();
         for node in &mut nodes {
-            if let RuleNode::Predicate(predicate) = node {
-                let field = predicate.field_mut();
+            let fields = match node {
+                RuleNode::Predicate(predicate) => std::slice::from_mut(predicate.field_mut()),
+                RuleNode::Relation(relation) => relation.fields_mut(),
+                _ => continue,
+            };
+            for field in fields {
                 if let Some(rest) = field.strip_prefix(from) {
                     *field = to.append(&rest);
                 }
@@ -459,7 +476,9 @@ impl RuleRef<'_> {
         disclosure: DiagnosticDisclosure,
     ) -> Result<EvaluationOutcome, ValidationError> {
         match self.view() {
-            RuleView::Value(_) | RuleView::Predicate(_) if mode == ExecutionMode::Deferred => {
+            RuleView::Value(_) | RuleView::Predicate(_) | RuleView::Relation(_)
+                if mode == ExecutionMode::Deferred =>
+            {
                 Ok(EvaluationOutcome::Deferred(vec![
                     DeferredReason::StaticRule,
                 ]))
@@ -468,6 +487,7 @@ impl RuleRef<'_> {
                 .validate_value(input, disclosure)
                 .map(|()| EvaluationOutcome::Satisfied),
             RuleView::Predicate(predicate) => validate_predicate(predicate, ctx, mode, disclosure),
+            RuleView::Relation(relation) => validate_relation(relation, ctx, mode),
             RuleView::All(children) => logic::validate_all(children, input, ctx, mode, disclosure),
             RuleView::Any(children) => logic::validate_any(children, input, ctx, mode, disclosure),
             RuleView::Not(inner) => logic::validate_not(inner, input, ctx, mode, disclosure),
@@ -500,6 +520,11 @@ impl RuleRef<'_> {
                 "conditions may contain only predicates and logical combinators",
             )),
             RuleView::Predicate(predicate) => predicate.evaluate(ctx),
+            RuleView::Relation(relation) => match relation.evaluate(ctx) {
+                Ok(()) => Ok(true),
+                Err(error) if error.is_violation() => Ok(false),
+                Err(error) => Err(error),
+            },
             RuleView::All(children) => logic::matches_all(children, ctx),
             RuleView::Any(children) => logic::matches_any(children, ctx),
             RuleView::Not(inner) => inner.matches_bounded(ctx).map(|matched| !matched),
@@ -508,7 +533,7 @@ impl RuleRef<'_> {
     }
 }
 
-/// Four semantic rule kinds.
+/// Semantic rule kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RuleKind {
@@ -516,6 +541,8 @@ pub enum RuleKind {
     Value,
     /// Context predicate.
     Predicate,
+    /// Relation between fields of the context.
+    Relation,
     /// Logical combinator.
     Logic,
     /// Deferred runtime rule.
@@ -549,6 +576,31 @@ fn validate_predicate(
             ValidationError::unavailable("predicate context is required")
                 .with_field_path(predicate.field().clone()),
         ),
+    }
+}
+
+fn validate_relation(
+    relation: &Relation,
+    ctx: Option<&PredicateContext>,
+    mode: ExecutionMode,
+) -> Result<EvaluationOutcome, ValidationError> {
+    let verdict = match ctx {
+        Some(context) => relation.evaluate(context),
+        None => Err(ValidationError::unavailable(
+            "predicate context is required",
+        )),
+    };
+    match verdict {
+        Ok(()) => Ok(EvaluationOutcome::Satisfied),
+        Err(error)
+            if mode == ExecutionMode::StaticOnly
+                && error.kind() == ValidationErrorKind::Unavailable =>
+        {
+            Ok(EvaluationOutcome::Deferred(vec![
+                DeferredReason::PredicateContext,
+            ]))
+        },
+        Err(error) => Err(error),
     }
 }
 
@@ -665,6 +717,7 @@ fn drop_rule_node_payloads(node: RuleNode) {
         ) => drop_json_value_iteratively(value),
         RuleNode::Value(_)
         | RuleNode::Predicate(_)
+        | RuleNode::Relation(_)
         | RuleNode::All(_)
         | RuleNode::Any(_)
         | RuleNode::Not(_)

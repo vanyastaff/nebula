@@ -7,7 +7,7 @@ use std::{
 };
 
 use nebula_validator::{
-    DeferredReason, EvaluationOutcome, ExecutionMode, PredicateContext, Rule, ValueRule,
+    DeferredReason, EvaluationOutcome, ExecutionMode, Predicate, PredicateContext, Rule, ValueRule,
     foundation::ValidationErrors,
     policy::{
         FieldDirective, FieldPolicyDecl, RequiredPolicy, VisibilityPolicy, resolve_field_policies,
@@ -502,9 +502,31 @@ impl Checks {
             .any(crate::context::field_subtree_has_secret)
             || value.first_secret_path().is_some();
         tracing::Span::current().record("protected", protected);
-        let input = if unresolved {
+        if !protected {
+            self.check_rules(rules, value, path, unresolved, Custody::Public);
+            return;
+        }
+        let (presence, others): (Vec<Rule>, Vec<Rule>) =
+            rules.iter().cloned().partition(reads_only_presence);
+        self.check_rules(&presence, value, path, true, Custody::Presence);
+        self.check_rules(&others, value, path, unresolved, Custody::Protected);
+    }
+
+    /// Runs `rules`; `without_value` says that none of them reads `value`.
+    fn check_rules<E>(
+        &mut self,
+        rules: &[Rule],
+        value: &ValueTree<E>,
+        path: &ValuePath,
+        without_value: bool,
+        custody: Custody,
+    ) {
+        if rules.is_empty() {
+            return;
+        }
+        let input = if without_value {
             Ok(RuleInput(Value::Null))
-        } else if protected {
+        } else if custody == Custody::Protected {
             match secret_rule_access(rules, self.mode) {
                 Ok(SecretRuleAccess::ContextOnly) => Ok(RuleInput(Value::Null)),
                 Ok(SecretRuleAccess::Value) => RuleInput::new(value),
@@ -528,10 +550,12 @@ impl Checks {
             rules,
             self.context.as_ref(),
             self.mode,
-            if protected {
-                nebula_validator::DiagnosticDisclosure::OmitValue
-            } else {
-                nebula_validator::DiagnosticDisclosure::IncludeValue
+            match custody {
+                // Without the value a rule cannot show the author's message either.
+                Custody::Public | Custody::Presence => {
+                    nebula_validator::DiagnosticDisclosure::IncludeValue
+                },
+                Custody::Protected => nebula_validator::DiagnosticDisclosure::OmitValue,
             },
         ) {
             Ok(EvaluationOutcome::Satisfied) => {},
@@ -552,19 +576,25 @@ impl Checks {
                     reason: DeferredReason::DeferredRule,
                 });
             },
-            Err(errors) if protected => {
+            Err(errors) if custody == Custody::Public => {
+                merge_validator_errors(&errors, path, &mut self.result.report);
+            },
+            Err(errors) => {
                 // Move, rather than clone, payload-bearing causes into private custody.
                 for error in errors {
+                    let message = match custody {
+                        Custody::Presence => error.message.to_string(),
+                        _ => "secret value violates its validation rule".to_owned(),
+                    };
                     self.result.report.push(
                         ValidationError::builder(error.code.to_string())
                             .at(validator_error_path(&error, path))
-                            .message("secret value violates its validation rule")
+                            .message(message)
                             .private_source(error)
                             .build(),
                     );
                 }
             },
-            Err(errors) => merge_validator_errors(&errors, path, &mut self.result.report),
         }
     }
 
@@ -637,13 +667,38 @@ fn absent_for_required<E>(field: &Property, value: Option<&ValueTree<E>>) -> boo
     }
 }
 
-/// Whether every part of `rule` is a predicate, which reads a path of the context
-/// and never the value the rule is attached to.
+/// How much of a broken rule its diagnostics may show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Custody {
+    /// The value holds no secret.
+    Public,
+    /// The value holds one, and the rule only asks which fields are filled: its
+    /// message has nothing to disclose.
+    Presence,
+    /// The value holds one, and the rule may have read it.
+    Protected,
+}
+
+/// Whether `rule` reads paths of the context and never the value that it is
+/// attached to.
 fn reads_only_context(rule: &Rule) -> bool {
+    every_leaf(rule, |_| true)
+}
+
+/// Whether `rule` asks only which fields are filled, and never what they hold.
+fn reads_only_presence(rule: &Rule) -> bool {
+    every_leaf(rule, |predicate| {
+        matches!(predicate, Predicate::Set(_) | Predicate::Empty(_))
+    })
+}
+
+/// Whether every leaf of `rule` is a relation or an accepted predicate.
+fn every_leaf(rule: &Rule, accepts: impl Fn(&Predicate) -> bool) -> bool {
     let mut nodes = vec![rule.root()];
     while let Some(rule) = nodes.pop() {
         match rule.view() {
-            nebula_validator::RuleView::Predicate(_) => {},
+            nebula_validator::RuleView::Relation(_) => {},
+            nebula_validator::RuleView::Predicate(predicate) if accepts(predicate) => {},
             nebula_validator::RuleView::All(children)
             | nebula_validator::RuleView::Any(children) => nodes.extend(children),
             nebula_validator::RuleView::Not(inner)
@@ -770,7 +825,8 @@ fn secret_rule_access(
                 }
                 access = SecretRuleAccess::Value;
             },
-            nebula_validator::RuleView::Predicate(_) => {},
+            nebula_validator::RuleView::Predicate(_) | nebula_validator::RuleView::Relation(_) => {
+            },
             nebula_validator::RuleView::All(children)
             | nebula_validator::RuleView::Any(children) => pending.extend(children),
             nebula_validator::RuleView::Not(inner)

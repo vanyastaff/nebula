@@ -6,7 +6,18 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Expr, ExprCall, ext::IdentExt};
 
-use crate::attrs::SchemaStructAttrs;
+use crate::attrs::{RecordRule, SchemaStructAttrs};
+
+/// The `RelationKind` variant that a `#[schema(..)]` option of this name means.
+pub(crate) fn relation_kind(name: &syn::Ident) -> Option<syn::Ident> {
+    let kind = match name.to_string().as_str() {
+        "at_least_one" => "AtLeastOne",
+        "exactly_one" => "ExactlyOne",
+        "at_most_one" => "AtMostOne",
+        _ => return None,
+    };
+    Some(syn::Ident::new(kind, proc_macro2::Span::call_site()))
+}
 
 /// Names a field-level condition can refer to: the record's own inbound fields
 /// and its named conditions.
@@ -63,6 +74,52 @@ impl<'a> FieldConditionScope<'a> {
             nodes: 0,
         }
         .rule(expression, 1)
+    }
+
+    /// Lower the rules of the record, each to a `Rule` expression relative to it.
+    pub(crate) fn lower_rules(&self, rules: &[RecordRule]) -> syn::Result<Vec<TokenStream>> {
+        rules.iter().map(|rule| self.lower_rule(rule)).collect()
+    }
+
+    fn lower_rule(&self, rule: &RecordRule) -> syn::Result<TokenStream> {
+        let schema = crate::crate_path();
+        let validator = quote!(#schema::__private::validator);
+        let invalid = quote! {
+            .map_err(|error| #schema::ValidationError::builder("schema.condition.invalid_rule")
+                .message(::std::string::ToString::to_string(&error))
+                .build())?
+        };
+        let (rule, message) = match rule {
+            RecordRule::Condition {
+                condition, message, ..
+            } => (self.lower(condition)?, Some(message)),
+            RecordRule::Relation {
+                name,
+                fields,
+                message,
+            } => {
+                let kind = relation_kind(name)
+                    .ok_or_else(|| syn::Error::new_spanned(name, "unknown relation"))?;
+                let keys = fields
+                    .iter()
+                    .map(|field| self.key(field))
+                    .collect::<syn::Result<Vec<_>>>()?;
+                let relation = quote! {
+                    #validator::Relation::new(
+                        #validator::RelationKind::#kind,
+                        [#(#validator::foundation::FieldPath::single(#keys)),*],
+                    )#invalid
+                };
+                (
+                    quote!(#validator::Rule::relation(#relation)#invalid),
+                    message.as_ref(),
+                )
+            },
+        };
+        Ok(match message {
+            Some(message) => quote!(#rule.with_message(#message)#invalid),
+            None => rule,
+        })
     }
 }
 
@@ -138,6 +195,8 @@ impl Expansion<'_> {
                     "one_of" => "In",
                     "is_true" => "IsTrue",
                     "is_false" => "IsFalse",
+                    "set" => "Set",
+                    "empty" => "Empty",
                     _ => {
                         return Err(syn::Error::new_spanned(
                             expression,
@@ -147,7 +206,7 @@ impl Expansion<'_> {
                 };
                 let variant = syn::Ident::new(variant, proc_macro2::Span::call_site());
                 let operands = match name.as_str() {
-                    "is_true" | "is_false" => quote!(#path),
+                    "is_true" | "is_false" | "set" | "empty" => quote!(#path),
                     "one_of" => {
                         let Expr::Array(values) = argument(call, 1)? else {
                             return Err(syn::Error::new_spanned(

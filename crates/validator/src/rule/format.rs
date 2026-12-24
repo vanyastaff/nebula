@@ -59,6 +59,17 @@ pub enum TextFormat {
 }
 
 impl TextFormat {
+    /// Every format.
+    pub const ALL: &'static [Self] = &[
+        Self::Date,
+        Self::Time,
+        Self::DateTime,
+        Self::Duration,
+        Self::Decimal,
+        Self::Int64,
+        Self::Uuid,
+    ];
+
     /// The name in the wire form of a rule.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

@@ -87,7 +87,7 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 ///     whose fields come from a `FieldSource`.
 ///
 ///   `C` is a condition over the record's own fields, for example
-///   `eq(field(mode), "custom")` or `condition(name)`.
+///   `eq(field(mode), "custom")`, `set(field(address))` or `condition(name)`.
 /// - A field whose type derives `EnumSelect` is a select, and a `Vec` of that type
 ///   is a select with several answers; neither needs an attribute.
 /// - `#[schema(...)]` — struct-level options: `reserved("a", "b")` → keys that may not be used by any field (reusing a removed field's key would
@@ -96,6 +96,11 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 ///   `condition(name, C)` declares a checked named condition in the containing
 ///   record; `field(identifier)` resolves the canonical inbound serde key.
 ///   Duplicate, undefined, recursive, and oversized named expansions are rejected.
+///   What must hold between the fields is a rule of the record: `at_least_one(a, b)`,
+///   `exactly_one(a, b)` and `at_most_one(a, b)` count the fields that have a
+///   value, and `rule(C, message = "..")` takes any condition. `message = ".."` is
+///   the text for the person, last in the list; the first three have a default.
+///   Conditions and rules also go on an enum variant with named fields.
 /// - `#[serde(...)]` — read for key alignment so the schema key equals the wire
 ///   key: `rename` / `rename_all` rename the field or variant, `skip` /
 ///   `skip_deserializing` drop it, `tag` / `content` select adjacent enum tagging.

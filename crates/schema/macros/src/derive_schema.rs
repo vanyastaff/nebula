@@ -96,6 +96,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     let mut condition_scope = FieldConditionScope::new(&schema_attrs);
     declare_condition_fields(&mut condition_scope, fields, container_serde.rename_all)?;
     condition_scope.check_declarations()?;
+    let rules = condition_scope.lower_rules(&schema_attrs.rules)?;
 
     let mut field_exprs = Vec::with_capacity(fields.len());
     let mut default_checks = Vec::new();
@@ -177,6 +178,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             #( #default_checks )*
             #crate_path::Schema::builder()
                 #( .property(#field_exprs) )*
+                #( .root_rule(#rules) )*
                 .build()
         },
         &loaders,
@@ -404,15 +406,21 @@ fn ensure_plain_container(input: &DeriveInput, serde: &SerdeAttrs) -> syn::Resul
     serde.ensure_supported()
 }
 
-/// Named conditions speak about the fields of a record.
+/// Named conditions and rules speak about the fields of a record.
 fn ensure_no_conditions(attributes: &SchemaStructAttrs) -> syn::Result<()> {
-    match attributes.conditions.first() {
-        Some((name, _)) => Err(syn::Error::new_spanned(
+    if let Some((name, _)) = attributes.conditions.first() {
+        return Err(syn::Error::new_spanned(
             name,
             "a named condition needs a struct with named fields",
-        )),
-        None => Ok(()),
+        ));
     }
+    if let Some(rule) = attributes.rules.first() {
+        return Err(syn::Error::new_spanned(
+            rule.name(),
+            "a rule between fields needs a struct with named fields",
+        ));
+    }
+    Ok(())
 }
 
 /// Refuse a type that contains itself: its schema would have no end.
@@ -492,13 +500,13 @@ fn nested_field_expr(
         let max_size = max_size.iter();
         quote! { #(.accept(#accept))* #(.max_size(#max_size))* }
     });
-    let (fields, mode) = match position {
+    let (object, mode) = match position {
         NestedPosition::Member => (
-            quote! { #crate_path::__private::embedded_record_fields(&nested_key, record)? },
+            quote! { #crate_path::__private::embedded_record(&nested_key, record)? },
             quote! { #crate_path::__private::embedded_union(&nested_key, union)? },
         ),
         NestedPosition::ItemOf(list) => (
-            quote! { #crate_path::__private::list_item_fields(&#list, record)? },
+            quote! { #crate_path::__private::list_item_record(&#list, &nested_key, record)? },
             quote! { #crate_path::__private::list_item_union(&#list, &nested_key, union)? },
         ),
     };
@@ -517,13 +525,7 @@ fn nested_field_expr(
                     #field_property
                 }
                 #crate_path::RootShape::Record(record) => {
-                    if !record.root_rules().is_empty() {
-                        return ::core::result::Result::Err(#crate_path::ValidationError::builder("derive.unsupported_nested_rules")
-                            .message("nested record root rules require an explicit field declaration")
-                            .build().into());
-                    }
-                    let nested_fields = #fields;
-                    let #binding = #crate_path::Property::object(nested_key).properties(nested_fields);
+                    let #binding = #object;
                     #field_property
                 }
                 #crate_path::RootShape::Union(union) => {

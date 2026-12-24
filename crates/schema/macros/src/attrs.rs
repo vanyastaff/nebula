@@ -1159,6 +1159,115 @@ pub(crate) struct SchemaStructAttrs {
     pub reserved: Vec<LitStr>,
     /// Checked-condition declarations scoped to this data record.
     pub conditions: Vec<(syn::Ident, Expr)>,
+    /// What must hold for the record as a whole.
+    pub rules: Vec<RecordRule>,
+}
+
+/// A rule over several fields of a record.
+#[derive(Debug)]
+pub(crate) enum RecordRule {
+    /// `rule(C, message = "..")`.
+    Condition {
+        name: syn::Ident,
+        condition: Expr,
+        message: LitStr,
+    },
+    /// `at_least_one(a, b)` and the like, with an optional message.
+    Relation {
+        name: syn::Ident,
+        fields: Vec<syn::Ident>,
+        message: Option<LitStr>,
+    },
+}
+
+impl RecordRule {
+    pub(crate) fn name(&self) -> &syn::Ident {
+        match self {
+            Self::Condition { name, .. } | Self::Relation { name, .. } => name,
+        }
+    }
+
+    fn condition(name: syn::Ident, content: ParseStream) -> syn::Result<Self> {
+        let condition = content.parse()?;
+        nebula_macro_support::slot::validate_condition(
+            &condition,
+            nebula_macro_support::slot::ConditionScope::LocalRecord,
+        )?;
+        let message = if content.is_empty() {
+            None
+        } else {
+            content.parse::<Token![,]>()?;
+            parse_message(content)?
+        };
+        let Some(message) = message else {
+            return Err(syn::Error::new(
+                name.span(),
+                "a rule needs the text that tells the person what to change: \
+                 `rule(C, message = \"..\")`",
+            ));
+        };
+        Ok(Self::Condition {
+            name,
+            condition,
+            message,
+        })
+    }
+
+    fn relation(name: syn::Ident, content: ParseStream) -> syn::Result<Self> {
+        let mut fields: Vec<syn::Ident> = Vec::new();
+        let mut message = None;
+        while !content.is_empty() {
+            if content.peek2(Token![=]) {
+                message = parse_message(content)?;
+                break;
+            }
+            let field = content.call(syn::Ident::parse_any)?;
+            if fields.contains(&field) {
+                return Err(syn::Error::new(
+                    field.span(),
+                    format!("`{name}` names this field twice"),
+                ));
+            }
+            fields.push(field);
+            if !content.is_empty() {
+                content.parse::<Token![,]>()?;
+            }
+        }
+        if fields.len() < 2 {
+            return Err(syn::Error::new(
+                name.span(),
+                format!("`{name}` needs two or more fields, for example `{name}(email, phone)`"),
+            ));
+        }
+        Ok(Self::Relation {
+            name,
+            fields,
+            message,
+        })
+    }
+}
+
+/// `message = ".."` as the last setting of a rule; `None` at the end of input.
+fn parse_message(content: ParseStream) -> syn::Result<Option<LitStr>> {
+    if content.is_empty() {
+        return Ok(None);
+    }
+    let key: syn::Ident = content.parse()?;
+    if key != "message" {
+        return Err(syn::Error::new(key.span(), "expected `message = \"..\"`"));
+    }
+    content.parse::<Token![=]>()?;
+    let message: LitStr = content.parse()?;
+    if message.value().trim().is_empty() {
+        return Err(syn::Error::new(message.span(), "the message is empty"));
+    }
+    if content.peek(Token![,]) {
+        content.parse::<Token![,]>()?;
+    }
+    if !content.is_empty() {
+        return Err(content.error("`message` comes last"));
+    }
+    Ok(Some(message))
 }
 
 impl SchemaStructAttrs {
@@ -1178,6 +1287,7 @@ impl SchemaStructAttrs {
 enum SchemaEntry {
     Reserved { keys: Vec<LitStr> },
     Condition { name: syn::Ident, expression: Expr },
+    Rule(RecordRule),
 }
 
 impl SchemaEntry {
@@ -1197,6 +1307,7 @@ impl SchemaEntry {
                 )?;
                 out.conditions.push((name, expression));
             },
+            Self::Rule(rule) => out.rules.push(rule),
         }
         Ok(())
     }
@@ -1221,6 +1332,12 @@ impl Parse for SchemaEntry {
                 }
                 return Ok(Self::Condition { name, expression });
             }
+            if name == "rule" {
+                return RecordRule::condition(name, &content).map(Self::Rule);
+            }
+            if crate::named_conditions::relation_kind(&name).is_some() {
+                return RecordRule::relation(name, &content).map(Self::Rule);
+            }
             let keys: Punctuated<LitStr, Token![,]> =
                 content.parse_terminated(<LitStr as Parse>::parse, Token![,])?;
             return match name.to_string().as_str() {
@@ -1229,7 +1346,10 @@ impl Parse for SchemaEntry {
                 }),
                 other => Err(syn::Error::new(
                     name.span(),
-                    format!("unknown list-form #[schema(..)] option `{other}`"),
+                    format!(
+                        "unknown list-form #[schema(..)] option `{other}`; expected reserved, \
+                         condition, rule, at_least_one, exactly_one or at_most_one"
+                    ),
                 )),
             };
         }

@@ -77,7 +77,7 @@ fn condition(
                 matches!(name.as_str(), "gt" | "gte" | "lt" | "lte"),
             )?;
         },
-        "is_true" | "is_false" => {
+        "is_true" | "is_false" | "set" | "empty" => {
             arity(call, 1)?;
             reference(&call.args[0], scope)?;
         },
@@ -103,7 +103,7 @@ fn condition(
         _ => {
             return Err(syn::Error::new_spanned(
                 &call.func,
-                "unknown slot condition; expected eq/ne/gt/gte/lt/lte/one_of/is_true/is_false/all/any/not/condition",
+                "unknown slot condition; expected eq/ne/gt/gte/lt/lte/one_of/is_true/is_false/set/empty/all/any/not/condition",
             ));
         },
     }

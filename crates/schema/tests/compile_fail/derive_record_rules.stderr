@@ -1,0 +1,41 @@
+error: `at_least_one` needs two or more fields, for example `at_least_one(email, phone)`
+ --> tests/compile_fail/derive_record_rules.rs:4:10
+  |
+4 | #[schema(at_least_one(email))]
+  |          ^^^^^^^^^^^^
+
+error: `exactly_one` names this field twice
+  --> tests/compile_fail/derive_record_rules.rs:10:36
+   |
+10 | #[schema(exactly_one(email, phone, email))]
+   |                                    ^^^^^
+
+error: the record has no inbound field with this name
+  --> tests/compile_fail/derive_record_rules.rs:17:29
+   |
+17 | #[schema(at_most_one(email, fax))]
+   |                             ^^^
+
+error: a rule needs the text that tells the person what to change: `rule(C, message = "..")`
+  --> tests/compile_fail/derive_record_rules.rs:23:10
+   |
+23 | #[schema(rule(set(field(email))))]
+   |          ^^^^
+
+error: the message is empty
+  --> tests/compile_fail/derive_record_rules.rs:29:44
+   |
+29 | #[schema(rule(set(field(email)), message = " "))]
+   |                                            ^^^
+
+error: `message` comes last
+  --> tests/compile_fail/derive_record_rules.rs:35:45
+   |
+35 | #[schema(at_least_one(message = "Give one", email, phone))]
+   |                                             ^^^^^
+
+error: field conditions address the record's own fields; use field(name) instead of root("..")
+  --> tests/compile_fail/derive_record_rules.rs:42:18
+   |
+42 | #[schema(rule(eq(root("/kind"), "a"), message = "Only a"))]
+   |                  ^^^^^^^^^^^^^

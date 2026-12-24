@@ -67,12 +67,41 @@
 //! assert_eq!(schema.properties().len(), 3);
 //! ```
 //!
-//! # Struct-level rules (`#[schema(...)]` on `#[derive(Schema)]`)
+//! # Rules between fields
 //!
-//! Attach deferred wire hooks or cross-field [`Rule`]s on the
-//! whole value object — not new field types for the UI. See
-//! [`SchemaBuilder::root_rule`](crate::SchemaBuilder::root_rule) and
-//! [`ValidSchema::validate`](crate::ValidSchema::validate).
+//! `#[schema(..)]` on a record says what must hold between its fields. The rules
+//! go with the record wherever it is a field, a list row or the payload of a
+//! union, and the form carries them for its client.
+//!
+//! ```rust
+//! use nebula_schema::{AuthoredValue, HasSchema, Schema};
+//! use serde::Deserialize;
+//! use serde_json::json;
+//!
+//! #[derive(Schema, Deserialize)]
+//! #[schema(
+//!     exactly_one(file, url, message = "Give a file or a link"),
+//!     rule(any(empty(field(url)), set(field(title))), message = "A link needs a title")
+//! )]
+//! struct Attachment {
+//!     file: Option<String>,
+//!     url: Option<String>,
+//!     title: Option<String>,
+//! }
+//!
+//! let schema = Attachment::schema().unwrap();
+//! let check = |value| schema.validate(AuthoredValue::from_data(value).unwrap());
+//! assert!(check(json!({"file": "a.txt"})).is_ok());
+//! let report = check(json!({"file": "a.txt", "url": "https://a.example", "title": "A"}));
+//! assert_eq!(
+//!     report.unwrap_err().errors().next().unwrap().message(),
+//!     "Give a file or a link"
+//! );
+//! ```
+//!
+//! A schema built by hand has them in
+//! [`SchemaBuilder::root_rule`](crate::SchemaBuilder::root_rule), where any
+//! [`Rule`] over the whole value can stand:
 //!
 //! ```rust
 //! use nebula_schema::{Property, AuthoredValue, Schema, Predicate, Rule, field_key};
@@ -328,7 +357,7 @@ pub use field::{
 pub use file::{File, FileError, FileSource, MAX_INLINE_FILE_BYTES};
 pub use form::{
     FORM_SCHEMA_VERSION, FormCondition, FormConstraints, FormExportError, FormField, FormFormat,
-    FormInput, FormOptionSource, FormPolicy, FormRoot, FormSchema, FormVariant,
+    FormInput, FormOptionSource, FormPolicy, FormRoot, FormRule, FormSchema, FormVariant,
 };
 /// Typed reference to a declared property location.
 ///
@@ -391,8 +420,8 @@ pub mod __private {
     //! path — the latter only resolves if the deriving crate happens to have an
     //! unrenamed `serde_json` dependency of its own.
     pub use crate::embed::{
-        embedded_record_fields, embedded_text, embedded_union, list_item_fields, list_item_union,
-        union_payload_fields,
+        embedded_record, embedded_text, embedded_union, list_item_record, list_item_union,
+        union_payload,
     };
     pub use crate::has_schema::choice_schema;
     pub use crate::key::LiteralFieldKey;
@@ -427,8 +456,7 @@ pub mod __private {
     /// Returns a [`ValidationReport`](crate::error::ValidationReport) when
     /// `payload`'s kind is not [`Record`](crate::SchemaKind::Record) (e.g. a
     /// newtype over an enum, over `serde_json::Value`, or over any other
-    /// `Any`-typed payload), when its semantics are unsupported, or when embedding
-    /// would discard record root rules.
+    /// `Any`-typed payload) or when its semantics are unsupported.
     /// The derive routes this through the same schema-build error path as a
     /// failed `ValidSchema::union`, so the failure
     /// surfaces at `schema()` construction — it does not panic from library code.
@@ -442,7 +470,7 @@ pub mod __private {
         variant: &str,
     ) -> ::core::result::Result<crate::Property, crate::error::ValidationReport> {
         payload.ensure_current_semantics()?;
-        if payload.kind() != crate::SchemaKind::Record {
+        let crate::RootShape::Record(record) = payload.root_shape() else {
             return ::core::result::Result::Err(crate::error::ValidationReport::from(
                 crate::error::ValidationError::builder("union.newtype_not_record")
                     .message(format!(
@@ -455,13 +483,8 @@ pub mod __private {
                     ))
                     .build(),
             ));
-        }
-        if !payload.root_rules().is_empty() {
-            return ::core::result::Result::Err(crate::error::ValidationError::builder("union.newtype_root_rules")
-                .message("union newtype payload root rules cannot be embedded without preserving their context")
-                .build().into());
-        }
-        let fields = union_payload_fields(union_root, &wire_key, payload.properties().to_vec())?;
-        ::core::result::Result::Ok(crate::Property::object(wire_key).properties(fields).into())
+        };
+        union_payload(union_root, crate::embed::record_object(&wire_key, record))
+            .map(::core::convert::Into::into)
     }
 }

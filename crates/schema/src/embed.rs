@@ -6,12 +6,14 @@
 //! payload. Without that step `field(mode)` in a nested record would read the
 //! parent's `mode`.
 
-use nebula_validator::{RuleBuildError, RuleView, ValueRule, foundation::FieldPath as DataPath};
+use nebula_validator::{
+    Rule, RuleBuildError, RuleView, ValueRule, foundation::FieldPath as DataPath,
+};
 
 use crate::{
-    FieldKey, FieldPath, Property, RecordShape, RequiredMode, ScalarKind, ScalarSchema,
-    SerdeTagging, StringField, UnionShape, ValidationError, ValidationReport, VisibilityMode,
-    field::ModeField,
+    FieldKey, FieldPath, ObjectField, Property, RecordShape, RequiredMode, ScalarKind,
+    ScalarSchema, SerdeTagging, StringField, UnionShape, ValidationError, ValidationReport,
+    VisibilityMode, field::ModeField,
 };
 
 /// Key of the variant selector in the internal `{mode, value}` envelope.
@@ -20,54 +22,51 @@ pub(crate) const MODE_SELECTOR_KEY: &str = "mode";
 /// Key of the payload in the internal `{mode, value}` envelope.
 pub(crate) const MODE_PAYLOAD_KEY: &str = "value";
 
-/// The record's fields as members of the object declared at `key`.
+/// The record as the object declared at `key`, with the rules of the record.
 ///
 /// # Errors
 ///
 /// Returns `schema.condition.rebase` when a rebased condition no longer fits the
 /// rule text budget.
 #[tracing::instrument(name = "schema.embed.record", level = "trace", skip_all, fields(key = %key))]
-pub fn embedded_record_fields(
+pub fn embedded_record(
     key: &FieldKey,
     record: &RecordShape,
-) -> Result<Vec<Property>, ValidationReport> {
-    moved_record(record, Location::member(key))
+) -> Result<ObjectField, ValidationReport> {
+    moved_object(record_object(key, record), Location::member(key))
 }
 
-fn moved_record(record: &RecordShape, to: Location) -> Result<Vec<Property>, ValidationReport> {
-    let mut fields = record.properties().to_vec();
-    Relocation {
+/// The record as an object, with every reference still relative to the record.
+pub(crate) fn record_object(key: &FieldKey, record: &RecordShape) -> ObjectField {
+    let mut object = Property::object(key.clone()).properties(record.properties().to_vec());
+    object.rules = record.root_rules().to_vec();
+    object
+}
+
+fn moved_object(mut object: ObjectField, to: Location) -> Result<ObjectField, ValidationReport> {
+    let relocation = Relocation {
         from: Location::root(),
         to,
-    }
-    .apply(fields.iter_mut().collect())?;
-    Ok(fields)
+    };
+    relocation.move_rules(&mut object.rules)?;
+    relocation.apply(object.fields.iter_mut().collect())?;
+    Ok(object)
 }
 
-/// The fields as the payload of `variant` in the union whose root property is
-/// `union_root`.
+/// The object as the payload of the variant it is named after, in the union
+/// whose root property is `union_root`.
 ///
 /// # Errors
 ///
 /// Returns `schema.condition.rebase` when a rebased condition no longer fits the
 /// rule text budget.
 #[tracing::instrument(name = "schema.embed.union_payload", level = "trace", skip_all)]
-pub fn union_payload_fields(
+pub fn union_payload(
     union_root: &FieldKey,
-    variant: &FieldKey,
-    mut fields: Vec<Property>,
-) -> Result<Vec<Property>, ValidationReport> {
-    Relocation {
-        from: Location::root(),
-        to: Location {
-            value: DataPath::single(union_root.as_str()).push(MODE_PAYLOAD_KEY),
-            declaration: FieldPath::root()
-                .join(union_root.clone())
-                .join(variant.clone()),
-        },
-    }
-    .apply(fields.iter_mut().collect())?;
-    Ok(fields)
+    payload: ObjectField,
+) -> Result<ObjectField, ValidationReport> {
+    let place = Location::payload(union_root, &payload.key);
+    moved_object(payload, place)
 }
 
 /// The union as a mode field declared at `key`.
@@ -95,11 +94,7 @@ fn moved_union(
         from: Location::member(union.property().key()),
         to,
     };
-    for rule in &mut mode.rules {
-        *rule = rule
-            .moved(&relocation.from.value, &relocation.to.value)
-            .map_err(over_budget)?;
-    }
+    relocation.move_rules(&mut mode.rules)?;
     let payloads = mode
         .variants
         .iter_mut()
@@ -181,18 +176,19 @@ pub fn embedded_text(
     Ok(field)
 }
 
-/// The record's fields as the item of the list declared at `list`.
+/// The record as the item, declared at `item`, of the list declared at `list`.
 ///
 /// # Errors
 ///
 /// Returns `schema.condition.rebase` when a rebased condition no longer fits the
 /// rule text budget.
 #[tracing::instrument(name = "schema.embed.list_item", level = "trace", skip_all, fields(key = %list))]
-pub fn list_item_fields(
+pub fn list_item_record(
     list: &FieldKey,
+    item: &FieldKey,
     record: &RecordShape,
-) -> Result<Vec<Property>, ValidationReport> {
-    moved_record(record, Location::row(list))
+) -> Result<ObjectField, ValidationReport> {
+    moved_object(record_object(item, record), Location::row(list))
 }
 
 pub(crate) fn is_conditional(property: &Property) -> bool {
@@ -232,6 +228,14 @@ impl Location {
         }
     }
 
+    /// The payload of `variant` in the union whose root property is `root`.
+    fn payload(root: &FieldKey, variant: &FieldKey) -> Self {
+        Self {
+            value: DataPath::single(root.as_str()).push(MODE_PAYLOAD_KEY),
+            declaration: FieldPath::root().join(root.clone()).join(variant.clone()),
+        }
+    }
+
     /// The row of the list at `key` that holds the reader. A declaration has no
     /// segment for it, because the items of a list are anonymous.
     fn row(key: &FieldKey) -> Self {
@@ -250,6 +254,15 @@ struct Relocation {
 }
 
 impl Relocation {
+    fn move_rules(&self, rules: &mut [Rule]) -> Result<(), ValidationReport> {
+        for rule in rules {
+            *rule = rule
+                .moved(&self.from.value, &self.to.value)
+                .map_err(over_budget)?;
+        }
+        Ok(())
+    }
+
     fn apply(&self, mut pending: Vec<&mut Property>) -> Result<(), ValidationReport> {
         while let Some(property) = pending.pop() {
             property
