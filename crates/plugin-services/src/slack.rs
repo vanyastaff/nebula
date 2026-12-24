@@ -1,12 +1,13 @@
 //! `slack.oauth2`.
 //!
 //! Facts: <https://docs.slack.dev/authentication/installing-with-oauth/>,
-//! <https://docs.slack.dev/authentication/using-pkce/>.
+//! <https://docs.slack.dev/authentication/using-pkce/>,
+//! <https://docs.slack.dev/reference/methods/auth.test/>.
 
 use nebula_credential::{
     CredentialContext, CredentialError, Metadata, OAuth2Pending, OAuth2Service, OAuth2State,
-    OAuth2Token, RefreshAttempt, RefreshReport, ResolveResult, SecretString, StaticResolveResult,
-    UserInput, metadata_name,
+    OAuth2Token, OAuth2Whoami, RefreshAttempt, RefreshReport, ResolveResult, SecretString,
+    StaticResolveResult, TestResult, UserInput, metadata_name,
 };
 use nebula_schema::Schema;
 use serde::Deserialize;
@@ -23,6 +24,10 @@ const SLACK: OAuth2Service<'static> = OAuth2Service::new(
 )
 .with_comma_separated_scopes()
 .without_pkce();
+
+/// The method needs no scope. A bot belongs to one workspace, so the name of the
+/// workspace tells two of them apart.
+const WHOAMI: OAuth2Whoami<'static> = OAuth2Whoami::post("https://slack.com/api/auth.test", "team");
 
 /// Setup form of `slack.oauth2`: the app created at Slack.
 #[derive(Schema, Deserialize)]
@@ -103,6 +108,13 @@ impl SlackOAuth2Credential {
         ctx: &CredentialContext,
     ) -> Result<ResolveResult<OAuth2State, OAuth2Pending>, CredentialError> {
         pending.finish_login(input, ctx).await
+    }
+
+    async fn test(
+        token: &OAuth2Token,
+        ctx: &CredentialContext,
+    ) -> Result<TestResult, CredentialError> {
+        WHOAMI.test(token, ctx).await
     }
 
     async fn refresh(state: &mut OAuth2State, attempt: RefreshAttempt<'_>) -> RefreshReport {

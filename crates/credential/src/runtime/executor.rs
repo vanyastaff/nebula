@@ -6,7 +6,7 @@ use crate::service::acquisition_intent::{
     AcquisitionExpectation, AcquisitionIntent, AcquisitionPending,
 };
 use crate::{
-    Credential, CredentialContext, Interactive, PendingToken,
+    AccountName, Credential, CredentialContext, Interactive, PendingToken,
     error::CredentialError,
     pending_store::{PendingStateStore, PendingStoreError},
     resolve::{InteractionRequest, ResolveResult, StaticResolveResult, UserInput},
@@ -19,7 +19,12 @@ const CREDENTIAL_TIMEOUT: Duration = Duration::from_secs(30);
 #[non_exhaustive]
 pub enum ResolveResponse<S> {
     /// Credential is ready and can be persisted by the caller.
-    Complete(S),
+    Complete {
+        /// What is stored.
+        state: S,
+        /// Whose account it is, if the provider said so.
+        account: Option<AccountName>,
+    },
     /// User interaction is required to continue the flow.
     Pending {
         /// Opaque token for the stored pending state.
@@ -99,7 +104,10 @@ where
         .map_err(ExecutorError::Credential)?;
 
     match result {
-        StaticResolveResult::Complete(state) => Ok(ResolveResponse::Complete(state)),
+        StaticResolveResult::Complete(state) => Ok(ResolveResponse::Complete {
+            state,
+            account: None,
+        }),
         StaticResolveResult::Retry { after } => Ok(ResolveResponse::Retry { after, token: None }),
     }
 }
@@ -149,7 +157,9 @@ where
         .map_err(ExecutorError::Credential)?;
 
     match result {
-        ResolveResult::Complete(state) => Ok(ResolveResponse::Complete(state)),
+        ResolveResult::Complete { state, account } => {
+            Ok(ResolveResponse::Complete { state, account })
+        },
         ResolveResult::Pending { state, interaction } => {
             let token = pending_store
                 .put(
@@ -253,14 +263,14 @@ where
     .map_err(ExecutorError::Credential)?;
 
     match result {
-        ResolveResult::Complete(state) => {
+        ResolveResult::Complete { state, account } => {
             if polling {
                 let _consumed: AcquisitionPending<<C as Interactive>::Pending> = pending_store
                     .consume(C::KEY, token, ctx.owner_id(), session_id)
                     .await
                     .map_err(ExecutorError::PostProviderPendingFinalization)?;
             }
-            Ok(ResolveResponse::Complete(state))
+            Ok(ResolveResponse::Complete { state, account })
         },
         ResolveResult::Pending { state, interaction } => {
             let intent = pending.intent_for_next(&expected_intent).ok_or_else(|| {

@@ -28,8 +28,8 @@ use super::credentials::{RevocableCredential, TestState};
 use super::store::ScriptedStore;
 use crate::runtime::refresh::{RefreshCoordConfig, RefreshCoordinator};
 use crate::runtime::{
-    AcquisitionTransport, AcquisitionTransportError, RefreshTransport, RefreshTransportError,
-    TokenPostRequest, TokenPostResponse,
+    AccountRequest, AcquisitionTransport, AcquisitionTransportError, OAuthResponse,
+    RefreshTransport, RefreshTransportError, TokenPostRequest,
 };
 use crate::{
     AnyCredential, AuthStyle, Capabilities, Component, Credential, CredentialEvent, CredentialId,
@@ -400,7 +400,7 @@ pub(super) enum ProviderAnswer {
 }
 
 impl ProviderAnswer {
-    fn response(self) -> Result<TokenPostResponse, RefreshTransportError> {
+    fn response(self) -> Result<OAuthResponse, RefreshTransportError> {
         let (status, body) = match self {
             Self::ResponseLost => return Err(RefreshTransportError::ReadBody),
             Self::Success => (
@@ -417,7 +417,7 @@ impl ProviderAnswer {
             Self::MalformedSuccess => (200, r#"{"token_type":"Bearer"}"#),
         };
         Ok(
-            TokenPostResponse::try_new(status, SecretBytes::new(body.as_bytes().to_vec()))
+            OAuthResponse::try_new(status, SecretBytes::new(body.as_bytes().to_vec()))
                 .expect("scripted response is bounded"),
         )
     }
@@ -446,7 +446,7 @@ impl RefreshTransport for ScriptedProvider {
     fn post_token<'a>(
         &'a self,
         _request: TokenPostRequest,
-    ) -> Pin<Box<dyn Future<Output = Result<TokenPostResponse, RefreshTransportError>> + Send + 'a>>
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, RefreshTransportError>> + Send + 'a>>
     {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let response = self.answer.response();
@@ -458,15 +458,22 @@ impl AcquisitionTransport for ScriptedProvider {
     fn post_token<'a>(
         &'a self,
         _request: TokenPostRequest,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<TokenPostResponse, AcquisitionTransportError>> + Send + 'a>,
-    > {
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + 'a>>
+    {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let response = self
             .answer
             .response()
             .map_err(|_| AcquisitionTransportError::ReadBody);
         Box::pin(async move { response })
+    }
+
+    fn ask_account<'a>(
+        &'a self,
+        _request: AccountRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + 'a>>
+    {
+        Box::pin(async { Err(AcquisitionTransportError::Send) })
     }
 }
 
@@ -493,7 +500,7 @@ impl RefreshTransport for HeldProvider {
     fn post_token<'a>(
         &'a self,
         _request: TokenPostRequest,
-    ) -> Pin<Box<dyn Future<Output = Result<TokenPostResponse, RefreshTransportError>> + Send + 'a>>
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, RefreshTransportError>> + Send + 'a>>
     {
         self.started.notify_one();
         Box::pin(async {
@@ -509,9 +516,16 @@ impl AcquisitionTransport for UnusedAcquisitionTransport {
     fn post_token<'a>(
         &'a self,
         _request: TokenPostRequest,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<TokenPostResponse, AcquisitionTransportError>> + Send + 'a>,
-    > {
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + 'a>>
+    {
+        Box::pin(async { Err(AcquisitionTransportError::Send) })
+    }
+
+    fn ask_account<'a>(
+        &'a self,
+        _request: AccountRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + 'a>>
+    {
         Box::pin(async { Err(AcquisitionTransportError::Send) })
     }
 }
@@ -592,6 +606,9 @@ pub(super) fn second_epoch() -> CredentialMaterialEpoch {
 }
 
 /// A stored row as an earlier writer would have left it, never yet refreshed.
+/// Whose account a stored row is.
+pub(super) const ACCOUNT: &str = "ann@acme.example";
+
 pub(super) fn stored_row(
     key: &str,
     state_kind: &str,
@@ -614,7 +631,7 @@ pub(super) fn stored_row(
         now,
         expires_at,
         reauth_required,
-        serde_json::Map::new(),
+        serde_json::Map::from_iter([("account".to_owned(), ACCOUNT.into())]),
         None,
     )
     .expect("fixture is a valid live credential")

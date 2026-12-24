@@ -25,8 +25,8 @@ use crate::{
     contract::{RefreshReauthPhase, RefreshReportKind},
     resolve::ReauthReason,
     runtime::{
-        AcquisitionTransport, AcquisitionTransportError, RefreshTransport, RefreshTransportError,
-        TokenPostResponse,
+        AccountRequest, AcquisitionTransport, AcquisitionTransportError, OAuthResponse,
+        RefreshTransport, RefreshTransportError,
     },
 };
 
@@ -42,7 +42,7 @@ struct TokenEndpoint {
     answered_at: Mutex<Option<DateTime<Utc>>>,
 }
 
-type Answer<'a, E> = Pin<Box<dyn Future<Output = Result<TokenPostResponse, E>> + Send + 'a>>;
+type Answer<'a, E> = Pin<Box<dyn Future<Output = Result<OAuthResponse, E>> + Send + 'a>>;
 
 impl TokenEndpoint {
     fn answers(status: u16, body: &'static str) -> Arc<Self> {
@@ -66,7 +66,7 @@ impl TokenEndpoint {
         assert!(seen.is_empty(), "the provider must not have been asked");
     }
 
-    async fn answer(&self, request: TokenPostRequest) -> TokenPostResponse {
+    async fn answer(&self, request: TokenPostRequest) -> OAuthResponse {
         assert_eq!(request.endpoint().expose_url().as_str(), TOKEN_URL);
         let client = request.basic_auth().map(|(id, secret)| {
             let client = format!("{}:{}", id.expose_secret(), secret.expose_secret());
@@ -85,7 +85,7 @@ impl TokenEndpoint {
             .answered_at
             .lock()
             .expect("no test panics with this lock") = Some(Utc::now());
-        TokenPostResponse::try_new(self.status, SecretBytes::new(self.body.as_bytes().to_vec()))
+        OAuthResponse::try_new(self.status, SecretBytes::new(self.body.as_bytes().to_vec()))
             .expect("a scripted answer is within the bounds")
     }
 }
@@ -93,6 +93,10 @@ impl TokenEndpoint {
 impl AcquisitionTransport for TokenEndpoint {
     fn post_token(&self, request: TokenPostRequest) -> Answer<'_, AcquisitionTransportError> {
         Box::pin(async move { Ok(self.answer(request).await) })
+    }
+
+    fn ask_account(&self, _request: AccountRequest) -> Answer<'_, AcquisitionTransportError> {
+        Box::pin(async { Err(AcquisitionTransportError::Send) })
     }
 }
 
@@ -194,7 +198,7 @@ type ResolveOutcome = Result<ResolveResult<OAuth2State, OAuth2Pending>, Credenti
 
 fn completed(outcome: ResolveOutcome) -> OAuth2State {
     match outcome {
-        Ok(ResolveResult::Complete(state)) => state,
+        Ok(ResolveResult::Complete { state, .. }) => state,
         Ok(_) => panic!("the login must be complete"),
         Err(error) => panic!("the login must succeed: {error}"),
     }

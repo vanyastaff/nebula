@@ -5,6 +5,7 @@ use crate::ports::credential_command::{
     CredentialGatewayValidationIssue, CredentialGatewayValidationReport,
 };
 use crate::ports::credential_schema::{CredentialValidationCode, CredentialValidationLocation};
+use nebula_credential::AccountName;
 use nebula_storage::credential::EnvKeyProvider;
 use nebula_storage::inmem::{
     InMemoryControlQueue, InMemoryExecutionStore, InMemoryJournalReader, InMemoryNodeResultStore,
@@ -21,13 +22,27 @@ const PROVIDER_SECRET_CANARY: &str = "provider-echoed-secret-NEVER-WIRE-a7d3";
 fn test_result_mapping_serializes_success_and_every_v1_failure() {
     const TESTED_AT: &str = "2026-07-21T12:34:56Z";
 
-    let success = map_test_result(CredentialGatewayTestResult::Success, TESTED_AT.to_owned());
+    let success = CredentialGatewayTestResult::Success { account: None };
+    let success = map_test_result(success, TESTED_AT.to_owned());
     assert_eq!(
         serde_json::to_value(&success).expect("serialize success response"),
         serde_json::json!({
             "status": "success",
             "message": "credential accepted by provider",
             "tested_at": TESTED_AT,
+        })
+    );
+    let named = CredentialGatewayTestResult::Success {
+        account: AccountName::new("octocat"),
+    };
+    assert_eq!(
+        serde_json::to_value(map_test_result(named, TESTED_AT.to_owned()))
+            .expect("serialize named response"),
+        serde_json::json!({
+            "status": "success",
+            "message": "credential accepted by provider",
+            "tested_at": TESTED_AT,
+            "account": "octocat",
         })
     );
 

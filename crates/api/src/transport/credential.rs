@@ -270,6 +270,7 @@ fn to_response(state: &AppState, record: CredentialGatewayRecord) -> CredentialR
         version: record.version,
         lifecycle: lifecycle_response(record.lifecycle),
         tags: record.tags.into_iter().collect(),
+        account: record.account.map(String::from),
     }
 }
 
@@ -284,6 +285,7 @@ fn to_summary(state: &AppState, record: CredentialGatewayRecord) -> CredentialSu
         expires_at: record.expires_at.map(|t| t.to_rfc3339()),
         version: record.version,
         lifecycle: lifecycle_response(record.lifecycle),
+        account: record.account.map(String::from),
     }
 }
 
@@ -541,9 +543,10 @@ fn map_test_result(
     tested_at: String,
 ) -> TestCredentialResponse {
     match result {
-        CredentialGatewayTestResult::Success => TestCredentialResponse::Success {
+        CredentialGatewayTestResult::Success { account } => TestCredentialResponse::Success {
             message: "credential accepted by provider".to_owned(),
             tested_at,
+            account: account.map(String::from),
         },
         CredentialGatewayTestResult::Failed(failure) => {
             let code = map_test_failure_code(failure);

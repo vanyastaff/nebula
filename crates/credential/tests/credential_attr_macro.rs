@@ -171,7 +171,7 @@ impl RevTest {
         _scheme: &SecretToken,
         _ctx: &CredentialContext,
     ) -> Result<TestResult, CredentialError> {
-        Ok(TestResult::Success)
+        Ok(TestResult::Success { account: None })
     }
 }
 
@@ -238,7 +238,10 @@ impl InteractiveThing {
         _input: &UserInput,
         _ctx: &CredentialContext,
     ) -> Result<ResolveResult<SecretToken, MyPending>, CredentialError> {
-        Ok(ResolveResult::Complete(token()))
+        Ok(ResolveResult::Complete {
+            state: token(),
+            account: None,
+        })
     }
 }
 

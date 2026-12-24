@@ -129,10 +129,10 @@ pub use context::{CredentialContext, CredentialContextBuilder};
 pub use contract::resolve;
 // Credential contract — Credential trait + associated types
 pub use contract::{
-    AnyCredential, Capabilities, CompletedDispatch, CompletedResponseProof, Credential,
-    CredentialRegistry, CredentialState, Interactive, NoPendingState, PendingState, PendingToken,
-    RefreshAttempt, RefreshDispatchError, RefreshExecutionMode, RefreshReport, Refreshable,
-    RegisterError, Revocable, StateWireFingerprint, Testable,
+    AccountName, AnyCredential, Capabilities, CompletedDispatch, CompletedResponseProof,
+    Credential, CredentialRegistry, CredentialState, Interactive, NoPendingState, PendingState,
+    PendingToken, RefreshAttempt, RefreshDispatchError, RefreshExecutionMode, RefreshReport,
+    Refreshable, RegisterError, Revocable, StateWireFingerprint, Testable,
 };
 // Resolve types
 pub use contract::{
@@ -149,7 +149,7 @@ pub use metrics::CredentialMetrics;
 /// Re-export core's [`CredentialAccessor`] trait as the canonical accessor trait.
 pub use nebula_core::accessor::CredentialAccessor;
 // What a credential type of one OAuth2 service is made of
-pub use oauth2::{OAuth2Pending, OAuth2Service, OAuth2State};
+pub use oauth2::{OAuth2Pending, OAuth2Service, OAuth2State, OAuth2Whoami};
 // Domain identifiers — re-exported from nebula_core for discoverability.
 pub use nebula_core::{CredentialId, CredentialKey, credential_key};
 // Re-exported so `#[credential]` can emit `::nebula_credential::schema_of`

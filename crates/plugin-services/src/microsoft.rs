@@ -1,6 +1,7 @@
 //! `microsoft.oauth2`.
 //!
-//! Facts: <https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow>.
+//! Facts: <https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow>,
+//! <https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference>.
 
 use nebula_credential::{
     AuthStyle, CredentialContext, CredentialError, Metadata, OAuth2Pending, OAuth2Service,
@@ -10,12 +11,15 @@ use nebula_credential::{
 use nebula_schema::Schema;
 use serde::Deserialize;
 
+use crate::scopes::with_scopes;
+
 /// Any work, school or personal account.
 const ANY_TENANT: &str = "common";
 
-/// Without this scope Microsoft issues no refresh token, and the credential would
-/// end after an hour.
-const OFFLINE_ACCESS: &str = "offline_access";
+/// Without `offline_access` Microsoft issues no refresh token, and the credential
+/// would end after an hour. With the other two it adds an ID token that has the
+/// name the account signs in with. All three go with the scopes of any API.
+const ADDED_SCOPES: [&str; 3] = ["offline_access", "openid", "profile"];
 
 /// Setup form of `microsoft.oauth2`: the application registered in Microsoft
 /// Entra ID.
@@ -51,10 +55,10 @@ pub struct MicrosoftOAuth2Properties {
     #[property(
         display(
             label = "Scopes",
-            description = "What the token may do, all at one API, for example Mail.Read of Microsoft Graph. Nebula adds offline_access, so that the token can be renewed."
+            description = "What the token may do, all at one API, for example Mail.Read of Microsoft Graph. Nebula adds offline_access, so that the token can be renewed, and openid and profile, so that it can show whose account it is."
         ),
         input(required),
-        validate(items(min = 1, max = 63), unique, each(length(min = 1, max = 256)))
+        validate(items(min = 1, max = 61), unique, each(length(min = 1, max = 256)))
     )]
     pub scopes: Vec<String>,
 }
@@ -98,16 +102,12 @@ impl MicrosoftOAuth2Credential {
         let auth_url = format!("{endpoint}/authorize");
         let token_url = format!("{endpoint}/token");
 
-        let mut scopes = properties.scopes.clone();
-        if !scopes.iter().any(|scope| scope == OFFLINE_ACCESS) {
-            scopes.push(OFFLINE_ACCESS.to_owned());
-        }
         OAuth2Service::new(&auth_url, &token_url)
             .with_auth_style(AuthStyle::PostBody)
             .begin_login(
                 &properties.client_id,
                 &properties.client_secret,
-                &scopes,
+                &with_scopes(&properties.scopes, &ADDED_SCOPES),
                 ctx,
             )
     }

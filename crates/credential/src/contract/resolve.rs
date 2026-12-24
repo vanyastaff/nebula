@@ -8,7 +8,7 @@ use std::{collections::HashMap, fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{NoPendingState, PendingState};
+use crate::{AccountName, NoPendingState, PendingState};
 
 // ── ResolveResult ──────────────────────────────────────────────────────
 
@@ -22,8 +22,15 @@ use crate::{NoPendingState, PendingState};
 /// - **Retry** -- framework should poll `continue_resolve()` after a delay;
 ///   valid only when continuing with [`UserInput::Poll`].
 pub enum ResolveResult<S, P: PendingState = NoPendingState> {
-    /// Credential ready immediately (API key, basic auth, database).
-    Complete(S),
+    /// The credential is ready.
+    Complete {
+        /// What is stored.
+        state: S,
+        /// Whose account it is, if the provider said so on the way. The framework
+        /// asks a [`Testable`](crate::Testable) type for the name when it is
+        /// absent.
+        account: Option<AccountName>,
+    },
 
     /// Requires user interaction (OAuth2 redirect, SAML, or 2FA).
     ///
@@ -55,7 +62,11 @@ const REDACTED: &str = "[REDACTED]";
 impl<S, P: PendingState> fmt::Debug for ResolveResult<S, P> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Complete(_) => formatter.debug_tuple("Complete").field(&REDACTED).finish(),
+            Self::Complete { account, .. } => formatter
+                .debug_struct("Complete")
+                .field("state", &REDACTED)
+                .field("account", account)
+                .finish(),
             Self::Pending { .. } => formatter
                 .debug_struct("Pending")
                 .field("state", &REDACTED)
@@ -324,7 +335,10 @@ pub enum TestFailureCode {
 #[non_exhaustive]
 pub enum TestResult {
     /// Credential works -- authenticated successfully.
-    Success,
+    Success {
+        /// Whose account it is, if the provider said so.
+        account: Option<AccountName>,
+    },
     /// Credential was rejected with a stable, secret-free classification.
     Failed {
         /// Payload-free failure category. Raw provider text never crosses this
@@ -337,14 +351,14 @@ impl TestResult {
     /// Whether the provider accepted the credential.
     #[must_use]
     pub const fn is_success(&self) -> bool {
-        matches!(self, Self::Success)
+        matches!(self, Self::Success { .. })
     }
 
     /// The stable rejection code, or `None` for [`Success`](Self::Success).
     #[must_use]
     pub const fn failure_code(&self) -> Option<TestFailureCode> {
         match self {
-            Self::Success => None,
+            Self::Success { .. } => None,
             Self::Failed { code } => Some(*code),
         }
     }
@@ -405,7 +419,10 @@ mod tests {
 
     #[test]
     fn resolve_result_debug_redacts_complete_and_pending_state() {
-        let complete = ResolveResult::<String>::Complete(SECRET_CANARY.to_owned());
+        let complete = ResolveResult::<String>::Complete {
+            state: SECRET_CANARY.to_owned(),
+            account: AccountName::new(SECRET_CANARY),
+        };
         let pending = ResolveResult::<String, SecretPending>::Pending {
             state: SecretPending {
                 secret: SECRET_CANARY.to_owned(),
@@ -497,10 +514,13 @@ mod tests {
 
     #[test]
     fn test_result_accessors_and_debug_expose_only_payload_free_codes() {
-        let success = TestResult::Success;
+        let success = TestResult::Success { account: None };
         assert!(success.is_success());
         assert_eq!(success.failure_code(), None);
-        assert_eq!(format!("{success:?}"), "Success");
+        let named = TestResult::Success {
+            account: AccountName::new(SECRET_CANARY),
+        };
+        assert!(!format!("{named:?}").contains(SECRET_CANARY));
 
         for code in [
             TestFailureCode::AuthenticationRejected,

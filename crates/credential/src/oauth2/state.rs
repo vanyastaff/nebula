@@ -151,6 +151,8 @@ impl OAuth2State {
             refresh_token,
             expires_at,
             scopes,
+            // A renewal does not change whose account it is.
+            account: _,
         } = tokens;
         let repeats_grant = matches!(self.renewal(), Some(Renewal::ClientCredentials));
 

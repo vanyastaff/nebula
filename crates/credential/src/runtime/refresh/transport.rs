@@ -44,7 +44,7 @@ use crate::runtime::OAuthServerEndpoint;
 /// Fixed hard cap for OAuth token-endpoint response bodies.
 ///
 /// [`TokenPostRequest::max_response_bytes`] tells transports where to stop
-/// streaming, while [`TokenPostResponse::try_new`] enforces the same boundary
+/// streaming, while [`OAuthResponse::try_new`] enforces the same boundary
 /// structurally for every first-party or downstream adapter.
 pub const OAUTH_TOKEN_HTTP_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
@@ -116,16 +116,16 @@ impl fmt::Debug for TokenPostRequest {
     }
 }
 
-/// Raw outcome of [`RefreshTransport::post_token`] — status + bounded body.
+/// Raw answer of a provider: status and bounded body.
 ///
 /// The transport does NOT interpret these; the credential side performs the
 /// success/error branch, bounded parse, and SEC-02 redaction.
-pub struct TokenPostResponse {
+pub struct OAuthResponse {
     status: u16,
     body: SecretBytes,
 }
 
-impl TokenPostResponse {
+impl OAuthResponse {
     /// Construct a response from its status and zeroizing bounded body.
     ///
     /// The fixed policy cap is checked again here even when the concrete
@@ -134,16 +134,16 @@ impl TokenPostResponse {
     ///
     /// # Errors
     ///
-    /// Returns [`TokenPostResponseError::BodyTooLarge`] when `body` exceeds
+    /// Returns [`OAuthResponseError::BodyTooLarge`] when `body` exceeds
     /// [`OAUTH_TOKEN_HTTP_MAX_RESPONSE_BYTES`], or
-    /// [`TokenPostResponseError::InvalidStatus`] when `status` is outside the
+    /// [`OAuthResponseError::InvalidStatus`] when `status` is outside the
     /// HTTP status-code range `100..=599`.
-    pub fn try_new(status: u16, body: SecretBytes) -> Result<Self, TokenPostResponseError> {
+    pub fn try_new(status: u16, body: SecretBytes) -> Result<Self, OAuthResponseError> {
         if !(100..=599).contains(&status) {
-            return Err(TokenPostResponseError::InvalidStatus);
+            return Err(OAuthResponseError::InvalidStatus);
         }
         if body.len() > OAUTH_TOKEN_HTTP_MAX_RESPONSE_BYTES {
-            return Err(TokenPostResponseError::BodyTooLarge);
+            return Err(OAuthResponseError::BodyTooLarge);
         }
         Ok(Self { status, body })
     }
@@ -161,10 +161,10 @@ impl TokenPostResponse {
     }
 }
 
-/// Failure to construct a policy-valid [`TokenPostResponse`].
+/// Failure to construct a policy-valid [`OAuthResponse`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum TokenPostResponseError {
+pub enum OAuthResponseError {
     /// The numeric value is not an HTTP status code.
     #[error("OAuth token response status is invalid")]
     InvalidStatus,
@@ -173,9 +173,9 @@ pub enum TokenPostResponseError {
     BodyTooLarge,
 }
 
-impl fmt::Debug for TokenPostResponse {
+impl fmt::Debug for OAuthResponse {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("TokenPostResponse(<redacted>)")
+        formatter.write_str("OAuthResponse(<redacted>)")
     }
 }
 
@@ -205,7 +205,7 @@ pub trait RefreshTransport: Send + Sync {
     fn post_token<'a>(
         &'a self,
         request: TokenPostRequest,
-    ) -> Pin<Box<dyn Future<Output = Result<TokenPostResponse, RefreshTransportError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, RefreshTransportError>> + Send + 'a>>;
 }
 
 #[cfg(test)]
@@ -235,9 +235,9 @@ mod tests {
         assert_eq!(format!("{first_request:?}"), format!("{second_request:?}"));
         assert!(!format!("{second_request:?}").contains("diagnostic-canary"));
 
-        let first_response = TokenPostResponse::try_new(200, SecretBytes::new(b"short".to_vec()))
+        let first_response = OAuthResponse::try_new(200, SecretBytes::new(b"short".to_vec()))
             .expect("bounded response");
-        let second_response = TokenPostResponse::try_new(
+        let second_response = OAuthResponse::try_new(
             200,
             SecretBytes::new(b"response-diagnostic-canary-with-a-different-length".to_vec()),
         )
@@ -255,10 +255,10 @@ mod tests {
             0;
             OAUTH_TOKEN_HTTP_MAX_RESPONSE_BYTES.saturating_add(1)
         ]);
-        let error = TokenPostResponse::try_new(200, oversized)
+        let error = OAuthResponse::try_new(200, oversized)
             .expect_err("custom adapter must not cross the fixed response-body boundary");
 
-        assert_eq!(error, TokenPostResponseError::BodyTooLarge);
+        assert_eq!(error, OAuthResponseError::BodyTooLarge);
         assert_eq!(
             error.to_string(),
             "OAuth token response exceeds the fixed body limit"
@@ -268,21 +268,21 @@ mod tests {
     #[test]
     fn response_at_fixed_body_limit_is_accepted() {
         let boundary = SecretBytes::new(vec![0; OAUTH_TOKEN_HTTP_MAX_RESPONSE_BYTES]);
-        assert!(TokenPostResponse::try_new(200, boundary).is_ok());
+        assert!(OAuthResponse::try_new(200, boundary).is_ok());
     }
 
     #[test]
     fn response_status_range_is_structurally_enforced() {
         for status in [0, 1, 99, 600, u16::MAX] {
-            let error = TokenPostResponse::try_new(status, SecretBytes::default())
+            let error = OAuthResponse::try_new(status, SecretBytes::default())
                 .expect_err("non-HTTP status must not cross the transport port");
-            assert_eq!(error, TokenPostResponseError::InvalidStatus);
+            assert_eq!(error, OAuthResponseError::InvalidStatus);
             assert_eq!(error.to_string(), "OAuth token response status is invalid");
         }
 
         for status in [100, 599] {
             assert!(
-                TokenPostResponse::try_new(status, SecretBytes::default()).is_ok(),
+                OAuthResponse::try_new(status, SecretBytes::default()).is_ok(),
                 "HTTP status boundary {status} must be accepted"
             );
         }

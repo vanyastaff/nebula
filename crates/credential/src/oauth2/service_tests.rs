@@ -12,7 +12,8 @@ use crate::{
     CredentialContext, CredentialError, OAuth2Pending, SecretString,
     resolve::{InteractionRequest, ResolveResult, UserInput},
     runtime::{
-        AcquisitionTransport, AcquisitionTransportError, TokenPostRequest, TokenPostResponse,
+        AccountRequest, AcquisitionTransport, AcquisitionTransportError, OAuthResponse,
+        TokenPostRequest,
     },
 };
 
@@ -47,13 +48,20 @@ impl AcquisitionTransport for Issuer {
     fn post_token(
         &self,
         request: TokenPostRequest,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<TokenPostResponse, AcquisitionTransportError>> + Send + '_>,
-    > {
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + '_>>
+    {
         let names = request.form().iter().map(|(name, _)| name.clone());
         *self.0.lock().expect("no test panics with this lock") = names.collect();
         let body = SecretBytes::new(br#"{"access_token":"issued"}"#.to_vec());
-        Box::pin(async move { Ok(TokenPostResponse::try_new(200, body).expect("a short answer")) })
+        Box::pin(async move { Ok(OAuthResponse::try_new(200, body).expect("a short answer")) })
+    }
+
+    fn ask_account(
+        &self,
+        _request: AccountRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + '_>>
+    {
+        panic!("a login asks for tokens only");
     }
 }
 
@@ -67,7 +75,7 @@ async fn fields_of_the_exchange(pending: &OAuth2Pending) -> Vec<String> {
     let done = pending
         .finish_login(&UserInput::Callback { params }, &ctx)
         .await;
-    assert!(matches!(done, Ok(ResolveResult::Complete(_))));
+    assert!(matches!(done, Ok(ResolveResult::Complete { .. })));
     issuer
         .0
         .lock()

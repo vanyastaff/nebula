@@ -115,6 +115,8 @@ impl Resolve for GuardedResolver {
 fn fixed_client_builder(resolver: GuardedResolver) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .tls_backend_rustls()
+        // GitHub refuses a request to its API that names no client.
+        .user_agent("nebula")
         .connect_timeout(OAUTH_TOKEN_HTTP_CONNECT_TIMEOUT)
         .timeout(OAUTH_TOKEN_HTTP_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())

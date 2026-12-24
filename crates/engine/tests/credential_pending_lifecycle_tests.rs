@@ -139,9 +139,12 @@ impl Interactive for InteractiveTestCredential {
     ) -> Result<ResolveResult<TestInteractiveState, TestPending>, CredentialError> {
         match input {
             UserInput::Code { code } if code == &pending.verification_code => {
-                Ok(ResolveResult::Complete(TestInteractiveState {
-                    token: "final-token".into(),
-                }))
+                Ok(ResolveResult::Complete {
+                    state: TestInteractiveState {
+                        token: "final-token".into(),
+                    },
+                    account: None,
+                })
             },
             _ => Err(CredentialError::InvalidInput),
         }
@@ -207,9 +210,12 @@ impl Interactive for RetryAwareCredential {
                 after: Duration::from_secs(1),
             }),
             UserInput::Code { code } if code == &pending.verification_code => {
-                Ok(ResolveResult::Complete(TestInteractiveState {
-                    token: "final-token".into(),
-                }))
+                Ok(ResolveResult::Complete {
+                    state: TestInteractiveState {
+                        token: "final-token".into(),
+                    },
+                    account: None,
+                })
             },
             _ => Err(CredentialError::InvalidInput),
         }
@@ -275,7 +281,7 @@ async fn pending_lifecycle_resolve_then_continue() {
     .expect("execute_continue should succeed");
 
     match response {
-        nebula_credential::runtime::ResolveResponse::Complete(state) => {
+        nebula_credential::runtime::ResolveResponse::Complete { state, .. } => {
             assert_eq!(state.token, "final-token");
         },
         other => panic!("expected Complete response, got: {other:?}"),
@@ -373,8 +379,8 @@ async fn retry_does_not_consume_pending_token() {
     assert!(
         matches!(
             completed,
-            nebula_credential::runtime::ResolveResponse::Complete(TestInteractiveState { ref token })
-                if token == "final-token"
+            nebula_credential::runtime::ResolveResponse::Complete { ref state, .. }
+                if state.token == "final-token"
         ),
         "expected Complete after retry flow, got: {completed:?}"
     );

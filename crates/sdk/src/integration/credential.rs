@@ -11,10 +11,15 @@
 //! service's addresses. A plugin contributes it from `Plugin::credentials`. The
 //! service sends the browser back to the callback address of the deployment.
 //!
+//! `test` checks a stored token and tells whose account it is, so that a user can
+//! tell two credentials of the service apart. With OAuth2 it is a request that an
+//! [`OAuth2Whoami`] describes. A service that sends an ID token, which the scope
+//! `openid` asks for, has named the account in the login already.
+//!
 //! ```
 //! use nebula_sdk::integration::credential::{
-//!     OAuth2Pending, OAuth2Service, OAuth2State, RefreshAttempt, RefreshReport,
-//!     ResolveResult, StaticResolveResult, UserInput,
+//!     OAuth2Pending, OAuth2Service, OAuth2State, OAuth2Whoami, RefreshAttempt,
+//!     RefreshReport, ResolveResult, StaticResolveResult, TestResult, UserInput,
 //! };
 //! use nebula_sdk::prelude::*;
 //!
@@ -22,6 +27,8 @@
 //!     "https://acme.example/oauth/authorize",
 //!     "https://acme.example/oauth/token",
 //! );
+//! const WHOAMI: OAuth2Whoami<'static> =
+//!     OAuth2Whoami::get("https://api.acme.example/me", "login");
 //!
 //! #[derive(Schema, serde::Deserialize)]
 //! pub struct AcmeProperties {
@@ -73,6 +80,13 @@
 //!         pending.finish_login(input, ctx).await
 //!     }
 //!
+//!     async fn test(
+//!         token: &OAuth2Token,
+//!         ctx: &CredentialContext,
+//!     ) -> Result<TestResult, CredentialError> {
+//!         WHOAMI.test(token, ctx).await
+//!     }
+//!
 //!     async fn refresh(state: &mut OAuth2State, attempt: RefreshAttempt<'_>) -> RefreshReport {
 //!         state.refresh(attempt).await
 //!     }
@@ -80,7 +94,7 @@
 //! ```
 
 pub use nebula_credential::{
-    AuthStyle, BearerTokenCredential, Component, Credential, Metadata, OAuth2Pending,
-    OAuth2Service, OAuth2State, RefreshAttempt, RefreshReport, ResolveResult, StaticResolveResult,
-    TestFailureCode, TestResult, UserInput,
+    AccountName, AuthStyle, BearerTokenCredential, Component, Credential, Metadata, OAuth2Pending,
+    OAuth2Service, OAuth2State, OAuth2Whoami, RefreshAttempt, RefreshReport, ResolveResult,
+    StaticResolveResult, TestFailureCode, TestResult, UserInput,
 };

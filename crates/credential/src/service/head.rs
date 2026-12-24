@@ -14,7 +14,7 @@
 
 use chrono::{DateTime, Utc};
 use nebula_credential::{
-    CredentialDisplay, CredentialLifecycleOperation, CredentialLifecycleState,
+    AccountName, CredentialDisplay, CredentialLifecycleOperation, CredentialLifecycleState,
     LAST_VALIDATED_AT_METADATA_KEY, StoredCredentialHead,
 };
 use nebula_storage_port::{
@@ -55,6 +55,9 @@ pub struct CredentialHead {
     /// Per-instance display metadata (name / description / tags). Empty
     /// for system-acquired credentials that were never named.
     pub display: CredentialDisplay,
+    /// Whose account at the provider it is, as of the last login. A provider
+    /// that does not tell leaves it empty.
+    pub account: Option<AccountName>,
 }
 
 impl CredentialHead {
@@ -96,11 +99,15 @@ impl CredentialHead {
         self
     }
 
-    /// Project a stored row into its secret-free head. `display` is passed
-    /// separately because the `metadata["display"]` persistence convention
-    /// is owned by the facade, not the row type.
+    /// Project a stored row into its secret-free head. `display` and `account`
+    /// are passed separately because the facade, not the row type, owns the
+    /// convention of where the metadata keeps them.
     #[must_use]
-    pub(crate) fn from_stored(stored: &StoredCredentialHead, display: CredentialDisplay) -> Self {
+    pub(crate) fn from_stored(
+        stored: &StoredCredentialHead,
+        display: CredentialDisplay,
+        account: Option<AccountName>,
+    ) -> Self {
         Self {
             id: stored.credential_id().to_string(),
             credential_key: stored.credential_key().to_owned(),
@@ -129,6 +136,7 @@ impl CredentialHead {
             },
             reauth_required: stored.reauth_required(),
             display,
+            account,
         }
     }
 
@@ -167,7 +175,7 @@ mod tests {
     #[test]
     fn from_stored_head_copies_projection_fields() {
         let row = stored(None);
-        let head = CredentialHead::from_stored(&row, CredentialDisplay::default());
+        let head = CredentialHead::from_stored(&row, CredentialDisplay::default(), None);
         assert_eq!(head.id, row.credential_id().to_string());
         assert_eq!(head.credential_key, "api_key");
         assert_eq!(head.version, 4);
@@ -185,15 +193,16 @@ mod tests {
         let past = Utc::now() - chrono::Duration::seconds(10);
         let future = Utc::now() + chrono::Duration::seconds(600);
         assert!(
-            CredentialHead::from_stored(&stored(Some(past)), CredentialDisplay::default())
+            CredentialHead::from_stored(&stored(Some(past)), CredentialDisplay::default(), None)
                 .is_expired()
         );
         assert!(
-            !CredentialHead::from_stored(&stored(Some(future)), CredentialDisplay::default())
+            !CredentialHead::from_stored(&stored(Some(future)), CredentialDisplay::default(), None)
                 .is_expired()
         );
         assert!(
-            !CredentialHead::from_stored(&stored(None), CredentialDisplay::default()).is_expired()
+            !CredentialHead::from_stored(&stored(None), CredentialDisplay::default(), None)
+                .is_expired()
         );
     }
 }

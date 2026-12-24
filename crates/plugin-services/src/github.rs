@@ -1,11 +1,12 @@
 //! `github.oauth2`.
 //!
-//! Facts: <https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps>.
+//! Facts: <https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps>,
+//! <https://docs.github.com/en/rest/users/users>.
 
 use nebula_credential::{
     AuthStyle, CredentialContext, CredentialError, Metadata, OAuth2Pending, OAuth2Service,
-    OAuth2State, OAuth2Token, RefreshAttempt, RefreshReport, ResolveResult, SecretString,
-    StaticResolveResult, UserInput, metadata_name,
+    OAuth2State, OAuth2Token, OAuth2Whoami, RefreshAttempt, RefreshReport, ResolveResult,
+    SecretString, StaticResolveResult, TestResult, UserInput, metadata_name,
 };
 use nebula_schema::Schema;
 use serde::Deserialize;
@@ -16,6 +17,9 @@ const GITHUB: OAuth2Service<'static> = OAuth2Service::new(
 )
 // The documentation names the two only as parameters of the request.
 .with_auth_style(AuthStyle::PostBody);
+
+/// The endpoint serves a token without any scope or permission.
+const WHOAMI: OAuth2Whoami<'static> = OAuth2Whoami::get("https://api.github.com/user", "login");
 
 /// Setup form of `github.oauth2`: the application registered at GitHub.
 #[derive(Schema, Deserialize)]
@@ -95,6 +99,13 @@ impl GitHubOAuth2Credential {
         ctx: &CredentialContext,
     ) -> Result<ResolveResult<OAuth2State, OAuth2Pending>, CredentialError> {
         pending.finish_login(input, ctx).await
+    }
+
+    async fn test(
+        token: &OAuth2Token,
+        ctx: &CredentialContext,
+    ) -> Result<TestResult, CredentialError> {
+        WHOAMI.test(token, ctx).await
     }
 
     async fn refresh(state: &mut OAuth2State, attempt: RefreshAttempt<'_>) -> RefreshReport {
