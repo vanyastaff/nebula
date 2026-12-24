@@ -2,8 +2,10 @@
 //! server checks and what the form says about it.
 
 use nebula_schema::{
-    AuthoredValue, HasSchema, Schema, SecretInput, ValidSchema, ValidationError, ValuePath,
+    AuthoredValue, FieldKey, HasSchema, Property, Rule, Schema, SecretInput, ValidSchema,
+    ValidationError, ValuePath, field_key,
 };
+use nebula_validator::{Relation, RelationKind, TextFormat, foundation::FieldPath as DataPath};
 use rstest::rstest;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -297,6 +299,137 @@ fn a_group_with_a_field_that_is_always_there_is_a_mistake() {
     }
 }
 
+#[derive(Schema)]
+#[schema(
+    before(start, end, message = "The end comes after the start"),
+    ordered(least, most),
+    before(from_price, to_price)
+)]
+#[expect(dead_code, reason = "only the schema is read")]
+struct Offer {
+    #[property(validate(format = date_time))]
+    start: Option<String>,
+    #[property(validate(format = date_time))]
+    end: Option<String>,
+    least: Option<i64>,
+    most: Option<f64>,
+    #[property(validate(format = int64))]
+    from_price: Option<String>,
+    #[property(validate(format = decimal))]
+    to_price: Option<String>,
+    #[property(input(secret))]
+    token: Option<Token>,
+}
+
+#[derive(Schema)]
+#[expect(dead_code, reason = "only the schema is read")]
+struct Offers {
+    offers: Vec<Offer>,
+}
+
+#[rstest]
+#[case::nothing(json!({}), &[])]
+#[case::an_open_end(json!({"start": "2026-12-24T10:00:00Z"}), &[])]
+#[case::in_order(
+    json!({
+        "start": "2026-12-24T10:00:00+03:00", "end": "2026-12-24T09:00:00Z",
+        "least": 2, "most": 2.0, "from_price": "9", "to_price": "10.5"
+    }),
+    &[]
+)]
+#[case::backwards(
+    json!({"start": "2026-12-24T10:00:00Z", "end": "2026-12-24T11:00:00+03:00"}),
+    &[["before", "The end comes after the start"]]
+)]
+#[case::equal(
+    json!({"least": 3, "most": 2.5, "from_price": "10", "to_price": "10.0"}),
+    &[
+        ["before", "each value must come before the next one"],
+        ["ordered", "no value can come after the next one"]
+    ]
+)]
+fn two_values_go_in_order(#[case] value: Value, #[case] expected: &[[&str; 2]]) {
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|violation| at("/offers/0", *violation))
+        .collect();
+    let mut with_secret = value.clone();
+    with_secret["token"] = json!("s3cret");
+    for offer in [value, with_secret] {
+        assert_eq!(violations::<Offers>(json!({"offers": [offer]})), expected);
+    }
+}
+
+#[test]
+fn the_form_names_the_order() {
+    let form = form_of::<Offers>();
+    let rules = &form["root"]["fields"][0]["input"]["item"]["rules"];
+    assert_eq!(
+        rules[0],
+        json!({
+            "condition": {"op": "before", "paths": ["/offers/*/start", "/offers/*/end"]},
+            "message": "The end comes after the start"
+        })
+    );
+    assert_eq!(
+        rules[1],
+        json!({"condition": {"op": "ordered", "paths": ["/offers/*/least", "/offers/*/most"]}})
+    );
+}
+
+#[test]
+fn an_order_needs_two_values_that_have_one() {
+    let text = |key: &str, format: Option<TextFormat>| -> Property {
+        let field = Property::string(FieldKey::new(key).unwrap());
+        match format {
+            Some(format) => field.with_rule(Rule::format(format)).into(),
+            None => field.into(),
+        }
+    };
+    let codes = |start: Property, end: Property| -> Vec<String> {
+        let fields = ["start", "end"].map(DataPath::single);
+        let before = Relation::new(RelationKind::Before, fields).unwrap();
+        let schema = Schema::builder()
+            .property(start)
+            .property(end)
+            .root_rule(Rule::relation(before).unwrap())
+            .build();
+        match schema {
+            Ok(_) => Vec::new(),
+            Err(report) => report
+                .errors()
+                .map(|error| error.code().to_owned())
+                .collect(),
+        }
+    };
+    for (start, end, comparable) in [
+        (None, None, false),
+        (Some(TextFormat::Date), None, false),
+        (Some(TextFormat::Date), Some(TextFormat::Time), false),
+        (Some(TextFormat::Uuid), Some(TextFormat::Uuid), false),
+        (Some(TextFormat::Date), Some(TextFormat::Date), true),
+        (Some(TextFormat::Int64), Some(TextFormat::Decimal), true),
+    ] {
+        let found = codes(text("start", start), text("end", end));
+        let expected: &[&str] = if comparable { &[] } else { &["rule.no_order"] };
+        assert_eq!(found, expected, "{start:?} and {end:?}");
+    }
+    assert_eq!(
+        codes(
+            Property::number(field_key!("start")).into(),
+            text("end", Some(TextFormat::Decimal)),
+        ),
+        ["rule.no_order"]
+    );
+    assert_eq!(
+        codes(
+            Property::boolean(field_key!("start")).into(),
+            Property::boolean(field_key!("end")).into(),
+        ),
+        ["rule.no_order"]
+    );
+}
+
 #[test]
 fn a_rule_between_fields_never_compares_a_secret() {
     #[derive(Schema)]
@@ -306,9 +439,21 @@ fn a_rule_between_fields_never_compares_a_secret() {
         #[property(input(secret))]
         token: Option<Token>,
     }
-    let report = Guess::schema().unwrap_err();
-    assert_eq!(
-        report.errors().next().unwrap().code(),
-        "secret.predicate_on_value"
-    );
+    #[derive(Schema)]
+    #[schema(ordered(old, new))]
+    #[expect(dead_code, reason = "only the schema is read")]
+    struct Rotation {
+        #[property(input(secret))]
+        old: Option<Token>,
+        #[property(input(secret))]
+        new: Option<Token>,
+    }
+    for report in [
+        Guess::schema().unwrap_err(),
+        Rotation::schema().unwrap_err(),
+    ] {
+        for error in report.errors() {
+            assert_eq!(error.code(), "secret.predicate_on_value");
+        }
+    }
 }

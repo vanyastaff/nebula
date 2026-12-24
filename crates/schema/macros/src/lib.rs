@@ -98,8 +98,10 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 ///   Duplicate, undefined, recursive, and oversized named expansions are rejected.
 ///   What must hold between the fields is a rule of the record: `at_least_one(a, b)`,
 ///   `exactly_one(a, b)` and `at_most_one(a, b)` count the fields that have a
-///   value, and `rule(C, message = "..")` takes any condition. `message = ".."` is
-///   the text for the person, last in the list; the first three have a default.
+///   value, `before(start, end)` and `ordered(least, most)` compare numbers or
+///   texts of one format, and `rule(C, message = "..")` takes any condition.
+///   `message = ".."` is the text for the person, last in the list; only `rule`
+///   has no default.
 ///   Conditions and rules also go on an enum variant with named fields.
 /// - `#[serde(...)]` — read for key alignment so the schema key equals the wire
 ///   key: `rename` / `rename_all` rename the field or variant, `skip` /

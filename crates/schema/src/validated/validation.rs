@@ -506,9 +506,9 @@ impl Checks {
             self.check_rules(rules, value, path, unresolved, Custody::Public);
             return;
         }
-        let (presence, others): (Vec<Rule>, Vec<Rule>) =
-            rules.iter().cloned().partition(reads_only_presence);
-        self.check_rules(&presence, value, path, true, Custody::Presence);
+        let (open, others): (Vec<Rule>, Vec<Rule>) =
+            rules.iter().cloned().partition(tells_no_value);
+        self.check_rules(&open, value, path, true, Custody::NoValue);
         self.check_rules(&others, value, path, unresolved, Custody::Protected);
     }
 
@@ -552,7 +552,7 @@ impl Checks {
             self.mode,
             match custody {
                 // Without the value a rule cannot show the author's message either.
-                Custody::Public | Custody::Presence => {
+                Custody::Public | Custody::NoValue => {
                     nebula_validator::DiagnosticDisclosure::IncludeValue
                 },
                 Custody::Protected => nebula_validator::DiagnosticDisclosure::OmitValue,
@@ -583,7 +583,7 @@ impl Checks {
                 // Move, rather than clone, payload-bearing causes into private custody.
                 for error in errors {
                     let message = match custody {
-                        Custody::Presence => error.message.to_string(),
+                        Custody::NoValue => error.message.to_string(),
                         _ => "secret value violates its validation rule".to_owned(),
                     };
                     self.result.report.push(
@@ -672,9 +672,8 @@ fn absent_for_required<E>(field: &Property, value: Option<&ValueTree<E>>) -> boo
 enum Custody {
     /// The value holds no secret.
     Public,
-    /// The value holds one, and the rule only asks which fields are filled: its
-    /// message has nothing to disclose.
-    Presence,
+    /// The value holds one, and the diagnostics of the rule tell no value.
+    NoValue,
     /// The value holds one, and the rule may have read it.
     Protected,
 }
@@ -685,8 +684,9 @@ fn reads_only_context(rule: &Rule) -> bool {
     every_leaf(rule, |_| true)
 }
 
-/// Whether `rule` asks only which fields are filled, and never what they hold.
-fn reads_only_presence(rule: &Rule) -> bool {
+/// Whether the diagnostics of `rule` can name fields but never what they hold. It
+/// asks which fields are filled, or compares fields that are not secret.
+fn tells_no_value(rule: &Rule) -> bool {
     every_leaf(rule, |predicate| {
         matches!(predicate, Predicate::Set(_) | Predicate::Empty(_))
     })

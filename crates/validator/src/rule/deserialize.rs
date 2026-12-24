@@ -291,7 +291,7 @@ enum RuleKey {
 }
 
 /// The wire key of every rule. The deserializer knows no other.
-const RULE_KEYS: [(&str, RuleKey); 35] = [
+const RULE_KEYS: [(&str, RuleKey); 37] = [
     ("min_length", RuleKey::MinLength),
     ("max_length", RuleKey::MaxLength),
     ("max_bytes", RuleKey::MaxBytes),
@@ -322,6 +322,8 @@ const RULE_KEYS: [(&str, RuleKey); 35] = [
     ("at_least_one", RuleKey::Relation(RelationKind::AtLeastOne)),
     ("exactly_one", RuleKey::Relation(RelationKind::ExactlyOne)),
     ("at_most_one", RuleKey::Relation(RelationKind::AtMostOne)),
+    ("before", RuleKey::Relation(RelationKind::Before)),
+    ("ordered", RuleKey::Relation(RelationKind::Ordered)),
     ("all", RuleKey::All),
     ("any", RuleKey::Any),
     ("not", RuleKey::Not),

@@ -216,6 +216,10 @@ pub enum FormCondition {
     ExactlyOne { paths: Vec<String> },
     /// None of the values or one of them is there.
     AtMostOne { paths: Vec<String> },
+    /// Of the values that are there, each comes before the next one.
+    Before { paths: Vec<String> },
+    /// Of the values that are there, none comes after the next one.
+    Ordered { paths: Vec<String> },
     /// Every condition holds.
     All { conditions: Vec<FormCondition> },
     /// At least one condition holds.
@@ -874,6 +878,14 @@ impl Addresses<'_> {
                 self.predicate(predicate).ok_or(Untranslated::NoAddress)
             },
             RuleView::Relation(relation) => {
+                if relation.kind().compares_values()
+                    && relation
+                        .fields()
+                        .iter()
+                        .any(|field| self.contains_secret(field))
+                {
+                    return Err(Untranslated::SecretComparison);
+                }
                 let paths = relation
                     .fields()
                     .iter()
@@ -884,6 +896,8 @@ impl Addresses<'_> {
                     RelationKind::AtLeastOne => Ok(FormCondition::AtLeastOne { paths }),
                     RelationKind::ExactlyOne => Ok(FormCondition::ExactlyOne { paths }),
                     RelationKind::AtMostOne => Ok(FormCondition::AtMostOne { paths }),
+                    RelationKind::Before => Ok(FormCondition::Before { paths }),
+                    RelationKind::Ordered => Ok(FormCondition::Ordered { paths }),
                     _ => Err(Untranslated::NotATest),
                 }
             },

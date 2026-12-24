@@ -14,6 +14,8 @@ pub(crate) fn relation_kind(name: &syn::Ident) -> Option<syn::Ident> {
         "at_least_one" => "AtLeastOne",
         "exactly_one" => "ExactlyOne",
         "at_most_one" => "AtMostOne",
+        "before" => "Before",
+        "ordered" => "Ordered",
         _ => return None,
     };
     Some(syn::Ident::new(kind, proc_macro2::Span::call_site()))
