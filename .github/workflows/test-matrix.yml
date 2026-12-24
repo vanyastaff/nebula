@@ -447,6 +447,10 @@ jobs:
           # each test logs in as a fresh role in a private schema.
           cargo nextest run -p nebula-engine --profile ci --lib --no-tests=fail \
             -E 'test(/session_postgres::/)'
+          # The `postgres` plugin's resource and actions: a fresh role and schema
+          # for each test.
+          cargo nextest run -p nebula-plugin-postgres --profile ci \
+            --test statements
           cargo nextest run -p nebula-worker --profile ci --test accepted_turn_recovery
           # Plane-A auth lifecycle through the production `PgAuthBackend`: needs a
           # live PostgreSQL and fails loudly without one, so it lives here and not

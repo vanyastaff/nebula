@@ -14,8 +14,8 @@ it is a starting point, not an exhaustive gate or a claim that those tests passe
 Run package commands from the workspace root unless stated otherwise. These guides add
 only crate-specific rules; everything in this file applies everywhere.
 
-`worker`, `plugin-core`, `plugin-http`, `plugin-services`, `apps/server`, and `apps/worker` have no
-`AGENTS.md` yet — read their `README.md` where present, otherwise the crate-root docs in
+`worker`, `plugin-core`, `plugin-http`, `plugin-postgres`, `plugin-services`, `apps/server`, and
+`apps/worker` have no `AGENTS.md` yet — read their `README.md` where present, otherwise the crate-root docs in
 `src/lib.rs` or `src/main.rs`, plus the invariants below.
 
 ---
@@ -146,7 +146,7 @@ are normal; upward dependencies and undeclared lateral coupling are CI failures.
 |-------|--------|
 | **API / Surfaces** | `api`, `sdk`, `plugin-http` |
 | **Exec** | `engine`, `worker`, `storage`, `storage-loom-probe` |
-| **Business** | `resource`, `action`, `plugin`, `plugin-core`, `plugin-services`, `tenancy` |
+| **Business** | `resource`, `action`, `plugin`, `plugin-core`, `plugin-postgres`, `plugin-services`, `tenancy` |
 | **Core / shared-infra** | `api-contract`, `component`, `core`, `validator`, `expression`, `workflow`, `execution`, `schema`, `metadata`, `storage-port`, `credential` |
 | **Cross-cutting** | `crypto`, `log`, `eventbus`, `metrics`, `resilience`, `error`, `env`, `macro-support` |
 
@@ -188,7 +188,8 @@ architecture change, not a refactor.
   first-party `core` plugin built on `action`/`plugin`. `nebula-plugin-http` is the
   first-party `http` plugin; it uses the SDK's HTTP adapter, so it sits above the SDK.
   `nebula-plugin-services` (Business) holds the `github`, `google`, `microsoft` and
-  `slack` plugins, each with the credential type of its service.
+  `slack` plugins, each with the credential type of its service. `nebula-plugin-postgres`
+  (Business) is the `postgres` plugin: a database as a resource, written on `resource` directly.
 - **Each `+macros` companion lives at the same layer as its parent** and ships derives
   only — no runtime code.
 - **CI package selection comes only from Cargo metadata** through `cargo xtask ci-plan`;

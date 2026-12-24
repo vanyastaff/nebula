@@ -214,6 +214,7 @@ deny = [
     "nebula-examples",
     "nebula-plugin",
     "nebula-plugin-http",
+    "nebula-plugin-postgres",
     "nebula-sdk",
     # Worker integration tests exercise physical provider retirement.
     "nebula-worker",
@@ -228,6 +229,7 @@ deny = [
     "nebula-engine",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-postgres",
     "nebula-plugin-services",
     "nebula-sdk",
     "nebula-server",
@@ -253,6 +255,7 @@ deny = [
     # registry, so a plan can name them.
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-postgres",
     "nebula-plugin-services",
     "nebula-resource",
     "nebula-sdk",
@@ -289,6 +292,7 @@ deny = [
     # exercise the same evaluator the runtime uses.
     "nebula-action",
     "nebula-plugin-http",  # dev-only: registers a row as the engine does
+    "nebula-plugin-postgres",  # dev-only: registers a row as the engine does
   ], reason = "ADR-0043 §9 / Phase 9: register_from_value bridges resource config to expression engine for {{ }} template resolution; schema uses it for parse validation; engine resolver evaluates node parameters; examples consume both" },
 
   # ---- Layer enforcement: every other depended-on crate ----
@@ -303,6 +307,7 @@ deny = [
     "nebula-plugin",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-postgres",
     "nebula-sdk",
     "nebula-server",  # dev-only
     "nebula-worker",  # dev-only
@@ -323,6 +328,7 @@ deny = [
     "nebula-plugin",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-postgres",
     "nebula-plugin-services",  # dev-only
     "nebula-resource",
     "nebula-resource-macros",  # dev-only
@@ -412,6 +418,7 @@ deny = [
     "nebula-plugin",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-postgres",
     "nebula-plugin-services",
     "nebula-resource",
     "nebula-sdk",
@@ -435,6 +442,9 @@ deny = [
     "nebula-examples",
   ], reason = "Built-in plugin is wired only by deployment roots and examples" },
   { crate = "nebula-plugin-http", wrappers = [
+    "nebula-deployment",
+  ], reason = "First-party plugin is wired only by the shared deployment release" },
+  { crate = "nebula-plugin-postgres", wrappers = [
     "nebula-deployment",
   ], reason = "First-party plugin is wired only by the shared deployment release" },
   { crate = "nebula-plugin-services", wrappers = [
@@ -464,6 +474,7 @@ deny = [
     "nebula-plugin",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-postgres",
     "nebula-plugin-services",
     "nebula-resource",
     "nebula-sdk",
@@ -490,6 +501,7 @@ deny = [
     "nebula-plugin",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-postgres",
     "nebula-sdk",
     "nebula-worker",  # dev-only
     "nebula-worker-bin",  # dev-only

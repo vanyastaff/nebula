@@ -26,7 +26,7 @@ use nebula_storage_port::{
 };
 use nebula_worker::{WorkerBuildError, WorkerRuntimeBuilder};
 
-use crate::{AddressPolicy, CoreRelease, CoreReleaseError};
+use crate::{CoreRelease, CoreReleaseError, ResourceAddresses};
 
 #[cfg(feature = "runtime-repair-red")]
 pub use nebula_worker::WorkerRuntimeError;
@@ -103,8 +103,8 @@ pub struct ResourceFanoutInputs {
     /// Store of rate limits every worker shares; `None` keeps each limit in
     /// this process.
     shared_limits: Option<Arc<dyn nebula_engine::resource::rate_limit::ErasedLimitStore>>,
-    /// Where `http.api` rows may connect.
-    http_addresses: AddressPolicy,
+    /// Where the rows of the linked plugins may connect.
+    addresses: ResourceAddresses,
 }
 
 impl std::fmt::Debug for ResourceFanoutInputs {
@@ -142,7 +142,7 @@ impl ResourceFanoutInputs {
             fanout: runtime.clone(),
             handoffs: runtime,
             shared_limits: None,
-            http_addresses: AddressPolicy::PublicOnly,
+            addresses: ResourceAddresses::default(),
         }
     }
 
@@ -159,11 +159,11 @@ impl ResourceFanoutInputs {
         self
     }
 
-    /// Sets where `http.api` rows may connect; public addresses only without
-    /// it. See [`http_addresses`](crate::http_addresses).
+    /// Sets where the rows of the linked plugins may connect; public addresses
+    /// only without it.
     #[must_use]
-    pub fn with_http_addresses(mut self, addresses: AddressPolicy) -> Self {
-        self.http_addresses = addresses;
+    pub fn with_resource_addresses(mut self, addresses: ResourceAddresses) -> Self {
+        self.addresses = addresses;
         self
     }
 }
@@ -332,10 +332,7 @@ fn build_core_flavor_runtime_impl(
     let CoreRelease {
         plugins,
         registry: frozen,
-    } = CoreRelease::connecting_to(
-        revisions.artifact_set_digest,
-        resource_fanout.http_addresses,
-    )?;
+    } = CoreRelease::connecting_to(revisions.artifact_set_digest, resource_fanout.addresses)?;
 
     // Build the action runtime and workflow engine.
     let metrics = revisions.metrics;

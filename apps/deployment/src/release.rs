@@ -5,8 +5,11 @@ use std::sync::Arc;
 use nebula_core::ArtifactSetDigest;
 use nebula_plugin::{FrozenPluginRegistry, PluginRegistry, ResolvedPlugin, RuntimeContractVersion};
 use nebula_plugin_core::CorePlugin;
-use nebula_plugin_http::{AddressPolicy, HttpPlugin};
+use nebula_plugin_http::HttpPlugin;
+use nebula_plugin_postgres::PostgresPlugin;
 use nebula_plugin_services::ServicePlugin;
+
+use crate::ResourceAddresses;
 
 /// The linked first-party plugins and their matching frozen dispatch registry.
 #[derive(Debug)]
@@ -38,26 +41,29 @@ impl CoreRelease {
     /// # Errors
     /// Returns the failed manifest, registration or registry admission stage.
     pub fn new(artifact: ArtifactSetDigest) -> Result<Self, CoreReleaseError> {
-        Self::connecting_to(artifact, AddressPolicy::PublicOnly)
+        Self::connecting_to(artifact, ResourceAddresses::default())
     }
 
-    /// The release of a process that sends the requests of `http.api`
-    /// resources, connecting only where `addresses` allows. The policy is this
-    /// process's own and not a part of the release's identity.
+    /// The release of a process that runs actions, its resources connecting only
+    /// where `addresses` allows. The policy is this process's own and not a part
+    /// of the release's identity.
     ///
     /// # Errors
     /// As [`new`](Self::new).
     #[tracing::instrument(skip_all)]
     pub(crate) fn connecting_to(
         artifact: ArtifactSetDigest,
-        addresses: AddressPolicy,
+        addresses: ResourceAddresses,
     ) -> Result<Self, CoreReleaseError> {
         let mut plugins = vec![Arc::new(ResolvedPlugin::from(CorePlugin::try_new()?)?)];
         for service in ServicePlugin::all()? {
             plugins.push(Arc::new(ResolvedPlugin::from(service)?));
         }
         plugins.push(Arc::new(ResolvedPlugin::from(
-            HttpPlugin::try_new()?.connecting_to(addresses),
+            HttpPlugin::try_new()?.connecting_to(addresses.http),
+        )?));
+        plugins.push(Arc::new(ResolvedPlugin::from(
+            PostgresPlugin::try_new()?.connecting_to(addresses.postgres),
         )?));
         let mut registry = PluginRegistry::new();
         for plugin in &plugins {

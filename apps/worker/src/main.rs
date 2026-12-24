@@ -25,6 +25,7 @@
 //! | `NEBULA_WORKER_CONTROL_BATCH_SIZE` | `32` | Control commands per claim, which is also the number of regular dispatch slots, 1 to 1000 |
 //! | `NEBULA_WORKER_PROCESSOR_ID` | random UUID v4 per boot | 32 hex chars (16 bytes); set explicitly for stable fence identity |
 //! | `NEBULA_HTTP_PRIVATE_NETWORK` | `deny` | `allow` lets an `http.api` resource connect to private, loopback and link-local addresses, so everyone who may create a resource reaches the network this process runs in |
+//! | `NEBULA_POSTGRES_PRIVATE_NETWORK` | `deny` | The same for a `postgres.database` resource |
 //! | `NEBULA_CRED_MASTER_KEY` | required | Base64-encoded 32-byte credential encryption key. |
 //! | `NEBULA_CRED_LEGACY_MASTER_KEYS` | unset | Up to eight comma-separated base64 AES-256 keys accepted only for decrypting historical credential envelopes. |
 //! | `NEBULA_CRED_LEGACY_EMPTY_ID_MASTER_KEY` | unset | One base64 AES-256 decrypt-only key for credential envelopes written by the historical empty-key-ID format. |

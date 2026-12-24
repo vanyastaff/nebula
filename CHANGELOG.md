@@ -594,6 +594,24 @@ changes are expected between minor releases — call them out here.
   start of a workflow that another build activated. A server of version 0.46 or
   older refuses such a workflow if its own version is not the exact one.
 
+- **PostgreSQL in a workflow.** The new plugin
+  [`postgres`](crates/plugin-postgres/README.md) has the resource
+  `postgres.database`, whose connections all runs share, and two actions:
+  `postgres.query` reads and cannot change data, `postgres.execute` changes data
+  in a transaction of its own.
+  - Values are parameters. The SQL takes no expression, so a value cannot change
+    what a statement does.
+  - A mistake in a node names its field and the character in the SQL. An error
+    never quotes the server, whose texts can hold data.
+  - A lost connection repeats only what certainly did not happen.
+  - A database in a private network needs `NEBULA_POSTGRES_PRIVATE_NETWORK=allow`
+    on the server and on each `nebula-worker`. It is apart from
+    `NEBULA_HTTP_PRIVATE_NETWORK`.
+
+- `PoolProvider::pool_defaults`: a kind of resource sets the pool settings that a
+  row starts from. `nebula_resource::resolve_host` looks a host up under an
+  `AddressPolicy`, for a resource that opens its own connections.
+
 - **A workflow can be edited while it runs.** Every save turned it off until
   somebody activated it again, so its schedule and its webhooks stood still while
   its author worked on it. Now the saved workflow is a draft, and starts go on

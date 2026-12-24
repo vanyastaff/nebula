@@ -1,10 +1,8 @@
 //! Which addresses a transport may connect to.
 
-use std::{fmt, net::IpAddr};
+use std::net::{IpAddr, SocketAddr};
 
-use nebula_credential::runtime::{
-    OAUTH_DNS_MAX_ANSWERS, oauth_egress_ip_is_globally_routable, validate_oauth_dns_answers,
-};
+use nebula_resource::AddressError;
 use reqwest::{
     Url,
     dns::{Addrs, Name, Resolve, Resolving},
@@ -38,10 +36,11 @@ impl AddressPolicy {
     /// Whether a transport under this policy may connect to `address`.
     #[must_use]
     pub fn allows(self, address: IpAddr) -> bool {
-        match self {
-            Self::Any => true,
-            Self::PublicOnly => oauth_egress_ip_is_globally_routable(address),
-        }
+        let policy = match self {
+            Self::Any => nebula_resource::AddressPolicy::Any,
+            Self::PublicOnly => nebula_resource::AddressPolicy::PublicOnly,
+        };
+        policy.allows(address)
     }
 }
 
@@ -55,23 +54,11 @@ pub(super) fn literal_address(url: &Url) -> Option<IpAddr> {
         .ok()
 }
 
-/// No address of the host may be connected to.
-#[derive(Debug)]
-struct AddressRefused;
-
-impl fmt::Display for AddressRefused {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("the host is not on the public internet")
-    }
-}
-
-impl std::error::Error for AddressRefused {}
-
 /// Whether the request failed because the resolver refused the host's
 /// addresses.
 pub(super) fn is_refused(error: &reqwest::Error) -> bool {
     std::iter::successors(std::error::Error::source(error), |error| error.source())
-        .any(<dyn std::error::Error>::is::<AddressRefused>)
+        .any(|error| matches!(error.downcast_ref(), Some(AddressError::Refused)))
 }
 
 /// The system's resolver under [`AddressPolicy::PublicOnly`]. The connector
@@ -81,15 +68,13 @@ pub(super) struct PublicResolver;
 impl Resolve for PublicResolver {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
-            let answers: Vec<IpAddr> = tokio::net::lookup_host((name.as_str(), 0))
-                .await?
-                // One over the limit, so that an oversized answer is refused
-                // and not cut short.
-                .take(OAUTH_DNS_MAX_ANSWERS.saturating_add(1))
-                .map(|answer| answer.ip())
-                .collect();
-            let addresses = validate_oauth_dns_answers(answers).map_err(|_| AddressRefused)?;
-            Ok(Box::new(addresses.into_iter()) as Addrs)
+            let addresses = nebula_resource::resolve_host(
+                name.as_str(),
+                nebula_resource::AddressPolicy::PublicOnly,
+            )
+            .await?;
+            let addresses = addresses.into_iter().map(|ip| SocketAddr::new(ip, 0));
+            Ok(Box::new(addresses) as Addrs)
         })
     }
 }
@@ -141,6 +126,6 @@ mod tests {
         else {
             panic!("localhost is refused");
         };
-        assert!(error.is::<AddressRefused>(), "{error:?}");
+        std::assert_matches!(error.downcast_ref(), Some(AddressError::Refused));
     }
 }

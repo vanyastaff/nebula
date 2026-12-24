@@ -245,6 +245,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
+mod address;
 pub mod call;
 mod config_fingerprint;
 pub mod context;
@@ -274,6 +275,7 @@ pub mod state;
 pub mod topology;
 pub mod topology_tag;
 
+pub use address::{AddressError, AddressPolicy, resolve_host};
 pub use call::{
     Attempt, Cost, Effect, IdempotencyKey, Operation, OperationCx, OperationError, PinSlots,
     SentState, Submission,
