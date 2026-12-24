@@ -303,6 +303,12 @@ pub enum RowState {
         resource_id: ResourceId,
         /// Stored version that failed to activate.
         version: u64,
+        /// Registration of that same version, kept but suspended because a
+        /// bound credential denied use. The rotation fan-out reopens it once
+        /// the credential is usable again, with no activation in between, so
+        /// its registry row says whether the failure still holds. `None` for
+        /// every other failure.
+        suspended: Option<ActivatedResource>,
     },
 }
 
@@ -387,9 +393,8 @@ struct BoundCredential {
 struct TrackedRow {
     /// The registration serving the row, if any.
     active: Option<ActiveRow>,
-    /// Stored version whose activation last failed; cleared once a version
-    /// registers.
-    failed_version: Option<u64>,
+    /// The last activation, if it failed; cleared once a version registers.
+    failure: Option<RowFailure>,
     /// Stored version an activation in progress read, so an activation cut
     /// short by its timeout can still record that version as failed.
     reading: Option<u64>,
@@ -397,8 +402,30 @@ struct TrackedRow {
 
 impl TrackedRow {
     const fn is_empty(&self) -> bool {
-        self.active.is_none() && self.failed_version.is_none()
+        self.active.is_none() && self.failure.is_none()
     }
+
+    /// Records that activating stored version `version` failed with `error`.
+    const fn fail(&mut self, version: u64, error: &StoredResourceActivationError) {
+        self.failure = Some(RowFailure {
+            version,
+            credential_denied: matches!(
+                error,
+                StoredResourceActivationError::Credential { source, .. }
+                    if matches!(classify(source), CredentialClass::Blocked(_))
+            ),
+        });
+    }
+}
+
+/// Why a row's last activation left it without a usable registration.
+#[derive(Debug, Clone, Copy)]
+struct RowFailure {
+    /// Stored version that failed to activate.
+    version: u64,
+    /// A bound credential denied use at its current material, which it may
+    /// allow again without another activation.
+    credential_denied: bool,
 }
 
 type RowSlot = Arc<tokio::sync::Mutex<TrackedRow>>;
@@ -585,11 +612,18 @@ impl StoredResourceActivator {
                         resource_id: *resource_id,
                     });
                 };
-                if let Some(version) = guard.failed_version {
+                if let Some(failure) = guard.failure {
                     return Some(RowState::Failed {
                         scope: scope.clone(),
                         resource_id: *resource_id,
-                        version,
+                        version: failure.version,
+                        suspended: guard
+                            .active
+                            .as_ref()
+                            .filter(|active| {
+                                failure.credential_denied && active.version == failure.version
+                            })
+                            .map(|active| active.activated.clone()),
                     });
                 }
                 let active = guard.active.as_ref()?;
@@ -649,6 +683,7 @@ impl StoredResourceActivator {
             outcome = tokio::time::timeout(self.timeout, work) => match outcome {
                 Ok(outcome) => outcome,
                 Err(_elapsed) => {
+                    let timed_out = StoredResourceActivationError::TimedOut(self.timeout);
                     // The work was dropped midway; the version it read, if
                     // it got that far, failed to activate in time. Recorded
                     // without waiting: if another activation holds the row
@@ -657,9 +692,9 @@ impl StoredResourceActivator {
                     if let Ok(mut tracked) = slot.try_lock()
                         && let Some(version) = tracked.reading.take()
                     {
-                        tracked.failed_version = Some(version);
+                        tracked.fail(version, &timed_out);
                     }
-                    Err(StoredResourceActivationError::TimedOut(self.timeout))
+                    Err(timed_out)
                 },
             },
         }
@@ -735,7 +770,7 @@ impl StoredResourceActivator {
         if row.is_some_and(|row| row.deleted_at.is_none()) {
             return;
         }
-        tracked.failed_version = None;
+        tracked.failure = None;
         if let Some(stale) = tracked.active.take() {
             self.retire(context, key, stale.activated);
             tracing::debug!(
@@ -854,7 +889,7 @@ impl StoredResourceActivator {
             .await
             .map_err(StoredResourceActivationError::Storage)?;
         let Some(row) = row.filter(|row| row.deleted_at.is_none()) else {
-            tracked.failed_version = None;
+            tracked.failure = None;
             if let Some(stale) = tracked.active.take() {
                 self.retire(context, &(scope.clone(), resource_id), stale.activated);
             }
@@ -915,7 +950,7 @@ impl StoredResourceActivator {
                     let installed = match installed {
                         Ok(installed) => installed,
                         Err(error) => {
-                            tracked.failed_version = Some(row.version);
+                            tracked.fail(row.version, &error);
                             self.settle_credential_failure(
                                 context,
                                 &(scope.clone(), resource_id),
@@ -926,7 +961,7 @@ impl StoredResourceActivator {
                         },
                     };
                     if let Err(error) = readmitted {
-                        tracked.failed_version = Some(row.version);
+                        tracked.fail(row.version, &error);
                         return Err(error);
                     }
                     installed && serves(context, &activated).await
@@ -934,11 +969,12 @@ impl StoredResourceActivator {
                 // Denied at the material the row holds: the row is kept for
                 // reuse but suspended, and this turn cannot use it.
                 CredentialCheck::Blocked(blocked) => {
-                    tracked.failed_version = Some(row.version);
-                    return Err(suspend_blocked(context, &activated, blocked));
+                    let error = suspend_blocked(context, &activated, blocked);
+                    tracked.fail(row.version, &error);
+                    return Err(error);
                 },
                 CredentialCheck::Terminal(error) => {
-                    tracked.failed_version = Some(row.version);
+                    tracked.fail(row.version, &error);
                     if let Some(stale) = tracked.active.take() {
                         self.retire(context, &(scope.clone(), resource_id), stale.activated);
                     }
@@ -949,7 +985,7 @@ impl StoredResourceActivator {
             // check that timed out) no longer holds. A row that stopped
             // serving is registered again below.
             if serving {
-                tracked.failed_version = None;
+                tracked.failure = None;
                 return Ok(activated);
             }
         }
@@ -971,7 +1007,7 @@ impl StoredResourceActivator {
         {
             Ok(registered) => registered,
             Err(error) => {
-                tracked.failed_version = Some(row.version);
+                tracked.fail(row.version, &error);
                 self.settle_credential_failure(
                     context,
                     &(scope.clone(), resource_id),
@@ -981,7 +1017,7 @@ impl StoredResourceActivator {
                 return Err(error);
             },
         };
-        tracked.failed_version = None;
+        tracked.failure = None;
         let previous = tracked.active.replace(ActiveRow {
             version: row.version,
             definition,

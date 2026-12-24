@@ -547,6 +547,9 @@ pub struct ResourceHealthSnapshot {
     /// The bound credential slots suspending this row, if any. A suspended
     /// row refuses acquires whatever its `phase`.
     pub credential_suspension: Option<crate::state::CredentialSuspension>,
+    /// Whether a bound credential was revoked or deleted. Such a row refuses
+    /// acquires for good, whatever its `phase`.
+    pub credential_revoked: bool,
     /// How the row's rate limit is enforced, observed on its limiter. A row
     /// whose instance has not been created yet reports the profile it has
     /// before `Provider::create` wraps a client.
@@ -972,6 +975,7 @@ impl Manager {
             generation: managed.generation(),
             live_instances: crate::topology::Topology::<R>::live_instances(&managed.topology),
             credential_suspension: managed.admission.suspension(),
+            credential_revoked: managed.is_tainted(),
             rate_limit_profile: managed.rate_limiter.profile(),
             credential_admission: managed.credential_admission_profile(),
         })

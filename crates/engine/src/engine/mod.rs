@@ -1416,62 +1416,18 @@ impl WorkflowEngine {
     /// Reads only in-memory state (activator rows and the exact manager row
     /// each resolved to); a row whose registry row is gone is left out. A
     /// row whose latest stored version failed to activate is reported as
-    /// failed at that version.
+    /// failed at that version, and so is a row that a bound credential keeps
+    /// from serving: revoked, deleted, waiting for a new login or for an
+    /// unfinished operation. The last two end on their own once the
+    /// credential is usable again.
     #[must_use]
     pub fn resource_status_snapshot(&self) -> crate::resource_status::ResourceStatusView {
-        let mut view = crate::resource_status::ResourceStatusView::default();
-        let (Some(activator), Some(manager)) = (&self.stored_resources, &self.resource_manager)
-        else {
-            return view;
-        };
-        for state in activator.row_states() {
-            let row = match state {
-                crate::resource::RowState::Active(row) => row,
-                crate::resource::RowState::Busy { scope, resource_id } => {
-                    view.busy.push((scope, resource_id.to_string()));
-                    continue;
-                },
-                crate::resource::RowState::Failed {
-                    scope,
-                    resource_id,
-                    version,
-                } => {
-                    view.live.push((
-                        scope,
-                        nebula_storage_port::dto::ResourceStatusSnapshot {
-                            resource_id: resource_id.to_string(),
-                            phase: nebula_storage_port::dto::ResourceStatusPhase::Failed,
-                            healthy: false,
-                            accepting: false,
-                            row_version: version,
-                        },
-                    ));
-                    continue;
-                },
-            };
-            let Some(registry_row) = manager.get_row(
-                &row.activated.resource_key,
-                &row.activated.scope,
-                &row.activated.slot_identity,
-            ) else {
-                continue;
-            };
-            let (phase, healthy, accepting) = crate::resource_status::project(
-                registry_row.phase(),
-                registry_row.credential_suspension().is_some(),
-            );
-            view.live.push((
-                row.scope,
-                nebula_storage_port::dto::ResourceStatusSnapshot {
-                    resource_id: row.resource_id.to_string(),
-                    phase,
-                    healthy,
-                    accepting,
-                    row_version: row.version,
-                },
-            ));
+        match (&self.stored_resources, &self.resource_manager) {
+            (Some(activator), Some(manager)) => {
+                crate::resource_status::ResourceStatusView::of(activator, manager)
+            },
+            _ => crate::resource_status::ResourceStatusView::default(),
         }
-        view
     }
 
     /// Retires activated stored rows whose definition was deleted since.

@@ -46,6 +46,8 @@ use nebula_storage_port::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::resource::{ActivatedResource, RowState, StoredResourceActivator};
+
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Stable, non-secret runtime status of one stored resource row, aggregated
@@ -179,14 +181,20 @@ fn aggregate(live: &[LiveResourceStatus]) -> Option<ResourceRuntimeStatus> {
 /// `ResourcePhase` is `#[non_exhaustive]`: a variant this build does not
 /// name maps to `unknown` and is conservatively reported not healthy.
 ///
-/// A row a bound credential suspends keeps its phase (its physical owners
-/// are kept for reuse) but accepts nothing: `credential_suspended` forces
-/// `accepting` off.
+/// `credential_denied` is whether a bound credential keeps the row from
+/// serving: it was revoked or deleted, needs a new login, or an operation on
+/// it is unfinished. The registration keeps its lifecycle phase then (its
+/// connections may be reused), so the phase alone would call a row `ready`
+/// that refuses every acquire. It is reported as failed, as an activation
+/// that met the same denial reports it.
 pub(crate) fn project(
     phase: nebula_resource::state::ResourcePhase,
-    credential_suspended: bool,
+    credential_denied: bool,
 ) -> (ResourceStatusPhase, bool, bool) {
     use nebula_resource::state::ResourcePhase;
+    if credential_denied {
+        return (ResourceStatusPhase::Failed, false, false);
+    }
     let persisted = match phase {
         ResourcePhase::Initializing => ResourceStatusPhase::Initializing,
         ResourcePhase::Ready => ResourceStatusPhase::Ready,
@@ -199,7 +207,7 @@ pub(crate) fn project(
     (
         persisted,
         matches!(phase, ResourcePhase::Ready),
-        phase.is_accepting() && !credential_suspended,
+        phase.is_accepting(),
     )
 }
 
@@ -256,6 +264,70 @@ pub struct ResourceStatusView {
     /// Rows an activation holds right now. Their last published status
     /// stays: the registration they had may still be serving.
     pub busy: Vec<PublishedKey>,
+}
+
+impl ResourceStatusView {
+    /// Reads the rows `activator` tracks and the exact `manager` row each
+    /// resolved to, all in memory.
+    pub(crate) fn of(
+        activator: &StoredResourceActivator,
+        manager: &nebula_resource::Manager,
+    ) -> Self {
+        let mut view = Self::default();
+        let status_of = |activated: &ActivatedResource| {
+            manager
+                .get_row(
+                    &activated.resource_key,
+                    &activated.scope,
+                    &activated.slot_identity,
+                )
+                .map(|row| {
+                    project(
+                        row.phase(),
+                        row.credential_revoked() || row.credential_suspension().is_some(),
+                    )
+                })
+        };
+        for state in activator.row_states() {
+            let (scope, resource_id, row_version, status) = match state {
+                RowState::Active(row) => {
+                    let Some(status) = status_of(&row.activated) else {
+                        continue;
+                    };
+                    (row.scope, row.resource_id, row.version, status)
+                },
+                RowState::Busy { scope, resource_id } => {
+                    view.busy.push((scope, resource_id.to_string()));
+                    continue;
+                },
+                RowState::Failed {
+                    scope,
+                    resource_id,
+                    version,
+                    suspended,
+                } => {
+                    let status = suspended.as_ref().and_then(status_of).unwrap_or((
+                        ResourceStatusPhase::Failed,
+                        false,
+                        false,
+                    ));
+                    (scope, resource_id, version, status)
+                },
+            };
+            let (phase, healthy, accepting) = status;
+            view.live.push((
+                scope,
+                ResourceStatusSnapshot {
+                    resource_id: resource_id.to_string(),
+                    phase,
+                    healthy,
+                    accepting,
+                    row_version,
+                },
+            ));
+        }
+        view
+    }
 }
 
 impl ResourceStatusPublisher {

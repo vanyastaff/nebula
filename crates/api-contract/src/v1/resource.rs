@@ -296,7 +296,10 @@ pub enum ResourcePhase {
     Draining,
     /// Shutting down.
     ShuttingDown,
-    /// Entered a failed state.
+    /// Cannot serve: its current version could not be activated, or a
+    /// credential it uses was deleted or revoked, needs a new login, or waits
+    /// for an unfinished operation. The last two end on their own once the
+    /// credential is usable again; a deleted or revoked one has to be replaced.
     Failed,
     /// Unrecognised future engine phase (fail-safe, not fabricated).
     Unknown,

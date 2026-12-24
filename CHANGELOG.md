@@ -562,6 +562,16 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **A resource is not reported ready without its credential.** After its
+  credential was deleted or revoked, `GET .../resources/{res}/status` went on
+  answering `ready`, `healthy: true` and `accepting: true` until a workflow ran
+  into it; a resource whose credential needed a new login was `ready` and
+  healthy too. Both are now `failed`, within about 40 seconds and without a run.
+  The other way round, a resource that a run had found waiting for a new login
+  stayed `failed` after the login until the next run; it is `ready` again on its
+  own now. `ManagedResourceView::credential_revoked` and
+  `ResourceHealthSnapshot::credential_revoked` say so to a host.
+
 - **A pooled resource can hold credentials.** `Pooled` asked its resource to be
   `Clone`, and a `#[credential]` slot is not, so a pool of database connections
   that log in could not be written with `#[derive(Resource)]`. The bound is gone,

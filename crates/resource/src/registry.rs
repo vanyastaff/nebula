@@ -665,6 +665,13 @@ impl ManagedResourceView {
         self.managed.credential_suspension()
     }
 
+    /// Returns whether a bound credential was revoked or deleted. Such a row
+    /// refuses every acquire for good, whatever its [`phase`](Self::phase);
+    /// only registering it again replaces it.
+    pub fn credential_revoked(&self) -> bool {
+        self.managed.is_tainted()
+    }
+
     /// Returns where the credential installed in `slot` was read: its
     /// material epoch and use revision. `None` when the slot holds none (never
     /// bound, or revoked) or the resource does not declare it.
@@ -701,6 +708,7 @@ impl std::fmt::Debug for ManagedResourceView {
             .field("topology_tag", &self.topology_tag())
             .field("admission_phase", &self.admission_phase())
             .field("credential_suspension", &self.credential_suspension())
+            .field("credential_revoked", &self.credential_revoked())
             .field("rate_limit_profile", &self.rate_limit_profile())
             .field(
                 "credential_admission_profile",

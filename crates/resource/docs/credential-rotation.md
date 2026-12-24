@@ -309,6 +309,11 @@ advance goes through the ordinary install, which also reopens when the
 installer captured a ticket. The public `install_and_refresh_slot_for_identity`
 never reopens.
 
+A suspended or tainted row keeps its `ResourcePhase`, so the phase alone does
+not say whether the row serves: read
+`ManagedResourceView::{credential_suspension, credential_revoked}` with it. The
+status a worker publishes does, and calls such a row `failed`.
+
 #### Use revision
 
 Every observation carries where it was made (`CredentialObservedAt`): the
