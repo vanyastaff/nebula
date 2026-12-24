@@ -28,10 +28,10 @@ pub use crate::{
     EvalFuture, Expression, ExpressionContext, ExpressionMode, FieldKey, FieldPath, File,
     FileField, HasSchema, HasSelectOptions, InputHint, JsonField, ListField, LoaderContext,
     LoaderRegistry, ModeField, ModeVariant, NoticeField, NoticeSeverity, NumberField, ObjectField,
-    PendingValidation, ProgramSyntax, Property, PropertyRef, RedactedLoaderContext, RequiredMode,
-    ResolvedValue, ResolvedValues, RootShape, ScalarKind, ScalarSchema, ScalarValue, Schema,
-    SchemaBuilder, SecretField, SecretInput, SecretValue, SecretWire, SelectField, SelectOption,
-    Severity, StringField, Transformer, ValidSchema, ValidValues, ValidationError,
+    Patch, PendingValidation, ProgramSyntax, Property, PropertyRef, RedactedLoaderContext,
+    RequiredMode, ResolvedValue, ResolvedValues, RootShape, ScalarKind, ScalarSchema, ScalarValue,
+    Schema, SchemaBuilder, SecretField, SecretInput, SecretValue, SecretWire, SelectField,
+    SelectOption, Severity, StringField, Transformer, ValidSchema, ValidValues, ValidationError,
     ValidationReport, ValuePath, ValueTree, VisibilityMode, builder::PropertyCollector, field_key,
 };
 

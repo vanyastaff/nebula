@@ -145,6 +145,41 @@ struct Request {
 - `Option<Auth>` makes the choice optional and `Vec<Auth>` a list of choices.
 - An enum that is the whole input may keep any external or adjacent tagging.
 
+An action that updates a record needs three answers for a value: leave it, clear
+it or write a new one. An empty input could mean any of them, so `Patch<T>` asks:
+
+```rust
+#[derive(Schema, Deserialize)]
+#[schema(at_least_one(title, due, message = "Change something"))]
+struct UpdateIssue {
+    id: String,
+    #[property(display(label = "Title"), validate(length(max = 80)))]
+    title: Patch<String>,
+    due: Patch<NaiveDate>,
+}
+```
+
+| Answer | Submitted | The action reads |
+|---|---|---|
+| Leave it | no key | `Patch::Keep` |
+| Write a new value | `{"mode": "set", "value": "Fix login"}` | `Patch::Set("Fix login")` |
+| Clear it | `{"mode": "clear"}` | `Patch::Clear` |
+
+- The form gets an optional input of type `mode` with the variants `set` and
+  `clear`. `label`, `description`, `group`, `hidden`, `required` and the conditions
+  describe the choice; everything else in `#[property(..)]` describes the new
+  value, as it would for a plain `T`: a secret, a record, a list, a select, a file.
+- The new value is required. `null`, `""` and `[]` are refused there, so an
+  expression that finds nothing fails the node and does not clear the value.
+- The counting rules, `set(field(x))` and `empty(field(x))` ask whether there is a
+  change, and clearing is one. Any other condition, `before` and `ordered` read the
+  new value.
+- `into_change()` gives the member of a JSON body in which a missing key keeps the
+  value and `null` clears it.
+- Use `Option<T>` for a value that can be replaced and not cleared, and
+  `Patch<Vec<T>>` to replace a list as a whole. `Option<Patch<T>>`,
+  `Patch<Option<T>>` and `Vec<Patch<T>>` are compile errors.
+
 Pairs of a name and a value, such as headers or variables, are a list:
 
 ```rust
@@ -357,6 +392,8 @@ the root and on a field for those below it:
 ```
 
 A field of `input.type` `mode` always submits `{"mode": "<key>", "value": payload}`.
+While no variant is chosen, leave the key of the field out and show its
+`placeholder`, such as "Keep as is". An optional one needs a way back to that.
 
 A field of `input.type` `json` takes any JSON value, and `null` too unless it is
 required. Offer a JSON editor, and leave the key out while the editor is empty.

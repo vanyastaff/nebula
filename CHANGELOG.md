@@ -555,6 +555,11 @@ changes are expected between minor releases — call them out here.
   the author's message
   ([authoring](crates/schema/docs/FORM_SCHEMA.md#authoring)).
 
+- **Updating a record without clearing it by accident.** A field of type
+  `Patch<T>` asks whether to leave the stored value, clear it or write a new one,
+  and an expression without a result fails the node instead of clearing anything
+  ([authoring](crates/schema/docs/FORM_SCHEMA.md#authoring)).
+
 - **Dates, times and exact numbers in forms.** A `NaiveDate`, `NaiveTime` or
   `DateTime` member of a derived schema is a text that the server checks, and
   `#[property(validate(format = decimal))]` does the same for a `String`, also

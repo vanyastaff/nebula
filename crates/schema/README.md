@@ -111,6 +111,8 @@ when the current node is a list.
   skips a field, `Option<T>` makes it optional, and a type that derives
   `EnumSelect` makes it a select (`Vec` of the type: a select with several
   answers). The value of an option is what serde writes for the variant.
+- `Patch<T>` is a change to a stored value: keep it, clear it or write a new one.
+  The attributes of the field describe the new value; see `docs/FORM_SCHEMA.md`.
 - `#[property(options(source = S, depends_on(field, ...)))]` offers options that
   `S: OptionSource` loads at run time. They are suggestions and never decide
   whether a value is valid. `ValidSchema::load_field_options` serves a form's
@@ -229,8 +231,8 @@ Old empty record snapshots remain records, never implicitly become `null`.
   a plaintext `serde_json::Value::String`. Its sensitive projection recursively
   applies schema output aliases and mode payload schemas before root union tagging.
   A derived `input(secret)` property must use a leaf type implementing the
-  explicit `SecretInput: DeserializeOwned + ZeroizeOnDrop` contract; `Option<T>` is
-  supported when `T: SecretInput`, while bare `String` is rejected. `get_secret`,
+  explicit `SecretInput: DeserializeOwned + ZeroizeOnDrop` contract; `Option<T>` and
+  `Patch<T>` are supported when `T: SecretInput`, while bare `String` is rejected. `get_secret`,
   `expose`, and `SecretWire` are likewise explicit access, not ordinary JSON
   serialization.
 

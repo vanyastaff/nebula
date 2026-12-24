@@ -119,7 +119,13 @@ pub(crate) fn lint_root_rules(rules: &[Rule], fields: &[Property], report: &mut 
     let secrets = collect_secret_pointer_segments(fields);
     if !secrets.is_empty() {
         for rule in rules {
-            walk_rule_for_secret_value_predicates(rule, &secrets, &FieldPath::root(), report);
+            walk_rule_for_secret_value_predicates(
+                rule,
+                &secrets,
+                fields,
+                &FieldPath::root(),
+                report,
+            );
         }
     }
 
@@ -148,7 +154,9 @@ pub(crate) fn lint_root_rules(rules: &[Rule], fields: &[Property], report: &mut 
             };
 
             let normalized = normalize_rule_target_path(&target);
-            if !defined.contains(&normalized) {
+            if !defined.contains(&normalized)
+                && !condition_values::leads_to_a_field(field_ref, fields)
+            {
                 report.push(
                     ValidationError::builder("dangling_reference")
                         .at(FieldPath::root())
@@ -1436,6 +1444,7 @@ fn emit_required_cycle_on_edge(from: &FieldPath, to: &FieldPath, report: &mut Va
 fn push_rule_edges_for_rule(
     source: &FieldPath,
     rule: &Rule,
+    fields: &[Property],
     defined: &HashSet<FieldPath>,
     edges: &mut Vec<(FieldPath, FieldPath)>,
 ) {
@@ -1445,9 +1454,18 @@ fn push_rule_edges_for_rule(
         let Some(target) = resolve_rule_dependency(field_ref) else {
             continue;
         };
-        let normalized_target = normalize_rule_target_path(&target);
-        if defined.contains(&normalized_target) {
-            edges.push((source.clone(), normalized_target));
+        let mut declared = Some(normalize_rule_target_path(&target));
+        if condition_values::leads_to_a_field(field_ref, fields) {
+            // What a mode holds under `value` belongs to the mode.
+            while declared
+                .as_ref()
+                .is_some_and(|path| !defined.contains(path))
+            {
+                declared = declared.and_then(|path| path.parent());
+            }
+        }
+        if let Some(declared) = declared.filter(|path| defined.contains(path)) {
+            edges.push((source.clone(), declared));
         }
     }
 }
@@ -1460,7 +1478,7 @@ fn append_rule_edges(
 ) {
     walk_schema_fields(fields, |node| {
         if let Some(rule) = rule_for(node.property) {
-            push_rule_edges_for_rule(&node.path, rule, defined, edges);
+            push_rule_edges_for_rule(&node.path, rule, fields, defined, edges);
         }
     });
 }
@@ -1801,6 +1819,7 @@ fn normalized_key_segments(reference: &DataPath) -> Option<Vec<String>> {
 fn walk_rule_for_secret_value_predicates(
     rule: &Rule,
     secrets: &HashSet<Vec<String>>,
+    fields: &[Property],
     path: &FieldPath,
     report: &mut ValidationReport,
 ) {
@@ -1808,11 +1827,11 @@ fn walk_rule_for_secret_value_predicates(
     while let Some(rule) = pending.pop() {
         match rule.view() {
             RuleView::Predicate(predicate) if predicate_reads_value(predicate) => {
-                lint_secret_comparison(predicate.field(), secrets, path, report);
+                lint_secret_comparison(predicate.field(), secrets, fields, path, report);
             },
             RuleView::Relation(relation) if relation.kind().compares_values() => {
                 for field in relation.fields() {
-                    lint_secret_comparison(field, secrets, path, report);
+                    lint_secret_comparison(field, secrets, fields, path, report);
                 }
             },
             RuleView::Predicate(_) | RuleView::Relation(_) => {},
@@ -1826,6 +1845,7 @@ fn walk_rule_for_secret_value_predicates(
 fn lint_secret_comparison(
     reference: &DataPath,
     secrets: &HashSet<Vec<String>>,
+    fields: &[Property],
     path: &FieldPath,
     report: &mut ValidationReport,
 ) {
@@ -1835,13 +1855,15 @@ fn lint_secret_comparison(
     // normalizes to the same key path the secret set is keyed by, so
     // it can no longer slip the guard into the unscrubbed root-rule
     // context. Never narrows — anything the raw check caught before
-    // still matches.
+    // still matches. A secret inside a mode is declared under its variant and
+    // evaluated under `value`, so the address over the value is checked too.
     let raw: Vec<String> = reference
         .segments()
         .map(std::borrow::Cow::into_owned)
         .collect();
     if !secrets.contains(&raw)
         && !normalized_key_segments(reference).is_some_and(|keys| secrets.contains(&keys))
+        && !condition_values::leads_to_a_secret(reference, fields)
     {
         return;
     }
@@ -1875,13 +1897,13 @@ fn lint_secret_predicate_on_value(fields: &[Property], report: &mut ValidationRe
 
     walk_schema_fields(fields, |node| {
         if let Some(rule) = field_visible_rule(node.property) {
-            walk_rule_for_secret_value_predicates(rule, &secrets, &node.path, report);
+            walk_rule_for_secret_value_predicates(rule, &secrets, fields, &node.path, report);
         }
         if let Some(rule) = field_required_rule(node.property) {
-            walk_rule_for_secret_value_predicates(rule, &secrets, &node.path, report);
+            walk_rule_for_secret_value_predicates(rule, &secrets, fields, &node.path, report);
         }
         for rule in node.property.rules() {
-            walk_rule_for_secret_value_predicates(rule, &secrets, &node.path, report);
+            walk_rule_for_secret_value_predicates(rule, &secrets, fields, &node.path, report);
         }
     });
 }

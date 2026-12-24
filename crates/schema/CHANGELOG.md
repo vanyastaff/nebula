@@ -35,6 +35,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list item itself are evaluated. Before, they had no values to read unless the
   schema had another condition elsewhere.
 
+### Added: A Change to a Stored Value
+
+- `Patch<T>` as a field of a derived record says what to do with a stored value:
+  `Keep`, `Clear` or `Set(T)`. The form shows an optional `mode` with the variants
+  `set` and `clear`, and `#[property(..)]` describes the new value as for a `T`.
+- `field(x)` of such a field is the new value in a comparison, `before` and
+  `ordered`, and the change itself in `set`, `empty` and the counting rules.
+- A root rule may address what a mode holds, `/auth/value/user`, and its choice,
+  `/auth/mode`. Before, schema construction reported `dangling_reference`.
+- Schema construction reports `secret.predicate_on_value` also for a secret inside
+  a mode that a condition addresses under `value`, and `rule.impossible_value` for
+  a mode in which no variant can hold the text. Neither ever saw such a value.
+
 ### Added: Rules Between Fields
 
 - `#[schema(at_least_one(a, b))]`, `exactly_one(..)`, `at_most_one(..)` and
@@ -49,8 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `derive.unsupported_nested_rules` or `union.newtype_root_rules`; both are gone.
 - `FormSchema::rules` and `FormField::rules` carry them to the client as a
   `FormRule`: a condition and the author's message. `FormCondition` has
-  `at_least_one`, `exactly_one`, `at_most_one`, `before` and `ordered`. `server_rules` is now set only
-  for a rule that neither `constraints` nor `rules` describes.
+  `at_least_one`, `exactly_one`, `at_most_one`, `before` and `ordered`.
+  `server_rules` is now set only for a rule that neither `constraints` nor `rules`
+  describes.
 - A rule that only asks whether fields have a value names the author's message
   also when one of them is a secret.
 - Schema construction reports `rule.always_filled` for a group that counts a

@@ -18,7 +18,7 @@ use crate::{
     },
     named_conditions::FieldConditionScope,
     serde_default,
-    type_infer::{FieldKind, classify, secret_leaf_type},
+    type_infer::{FieldKind, classify, patched_type, secret_leaf_type},
 };
 
 /// One read-alias tagged with the canonical key of the field that declares it,
@@ -229,7 +229,8 @@ pub(crate) fn declare_condition_fields(
             continue;
         }
         let serde = SerdeAttrs::from_attrs(&field.attrs)?;
-        scope.declare(name, &resolve_field_key(name, &serde, rename_all)?);
+        let key = resolve_field_key(name, &serde, rename_all)?;
+        scope.declare(name, &key, patched_type(&field.ty).is_some());
     }
     Ok(())
 }
@@ -356,11 +357,14 @@ fn expand_newtype(input: &DeriveInput, payload: &Field) -> syn::Result<TokenStre
     ensure_no_conditions(&schema_attrs)?;
     ensure_plain_container(input, &SerdeAttrs::from_attrs(&input.attrs)?)?;
     let ty = &payload.ty;
-    if matches!(classify(ty), FieldKind::Optional(_) | FieldKind::List(_)) {
+    if matches!(
+        classify(ty),
+        FieldKind::Optional(_) | FieldKind::Patch(_) | FieldKind::List(_)
+    ) {
         return Err(syn::Error::new_spanned(
             ty,
-            "a schema describes a record, an enum or one value, so a newtype over Option or Vec \
-             has none; put the member into a struct with named fields",
+            "a schema describes a record, an enum or one value, so a newtype over Option, Patch or \
+             Vec has none; put the member into a struct with named fields",
         ));
     }
     let name = &input.ident;
@@ -703,7 +707,65 @@ fn enforce_alias_constraints(
 /// (`label` / `description` / `placeholder`) -> default -> display
 /// (`hint` / `group` / `hidden` / `widget`) -> expression policy ->
 /// validation -> aliases -> finalize (secret assert / nested dispatch).
+///
+/// A `Patch<T>` is built as its `T` and then turned into a change.
 pub(crate) fn build_field_expr(
+    field: FieldContext<'_>,
+    kind: &FieldKind,
+    field_attr: &FieldAttrs,
+    validate: &ValidateAttrs,
+    read_aliases: &[String],
+    conditions: &FieldConditionScope<'_>,
+    crate_path: &TokenStream2,
+) -> syn::Result<TokenStream2> {
+    let ty = field.ty;
+    ensure_patch_place(ty, kind)?;
+    let value = value_field_expr(
+        field,
+        kind,
+        field_attr,
+        validate,
+        read_aliases,
+        conditions,
+        crate_path,
+    )?;
+    let Some(patched) = patched_type(ty) else {
+        return Ok(value);
+    };
+    // The derive sees only the name of the type, which another one can have too.
+    Ok(quote_spanned! {ty.span()=> {
+        let _: fn(#ty) -> #crate_path::Patch<#patched> = |__patch| __patch;
+        #crate_path::__private::patch_field(#value)?
+    }})
+}
+
+/// Refuse a `Patch` where it says the same as the type around or inside it, or
+/// where a value has no old one to keep.
+fn ensure_patch_place(ty: &Type, kind: &FieldKind) -> syn::Result<()> {
+    let is_patch = |kind: &FieldKind| matches!(kind, FieldKind::Patch(_));
+    let message = match kind {
+        FieldKind::Optional(inner) if is_patch(inner) => {
+            "a `Patch<T>` that is left out keeps the old value, so it needs no `Option` around it"
+        },
+        FieldKind::Patch(inner)
+            if matches!(**inner, FieldKind::Optional(_) | FieldKind::Patch(_)) =>
+        {
+            "`Patch<T>` clears a value by itself; name the type of the value: `Patch<String>`, not \
+             `Patch<Option<String>>`"
+        },
+        _ => match kind.inner() {
+            FieldKind::List(item) if is_patch(item) => {
+                "an item of a list has no old value to keep; replace the whole list with \
+                 `Patch<Vec<T>>`"
+            },
+            _ => return Ok(()),
+        },
+    };
+    Err(syn::Error::new_spanned(ty, message))
+}
+
+/// The field for the value itself, whatever may happen to a stored one.
+fn value_field_expr(
     field: FieldContext<'_>,
     kind: &FieldKind,
     field_attr: &FieldAttrs,
@@ -1156,7 +1218,7 @@ fn base_property_expr(
         FieldKind::List(item_kind) => {
             list_field_expr(field_name, key_str, item_kind, validate, crate_path)?
         },
-        FieldKind::Optional(_) => {
+        FieldKind::Optional(_) | FieldKind::Patch(_) => {
             // Cannot nest `Option<Option<T>>`; classify already flattened one layer.
             return Err(syn::Error::new_spanned(
                 field_name,
@@ -1506,7 +1568,9 @@ fn ensure_field_attr_combinations(
 ) -> syn::Result<()> {
     let inner = kind.inner();
 
-    if matches!(field_attr.default, Some(DefaultLit::Null)) && !kind.is_optional() {
+    if matches!(field_attr.default, Some(DefaultLit::Null))
+        && !matches!(kind, FieldKind::Optional(_))
+    {
         return Err(syn::Error::new_spanned(
             field_name,
             "null default requires an Option<T> field",
@@ -1545,8 +1609,8 @@ fn ensure_field_attr_combinations(
     {
         return Err(syn::Error::new_spanned(
             field_name,
-            "`visible_when(..)` and `required_when(..)` require an `Option<T>` field: the value is \
-             absent while the condition does not hold",
+            "`visible_when(..)` and `required_when(..)` require an `Option<T>` or `Patch<T>` field: the \
+             value is absent while the condition does not hold",
         ));
     }
 
@@ -1627,7 +1691,7 @@ fn list_field_expr(
             );
             return Ok(quote! { #crate_path::Property::list(#key).item(#item) });
         },
-        FieldKind::List(_) | FieldKind::Optional(_) => {
+        FieldKind::List(_) | FieldKind::Optional(_) | FieldKind::Patch(_) => {
             return Err(syn::Error::new_spanned(
                 field_name,
                 "nested `Vec<Vec<..>>` or `Vec<Option<..>>` are not supported yet",

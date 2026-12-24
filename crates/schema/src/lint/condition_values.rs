@@ -161,6 +161,18 @@ enum Target<'a> {
     Selector(&'a ModeField),
 }
 
+/// Whether the address over the submitted value names something declared.
+pub(super) fn leads_to_a_field(reference: &str, fields: &[Property]) -> bool {
+    DataPath::parse(reference).is_some_and(|path| !targets_of(&path, fields).is_empty())
+}
+
+/// Whether the address over the submitted value can read a secret.
+pub(super) fn leads_to_a_secret(reference: &DataPath, fields: &[Property]) -> bool {
+    targets_of(reference, fields)
+        .iter()
+        .any(|target| matches!(target, Target::Field(Property::Secret(_))))
+}
+
 /// What the address can read; one inside a mode can mean a field of several
 /// variants.
 fn targets_of<'a>(reference: &DataPath, fields: &'a [Property]) -> Vec<Target<'a>> {
@@ -204,8 +216,12 @@ fn collect_targets<'a>(field: &'a Property, rest: &[&str], targets: &mut Vec<Tar
             targets.push(Target::Selector(mode));
         },
         Property::Mode(mode) if *segment == MODE_PAYLOAD_KEY => {
-            for variant in &mode.variants {
-                collect_targets(&variant.field, rest, targets);
+            let payloads = mode.variants.iter().map(|variant| &variant.field);
+            // A variant without a payload has a placeholder for one.
+            let payloads =
+                payloads.filter(|field| field.key().as_str() != ModeField::EMPTY_PLACEHOLDER_KEY);
+            for payload in payloads {
+                collect_targets(payload, rest, targets);
             }
         },
         _ => {},

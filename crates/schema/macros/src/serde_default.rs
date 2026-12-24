@@ -22,6 +22,12 @@ pub(crate) fn agreement(
     let Some(default) = &serde.default else {
         return Ok(None);
     };
+    if matches!(classify(&field.ty), FieldKind::Patch(_)) {
+        return Err(syn::Error::new(
+            default.span(),
+            "a `Patch<T>` that is left out keeps the old value, so it takes no serde default",
+        ));
+    }
     let (SerdeDefault::Provider(provider), Some(literal)) = (default, &attributes.default) else {
         return Err(syn::Error::new(
             default.span(),

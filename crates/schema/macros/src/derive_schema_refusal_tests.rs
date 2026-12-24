@@ -90,7 +90,10 @@ fn a_serde_option_that_changes_the_wire_is_refused() {
             value: String,
         }
     ));
-    assert!(message.contains("only Option::is_none"), "{message}");
+    assert!(
+        message.contains("only Option::is_none or Patch::is_keep"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -104,6 +107,10 @@ fn a_serde_option_that_keeps_the_wire_is_taken() {
             note: Option<String>,
             #[serde(skip_serializing_if = "::std::option::Option::is_none")]
             other: Option<String>,
+            #[serde(skip_serializing_if = "Patch::is_keep")]
+            title: Patch<String>,
+            #[serde(skip_serializing_if = "nebula_schema::Patch::is_keep")]
+            body: Patch<String>,
         }
     ));
 }
@@ -213,13 +220,13 @@ fn a_newtype_has_only_the_schema_of_its_payload() {
             quote!(
                 struct Name(Option<String>);
             ),
-            "newtype over Option or Vec",
+            "newtype over Option, Patch or Vec",
         ),
         (
             quote!(
                 struct Names(Vec<String>);
             ),
-            "newtype over Option or Vec",
+            "newtype over Option, Patch or Vec",
         ),
         (
             quote!(
