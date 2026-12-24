@@ -112,6 +112,7 @@ changes are expected between minor releases — call them out here.
   | `TestResult::Success`, `CredentialGatewayTestResult::Success` | `Success { account }` |
   | `TokenPostResponse`, `TokenPostResponseError` | `OAuthResponse`, `OAuthResponseError` |
   | an `AcquisitionTransport` of your own | add `ask_account`, which sends the question with the token |
+  | `CredentialResponse`, `CredentialSummary` and `TestCredentialResponse::Success` built or matched field by field | add `account`; on the wire it is one more optional field |
 
 - **`Provider::on_credential_refresh` says what it did with the instance.** It
   returns `Result<CredentialRefresh, Error>` instead of `Result<(), Error>`:
