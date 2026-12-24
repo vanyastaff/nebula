@@ -724,6 +724,30 @@ async fn shared_contract_workflow_crud_activation_and_start_round_trip() {
         )
         .await;
     }
+    exchange(
+        &app,
+        &spec,
+        "get_active_workflow",
+        request("GET", &format!("{path}/active"), Some(&jwt), None),
+        200,
+    )
+    .await;
+    exchange(
+        &app,
+        &spec,
+        "discard_workflow_draft",
+        request("DELETE", &format!("{path}/draft"), Some(&jwt), None),
+        200,
+    )
+    .await;
+    exchange(
+        &app,
+        &spec,
+        "deactivate_workflow",
+        request("POST", &format!("{path}/deactivate"), Some(&jwt), None),
+        200,
+    )
+    .await;
     // A separate unactivated workflow verifies the empty documented 204 body.
     let create = v1::workflow::CreateWorkflowRequest {
         name: "Delete contract".to_owned(),

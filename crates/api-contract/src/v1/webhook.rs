@@ -41,7 +41,9 @@ pub struct RegisterWebhookRequest {
     pub workflow_id: String,
     /// The stable `NodeKey` id of the trigger binding within the workflow
     /// definition's `trigger_bindings` array.  Must match a binding entry;
-    /// cross-scope or absent ids return 404.
+    /// cross-scope or absent ids return 404.  If the workflow is activated, the
+    /// entry has to be in the activated version: activate a draft that adds the
+    /// trigger first.
     pub trigger_id: String,
     /// Factory provider tag — selects which `WebhookActionFactory` builds the
     /// handler.  Examples: `"generic"`, `"slack"`, `"stripe"`.

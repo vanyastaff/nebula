@@ -202,7 +202,7 @@ impl Default for InMemoryBackend {
     fn default() -> Self {
         // The workflow-row store shares the version store's map (same
         // contract as `control_queue`/`journal` over the shared execution
-        // core) so `save_with_published_version` is genuinely atomic
+        // core) so `save_with_version` is genuinely atomic
         // across the pair under the conformance matrix.
         let workflow_version = nebula_storage::inmem::InMemoryWorkflowVersionStore::new();
         // A retention sweep deletes the execution-owned rows these separate
@@ -1625,7 +1625,7 @@ pub(crate) async fn assert_deleted_workflow_hides_its_versions(backend: &dyn Bac
         pinned: false,
         definition: serde_json::json!({ "v": number }),
     };
-    wf.save_with_published_version(
+    wf.save_with_version(
         &s,
         WorkflowRecord {
             id: "wf_deleted".into(),
@@ -1651,6 +1651,14 @@ pub(crate) async fn assert_deleted_workflow_hides_its_versions(backend: &dyn Bac
             .expect("get_published")
             .is_none(),
         "[{}] a deleted workflow must have no published version",
+        backend.name()
+    );
+    assert!(
+        ver.get_latest(&s, "wf_deleted")
+            .await
+            .expect("get_latest")
+            .is_none(),
+        "[{}] a deleted workflow must have no latest version",
         backend.name()
     );
     assert!(
@@ -1691,7 +1699,7 @@ pub(crate) async fn assert_workspace_owned_rows_require_their_workspace(backend:
         backend.name()
     );
     let saved = wf
-        .save_with_published_version(
+        .save_with_version(
             &unprovisioned,
             row,
             WorkflowVersionRecord {
@@ -1717,21 +1725,19 @@ pub(crate) async fn assert_workspace_owned_rows_require_their_workspace(backend:
     );
 }
 
-/// `WorkflowStore::save_with_published_version` is a real all-or-nothing
-/// unit of work on every backend: the row write and the published-version
-/// write either both land or neither does. This locks the spec-16
-/// orphan-row invariant (a workflow row with no published version is
-/// invisible to readers — "the workflow vanished") that the previous
-/// two-await sequence could violate on a partial failure.
-pub(crate) async fn assert_save_with_published_version_is_atomic(
-    backend: &dyn Backend,
-) -> serde_json::Value {
+/// `WorkflowStore::save_with_version` is a real all-or-nothing
+/// unit of work on every backend: the row write and the version write
+/// either both land or neither does. This locks the spec-16 orphan-row
+/// invariant (a workflow row without a version is invisible to readers —
+/// "the workflow vanished") that the previous two-await sequence could
+/// violate on a partial failure.
+pub(crate) async fn assert_save_with_version_is_atomic(backend: &dyn Backend) -> serde_json::Value {
     let wf = backend.workflow_store().await;
     let ver = backend.workflow_version_store().await;
     let s = scope_a();
 
     // 1. Create commits BOTH the row and version #1 as one unit.
-    wf.save_with_published_version(
+    wf.save_with_version(
         &s,
         WorkflowRecord {
             id: "wf_atomic".into(),
@@ -1771,7 +1777,7 @@ pub(crate) async fn assert_save_with_published_version_is_atomic(
     // 2. A CAS update at the WRONG expected_version must roll BOTH back:
     //    the row counter must NOT advance and version #2 must NOT appear.
     let conflict = wf
-        .save_with_published_version(
+        .save_with_version(
             &s,
             WorkflowRecord {
                 id: "wf_atomic".into(),
@@ -1819,7 +1825,7 @@ pub(crate) async fn assert_save_with_published_version_is_atomic(
     // 3. A create whose version slot is already taken must roll the row
     //    back too (the row insert must not survive the version failure).
     let dup = wf
-        .save_with_published_version(
+        .save_with_version(
             &s,
             WorkflowRecord {
                 id: "wf_atomic2".into(),
@@ -1881,9 +1887,10 @@ pub(crate) async fn assert_get_published_is_highest_numbered(backend: &dyn Backe
     )
     .await
     .expect("create wf_pub");
-    // Two published versions for the same workflow (1 and 3) plus an
-    // unpublished one (2) — `get_published` must return version 3.
-    for (n, published) in [(1u32, true), (2, false), (3, true)] {
+    assert!(ver.get_latest(&s, "wf_pub").await.unwrap().is_none());
+    // Two published versions for the same workflow (1 and 3) plus drafts
+    // (2, 4 and 5) — `get_published` must return version 3, `get_latest` 5.
+    for (n, published) in [(1u32, true), (2, false), (3, true), (4, false), (5, false)] {
         ver.create(
             &s,
             WorkflowVersionRecord {
@@ -1912,6 +1919,33 @@ pub(crate) async fn assert_get_published_is_highest_numbered(backend: &dyn Backe
         published.number
     );
     assert_eq!(published.definition, serde_json::json!({ "v": 3 }));
+    let latest = ver.get_latest(&s, "wf_pub").await.expect("get_latest");
+    let latest = latest.unwrap_or_else(|| panic!("[{}] a version exists", backend.name()));
+    assert_eq!(latest.number, 5, "[{}]", backend.name());
+    assert_eq!(latest.definition, serde_json::json!({ "v": 5 }));
+}
+
+/// The versions of a workflow are not visible in another scope.
+pub(crate) async fn assert_versions_are_scope_isolated(backend: &dyn Backend) {
+    let ver = backend.workflow_version_store().await;
+    seed_workflow(backend, &scope_a(), "wf_scoped").await;
+    let version = WorkflowVersionRecord {
+        activation: None,
+        workflow_id: "wf_scoped".into(),
+        number: 1,
+        published: true,
+        pinned: false,
+        definition: serde_json::json!({}),
+    };
+    ver.create(&scope_a(), version).await.expect("create v1");
+    for (scope, seen) in [(scope_a(), true), (scope_b(), false)] {
+        let published = ver.get_published(&scope, "wf_scoped").await;
+        assert_eq!(published.expect("get_published").is_some(), seen);
+        let latest = ver.get_latest(&scope, "wf_scoped").await;
+        assert_eq!(latest.expect("get_latest").is_some(), seen);
+        let listed = ver.list(&scope, "wf_scoped").await.expect("list");
+        assert_eq!(!listed.is_empty(), seen, "[{}]", backend.name());
+    }
 }
 
 /// A `commit`'s outbox rows are claimable through the control queue, and

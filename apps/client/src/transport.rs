@@ -281,6 +281,45 @@ impl Connection {
         workflow: &str,
         revision: u64,
     ) -> Result<WorkflowDocumentResponse, Failure> {
+        self.switch("activate", org, workspace, workflow, revision)
+            .await
+    }
+    pub(crate) async fn unpublish(
+        &self,
+        org: &str,
+        workspace: &str,
+        workflow: &str,
+        revision: u64,
+    ) -> Result<WorkflowDocumentResponse, Failure> {
+        self.switch("deactivate", org, workspace, workflow, revision)
+            .await
+    }
+    /// Drop what was saved since the publication.
+    pub(crate) async fn discard(
+        &self,
+        org: &str,
+        workspace: &str,
+        workflow: &str,
+        revision: u64,
+    ) -> Result<WorkflowDocumentResponse, Failure> {
+        let url = self.reviewed(org, workspace, workflow, "draft", revision)?;
+        let nothing = serde_json::json!({});
+        let document: WorkflowDocumentResponse =
+            self.write("DELETE", url, &nothing, None, &[200]).await?;
+        if document.workflow.id != workflow {
+            return Err(Failure::OutcomeUnknown);
+        }
+        Ok(document)
+    }
+    /// The address of an operation on the revision that the operator sees.
+    fn reviewed(
+        &self,
+        org: &str,
+        workspace: &str,
+        workflow: &str,
+        operation: &str,
+        revision: u64,
+    ) -> Result<Url, Failure> {
         let mut url = self.url(&[
             "orgs",
             org,
@@ -288,14 +327,25 @@ impl Connection {
             workspace,
             "workflows",
             workflow,
-            "activate",
+            operation,
         ])?;
         url.query_pairs_mut()
             .append_pair("expected_revision", &revision.to_string());
+        Ok(url)
+    }
+    async fn switch(
+        &self,
+        action: &str,
+        org: &str,
+        workspace: &str,
+        workflow: &str,
+        revision: u64,
+    ) -> Result<WorkflowDocumentResponse, Failure> {
+        let url = self.reviewed(org, workspace, workflow, action, revision)?;
         let _: WorkflowResponse = self
             .write("POST", url, &serde_json::json!({}), None, &[200])
             .await?;
-        // Activation changes the storage revision; obtain it before another edit/save.
+        // Either changes the storage revision; obtain it before another edit/save.
         self.load(org, workspace, workflow)
             .await
             .map_err(|_| Failure::OutcomeUnknown)
@@ -599,7 +649,7 @@ mod tests {
     use super::*;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{header, method, path},
+        matchers::{header, method, path, query_param},
     };
 
     /// Uses only an isolated, operator-enrolled test deployment; never a production account.
@@ -610,7 +660,7 @@ mod tests {
         use nebula_api_contract::v1::{
             auth::SecretString,
             execution::{ExecutionNodeOutput, ExecutionStatus},
-            workflow::CreateWorkflowRequest,
+            workflow::{CreateWorkflowRequest, WorkflowState},
         };
         let endpoint =
             std::env::var("NEBULA_CLIENT_TEST_ENDPOINT").expect("isolated test endpoint required");
@@ -716,6 +766,35 @@ mod tests {
             .unwrap();
         assert_eq!(history.items.len(), 1);
         assert_eq!(history.items[0].id, receipt.id);
+
+        // Edited while it is published, taken back, edited again and unpublished.
+        let published_nodes = published.definition["nodes"].clone();
+        let mut draft = Draft::new(published).unwrap();
+        draft.edit("transform", "data", r#"{"value":4}"#).unwrap();
+        let saved = connection
+            .save("personal", "default", &created.id, &draft.save_request())
+            .await
+            .unwrap();
+        assert_eq!(saved.workflow.state, Some(WorkflowState::Active));
+        assert!(saved.workflow.has_draft);
+        let discarded = connection
+            .discard("personal", "default", &created.id, saved.revision)
+            .await
+            .unwrap();
+        assert!(!discarded.workflow.has_draft);
+        assert_eq!(discarded.definition["nodes"], published_nodes);
+        let mut draft = Draft::new(discarded).unwrap();
+        draft.edit("transform", "data", r#"{"value":5}"#).unwrap();
+        let saved = connection
+            .save("personal", "default", &created.id, &draft.save_request())
+            .await
+            .unwrap();
+        let unpublished = connection
+            .unpublish("personal", "default", &created.id, saved.revision)
+            .await
+            .unwrap();
+        assert_eq!(unpublished.workflow.state, Some(WorkflowState::Inactive));
+        assert_eq!(unpublished.definition["nodes"], saved.definition["nodes"]);
     }
     #[test]
     fn endpoints_cannot_smuggle_authority_or_use_cleartext_remote_transport() {
@@ -793,6 +872,40 @@ mod tests {
             .run("org", "ws", "wf", "one-intent")
             .await;
         assert_eq!(result.unwrap_err(), Failure::OutcomeUnknown);
+    }
+    #[tokio::test]
+    async fn publication_is_changed_at_the_revision_that_the_operator_sees() {
+        let document = serde_json::json!({
+            "id": "wf", "name": "Test", "created_at": 0, "updated_at": 0,
+            "revision": 8, "definition": { "id": "wf", "nodes": [] }
+        });
+        let connection = async |verb: &str, route: &str| {
+            let server = MockServer::start().await;
+            let workflow = "/api/v1/orgs/org/workspaces/ws/workflows/wf";
+            Mock::given(method(verb))
+                .and(path(format!("{workflow}/{route}")))
+                .and(query_param("expected_revision", "7"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&document))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(workflow))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&document))
+                .mount(&server)
+                .await;
+            (Connection::new(&server.uri()).unwrap(), server)
+        };
+        let (published, _server) = connection("POST", "activate").await;
+        let (unpublished, _other) = connection("POST", "deactivate").await;
+        let (discarded, _third) = connection("DELETE", "draft").await;
+        for answer in [
+            published.publish("org", "ws", "wf", 7).await,
+            unpublished.unpublish("org", "ws", "wf", 7).await,
+            discarded.discard("org", "ws", "wf", 7).await,
+        ] {
+            assert_eq!(answer.unwrap().revision, 8);
+        }
     }
     #[tokio::test]
     async fn uncertain_start_reuses_the_same_key_only_on_explicit_reconciliation() {

@@ -90,7 +90,7 @@ impl WorkflowStore for ScopedWorkflowStore {
             .await
     }
 
-    async fn save_with_published_version(
+    async fn save_with_version(
         &self,
         _scope: &Scope,
         row: WorkflowRecord,
@@ -102,7 +102,7 @@ impl WorkflowStore for ScopedWorkflowStore {
         // tenant; the version record carries no scope (the scope arg is
         // its sole tenant carrier and is always the bound one here).
         self.inner
-            .save_with_published_version(&self.bound, self.rebind(row), version, expected_version)
+            .save_with_version(&self.bound, self.rebind(row), version, expected_version)
             .await
     }
 
@@ -179,6 +179,14 @@ impl WorkflowVersionStore for ScopedWorkflowVersionStore {
         workflow_id: &str,
     ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
         self.inner.get_published(&self.bound, workflow_id).await
+    }
+
+    async fn get_latest(
+        &self,
+        _scope: &Scope,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        self.inner.get_latest(&self.bound, workflow_id).await
     }
 
     async fn list(

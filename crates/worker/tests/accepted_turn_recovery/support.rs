@@ -721,6 +721,13 @@ impl WorkflowVersionStore for ActivatedVersion {
     ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
         unreachable!("an execution keeps its version, not the published one")
     }
+    async fn get_latest(
+        &self,
+        _: &Scope,
+        _: &str,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        unreachable!("an execution keeps its version, not the latest one")
+    }
     async fn list(&self, _: &Scope, _: &str) -> Result<Vec<WorkflowVersionRecord>, StorageError> {
         unreachable!("an execution names its version")
     }

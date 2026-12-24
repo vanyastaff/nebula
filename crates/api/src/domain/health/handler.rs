@@ -196,7 +196,7 @@ mod tests {
         }
         // guard-justified: readiness probe only calls `is_reachable`;
         // this op is unreachable on the probe path.
-        async fn save_with_published_version(
+        async fn save_with_version(
             &self,
             _: &Scope,
             _: WorkflowRecord,
@@ -271,7 +271,7 @@ mod tests {
         }
         // guard-justified: readiness probe only calls `is_reachable`;
         // this op is unreachable on the probe path.
-        async fn save_with_published_version(
+        async fn save_with_version(
             &self,
             _: &Scope,
             _: WorkflowRecord,

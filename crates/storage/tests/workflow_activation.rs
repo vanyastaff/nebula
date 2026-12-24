@@ -131,7 +131,7 @@ async fn sqlite_schema_rejects_partial_or_malformed_activation() {
         pinned: false,
         definition: serde_json::json!({}),
     };
-    rows.save_with_published_version(&scope, row, version, None)
+    rows.save_with_version(&scope, row, version, None)
         .await
         .unwrap();
     assert_eq!(

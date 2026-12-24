@@ -79,7 +79,10 @@ pub struct WorkflowVersionRecord {
     pub workflow_id: String,
     /// Monotone version number within the workflow.
     pub number: u32,
-    /// Whether this version is the published one.
+    /// Whether starts look at this version. They use the published version
+    /// with the highest number, and only if it has an `activation`. A version
+    /// that is not published is a draft: it was saved over an activated one,
+    /// which stays in use until the draft is activated.
     pub published: bool,
     /// Whether this version is pinned (excluded from version GC).
     pub pinned: bool,

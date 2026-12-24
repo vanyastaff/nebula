@@ -23,6 +23,7 @@ use crate::{
             UpdateWorkflowDocumentRequest, WorkflowDocumentResponse, WorkflowResponse,
             WorkflowState, WorkflowValidateResponse,
         },
+        workflow::stored::StoredWorkflow,
     },
     error::{
         ApiError, ApiResult, ProblemDetails, ValidationFieldError,
@@ -114,9 +115,8 @@ pub async fn list_workflows(
     let total = state.workflow_count_scoped(&scope).await?;
 
     let mut workflow_responses = Vec::with_capacity(workflows.len());
-    for (id, version) in workflows {
-        let mut workflow = saved_workflow(id.to_string(), &version.definition);
-        (workflow.state, workflow.errors) = workflow_state(&state, id, &version).await;
+    for (id, stored) in workflows {
+        let mut workflow = described(&state, id, &stored, &stored.saved).await;
         workflow.errors.truncate(MAX_LISTED_ERRORS);
         workflow_responses.push(workflow);
     }
@@ -142,7 +142,7 @@ pub async fn list_workflows(
         ("wf" = String, Path, description = "Workflow identifier (`wf_<ULID>`)."),
     ),
     responses(
-        (status = 200, description = "Editable workflow snapshot and revision.", body = WorkflowDocumentResponse),
+        (status = 200, description = "The workflow that was saved last, with its revision. With `has_draft` starts use another one.", body = WorkflowDocumentResponse),
         (status = 400, description = "Invalid workflow identifier.", body = ProblemDetails),
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
@@ -161,19 +161,73 @@ pub async fn get_workflow(
         .map_err(|e| ApiError::validation_message(format!("Invalid workflow ID: {e}")))?;
 
     // Fetch the workflow scoped to the caller's tenant.
-    let (revision, version) = state
-        .workflow_with_version_scoped(&scope, workflow_id)
+    let stored = state
+        .stored_workflow_scoped(&scope, workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
 
-    let mut workflow = saved_workflow(id, &version.definition);
-    (workflow.state, workflow.errors) = workflow_state(&state, workflow_id, &version).await;
+    Ok(Json(WorkflowDocumentResponse {
+        workflow: described(&state, workflow_id, &stored, &stored.saved).await,
+        revision: stored.revision,
+        definition: stored.saved.definition,
+    }))
+}
+
+/// Get the activated version of a workflow
+/// GET /api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/active
+#[utoipa::path(
+    get,
+    path = "/orgs/{org}/workspaces/{ws}/workflows/{wf}/active",
+    tag = "workspaces.workflows",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("wf" = String, Path, description = "Workflow identifier (`wf_<ULID>`)."),
+    ),
+    responses(
+        (status = 200, description = "The workflow that starts use, to compare a draft with. `revision` is the one of the workflow, to supply on the next save.", body = WorkflowDocumentResponse),
+        (status = 400, description = "Invalid workflow identifier.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
+        (status = 404, description = "Workflow does not exist or is not activated.", body = ProblemDetails),
+        (status = 500, description = "Workflow repository unavailable.", body = ProblemDetails),
+    ),
+)]
+pub async fn get_active_workflow(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, id)): Path<(String, String, String)>,
+) -> ApiResult<Json<WorkflowDocumentResponse>> {
+    let scope = crate::middleware::tenancy::request_scope(&tenant)?;
+    let workflow_id = WorkflowId::parse(&id)
+        .map_err(|e| ApiError::validation_message(format!("Invalid workflow ID: {e}")))?;
+    let stored = state
+        .stored_workflow_scoped(&scope, workflow_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
+    let activated = stored
+        .activated()
+        .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} is not activated")))?;
 
     Ok(Json(WorkflowDocumentResponse {
-        definition: version.definition,
-        revision,
-        workflow,
+        workflow: described(&state, workflow_id, &stored, activated).await,
+        revision: stored.revision,
+        definition: activated.definition.clone(),
     }))
+}
+
+/// A workflow as the author of `version` described it, and whether it starts.
+async fn described(
+    state: &AppState,
+    id: WorkflowId,
+    stored: &StoredWorkflow,
+    version: &WorkflowVersionRecord,
+) -> WorkflowResponse {
+    let mut workflow = saved_workflow(id.to_string(), &version.definition);
+    (workflow.state, workflow.errors) = workflow_state(state, id, stored).await;
+    workflow.has_draft = stored.has_draft();
+    workflow
 }
 
 /// A stored workflow as its author described it.
@@ -192,26 +246,27 @@ fn saved_workflow(id: String, definition: &Value) -> WorkflowResponse {
         updated_at: extract_timestamp(definition, "updated_at").unwrap_or(0),
         state: None,
         errors: Vec::new(),
+        has_draft: false,
     }
 }
 
-/// Whether the saved version starts on this server, and what to check if a
-/// person has to activate it again.
+/// Whether a workflow starts on this server, and what to check if a person has
+/// to activate it again.
 async fn workflow_state(
     state: &AppState,
     id: WorkflowId,
-    version: &WorkflowVersionRecord,
+    stored: &StoredWorkflow,
 ) -> (Option<WorkflowState>, Vec<ValidationFieldError>) {
-    let Some(activation) = version.activation else {
+    let activated = stored
+        .activated()
+        .and_then(|version| Some((version.activation?, &version.definition)));
+    let Some((activation, definition)) = activated else {
         return (Some(WorkflowState::Inactive), Vec::new());
     };
     let Some(starts) = &state.workflow_start else {
         return (None, Vec::new());
     };
-    match starts
-        .check_activated(activation, &version.definition)
-        .await
-    {
+    match starts.check_activated(activation, definition).await {
         Ok(places) if places.is_empty() => (Some(WorkflowState::Active), Vec::new()),
         Ok(places) => (
             Some(WorkflowState::NeedsActivation),
@@ -330,7 +385,7 @@ pub async fn create_workflow(
 
     // Save workflow with version 0 (new workflow) scoped to the tenant.
     state
-        .workflow_save_scoped(&scope, workflow_id, 0, definition.clone())
+        .workflow_save_scoped(&scope, workflow_id, 0, true, definition.clone())
         .await?;
 
     // Build response
@@ -342,6 +397,7 @@ pub async fn create_workflow(
         updated_at: now_secs,
         state: Some(WorkflowState::Inactive),
         errors: Vec::new(),
+        has_draft: false,
     };
 
     Ok((StatusCode::CREATED, Json(response)))
@@ -394,11 +450,12 @@ pub async fn update_workflow(
         .map_err(|e| ApiError::validation_message(format!("Invalid workflow ID: {e}")))?;
 
     // Get current workflow with version, scoped to the tenant.
-    let (version, stored) = state
-        .workflow_with_version_scoped(&scope, workflow_id)
+    let stored = state
+        .stored_workflow_scoped(&scope, workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
-    let mut definition = stored.definition;
+    let version = stored.revision;
+    let mut definition = stored.saved.definition.clone();
 
     if payload
         .expected_revision
@@ -484,18 +541,24 @@ pub async fn update_workflow(
     }
 
     // Save with optimistic concurrency control via the accessor (a CAS
-    // miss is mapped to the same 409 message the legacy path produced).
+    // miss is mapped to the same 409 message the legacy path produced). An
+    // activated version stays in use: this one is a draft beside it.
+    let stored = stored.with_saved(definition);
+    let saved = &stored.saved;
     state
-        .workflow_save_scoped(&scope, workflow_id, version, definition.clone())
+        .workflow_save_scoped(
+            &scope,
+            workflow_id,
+            version,
+            saved.published,
+            saved.definition.clone(),
+        )
         .await?;
 
-    let mut workflow = saved_workflow(id, &definition);
-    workflow.state = Some(WorkflowState::Inactive);
-
     Ok(Json(WorkflowDocumentResponse {
-        revision: version + 1,
-        definition,
-        workflow,
+        workflow: described(&state, workflow_id, &stored, saved).await,
+        revision: stored.revision,
+        definition: stored.saved.definition,
     }))
 }
 
@@ -579,10 +642,11 @@ pub async fn activate_workflow(
 
     // Get current workflow with version for optimistic concurrency,
     // scoped to the tenant.
-    let (version, stored) = state
-        .workflow_with_version_scoped(&scope, workflow_id)
+    let stored = state
+        .stored_workflow_scoped(&scope, workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
+    let version = stored.revision;
     if params
         .expected_revision
         .is_some_and(|expected| expected != version)
@@ -592,7 +656,7 @@ pub async fn activate_workflow(
         ));
     }
 
-    let workflow_def = WorkflowDefinition::from_document(stored.definition)?;
+    let workflow_def = WorkflowDefinition::from_document(stored.saved.definition)?;
 
     let service = state.workflow_activation.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("Workflow activation is not configured".into())
@@ -611,6 +675,132 @@ pub async fn activate_workflow(
         updated_at: persisted.updated_at.timestamp(),
         state: Some(WorkflowState::Active),
         errors: Vec::new(),
+        has_draft: false,
+    }))
+}
+
+/// Deactivate workflow
+/// POST /api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/deactivate
+///
+/// No version starts from then on, by hand or by a trigger. Executions that
+/// have begun go on. The saved workflow stays, with a draft if there is one.
+#[utoipa::path(
+    post,
+    path = "/orgs/{org}/workspaces/{ws}/workflows/{wf}/deactivate",
+    tag = "workspaces.workflows",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("wf" = String, Path, description = "Workflow identifier (`wf_<ULID>`)."),
+        ActivateWorkflowParams,
+    ),
+    responses(
+        (status = 200, description = "Workflow deactivated, or it was not activated.", body = WorkflowResponse),
+        (status = 400, description = "Invalid workflow identifier.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
+        (status = 404, description = "Workflow does not exist.", body = ProblemDetails),
+        (status = 409, description = "Concurrent modification detected.", body = ProblemDetails),
+        (status = 500, description = "Workflow repository unavailable.", body = ProblemDetails),
+    ),
+)]
+pub async fn deactivate_workflow(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, id)): Path<(String, String, String)>,
+    ApiQuery(params): ApiQuery<ActivateWorkflowParams>,
+) -> ApiResult<Json<WorkflowResponse>> {
+    let scope = crate::middleware::tenancy::request_scope(&tenant)?;
+    let workflow_id = WorkflowId::parse(&id)
+        .map_err(|e| ApiError::validation_message(format!("Invalid workflow ID: {e}")))?;
+    let stored = state
+        .stored_workflow_scoped(&scope, workflow_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
+    if params
+        .expected_revision
+        .is_some_and(|expected| expected != stored.revision)
+    {
+        return Err(ApiError::Conflict(
+            "Workflow was modified by another request".into(),
+        ));
+    }
+    let mut workflow = saved_workflow(id, &stored.saved.definition);
+    workflow.state = Some(WorkflowState::Inactive);
+    if stored.activated().is_some() {
+        // Starts look at the last published version, and this one is not
+        // activated.
+        let saved = stored.saved.definition;
+        state
+            .workflow_save_scoped(&scope, workflow_id, stored.revision, true, saved)
+            .await?;
+    }
+    Ok(Json(workflow))
+}
+
+/// Discard the draft of an activated workflow
+/// DELETE /api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/draft
+///
+/// The activated version is what was saved last from then on. Without a draft
+/// nothing changes.
+#[utoipa::path(
+    delete,
+    path = "/orgs/{org}/workspaces/{ws}/workflows/{wf}/draft",
+    tag = "workspaces.workflows",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("wf" = String, Path, description = "Workflow identifier (`wf_<ULID>`)."),
+        ActivateWorkflowParams,
+    ),
+    responses(
+        (status = 200, description = "The workflow without a draft, with its revision.", body = WorkflowDocumentResponse),
+        (status = 400, description = "Invalid workflow identifier.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
+        (status = 404, description = "Workflow does not exist.", body = ProblemDetails),
+        (status = 409, description = "Concurrent modification detected.", body = ProblemDetails),
+        (status = 500, description = "Workflow repository unavailable.", body = ProblemDetails),
+    ),
+)]
+pub async fn discard_workflow_draft(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, id)): Path<(String, String, String)>,
+    ApiQuery(params): ApiQuery<ActivateWorkflowParams>,
+) -> ApiResult<Json<WorkflowDocumentResponse>> {
+    let scope = crate::middleware::tenancy::request_scope(&tenant)?;
+    let workflow_id = WorkflowId::parse(&id)
+        .map_err(|e| ApiError::validation_message(format!("Invalid workflow ID: {e}")))?;
+    let mut stored = state
+        .stored_workflow_scoped(&scope, workflow_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
+    let version = stored.revision;
+    if params
+        .expected_revision
+        .is_some_and(|expected| expected != version)
+    {
+        return Err(ApiError::Conflict(
+            "Workflow was modified by another request".into(),
+        ));
+    }
+    if stored.has_draft()
+        && let Some(activated) = stored.activated()
+    {
+        let definition = activated.definition.clone();
+        stored = stored.with_saved(definition.clone());
+        let published = stored.saved.published;
+        state
+            .workflow_save_scoped(&scope, workflow_id, version, published, definition)
+            .await?;
+    }
+    Ok(Json(WorkflowDocumentResponse {
+        workflow: described(&state, workflow_id, &stored, &stored.saved).await,
+        revision: stored.revision,
+        definition: stored.saved.definition,
     }))
 }
 
@@ -700,15 +890,15 @@ pub async fn validate_workflow_handler(
     let workflow_id = WorkflowId::parse(&id)
         .map_err(|e| ApiError::validation_message(format!("Invalid workflow ID: {e}")))?;
 
-    let definition = state
-        .workflow_definition_scoped(&scope, workflow_id)
+    let stored = state
+        .stored_workflow_scoped(&scope, workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
 
     // Use the same decoding and frozen compiler snapshot as activation. A mutable
     // authoring registry can otherwise accept a definition that the exact
     // activation compiler rejects.
-    let workflow_def = WorkflowDefinition::from_document(definition)?;
+    let workflow_def = WorkflowDefinition::from_document(stored.saved.definition)?;
 
     let service = state.workflow_activation.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("Workflow activation is not configured".into())

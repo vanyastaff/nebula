@@ -37,13 +37,13 @@ use harness::{
     assert_live_lease_blocks_acquire, assert_non_resume_row_still_exhausts,
     assert_recorded_cancel_makes_a_live_execution_due,
     assert_resume_row_exempt_from_reclaim_budget, assert_resume_target_survives_queue_round_trip,
-    assert_save_with_published_version_is_atomic, assert_stale_fencing_is_fenced_out,
+    assert_save_with_version_is_atomic, assert_stale_fencing_is_fenced_out,
     assert_status_projection_follows_commit,
     assert_terminal_commit_rejects_incompatible_reference_transition,
     assert_terminal_commit_releases_live_reference, assert_terminal_commit_retains_rollback_window,
-    assert_webhook_activation_and_scope, assert_webhook_system_surface,
-    assert_workflow_store_contract, assert_workspace_owned_rows_require_their_workspace,
-    skip_reason,
+    assert_versions_are_scope_isolated, assert_webhook_activation_and_scope,
+    assert_webhook_system_surface, assert_workflow_store_contract,
+    assert_workspace_owned_rows_require_their_workspace, skip_reason,
 };
 use rstest::rstest;
 use std::future::Future;
@@ -216,12 +216,16 @@ matrix!(
 );
 matrix!(workflow_store_contract, assert_workflow_store_contract);
 matrix!(
-    save_with_published_version_is_atomic,
-    assert_save_with_published_version_is_atomic
+    save_with_version_is_atomic,
+    assert_save_with_version_is_atomic
 );
 matrix!(
     get_published_is_highest_numbered,
     assert_get_published_is_highest_numbered
+);
+matrix!(
+    versions_are_scope_isolated,
+    assert_versions_are_scope_isolated
 );
 
 matrix!(
@@ -327,8 +331,7 @@ async fn persistence_authority_raw_observations(
     let owner_fencing = assert_stale_fencing_is_fenced_out(backend.as_ref()).await;
     let lease_recovery = assert_live_lease_blocks_acquire(backend.as_ref()).await;
     let atomic_transition = assert_atomic_triple(backend.as_ref()).await;
-    let publication_atomicity =
-        assert_save_with_published_version_is_atomic(backend.as_ref()).await;
+    let publication_atomicity = assert_save_with_version_is_atomic(backend.as_ref()).await;
     let Ok(path) = std::env::var(env) else {
         return;
     };
@@ -431,8 +434,8 @@ scoped_matrix!(
     assert_workflow_store_contract
 );
 scoped_matrix!(
-    scoped_save_with_published_version_is_atomic,
-    assert_save_with_published_version_is_atomic
+    scoped_save_with_version_is_atomic,
+    assert_save_with_version_is_atomic
 );
 scoped_matrix!(
     scoped_get_published_is_highest_numbered,

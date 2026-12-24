@@ -87,7 +87,7 @@ async fn publication_contract(
         pinned: false,
         definition: serde_json::json!({"kept":"original"}),
     };
-    rows.save_with_published_version(&scope, row.clone(), version.clone(), None)
+    rows.save_with_version(&scope, row.clone(), version.clone(), None)
         .await
         .unwrap();
     row.version = 2;
@@ -129,7 +129,7 @@ async fn publication_contract(
         ))
     ));
     assert!(
-        rows.save_with_published_version(&scope, row.clone(), version.clone(), Some(1))
+        rows.save_with_version(&scope, row.clone(), version.clone(), Some(1))
             .await
             .is_err()
     );
@@ -201,7 +201,7 @@ async fn publication_contract(
         pinned: false,
         definition: serde_json::json!({}),
     };
-    rows.save_with_published_version(&scope, other_row.clone(), other_version.clone(), None)
+    rows.save_with_version(&scope, other_row.clone(), other_version.clone(), None)
         .await
         .unwrap();
     let other_revisions = PlanFlavorRevisionIds::new(

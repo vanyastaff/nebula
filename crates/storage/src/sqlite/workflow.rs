@@ -11,6 +11,7 @@
 //!
 //! `get_published` returns the **highest-numbered** published version, so
 //! the result is deterministic while older versions stay marked published.
+//! `get_latest` does not ask for the mark.
 
 use nebula_storage_port::dto::{WorkflowRecord, WorkflowVersionRecord};
 use nebula_storage_port::store::{WorkflowPublicationError, WorkflowStore, WorkflowVersionStore};
@@ -317,7 +318,7 @@ impl WorkflowStore for SqliteWorkflowStore {
         update_workflow(&mut connection, scope, &record, expected_version).await
     }
 
-    async fn save_with_published_version(
+    async fn save_with_version(
         &self,
         scope: &Scope,
         row: WorkflowRecord,
@@ -453,6 +454,28 @@ impl WorkflowVersionStore for SqliteWorkflowVersionStore {
         let sql = format!(
             "{LIVE_VERSIONS} \
              WHERE v.org_id = ? AND v.workspace_id = ? AND v.workflow_id = ? AND v.published = 1 \
+             ORDER BY v.number DESC LIMIT 1"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&scope.org_id)
+            .bind(&scope.workspace_id)
+            .bind(workflow_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_error)?
+            .as_ref()
+            .map(decode_version)
+            .transpose()
+    }
+
+    async fn get_latest(
+        &self,
+        scope: &Scope,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        let sql = format!(
+            "{LIVE_VERSIONS} \
+             WHERE v.org_id = ? AND v.workspace_id = ? AND v.workflow_id = ? \
              ORDER BY v.number DESC LIMIT 1"
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))

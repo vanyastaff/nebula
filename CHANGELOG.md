@@ -11,6 +11,17 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **A save does not turn a workflow off any more.** `PUT .../workflows/{wf}` of an
+  activated workflow saves a draft beside the activated version, which starts go
+  on using. Whoever saved a workflow to stop it calls
+  `POST .../workflows/{wf}/deactivate`. What the draft is for is under Added.
+
+  | Before | After |
+  |---|---|
+  | `WorkflowResponse { .., state, errors }` | also `has_draft: bool`; absent from the JSON if there is no draft |
+  | `WorkflowStore::save_with_published_version` | `save_with_version`; a version without `published` is a draft |
+  | `WorkflowVersionStore` | an implementation adds `get_latest`, the version with the highest number |
+
 - **A workflow says whether it fits the build.** The Rust type
   `nebula_api_contract::v1::workflow::WorkflowResponse` has two new fields. Code
   that builds it adds them; code that reads the JSON needs no change. What they
@@ -510,6 +521,29 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A workflow can be edited while it runs.** Every save turned it off until
+  somebody activated it again, so its schedule and its webhooks stood still while
+  its author worked on it. Now the saved workflow is a draft, and starts go on
+  using the activated version until the draft is activated.
+  - `has_draft` in the list and the read of a workflow says that the saved
+    workflow is another one than the activated version.
+  - `GET .../workflows/{wf}` answers with what was saved last, and the new
+    `GET .../workflows/{wf}/active` with what starts use, to compare the two.
+  - `DELETE .../workflows/{wf}/draft` goes back to the activated version. A save
+    cannot do that in every case, because it keeps what its body does not name.
+  - `POST .../workflows/{wf}/deactivate` turns a workflow off. Executions that
+    have begun go on, and the saved workflow stays.
+  - `state` is about the activated version. An activation publishes what was saved
+    last, so a workflow that `needs_activation` and has a draft gets the draft.
+  - A webhook of an activated workflow is registered for a trigger of the activated
+    version, because that is what its calls start.
+  - The desktop client says that saved changes are not published yet, and has
+    buttons to unpublish a workflow and to return to the published version.
+  - A server without this change does not know drafts: it shows the activated
+    version instead, and a save or an activation there replaces the draft. Do not
+    edit workflows while such a server still answers, and activate the drafts or
+    keep a copy of them before a rollback.
+
 - **An execution that had begun goes on after an update of the server.** It
   belonged to the build that started it, so after an update every execution that
   waited for a timer, a signal or a worker stood still for good, and could not
@@ -552,8 +586,8 @@ changes are expected between minor releases — call them out here.
   server nobody could see which workflows needed a new activation until one of
   them was started. `GET /orgs/{org}/workspaces/{ws}/workflows` and the read of
   one workflow now answer with a `state`:
-  - `inactive`: the saved version is not activated. Every save makes it so.
-  - `active`: it is activated and fits this build.
+  - `inactive`: no version is activated.
+  - `active`: a version is activated and fits this build.
   - `needs_activation`: another build activated it, and something that it uses
     has changed. `errors` names the places to check, in the shape that a refused
     start has. The list gives the first three of them, the workflow itself all.
@@ -986,9 +1020,10 @@ changes are expected between minor releases — call them out here.
 
   Before a rollback to a build without this and the previous entry, let the
   running executions of the workflows that need them finish, or terminate them,
-  and delete these workflows or save them again, which takes them out of
-  activation. The older build refuses their plans as `NON_CANONICAL`: a queued
-  start fails, and an unfinished execution waits until the newer build is back.
+  and delete these workflows or turn them off with `POST
+  .../workflows/{wf}/deactivate`. The older build refuses their plans as
+  `NON_CANONICAL`: a queued start fails, and an unfinished execution waits until
+  the newer build is back.
 
 - **Reading a credential no longer fails when it changes at that moment.** A
   rename or a finished refresh between the two reads of a slot projection
