@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a mode that a condition addresses under `value`, and `rule.impossible_value` for
   a mode in which no variant can hold the text. Neither ever saw such a value.
 
+### Added: Shared Fields
+
+- `#[serde(flatten)]` on a field of a derived record puts the fields, conditions,
+  rules and option sources of that struct into the record. Before, it did not
+  compile. A key that two of the structs read is a compile error, and a secret in a
+  flattened struct is reported as `derive.flattened_secret`.
+
 ### Added: Rules Between Fields
 
 - `#[schema(at_least_one(a, b))]`, `exactly_one(..)`, `at_most_one(..)` and

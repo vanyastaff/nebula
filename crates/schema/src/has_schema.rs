@@ -40,6 +40,11 @@ pub trait HasSchema {
     /// a list of them a select with several answers.
     const CHOICES: Option<fn() -> Vec<SelectOption>> = None;
 
+    /// The keys of a record that derives [`Schema`](derive@crate::Schema), which
+    /// `#[serde(flatten)]` compares with those around it.
+    #[doc(hidden)]
+    const KEYS: Option<RecordKeys> = None;
+
     /// Return the canonical schema for this type.
     ///
     /// # Errors
@@ -55,6 +60,82 @@ pub trait HasSchema {
     fn register_loaders(registry: &mut LoaderRegistry) {
         let _ = registry;
     }
+}
+
+/// The keys that a derived record reads, aliases included, or has reserved.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct RecordKeys {
+    own: &'static [(&'static str, bool)],
+    flattened: &'static [Self],
+}
+
+impl RecordKeys {
+    /// `own` are the keys of the record itself, each with whether it is only
+    /// reserved, and `flattened` those of the records flattened into it.
+    #[must_use]
+    pub const fn new(own: &'static [(&'static str, bool)], flattened: &'static [Self]) -> Self {
+        Self { own, flattened }
+    }
+
+    /// Whether `key` cannot be used next to this record. Two records may reserve
+    /// the same key.
+    #[must_use]
+    pub const fn takes(&self, key: &str, reserved: bool) -> bool {
+        let mut index = 0;
+        while index < self.own.len() {
+            let (own, own_reserved) = self.own[index];
+            if same_text(own, key) && !(own_reserved && reserved) {
+                return true;
+            }
+            index += 1;
+        }
+        let mut index = 0;
+        while index < self.flattened.len() {
+            if self.flattened[index].takes(key, reserved) {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
+    /// Whether the two records cannot be flattened into one.
+    #[must_use]
+    pub const fn overlaps(&self, other: &Self) -> bool {
+        let mut index = 0;
+        while index < self.own.len() {
+            let (key, reserved) = self.own[index];
+            if other.takes(key, reserved) {
+                return true;
+            }
+            index += 1;
+        }
+        let mut index = 0;
+        while index < self.flattened.len() {
+            if self.flattened[index].overlaps(other) {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+}
+
+/// `==` for texts in a constant.
+const fn same_text(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 /// Return the canonical [`ValidSchema`] for `T` without restating the

@@ -180,6 +180,39 @@ struct UpdateIssue {
   `Patch<Vec<T>>` to replace a list as a whole. `Option<Patch<T>>`,
   `Patch<Option<T>>` and `Vec<Patch<T>>` are compile errors.
 
+Fields that several actions share are written once and flattened into each:
+
+```rust
+#[derive(Schema, Deserialize)]
+#[schema(ordered(page, last_page))]
+struct Paging {
+    #[property(display(label = "Page", group = "Pages"), validate(range(1..)))]
+    page: u32,
+    last_page: Option<u32>,
+}
+
+#[derive(Schema, Deserialize)]
+struct ListIssues {
+    team: String,
+    #[serde(flatten)]
+    paging: Paging,
+}
+```
+
+- The form, the stored value and the server see `team`, `page` and `last_page` in
+  one record, as if `ListIssues` had declared all three. The labels, conditions,
+  rules and option sources of the shared fields come along.
+- A key of two structs is a compile error, also when it is an alias or a reserved
+  key in one of them. A flattened struct may flatten others.
+- The struct must derive `Schema` and have named fields. An enum, `Option<Paging>`
+  and an open set of keys, such as `serde_json::Value`, are compile errors.
+- Conditions and rules read the fields of their own struct only. Declare a field in
+  the outer struct when a condition there needs it.
+- A flattened struct cannot hold a secret, and construction fails with
+  `derive.flattened_secret`: serde would copy the secret into memory that is not
+  erased. Declare the secret in the outer struct.
+- Without `#[serde(flatten)]` the struct is a field of its own, with its own key.
+
 Pairs of a name and a value, such as headers or variables, are a list:
 
 ```rust

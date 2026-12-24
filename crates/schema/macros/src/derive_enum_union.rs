@@ -171,6 +171,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             #( __mode = __mode #variant_calls; )*
             #crate_path::ValidSchema::union(__mode, #tagging)
         },
+        None,
         &loaders,
     ))
 }

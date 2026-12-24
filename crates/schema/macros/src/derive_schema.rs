@@ -98,7 +98,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     condition_scope.check_declarations()?;
     let rules = condition_scope.lower_rules(&schema_attrs.rules)?;
 
-    let mut field_exprs = Vec::with_capacity(fields.len());
+    let mut members = Vec::with_capacity(fields.len());
+    let mut flattened: Vec<&Type> = Vec::new();
     let mut default_checks = Vec::new();
     let mut loaders = Vec::new();
     let mut field_keys: Vec<(String, Span)> = Vec::with_capacity(fields.len());
@@ -112,17 +113,23 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             .ok_or_else(|| syn::Error::new_spanned(f, "anonymous struct field"))?;
         let field_attr = FieldAttrs::from_attrs(&f.attrs)?;
         let serde = SerdeAttrs::from_attrs(&f.attrs)?;
-        if let Some(flatten_span) = serde.flatten_span {
-            return Err(syn::Error::new(
-                flatten_span,
-                "#[serde(flatten)] is not yet supported by #[derive(Schema)] — inline the nested \
-                 fields directly, or build the schema manually until flatten splicing lands",
-            ));
-        }
         serde.ensure_supported()?;
         // A field serde skips never reaches the wire, so it has no schema entry.
         if serde.skip {
             check_skipped_attributes(&f.attrs)?;
+            continue;
+        }
+        if let Some(span) = serde.flatten_span {
+            ensure_flattenable(f, &serde, span)?;
+            let ty = &f.ty;
+            members.push(quote! {
+                let __flattened = <#ty as #crate_path::HasSchema>::schema()?;
+                let __schema = #crate_path::__private::flatten_into(__schema, &__flattened)?;
+            });
+            loaders.push(quote! {
+                <#ty as #crate_path::HasSchema>::register_loaders(__registry);
+            });
+            flattened.push(ty);
             continue;
         }
         default_checks.extend(serde_default::agreement(f, &serde, &field_attr)?);
@@ -165,24 +172,103 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             &condition_scope,
             &crate_path,
         )?;
-        field_exprs.push(expr);
+        members.push(quote! { let __schema = __schema.property(#expr); });
         loaders.extend(loader_registration(&kind, &field_attr, &crate_path));
     }
 
     enforce_reserved_keys(&schema_attrs.reserved, &field_keys, &read_aliases)?;
     enforce_alias_constraints(&field_keys, &read_aliases)?;
+    let used = field_keys
+        .iter()
+        .map(|(key, _)| key.clone())
+        .chain(read_aliases.iter().map(|alias| alias.value.clone()))
+        .map(|key| (key, false));
+    let reserved = schema_attrs.reserved.iter().map(|key| (key.value(), true));
+    let own_keys: Vec<(String, bool)> = used.chain(reserved).collect();
+    let separate_keys = separate_keys(&own_keys, &flattened);
+    let own_keys = own_keys
+        .iter()
+        .map(|(key, reserved)| quote!((#key, #reserved)));
+    let keys = flattened.iter().map(|ty| flattened_keys(ty));
 
     Ok(cached_schema_impl(
         &input,
         quote! {
+            #separate_keys
             #( #default_checks )*
-            #crate_path::Schema::builder()
-                #( .property(#field_exprs) )*
-                #( .root_rule(#rules) )*
-                .build()
+            let __schema = #crate_path::Schema::builder();
+            #( #members )*
+            __schema #( .root_rule(#rules) )*.build()
         },
+        Some(quote! {{
+            const __FLATTENED: &[#crate_path::__private::RecordKeys] = &[#(#keys),*];
+            #crate_path::__private::RecordKeys::new(&[#(#own_keys),*], __FLATTENED)
+        }}),
         &loaders,
     ))
+}
+
+/// Refuse a flattened field whose attributes or type say something that a group
+/// of fields cannot have.
+fn ensure_flattenable(field: &Field, serde: &SerdeAttrs, span: Span) -> syn::Result<()> {
+    reject_field_attributes(
+        &field.attrs,
+        "a flattened field; put them on the fields of its struct",
+    )?;
+    if serde.rename.is_some() || !serde.aliases.is_empty() || serde.default.is_some() {
+        return Err(syn::Error::new(
+            span,
+            "a flattened field has no key, so it takes no `rename`, `alias` or `default`",
+        ));
+    }
+    if matches!(classify(&field.ty), FieldKind::UserDefined(_)) {
+        return Ok(());
+    }
+    Err(syn::Error::new_spanned(
+        &field.ty,
+        "#[serde(flatten)] needs a struct that derives `Schema`",
+    ))
+}
+
+/// The keys of a flattened type, or a compile error if it is not a derived record.
+fn flattened_keys(ty: &Type) -> TokenStream2 {
+    let crate_path = crate::crate_path();
+    quote_spanned! {ty.span()=>
+        match <#ty as #crate_path::HasSchema>::KEYS {
+            ::core::option::Option::Some(__keys) => __keys,
+            ::core::option::Option::None => ::core::panic!(
+                "#[serde(flatten)] needs a struct with named fields that derives `Schema`"
+            ),
+        }
+    }
+}
+
+/// Compile-time checks that no key has two meanings where records are flattened
+/// into one. Only the compiler knows the keys of another type.
+fn separate_keys(own: &[(String, bool)], flattened: &[&Type]) -> TokenStream2 {
+    let checks = flattened.iter().enumerate().map(|(index, ty)| {
+        let keys = flattened_keys(ty);
+        let own = own.iter().map(|(key, reserved)| {
+            let message = if *reserved {
+                format!("the record reserves the key `{key}`; rename the flattened field")
+            } else {
+                format!("the flattened struct reads or reserves the key `{key}` too; rename one")
+            };
+            quote!(::core::assert!(!__keys.takes(#key, #reserved), #message);)
+        });
+        let others = flattened[..index].iter().map(|other| flattened_keys(other));
+        quote_spanned! {ty.span()=>
+            const _: () = {
+                let __keys = #keys;
+                #(#own)*
+                #( ::core::assert!(
+                    !__keys.overlaps(&#others),
+                    "two flattened structs read or reserve one key; rename one of the two fields"
+                ); )*
+            };
+        }
+    });
+    quote! { #(#checks)* }
 }
 
 /// Refuse generic type and const parameters; a lifetime is fine, because a schema
@@ -229,6 +315,10 @@ pub(crate) fn declare_condition_fields(
             continue;
         }
         let serde = SerdeAttrs::from_attrs(&field.attrs)?;
+        if serde.flatten_span.is_some() {
+            scope.declare_flattened(name);
+            continue;
+        }
         let key = resolve_field_key(name, &serde, rename_all)?;
         scope.declare(name, &key, patched_type(&field.ty).is_some());
     }
@@ -258,6 +348,7 @@ pub(crate) fn loader_registration(
 pub(crate) fn cached_schema_impl(
     input: &DeriveInput,
     build: TokenStream2,
+    keys: Option<TokenStream2>,
     loaders: &[TokenStream2],
 ) -> TokenStream2 {
     let crate_path = crate::crate_path();
@@ -270,10 +361,18 @@ pub(crate) fn cached_schema_impl(
             }
         }
     });
+    let keys = keys.map(|keys| {
+        quote! {
+            const KEYS: ::core::option::Option<#crate_path::__private::RecordKeys> =
+                ::core::option::Option::Some(#keys);
+        }
+    });
     let schema = cached_schema_body(&ty_name.to_string(), build);
     quote! {
         #[automatically_derived]
         impl #impl_g #crate_path::HasSchema for #ty_name #ty_g #where_g {
+            #keys
+
             #register_loaders
 
             #schema
@@ -329,6 +428,7 @@ fn expand_unit(input: &DeriveInput) -> syn::Result<TokenStream2> {
         quote! {
             #crate_path::ValidSchema::scalar(#crate_path::ScalarSchema::null())
         },
+        None,
         &[],
     ))
 }
@@ -376,6 +476,8 @@ fn expand_newtype(input: &DeriveInput, payload: &Field) -> syn::Result<TokenStre
             const CHOICES: ::core::option::Option<
                 fn() -> ::std::vec::Vec<#crate_path::SelectOption>,
             > = <#ty as #crate_path::HasSchema>::CHOICES;
+            const KEYS: ::core::option::Option<#crate_path::__private::RecordKeys> =
+                <#ty as #crate_path::HasSchema>::KEYS;
 
             fn schema() -> ::core::result::Result<
                 #crate_path::ValidSchema,

@@ -52,7 +52,26 @@ impl Inbound {
 #[derive(Default)]
 pub(crate) struct FieldConditionScope<'a> {
     definitions: BTreeMap<String, &'a Expr>,
-    fields: BTreeMap<String, Inbound>,
+    fields: Fields,
+}
+
+/// The fields of a record by their Rust names; `None` is a flattened one, which
+/// has no key of its own.
+type Fields = BTreeMap<String, Option<Inbound>>;
+
+/// What a condition or a rule means by the name of a field.
+fn inbound<'a>(fields: &'a Fields, name: &syn::Ident) -> syn::Result<&'a Inbound> {
+    match fields.get(&name.unraw().to_string()) {
+        Some(Some(field)) => Ok(field),
+        Some(None) => Err(syn::Error::new_spanned(
+            name,
+            "a flattened field has no key of its own, so conditions and rules cannot read it",
+        )),
+        None => Err(syn::Error::new_spanned(
+            name,
+            "the record has no inbound field with this name",
+        )),
+    }
 }
 
 impl<'a> FieldConditionScope<'a> {
@@ -70,18 +89,17 @@ impl<'a> FieldConditionScope<'a> {
     pub(crate) fn declare(&mut self, field: &syn::Ident, key: &str, is_patch: bool) {
         let key = key.to_owned();
         self.fields
-            .insert(field.unraw().to_string(), Inbound { key, is_patch });
+            .insert(field.unraw().to_string(), Some(Inbound { key, is_patch }));
+    }
+
+    /// Remember a flattened field, which has no key that a condition could read.
+    pub(crate) fn declare_flattened(&mut self, field: &syn::Ident) {
+        self.fields.insert(field.unraw().to_string(), None);
     }
 
     /// The wire key of the record's own field `name`.
     pub(crate) fn key(&self, name: &syn::Ident) -> syn::Result<&str> {
-        self.inbound(name).map(|field| field.key.as_str())
-    }
-
-    fn inbound(&self, name: &syn::Ident) -> syn::Result<&Inbound> {
-        self.fields.get(&name.unraw().to_string()).ok_or_else(|| {
-            syn::Error::new_spanned(name, "the record has no inbound field with this name")
-        })
+        inbound(&self.fields, name).map(|field| field.key.as_str())
     }
 
     /// Check the named conditions that no field uses, so that a mistake in one
@@ -134,7 +152,7 @@ impl<'a> FieldConditionScope<'a> {
                 let reader = name.to_string();
                 let paths = fields
                     .iter()
-                    .map(|field| Ok(data_path(&self.inbound(field)?.pointer(&reader))))
+                    .map(|field| Ok(data_path(&inbound(&self.fields, field)?.pointer(&reader))))
                     .collect::<syn::Result<Vec<_>>>()?;
                 let relation = quote! {
                     #validator::Relation::new(
@@ -157,7 +175,7 @@ impl<'a> FieldConditionScope<'a> {
 
 struct Expansion<'a> {
     definitions: &'a BTreeMap<String, &'a Expr>,
-    fields: &'a BTreeMap<String, Inbound>,
+    fields: &'a Fields,
     active: BTreeSet<String>,
     nodes: usize,
 }
@@ -273,23 +291,10 @@ impl Expansion<'_> {
         let (name, call) = invocation(expression)?;
         match (name.as_str(), argument(call, 0)?) {
             ("field", Expr::Path(path)) => {
-                let name = path
-                    .path
-                    .get_ident()
-                    .ok_or_else(|| {
-                        syn::Error::new_spanned(path, "expected local field identifier")
-                    })?
-                    .unraw()
-                    .to_string();
-                self.fields
-                    .get(&name)
-                    .map(|field| field.pointer(reader))
-                    .ok_or_else(|| {
-                        syn::Error::new_spanned(
-                            path,
-                            "condition references an absent inbound field",
-                        )
-                    })
+                let name = path.path.get_ident().ok_or_else(|| {
+                    syn::Error::new_spanned(path, "expected local field identifier")
+                })?;
+                inbound(self.fields, name).map(|field| field.pointer(reader))
             },
             ("root", _) => Err(syn::Error::new_spanned(
                 expression,

@@ -1,5 +1,125 @@
-error: #[serde(flatten)] is not yet supported by #[derive(Schema)] — inline the nested fields directly, or build the schema manually until flatten splicing lands
-  --> tests/compile_fail/derive_schema_serde_flatten.rs:12:13
+error: #[serde(flatten)] needs a struct that derives `Schema`
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:98:13
    |
-12 |     #[serde(flatten)]
-   |             ^^^^^^^
+98 |     paging: Option<Paging>,
+   |             ^^^^^^^^^^^^^^
+
+error: property attributes are not supported on a flattened field; put them on the fields of its struct
+   --> tests/compile_fail/derive_schema_serde_flatten.rs:110:5
+    |
+110 |     #[property(display(label = "Pages"))]
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: a flattened field has no key, so it takes no `rename`, `alias` or `default`
+   --> tests/compile_fail/derive_schema_serde_flatten.rs:116:13
+    |
+116 |     #[serde(flatten, default)]
+    |             ^^^^^^^
+
+error: a flattened field has no key of its own, so conditions and rules cannot read it
+   --> tests/compile_fail/derive_schema_serde_flatten.rs:121:29
+    |
+121 | #[schema(at_least_one(size, paging))]
+    |                             ^^^^^^
+
+error: #[serde(flatten)] is not supported inside a struct variant
+   --> tests/compile_fail/derive_schema_serde_flatten.rs:132:17
+    |
+132 |         #[serde(flatten)]
+    |                 ^^^^^^^
+
+error[E0080]: evaluation panicked: the flattened struct reads or reserves the key `page` too; rename one
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:19:10
+   |
+19 | #[derive(Schema)]
+   |          ^^^^^^ evaluation of `<SameKey as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
+
+error[E0080]: evaluation panicked: the flattened struct reads or reserves the key `until` too; rename one
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:26:10
+   |
+26 | #[derive(Schema)]
+   |          ^^^^^^ evaluation of `<SameAlias as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
+
+error[E0080]: evaluation panicked: the flattened struct reads or reserves the key `last` too; rename one
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:33:10
+   |
+33 | #[derive(Schema)]
+   |          ^^^^^^ evaluation of `<SameKeyDeeper as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
+
+error[E0080]: evaluation panicked: two flattened structs read or reserve one key; rename one of the two fields
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:46:13
+   |
+46 |     nested: Nested,
+   |             ^^^^^^ evaluation of `<Twice as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
+
+error[E0080]: evaluation panicked: the record reserves the key `page`; rename the flattened field
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:49:10
+   |
+49 | #[derive(Schema)]
+   |          ^^^^^^ evaluation of `<Reserved as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
+
+error[E0080]: evaluation panicked: the flattened struct reads or reserves the key `offset` too; rename one
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:62:10
+   |
+62 | #[derive(Schema)]
+   |          ^^^^^^ evaluation of `<ReservedInside as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
+
+error[E0080]: evaluation panicked: #[serde(flatten)] needs a struct with named fields that derives `Schema`
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:72:14
+   |
+72 |     wrapper: Wrapper,
+   |              ^^^^^^^ evaluation of `<ByHand as nebula_schema::HasSchema>::KEYS::__FLATTENED` failed here
+
+error[E0080]: evaluation panicked: #[serde(flatten)] needs a struct with named fields that derives `Schema`
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:72:14
+   |
+72 |     wrapper: Wrapper,
+   |              ^^^^^^^ evaluation of `<ByHand as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
+
+error[E0080]: evaluation panicked: #[serde(flatten)] needs a struct with named fields that derives `Schema`
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:92:13
+   |
+92 |     choice: Choice,
+   |             ^^^^^^ evaluation of `<AnEnum as nebula_schema::HasSchema>::KEYS::__FLATTENED` failed here
+
+error[E0080]: evaluation panicked: #[serde(flatten)] needs a struct with named fields that derives `Schema`
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:92:13
+   |
+92 |     choice: Choice,
+   |             ^^^^^^ evaluation of `<AnEnum as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
+
+error[E0080]: evaluation panicked: #[serde(flatten)] needs a struct with named fields that derives `Schema`
+   --> tests/compile_fail/derive_schema_serde_flatten.rs:104:11
+    |
+104 |     rest: serde_json::Value,
+    |           ^^^^^^^^^^ evaluation of `<AnyKey as nebula_schema::HasSchema>::KEYS::__FLATTENED` failed here
+
+error[E0080]: evaluation panicked: #[serde(flatten)] needs a struct with named fields that derives `Schema`
+   --> tests/compile_fail/derive_schema_serde_flatten.rs:104:11
+    |
+104 |     rest: serde_json::Value,
+    |           ^^^^^^^^^^ evaluation of `<AnyKey as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::_` failed here
+
+note: erroneous constant encountered
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:69:10
+   |
+69 | #[derive(Schema)]
+   |          ^^^^^^
+   |
+   = note: this note originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: erroneous constant encountered
+  --> tests/compile_fail/derive_schema_serde_flatten.rs:89:10
+   |
+89 | #[derive(Schema)]
+   |          ^^^^^^
+   |
+   = note: this note originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: erroneous constant encountered
+   --> tests/compile_fail/derive_schema_serde_flatten.rs:101:10
+    |
+101 | #[derive(Schema)]
+    |          ^^^^^^
+    |
+    = note: this note originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)

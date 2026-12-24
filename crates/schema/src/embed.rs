@@ -11,9 +11,10 @@ use nebula_validator::{
 };
 
 use crate::{
-    FieldKey, FieldPath, ObjectField, Property, RecordShape, RequiredMode, ScalarKind,
-    ScalarSchema, SerdeTagging, StringField, UnionShape, ValidationError, ValidationReport,
-    VisibilityMode, field::ModeField,
+    FieldKey, FieldPath, ObjectField, Property, RecordShape, RequiredMode, RootShape, ScalarKind,
+    ScalarSchema, SchemaBuilder, SerdeTagging, StringField, UnionShape, ValidSchema,
+    ValidationError, ValidationReport, VisibilityMode, context::field_subtree_has_secret,
+    field::ModeField,
 };
 
 /// Key of the variant selector in the internal `{mode, value}` envelope.
@@ -173,6 +174,49 @@ pub fn patch_field(mut value: Property) -> Result<Property, ValidationReport> {
         .variant(set.as_str(), "Set", value)
         .variant_empty("clear", "Clear")
         .into())
+}
+
+/// Add the fields and rules of a record that serde reads from the keys of the
+/// record around it. They address the same place, so nothing moves.
+///
+/// # Errors
+///
+/// Returns `derive.flattened_secret` for a record with a secret: serde copies the
+/// values of a flattened record into memory that is not erased, and
+/// `derive.flattened_non_record` for a schema without keys of its own.
+#[tracing::instrument(name = "schema.embed.flatten", level = "trace", skip_all, fields(kind = ?schema.kind()))]
+pub fn flatten_into(
+    around: SchemaBuilder,
+    schema: &ValidSchema,
+) -> Result<SchemaBuilder, ValidationReport> {
+    schema.ensure_current_semantics()?;
+    let RootShape::Record(record) = schema.root_shape() else {
+        return Err(ValidationError::builder("derive.flattened_non_record")
+            .message("only a record has fields to flatten")
+            .build()
+            .into());
+    };
+    if let Some(field) = record
+        .properties()
+        .iter()
+        .find(|property| field_subtree_has_secret(property))
+    {
+        return Err(ValidationError::builder("derive.flattened_secret")
+            .param("field", field.key().as_str().to_owned())
+            .message(format!(
+                "`{}` holds a secret, and serde copies the values of a flattened struct into \
+                 memory that is not erased; keep the secret in a field of its own",
+                field.key()
+            ))
+            .build()
+            .into());
+    }
+    let around = around.properties(record.properties().iter().cloned());
+    Ok(record
+        .root_rules()
+        .iter()
+        .cloned()
+        .fold(around, SchemaBuilder::root_rule))
 }
 
 /// The text input of a member whose type is a text with rules of its own, such
