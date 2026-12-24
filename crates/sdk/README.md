@@ -247,7 +247,10 @@ admitted and booked per `Cost`. The closure classifies its answer once with
 an `OperationError` constructor (`throttled`, `throttled_key`, `unreachable`,
 `interrupted`, `rejected`, …) and the runtime derives the attempt's sent
 state, the rate limit's verdict, a journal's record and any re-attempt
-(within `max_attempts`) from it; a failed unit's `OperationError` says
+(within `max_attempts`) from it, and tells the resource whether its service
+still answers: enough silence in a row holds the next calls back
+(`ResiliencePolicy::recovery_gate`), and `interrupted(..).answered()` is not
+silence; a failed unit's `OperationError` says
 whether a retry is safe, and an attempt cannot be settled by hand
 (`attempt_settle_private`; `resource_call_classify` shows a classified call
 with the SDK alone). An `Operation` declares a `KEY` (unique within the resource) and is
@@ -301,7 +304,8 @@ not serialized). A keyed request's `idempotency_key(part)` is the developer
 part: the `Idempotency-Key` header carries the key the unit derives from it
 (the journal's, or a local base64url SHA-256 of resource, operation, version
 and part), not the part itself. Every exchange classifies its answer once
-(connect failure `unreachable`, lost connection or `5xx` `interrupted`, `429`
+(connect failure `unreachable`, lost connection or `5xx` `interrupted`, of
+which `502`, `503`, `504` and the like count as silence of the service, `429`
 `throttled`, `401` `credential_refused`, other `4xx` `rejected`); a `Request` runs through `cx.call`, so
 it is re-attempted only as that classification allows and a `Write` that may
 have been sent never is. `send` runs one exchange on an attempt a custom

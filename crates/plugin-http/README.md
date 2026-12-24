@@ -68,6 +68,13 @@ What an answer means:
 | Any other `4xx` that a repeat would not change | The node fails, or succeeds with `accept_rejections` |
 | `408`, `425`, `429`, `5xx`, no answer | The request is repeated where that is safe, then the node fails |
 
+When an API stops answering (no connection, a lost one, `502`, `503`, `504`),
+its resource does not go on asking for every node. After five such calls in a
+row the nodes wait, at most ten seconds, while one request at a time tries the
+API again; past that a node fails with "the service does not answer", and one
+with a retry policy runs again. The resource shows as `failed` with the reason
+`temporary` until the API answers.
+
 The record of a failed node says which it was, such as `404 Not Found` or
 `could not connect`. It never quotes the answer; for that, set
 `accept_rejections`.

@@ -96,7 +96,7 @@ runnable doctest on the `ClassifyError` re-export in `src/lib.rs`.
 | Bounded connection pooling | `RegistrationSpec { topology: Pooled::new(..), .. }` |
 | Shared retained runtime with owning leases | `RegistrationSpec { topology: Resident::new(..), .. }` |
 | Concurrency cap without a warm pool | `RegistrationSpec { topology: Bounded::capped(n) / exclusive() / unbounded(), .. }` |
-| Fast-fail during backend recovery | `RegistrationSpec::recovery_gate: Some(Arc<RecoveryGate>)` |
+| Calls held back while the backend is silent | On for every row; `ResiliencePolicy::recovery_gate` / `without_recovery_gate` in `Provider::resilience`, one gate for several rows with `RegistrationSpec::recovery_gate: Some(Arc<RecoveryGate>)` |
 | Config hot-reload (fingerprint-based) | Implement `ResourceConfig::fingerprint`; call `Manager::reload_config` |
 | Resolved-binding row separation | Build `SlotIdentity::from_bindings(…)` and acquire via `acquire_<topology>_for_identity`; authenticate and authorize the tenant at host admission |
 | Lifecycle event stream | `manager.subscribe_events()` → `Subscriber<ResourceEvent>` |
@@ -129,7 +129,7 @@ crates/resource/
 │   ├── metrics.rs          ResourceOpsMetrics, ResourceOpsSnapshot
 │   ├── release_queue.rs    ReleaseQueue — background async cleanup workers
 │   ├── reload.rs           ReloadOutcome (NoChange / SwappedImmediately)
-│   ├── recovery/           RecoveryGate, RecoveryTicket, RecoveryWaiter, GateState
+│   ├── recovery/           RecoveryGate, RecoveryGateConfig, RecoveryTicket, GateState
 │   ├── runtime/            per-topology runtimes + ManagedResource + framework RetainedStore owner
 │   ├── topology/           open Topology<R> contract + hook traits + public store capabilities
 │   ├── factory.rs          ResourceFactory / KindActivator — erased plugin-registration bridge
@@ -141,7 +141,7 @@ crates/resource/
     ├── credential-rotation.md rotate → slot swap → refresh/taint/revoke sequence
     ├── pooling.md             PoolConfig field reference, idle/warmup strategy guidance
     ├── events.md              ResourceEvent catalog
-    ├── recovery.md            RecoveryGate state machine
+    ├── recovery.md            what a row does when its service stops answering
     └── DESIGN.md              architecture / invariants / open questions (agent-oriented)
 ```
 
@@ -156,5 +156,5 @@ crates/resource/
 | [`credential-rotation.md`](credential-rotation.md) | The rotate → slot swap → refresh/taint/revoke sequence |
 | [`pooling.md`](pooling.md) | `PoolConfig` field reference, idle-selection and warmup strategy guidance |
 | [`events.md`](events.md) | `ResourceEvent` catalog + `subscribe_events` patterns |
-| [`recovery.md`](recovery.md) | `RecoveryGate` state machine |
+| [`recovery.md`](recovery.md) | What a row does when its service stops answering: the `RecoveryGate` |
 | [`DESIGN.md`](DESIGN.md) | Architecture, invariants, and open questions (agent-oriented) |

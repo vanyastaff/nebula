@@ -218,9 +218,10 @@
 //! | [`Provider::max_hold_duration`] | `None` (watchdog disabled) | HikariCP `leakDetectionThreshold` lineage: a lease held past this logs `ResourceEvent::HoldDeadlineExceeded` (with the acquiring execution/workflow/span ids) and bumps a `hold_deadline_exceeded` counter — diagnostic only, never force-releases. |
 //! | `PoolConfig::idle_timeout` | `Some(5 min)` | Evicts idle instances so a burst-sized pool shrinks back down between bursts. |
 //! | `PoolConfig::max_lifetime` | `Some(30 min)` | Forces periodic reconnect (picks up DNS/LB changes, bounds worst-case staleness); evicted with a small per-entry jitter band (`[0.95×, 1.0×]`, drawn once at creation) so a warmup cohort does not all expire on the same maintenance tick. |
-//! | `PoolConfig::min_size` (the pool's `warmup_target`) | `1` | The reaper's min-idle floor: after a maintenance sweep evicts idle entries below this, `refill_min_idle` tops the store back up (HikariCP `minimumIdle` lineage) — gated through the resource's `RecoveryGate` (if attached) so a flapping backend is not hammered by refill attempts. |
-//! | [`RecoveryGateConfig::max_attempts`] | `5` | Caps thundering-herd probe retries before requiring a manual `RecoveryGate::reset`. |
-//! | [`RecoveryGateConfig::base_backoff`] | `1 s` | Doubled per attempt (capped at 5 min), then equal-jittered (`[nominal/2, nominal]`) so a synchronized-failure cohort does not retry in lockstep. |
+//! | `PoolConfig::min_size` (the pool's `warmup_target`) | `1` | The reaper's min-idle floor: after a maintenance sweep evicts idle entries below this, `refill_min_idle` tops the store back up (HikariCP `minimumIdle` lineage) — not while the row's `RecoveryGate` is closed, so a silent backend is not hammered by refill attempts. |
+//! | [`RecoveryGateConfig::failures`] | `5` | Calls in a row that a service leaves unanswered before its row holds the next ones back. One answer starts the count again. Set per resource with [`rate_limit::ResiliencePolicy::recovery_gate`]. |
+//! | [`RecoveryGateConfig::base_backoff`] | `1 s` | Time to the first try of a silent service, doubled per failed try, then equal-jittered (`[nominal/2, nominal]`) so that many workers do not try in lockstep. |
+//! | [`RecoveryGateConfig::max_backoff`] | `10 s` | Longest time between two tries. Not longer than a call waits ([`recovery::MAX_GATE_WAIT`]), so that none fails when the service is back. |
 //! | `ShutdownConfig::drain_timeout` | `30 s` | Bounds how long [`Manager::graceful_shutdown`] waits for in-flight handles before applying [`DrainTimeoutPolicy`]. |
 //!
 //! Full field references: `crates/resource/docs/pooling.md` for the pool
@@ -405,9 +406,7 @@ pub use nebula_component::{Component, key_of, kind};
 pub use nebula_schema::{HasSchema, Schema, ValidSchema, impl_empty_has_schema};
 pub use options::AcquireOptions;
 pub use rate_limit::RateLimitProfile;
-pub use recovery::{
-    GateState, RecoveryGate, RecoveryGateConfig, RecoveryTicket, RecoveryWaiter, TryBeginError,
-};
+pub use recovery::{GateState, RecoveryGate, RecoveryGateConfig, RecoveryTicket, TryBeginError};
 pub use registry::{LookupOutcome, ManagedResourceView, Registry};
 pub use release_queue::ReleaseQueue;
 pub use reload::ReloadOutcome;

@@ -39,7 +39,8 @@ use nebula_metrics::{
         NEBULA_RESOURCE_ACQUIRE_ERROR_TOTAL, NEBULA_RESOURCE_ACQUIRE_TIMED_OUT_TOTAL,
         NEBULA_RESOURCE_ACQUIRE_TOTAL, NEBULA_RESOURCE_ACQUIRE_WAIT_DURATION_SECONDS,
         NEBULA_RESOURCE_ACQUIRE_WAITED_TOTAL, NEBULA_RESOURCE_CALL_ATTEMPTS_TOTAL,
-        NEBULA_RESOURCE_CALL_UNITS_SETTLED_TOTAL, NEBULA_RESOURCE_CREATE_TOTAL,
+        NEBULA_RESOURCE_CALL_UNITS_SETTLED_TOTAL, NEBULA_RESOURCE_CIRCUIT_BREAKER_CLOSED_TOTAL,
+        NEBULA_RESOURCE_CIRCUIT_BREAKER_OPENED_TOTAL, NEBULA_RESOURCE_CREATE_TOTAL,
         NEBULA_RESOURCE_CREDENTIAL_REVOKE_ATTEMPTS_TOTAL,
         NEBULA_RESOURCE_CREDENTIAL_REVOKE_OBSERVATIONS_TOTAL,
         NEBULA_RESOURCE_CREDENTIAL_ROTATION_ATTEMPTS_TOTAL,
@@ -187,6 +188,9 @@ pub struct ResourceOpsMetrics {
     sessions_unknown: Counter,
     sessions_open_failed: Counter,
     sessions_abandoned: Counter,
+    /// Recovery gates that closed, and that stopped holding calls back.
+    pauses_started: Counter,
+    pauses_ended: Counter,
 }
 
 /// How a single per-slot dispatch resolved.
@@ -421,6 +425,8 @@ impl ResourceOpsMetrics {
                 NEBULA_RESOURCE_SESSIONS_TOTAL,
                 &outcome_label(registry, session_outcome::ABANDONED),
             )?,
+            pauses_started: registry.counter(NEBULA_RESOURCE_CIRCUIT_BREAKER_OPENED_TOTAL)?,
+            pauses_ended: registry.counter(NEBULA_RESOURCE_CIRCUIT_BREAKER_CLOSED_TOTAL)?,
         })
     }
 
@@ -431,6 +437,15 @@ impl ResourceOpsMetrics {
             self.row_checkouts_created.inc();
         } else {
             self.row_checkouts_idle.inc();
+        }
+    }
+
+    /// Records that a recovery gate began to hold calls back, or stopped.
+    pub(crate) fn record_pause(&self, started: bool) {
+        if started {
+            self.pauses_started.inc();
+        } else {
+            self.pauses_ended.inc();
         }
     }
 
@@ -631,6 +646,8 @@ impl ResourceOpsMetrics {
                 open_failed: self.sessions_open_failed.get(),
                 abandoned: self.sessions_abandoned.get(),
             },
+            pauses_started: self.pauses_started.get(),
+            pauses_ended: self.pauses_ended.get(),
         }
     }
 
@@ -811,6 +828,12 @@ pub struct ResourceOpsSnapshot {
     pub row_checkouts: RowCheckoutsSnapshot,
     /// Managed sessions by how they ended. See [`SessionsSnapshot`].
     pub sessions: SessionsSnapshot,
+    /// Times a [`RecoveryGate`](crate::RecoveryGate) began to hold calls back
+    /// from a service that does not answer.
+    pub pauses_started: u64,
+    /// Times one stopped: the service answered, or the resource is gone.
+    /// `pauses_started - pauses_ended` hold calls back now.
+    pub pauses_ended: u64,
 }
 
 /// Snapshot of the `created`-labeled series of the managed row checkout

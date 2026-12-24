@@ -2280,6 +2280,75 @@ async fn new_material_that_does_not_resolve_fails_the_turn(
 
 // ── Reported status ────────────────────────────────────────────────────────
 
+/// One call of the service behind a row, which answers it or not.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Call {
+    answered: bool,
+}
+
+impl nebula_resource::Operation<Plain> for Call {
+    type Output = ();
+    const KEY: &'static str = "activation.call";
+    const EFFECT: nebula_resource::call::Effect = nebula_resource::call::Effect::Read;
+
+    async fn run(
+        self,
+        cx: &mut nebula_resource::OperationCx<'_, Plain>,
+    ) -> Result<(), nebula_resource::OperationError> {
+        let answered = self.answered;
+        cx.call(nebula_resource::call::Cost::ONE, async move |_, ()| {
+            if answered {
+                Ok(())
+            } else {
+                Err(nebula_resource::OperationError::unreachable(
+                    "could not connect",
+                ))
+            }
+        })
+        .await
+    }
+}
+
+/// A stored row needs no setting for it: when its service stops answering, it
+/// holds its calls back and the status says so, until a call is answered.
+#[tokio::test(start_paused = true)]
+async fn a_row_whose_service_is_silent_is_reported_failed() {
+    let fixture = Fixture::new();
+    let (resource_id, key) = fixture.store_row("activation.plain", "a", &[]).await;
+    let activated = fixture.activate(resource_id, &key).await.unwrap();
+    let workspace = WorkspaceId::parse(&fixture.scope.workspace_id).expect("workspace id");
+    let ctx = ResourceContext::minimal(
+        nebula_core::scope::Scope {
+            workspace_id: Some(workspace),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+    );
+    let row = fixture
+        .manager
+        .handle_for_identity::<Plain>(&ctx, &activated.slot_identity)
+        .expect("the row is registered");
+
+    for _ in 0..5 {
+        assert_eq!(recorded_failure(&fixture), None);
+        row.submit(Call { answered: false })
+            .await
+            .expect_err("nobody answers");
+    }
+    let failure = recorded_failure(&fixture).expect("the status says why");
+    assert_eq!(failure.reason().as_str(), "temporary");
+    assert!(failure.message().starts_with("the service did not answer"));
+
+    // Another run that binds the row changes nothing about it.
+    fixture.activate(resource_id, &key).await.unwrap();
+    assert_eq!(recorded_failure(&fixture), Some(failure));
+
+    row.submit(Call { answered: true })
+        .await
+        .expect("answered after a short wait");
+    assert_eq!(recorded_failure(&fixture), None);
+}
+
 /// `(phase, healthy, accepting)` this worker publishes for its only row.
 #[cfg(feature = "rotation")]
 fn reported(fixture: &Fixture) -> (&'static str, bool, bool) {

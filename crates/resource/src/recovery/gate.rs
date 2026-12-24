@@ -1,42 +1,77 @@
-//! CAS-based state machine preventing thundering herd on dead backends.
+//! The gate that keeps callers off a service that does not answer.
 //!
-//! [`RecoveryGate`] serializes recovery attempts so that only one caller
-//! at a time performs the expensive probe. Other callers either wait for
-//! notification or receive an error with a retry-at hint.
+//! Every registry row has one, unless its author opted out
+//! ([`ResiliencePolicy::without_recovery_gate`](crate::rate_limit::ResiliencePolicy::without_recovery_gate)).
+//! It hears how each provider call and each failed checkout of the row ended.
+//! After [`failures`](RecoveryGateConfig::failures) of them in a row without an
+//! answer it closes: callers wait, and one of them at a time tries the service
+//! again, after a backoff that doubles up to
+//! [`max_backoff`](RecoveryGateConfig::max_backoff). The first answer opens it.
 //!
 //! # State machine
 //!
 //! ```text
-//! Idle ──try_begin──▶ InProgress ──resolve──▶ Idle
-//!  ▲                       │
-//!  │                  fail_transient
-//!  │                       │
-//!  │                       ▼
-//!  └──(retry_at expired)── Failed ──fail_permanent──▶ PermanentlyFailed
+//!        failures in a row               backoff over
+//! Idle ────────────────────▶ Failed ────────────────────▶ InProgress
+//!  ▲                           ▲                              │
+//!  │                           └────── the probe failed ──────┤
+//!  └─────────────────── the service answered ─────────────────┘
 //! ```
+//!
+//! A caller waits for a closed gate only for a moment ([`MAX_GATE_WAIT`]), so a
+//! short outage delays it and a long one fails it at once, with the time of the
+//! next try. A gate never gives up on a service: nobody would be there to
+//! reset it.
 
 use std::{
-    sync::{Arc, OnceLock},
+    num::NonZeroU32,
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use arc_swap::ArcSwap;
 use nebula_core::ResourceKey;
 use nebula_eventbus::EventBus;
 use tokio::sync::Notify;
 
-use crate::events::ResourceEvent;
+use crate::{
+    deadline::{UNBOUNDED_HORIZON, deadline_after},
+    events::ResourceEvent,
+    metrics::ResourceOpsMetrics,
+};
 
-/// Maximum backoff cap (5 minutes).
-const MAX_BACKOFF: Duration = Duration::from_mins(5);
+/// Longest time a caller waits for a closed gate, within its own deadline.
+///
+/// Long enough to sit out a restart of the service, and short enough that the
+/// callers of a dead one do not take up the places of others.
+pub const MAX_GATE_WAIT: Duration = Duration::from_secs(10);
 
-/// Wiring that lets a gate emit [`ResourceEvent::RecoveryGateChanged`] on
-/// every state transition. Attached once by the manager at registration time
-/// (see [`RecoveryGate::set_event_sink`]).
+/// Silence shorter than this says nothing about the service when it is the
+/// caller's own deadline that ended the call: it may only be slow.
+pub(crate) const MIN_SILENCE: Duration = Duration::from_secs(5);
+
+/// What a caller refused by a closed gate is told, on the record of its node
+/// too.
+pub(crate) const PAUSED: &str = "the service does not answer; calls to it are paused until it does";
+
+/// Where a gate reports its transitions: [`ResourceEvent::RecoveryGateChanged`]
+/// for each, and a count of the pauses. Attached once by the manager at
+/// registration time (see [`RecoveryGate::report_to`]).
 #[derive(Debug)]
-struct EventSink {
-    bus: Arc<EventBus<ResourceEvent>>,
-    key: ResourceKey,
+pub(crate) struct GateReports {
+    pub(crate) bus: Arc<EventBus<ResourceEvent>>,
+    pub(crate) key: ResourceKey,
+    pub(crate) metrics: Option<ResourceOpsMetrics>,
+}
+
+impl GateReports {
+    fn count_pause(&self, started: bool) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_pause(started);
+        }
+    }
 }
 
 /// Returns a short, redacted label for a gate state — used as the `state`
@@ -50,7 +85,6 @@ fn gate_state_label(state: &GateState) -> String {
         GateState::Idle => "idle".to_string(),
         GateState::InProgress { attempt } => format!("in_progress(attempt={attempt})"),
         GateState::Failed { attempt, .. } => format!("failed(attempt={attempt})"),
-        GateState::PermanentlyFailed { .. } => "permanently_failed".to_string(),
     }
 }
 
@@ -58,14 +92,14 @@ fn gate_state_label(state: &GateState) -> String {
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum GateState {
-    /// No recovery in progress; the backend is presumed healthy or untested.
+    /// Open: the service is presumed healthy, and nobody is held back.
     Idle,
-    /// A recovery attempt is underway.
+    /// Closed while one caller tries the service.
     InProgress {
         /// Which attempt number this is (1-based).
         attempt: u32,
     },
-    /// The last attempt failed transiently; retry allowed after `retry_at`.
+    /// Closed: the last attempt failed, the next may begin at `retry_at`.
     Failed {
         /// Human-readable failure reason.
         message: String,
@@ -74,28 +108,34 @@ pub enum GateState {
         /// How many attempts have been made so far.
         attempt: u32,
     },
-    /// The backend is permanently broken; no further recovery attempts.
-    PermanentlyFailed {
-        /// Human-readable failure reason.
-        message: String,
-    },
 }
 
 /// Configuration for a [`RecoveryGate`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryGateConfig {
-    /// Maximum recovery attempts before requiring manual reset.
-    pub max_attempts: u32,
-    /// Base backoff duration (doubled each attempt).
+    /// Failures in a row, without an answer of the service between them, that
+    /// close the gate.
+    pub failures: NonZeroU32,
+    /// How long the gate stays closed first (doubled each attempt).
     pub base_backoff: Duration,
+    /// Longest time between two attempts. Not longer than [`MAX_GATE_WAIT`],
+    /// a caller that comes when the service is back waits for the attempt that
+    /// finds out. Longer, it may be refused once more.
+    pub max_backoff: Duration,
+}
+
+impl RecoveryGateConfig {
+    /// Five failures, then one second up to [`MAX_GATE_WAIT`].
+    pub const DEFAULT: Self = Self {
+        failures: NonZeroU32::new(5).unwrap(),
+        base_backoff: Duration::from_secs(1),
+        max_backoff: MAX_GATE_WAIT,
+    };
 }
 
 impl Default for RecoveryGateConfig {
     fn default() -> Self {
-        Self {
-            max_attempts: 5,
-            base_backoff: Duration::from_secs(1),
-        }
+        Self::DEFAULT
     }
 }
 
@@ -103,90 +143,62 @@ impl Default for RecoveryGateConfig {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TryBeginError {
-    /// Another caller is already recovering; wait on the [`RecoveryWaiter`].
-    AlreadyInProgress(RecoveryWaiter),
+    /// Another caller is already trying the service.
+    AlreadyInProgress {
+        /// Which attempt number that is (1-based).
+        attempt: u32,
+    },
     /// The gate is in [`GateState::Failed`] and the backoff has not expired.
     RetryLater {
         /// When the next attempt is allowed.
         retry_at: Instant,
-    },
-    /// The gate is permanently failed — no recovery possible without reset.
-    PermanentlyFailed {
-        /// The failure message.
-        message: String,
     },
 }
 
 /// RAII ticket granting exclusive recovery rights.
 ///
 /// If dropped without calling [`resolve`](RecoveryTicket::resolve) or
-/// [`fail_transient`](RecoveryTicket::fail_transient) /
-/// [`fail_permanent`](RecoveryTicket::fail_permanent), the gate
-/// automatically transitions to [`GateState::Failed`] with a backoff.
+/// [`fail_transient`](RecoveryTicket::fail_transient), the gate automatically
+/// transitions to [`GateState::Failed`] with a backoff.
 #[must_use = "dropping a RecoveryTicket without resolve/fail triggers auto-fail"]
 pub struct RecoveryTicket {
-    gate: Arc<RecoveryGateInner>,
+    gate: Arc<Inner>,
+    /// Which ticket of the gate this is: a gate that was reset meanwhile no
+    /// longer knows it.
+    number: u64,
     attempt: u32,
-    consumed: bool,
+    /// What failed before this attempt.
+    previous: Arc<str>,
 }
 
 impl std::fmt::Debug for RecoveryTicket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecoveryTicket")
             .field("attempt", &self.attempt)
-            .field("consumed", &self.consumed)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl RecoveryTicket {
     /// Marks the recovery as successful, returning the gate to
     /// [`GateState::Idle`] and waking all waiters.
-    pub fn resolve(mut self) {
-        self.consumed = true;
-        let next = Arc::new(GateState::Idle);
-        // Store BEFORE emit so a subscriber that reacts to the event and
-        // immediately reads `gate.state()` observes the new state, not
-        // the old one. Matches the emit-after-CAS ordering used in
-        // `try_begin` / `try_begin_from_failed` / `cas_to_permanently_failed`.
-        self.gate.state.store(Arc::clone(&next));
-        self.gate.emit_state(&next);
-        self.gate.notify.notify_waiters();
+    pub fn resolve(self) {
+        self.gate.end(self.number, End::Answered);
     }
 
-    /// Marks the recovery as transiently failed with exponential backoff.
+    /// Marks the recovery as failed with exponential backoff.
     ///
     /// The imposed delay is the jittered nominal backoff — uniform in
     /// `[backoff/2, backoff]` (equal jitter, spread `0.5`, internal
     /// `EQUAL_JITTER_SPREAD`), so a fleet of gates failing at the same
     /// instant does not re-line up on the same retry tick.
-    pub fn fail_transient(mut self, message: impl Into<String>) {
-        self.consumed = true;
-        let backoff = crate::jitter::apply_jitter(
-            compute_backoff(self.gate.base_backoff, self.attempt),
-            EQUAL_JITTER_SPREAD,
-        );
-        let next = Arc::new(GateState::Failed {
-            message: message.into(),
-            retry_at: Instant::now() + backoff,
-            attempt: self.attempt,
-        });
-        // Store-then-emit ordering: see `resolve` for the rationale.
-        self.gate.state.store(Arc::clone(&next));
-        self.gate.emit_state(&next);
-        self.gate.notify.notify_waiters();
+    pub fn fail_transient(self, message: impl Into<String>) {
+        self.gate.end(self.number, End::Failed(&message.into()));
     }
 
-    /// Marks the recovery as permanently failed — no further attempts.
-    pub fn fail_permanent(mut self, message: impl Into<String>) {
-        self.consumed = true;
-        let next = Arc::new(GateState::PermanentlyFailed {
-            message: message.into(),
-        });
-        // Store-then-emit ordering: see `resolve` for the rationale.
-        self.gate.state.store(Arc::clone(&next));
-        self.gate.emit_state(&next);
-        self.gate.notify.notify_waiters();
+    /// Gives the attempt back untried: whoever comes next may take it at once.
+    fn give_back(self) {
+        self.gate.end(self.number, End::Untried(&self.previous));
     }
 
     /// Returns the current attempt number (1-based).
@@ -197,137 +209,353 @@ impl RecoveryTicket {
 
 impl Drop for RecoveryTicket {
     fn drop(&mut self) {
-        if !self.consumed {
-            let backoff = crate::jitter::apply_jitter(
-                compute_backoff(self.gate.base_backoff, self.attempt),
-                EQUAL_JITTER_SPREAD,
-            );
-            let next = Arc::new(GateState::Failed {
-                message: "recovery ticket dropped without resolution".into(),
-                retry_at: Instant::now() + backoff,
-                attempt: self.attempt,
-            });
-            // Store-then-emit ordering: see `RecoveryTicket::resolve` for
-            // the rationale (subscribers must observe the new state when
-            // they react to the event).
-            self.gate.state.store(Arc::clone(&next));
-            self.gate.emit_state(&next);
-            self.gate.notify.notify_waiters();
-        }
+        // Nothing to do for a ticket that ended: the gate has moved on.
+        self.gate.end(
+            self.number,
+            End::Failed("recovery ticket dropped without resolution"),
+        );
     }
 }
 
-/// Handle returned when another caller already holds the recovery ticket.
+/// How the attempt of a ticket ended.
+enum End<'a> {
+    Answered,
+    Failed(&'a str),
+    /// Not made; what failed before it still stands.
+    Untried(&'a Arc<str>),
+}
+
+/// What the end of one provider call says about the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Health {
+    /// It answered, whatever the answer was.
+    Answered,
+    /// It did not answer, for the reason given.
+    Down(&'static str),
+    /// The call was made, and nobody said how it went.
+    Unknown,
+}
+
+/// One caller that a gate let through, until its call has ended.
 ///
-/// Call [`wait`](RecoveryWaiter::wait) to block until the gate changes state.
-#[derive(Debug)]
-pub struct RecoveryWaiter {
-    gate: Arc<RecoveryGateInner>,
+/// Dropped unsettled, it says nothing about the service: the call was not made,
+/// or was given up early. If it held the attempt of a closed gate, that goes
+/// back for the next caller.
+#[must_use = "settle the pass with how the call ended"]
+pub(crate) struct Pass {
+    /// `None` for a row without a gate.
+    gate: Option<Arc<Inner>>,
+    started: Instant,
+    /// Boxed: a unit carries its pass across every wait, and few hold a ticket.
+    ticket: Option<Box<RecoveryTicket>>,
 }
 
-impl RecoveryWaiter {
-    /// Waits for the gate to leave [`GateState::InProgress`], then returns
-    /// the new state.
-    ///
-    /// # Why this is lost-wakeup free without `enable()`
-    ///
-    /// The `Notified` future is constructed **before** the `state` snapshot
-    /// is loaded, and every gate notifier wakes waiters with
-    /// [`Notify::notify_waiters`] — never `notify_one` — paired with the
-    /// `ArcSwap` state store at the same site (see [`RecoveryTicket::resolve`]
-    /// / [`fail_transient`](RecoveryTicket::fail_transient) /
-    /// [`fail_permanent`](RecoveryTicket::fail_permanent), the ticket `Drop`,
-    /// [`RecoveryGate::reset`], and the max-attempts transition).
-    ///
-    /// Tokio's documented `notify_waiters` contract: `Notify::notified()`
-    /// captures the current `notify_waiters` invocation count at the moment
-    /// the future is *created*. A `notify_waiters()` call that lands after
-    /// the future is created but before its first poll therefore advances
-    /// that count and is delivered on the first poll — no prior poll and no
-    /// `Notified::enable()` is required. So in the loop body, if a notifier
-    /// fires in the window between `notified()` construction and the `.await`,
-    /// either the freshly stored non-`InProgress` state is observed by the
-    /// `load()` below (and we return immediately) or the captured-by-count
-    /// notification satisfies the `.await` on first poll. No wakeup is lost
-    /// and no spin is needed.
-    ///
-    /// This is distinct from the drain wait in `manager::shutdown`
-    /// (`wait_for_tracker_drain`), which *does* need
-    /// `Notified::enable()`: that loop re-reads an **external `AtomicU64`**
-    /// the `Notify` does not gate, between waiter registration and the
-    /// `.await`. `enable()` registers the waiter synchronously *before* that
-    /// external re-check so a `notify_waiters()` firing in that gap is not
-    /// missed. Here there is no separate post-registration value to re-read —
-    /// the state transition and its `notify_waiters()` are captured by the
-    /// creation-time count on the very `Notify` this future listens on — so
-    /// the synchronous pre-registration `enable()` provides is unnecessary.
-    /// Switching any notifier to `notify_one`, or loading the state before
-    /// constructing the `Notified` future, would reintroduce a lost-wakeup
-    /// window; the `#[cfg(test)]` correctness-pin below guards that ordering.
-    ///
-    /// # Cancel safety
-    ///
-    /// This method is cancel safe. It performs no mutation — it only
-    /// observes gate state and waits on a notification. If the future is
-    /// dropped, no wakeup or state transition is lost; a subsequent call
-    /// re-observes the gate correctly.
-    pub async fn wait(&self) -> GateState {
-        loop {
-            // Register notification BEFORE checking state to avoid missing
-            // a notify that fires between the state check and the await.
-            let notified = self.gate.notify.notified();
-            let snap = self.gate.state.load();
-            if !matches!(**snap, GateState::InProgress { .. }) {
-                return (**snap).clone();
-            }
-            notified.await;
+impl Pass {
+    fn new(gate: Option<Arc<Inner>>, ticket: Option<RecoveryTicket>) -> Self {
+        Self {
+            gate,
+            started: now(),
+            ticket: ticket.map(Box::new),
         }
     }
+
+    /// The pass of a row without a gate.
+    pub(crate) fn ungated() -> Self {
+        Self::new(None, None)
+    }
+
+    /// The attempt this caller makes for everybody, if the gate is closed: its
+    /// number, how long the gate stays closed if it fails, and what failed
+    /// before.
+    pub(crate) fn probe(&self) -> Option<(u32, Duration, &str)> {
+        let (gate, ticket) = (self.gate.as_ref()?, self.ticket.as_ref()?);
+        Some((
+            ticket.attempt,
+            gate.config.nominal_backoff(ticket.attempt),
+            &ticket.previous,
+        ))
+    }
+
+    /// Whether this caller makes the attempt for everybody.
+    pub(crate) fn tries(&self) -> bool {
+        self.ticket.is_some()
+    }
+
+    /// Whether the attempt this caller makes for everybody has to run on an
+    /// instance built for it.
+    ///
+    /// Every other attempt does, beginning with the first. The instances from
+    /// before the outage may all be dead, and each would cost one more backoff.
+    /// But a service may also refuse new connections while the ones it has
+    /// work, so the attempt after that takes what there is.
+    pub(crate) fn wants_new_instance(&self) -> bool {
+        self.ticket
+            .as_ref()
+            .is_some_and(|ticket| ticket.attempt.is_multiple_of(2))
+    }
+
+    /// Whether the caller may still go on: the gate did not close while it
+    /// waited for something else, or it holds the attempt.
+    pub(crate) fn holds(&self) -> bool {
+        self.tries() || self.gate.as_ref().is_none_or(|gate| gate.is_open())
+    }
+
+    /// The call begins at `now`.
+    pub(crate) fn start(&mut self, now: Instant) {
+        self.started = now;
+    }
+
+    /// The call ended as `health` says.
+    pub(crate) fn settle(mut self, health: Health) {
+        match health {
+            Health::Down(message) => self.fail(message),
+            Health::Answered => self.answered(),
+            // Nobody can tell whether the service was reached: a closed gate
+            // opens, or the callers of a resource that never says more would
+            // go one at a time for good.
+            Health::Unknown => {
+                if let Some(ticket) = self.ticket.take() {
+                    ticket.resolve();
+                }
+            },
+        }
+    }
+
+    /// The service did not answer.
+    pub(crate) fn fail(mut self, message: &str) {
+        match (self.ticket.take(), &self.gate) {
+            (Some(ticket), _) => ticket.fail_transient(message),
+            (None, Some(gate)) => gate.failed(self.started, message),
+            (None, None) => {},
+        }
+    }
+
+    fn answered(&mut self) {
+        match (self.ticket.take(), &self.gate) {
+            (Some(ticket), _) => ticket.resolve(),
+            (None, Some(gate)) => gate.answered(),
+            (None, None) => {},
+        }
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket.take() {
+            ticket.give_back();
+        }
+    }
+}
+
+impl std::fmt::Debug for Pass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pass")
+            .field("gated", &self.gate.is_some())
+            .field("ticket", &self.ticket)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The phase of a gate.
+enum Phase {
+    Open,
+    Closed {
+        retry_at: Instant,
+        attempt: u32,
+        message: Arc<str>,
+    },
+    Probing {
+        attempt: u32,
+        /// The number of the ticket that may end it.
+        ticket: u64,
+    },
+}
+
+impl Phase {
+    fn state(&self) -> GateState {
+        match self {
+            Self::Open => GateState::Idle,
+            Self::Closed {
+                retry_at,
+                attempt,
+                message,
+            } => GateState::Failed {
+                message: message.to_string(),
+                retry_at: *retry_at,
+                attempt: *attempt,
+            },
+            Self::Probing { attempt, .. } => GateState::InProgress { attempt: *attempt },
+        }
+    }
+}
+
+struct Core {
+    phase: Phase,
+    /// Failures since the last answer, while the gate is open.
+    failures: u32,
+    /// When the gate opened last. What a call that began before then says is
+    /// about the outage that is over.
+    opened_at: Option<Instant>,
+    /// Tickets given out so far.
+    tickets: u64,
 }
 
 /// Shared interior of [`RecoveryGate`].
-struct RecoveryGateInner {
-    state: ArcSwap<GateState>,
-    notify: Notify,
-    max_attempts: u32,
-    base_backoff: Duration,
-    /// Optional event sink attached once via [`RecoveryGate::set_event_sink`].
-    /// `OnceLock` so the gate can be constructed before its owning manager
-    /// (engine registrar, scoped registries) and wired up later without
-    /// disturbing live waiters.
-    event_sink: OnceLock<EventSink>,
+struct Inner {
+    core: Mutex<Core>,
+    /// The gate is open and has no failure to count, so an answer has nothing
+    /// to change: the path of every call of a healthy service.
+    calm: AtomicBool,
+    changed: Notify,
+    config: RecoveryGateConfig,
+    /// Attached once via [`RecoveryGate::report_to`]. `OnceLock` so the gate
+    /// can be constructed before its owning manager (engine registrar, scoped
+    /// registries) and wired up later without disturbing live waiters.
+    reports: OnceLock<GateReports>,
 }
 
-impl RecoveryGateInner {
-    /// Best-effort emit of [`ResourceEvent::RecoveryGateChanged`] for the
-    /// new state. The `EventBus` `PublishOutcome` is intentionally discarded
-    /// when no subscribers are attached — same fail-open contract as every
-    /// other event-emit site in the manager.
-    fn emit_state(&self, new_state: &GateState) {
-        if let Some(sink) = self.event_sink.get() {
-            let _ = sink.bus.emit(ResourceEvent::RecoveryGateChanged {
-                key: sink.key.clone(),
-                state: gate_state_label(new_state),
+impl Inner {
+    fn core(&self) -> MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_open(&self) -> bool {
+        self.calm.load(Ordering::Acquire) || matches!(self.core().phase, Phase::Open)
+    }
+
+    /// Moves to `next`, tells the subscribers and wakes the waiters.
+    ///
+    /// Published under the lock, so events arrive in the order of the states
+    /// and a subscriber that reads the gate never sees an older one.
+    fn enter(&self, core: &mut Core, next: Phase) {
+        let opens = matches!(next, Phase::Open);
+        if opens {
+            core.failures = 0;
+            core.opened_at = Some(now());
+        }
+        self.calm.store(opens, Ordering::Release);
+        let was_open = matches!(core.phase, Phase::Open);
+        core.phase = next;
+        if let Some(reports) = self.reports.get() {
+            if was_open != opens {
+                reports.count_pause(was_open);
+            }
+            let _ = reports.bus.emit(ResourceEvent::RecoveryGateChanged {
+                key: reports.key.clone(),
+                state: gate_state_label(&core.phase.state()),
             });
+        }
+        self.changed.notify_waiters();
+    }
+
+    /// Ends the attempt of ticket `number`, if it is still the current one.
+    fn end(&self, number: u64, end: End<'_>) {
+        let mut core = self.core();
+        let attempt = match core.phase {
+            Phase::Probing { attempt, ticket } if ticket == number => attempt,
+            _ => return,
+        };
+        match end {
+            End::Answered => {
+                self.enter(&mut core, Phase::Open);
+                drop(core);
+                tracing::info!(
+                    resource.key = self.key(),
+                    attempt,
+                    "the service answers again; calls go on"
+                );
+            },
+            End::Failed(message) => self.close(&mut core, attempt, message),
+            End::Untried(previous) => self.enter(
+                &mut core,
+                Phase::Closed {
+                    retry_at: now(),
+                    attempt: attempt.saturating_sub(1).max(1),
+                    message: Arc::clone(previous),
+                },
+            ),
+        }
+    }
+
+    /// The `attempt`-th try failed: closed until the next is due.
+    fn close(&self, core: &mut Core, attempt: u32, message: &str) {
+        let backoff =
+            crate::jitter::apply_jitter(self.config.nominal_backoff(attempt), EQUAL_JITTER_SPREAD);
+        self.enter(
+            core,
+            Phase::Closed {
+                retry_at: deadline_after(now(), backoff, UNBOUNDED_HORIZON),
+                attempt,
+                message: message.into(),
+            },
+        );
+    }
+
+    /// A call that began at `started` got no answer.
+    fn failed(&self, started: Instant, message: &str) {
+        let mut core = self.core();
+        let stale = core.opened_at.is_some_and(|opened| started < opened);
+        if stale || !matches!(core.phase, Phase::Open) {
+            return;
+        }
+        self.calm.store(false, Ordering::Release);
+        core.failures = core.failures.saturating_add(1);
+        if core.failures < self.config.failures.get() {
+            return;
+        }
+        self.close(&mut core, 1, message);
+        drop(core);
+        tracing::warn!(
+            resource.key = self.key(),
+            failures = self.config.failures,
+            "the service does not answer; calls wait while one at a time tries it"
+        );
+    }
+
+    /// A call was answered.
+    fn answered(&self) {
+        if self.calm.load(Ordering::Acquire) {
+            return;
+        }
+        let mut core = self.core();
+        // A closed gate opens through its attempt only: an answer to a call
+        // from before says little about the next one.
+        if matches!(core.phase, Phase::Open) {
+            core.failures = 0;
+            self.calm.store(true, Ordering::Release);
+        }
+    }
+
+    fn key(&self) -> &str {
+        self.reports
+            .get()
+            .map_or("", |reports| reports.key.as_str())
+    }
+}
+
+impl Drop for Inner {
+    /// A resource that is gone holds nothing back, so its pause is over.
+    fn drop(&mut self) {
+        if let Some(reports) = self.reports.get()
+            && !matches!(self.core().phase, Phase::Open)
+        {
+            reports.count_pause(false);
         }
     }
 }
 
-impl std::fmt::Debug for RecoveryGateInner {
+impl std::fmt::Debug for Inner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RecoveryGateInner")
-            .field("state", &*self.state.load())
-            .field("max_attempts", &self.max_attempts)
-            .field("base_backoff", &self.base_backoff)
-            .field("event_sink_wired", &self.event_sink.get().is_some())
-            .finish()
+        f.debug_struct("Inner")
+            .field("state", &self.core().phase.state())
+            .field("config", &self.config)
+            .field("reports_wired", &self.reports.get().is_some())
+            .finish_non_exhaustive()
     }
 }
 
-/// CAS-based recovery gate preventing thundering herd.
-///
-/// Only one caller at a time can perform recovery; others wait or receive
-/// a retry-at hint.
+/// Keeps callers off a service that does not answer; see the
+/// [module docs](self).
 ///
 /// # Examples
 ///
@@ -344,46 +572,36 @@ impl std::fmt::Debug for RecoveryGateInner {
 /// ```
 #[derive(Debug, Clone)]
 pub struct RecoveryGate {
-    inner: Arc<RecoveryGateInner>,
+    inner: Arc<Inner>,
 }
 
 impl RecoveryGate {
     /// Creates a new gate in [`GateState::Idle`].
     pub fn new(config: RecoveryGateConfig) -> Self {
         Self {
-            inner: Arc::new(RecoveryGateInner {
-                state: ArcSwap::from_pointee(GateState::Idle),
-                notify: Notify::new(),
-                max_attempts: config.max_attempts,
-                base_backoff: config.base_backoff,
-                event_sink: OnceLock::new(),
+            inner: Arc::new(Inner {
+                core: Mutex::new(Core {
+                    phase: Phase::Open,
+                    failures: 0,
+                    opened_at: None,
+                    tickets: 0,
+                }),
+                calm: AtomicBool::new(true),
+                changed: Notify::new(),
+                config,
+                reports: OnceLock::new(),
             }),
         }
     }
 
-    /// Returns the base backoff this gate uses to compute attempt delays.
-    /// Used by the manager's acquire pipeline to publish the expected
-    /// post-failure backoff in [`ResourceEvent::RetryAttempt`].
-    pub fn base_backoff(&self) -> Duration {
-        self.inner.base_backoff
+    /// The configuration the gate was built with.
+    #[must_use]
+    pub fn config(&self) -> RecoveryGateConfig {
+        self.inner.config
     }
 
-    /// Returns the **nominal** backoff that would be imposed if the attempt
-    /// with the given 1-based index were to fail transiently. Mirrors the
-    /// internal `compute_backoff` formula (`base * 2^(attempt - 1)`, capped
-    /// at 5 minutes) so callers can publish a truthful expected delay in
-    /// [`ResourceEvent::RetryAttempt`] without reimplementing the math.
-    ///
-    /// The delay actually imposed on failure is this value with equal
-    /// jitter applied (uniform in `[nominal/2, nominal]` — internal
-    /// `EQUAL_JITTER_SPREAD` via `crate::jitter::apply_jitter`), so the
-    /// published figure is the upper bound of the real retry window.
-    pub fn backoff_for_attempt(&self, attempt: u32) -> Duration {
-        compute_backoff(self.inner.base_backoff, attempt)
-    }
-
-    /// Attaches an event sink so subsequent state transitions emit
-    /// [`ResourceEvent::RecoveryGateChanged`]. Wired by
+    /// Reports subsequent state transitions as
+    /// [`ResourceEvent::RecoveryGateChanged`] and counts the pauses. Wired by
     /// [`Manager::register`](crate::Manager::register) at registration
     /// time; not part of the public crate surface — the
     /// `Arc<EventBus<ResourceEvent>>` is an internal transport detail the
@@ -396,169 +614,172 @@ impl RecoveryGate {
     /// **A shared gate reports under one key.** Resources on one backend may
     /// share a gate; every transition then carries the key of the resource
     /// registered first.
-    pub(crate) fn set_event_sink(&self, bus: Arc<EventBus<ResourceEvent>>, key: ResourceKey) {
+    pub(crate) fn report_to(&self, reports: GateReports) {
+        let core = self.inner.core();
         // OnceLock::set returns Err on second call — we treat that as
         // a no-op rather than a programming error, since the manager
         // may re-register a resource that already had a gate wired.
-        let _ = self.inner.event_sink.set(EventSink { bus, key });
+        if self.inner.reports.set(reports).is_ok()
+            && !matches!(core.phase, Phase::Open)
+            && let Some(reports) = self.inner.reports.get()
+        {
+            reports.count_pause(true);
+        }
     }
 
     /// Attempts to begin a recovery.
     ///
+    /// Callers of a resource never do this themselves: the manager begins one
+    /// for them. It is here for a host that learns of an outage elsewhere.
+    ///
     /// # Errors
     ///
-    /// Returns [`TryBeginError::AlreadyInProgress`] with a waiter if another
-    /// caller already holds the ticket, [`TryBeginError::RetryLater`] if the
-    /// backoff has not expired, or [`TryBeginError::PermanentlyFailed`] if
-    /// the gate is permanently failed.
+    /// Returns [`TryBeginError::AlreadyInProgress`] if another caller already
+    /// holds the ticket, and [`TryBeginError::RetryLater`] if the backoff has
+    /// not expired.
     pub fn try_begin(&self) -> Result<RecoveryTicket, TryBeginError> {
-        loop {
-            let current = self.inner.state.load();
-            match &**current {
-                GateState::Idle => {
-                    let next_state = GateState::InProgress { attempt: 1 };
-                    let next = Arc::new(next_state);
-                    let prev = self
-                        .inner
-                        .state
-                        .compare_and_swap(&current, Arc::clone(&next));
-                    if Arc::ptr_eq(&prev, &current) {
-                        // CAS succeeded — publish the transition. Emitting
-                        // after the swap matches the manager's ordering
-                        // discipline: observers receive the event only on a
-                        // state that was actually durably stored.
-                        self.inner.emit_state(&next);
-                        return Ok(RecoveryTicket {
-                            gate: Arc::clone(&self.inner),
-                            attempt: 1,
-                            consumed: false,
-                        });
-                    }
-                    // CAS failed — retry the loop.
-                },
-                GateState::InProgress { .. } => {
-                    return Err(TryBeginError::AlreadyInProgress(RecoveryWaiter {
-                        gate: Arc::clone(&self.inner),
-                    }));
-                },
-                GateState::Failed {
-                    retry_at, attempt, ..
-                } => {
-                    if Instant::now() < *retry_at {
-                        return Err(TryBeginError::RetryLater {
-                            retry_at: *retry_at,
-                        });
-                    }
-                    match self.try_begin_from_failed(&current, *attempt) {
-                        Some(result) => return result,
-                        None => continue, // CAS failed — retry the loop.
-                    }
-                },
-                GateState::PermanentlyFailed { message } => {
-                    return Err(TryBeginError::PermanentlyFailed {
-                        message: message.clone(),
+        self.begin(&mut self.inner.core())
+    }
+
+    fn begin(&self, core: &mut Core) -> Result<RecoveryTicket, TryBeginError> {
+        let (attempt, previous) = match &core.phase {
+            Phase::Open => (1, Arc::from("")),
+            Phase::Closed {
+                retry_at,
+                attempt,
+                message,
+            } => {
+                if now() < *retry_at {
+                    return Err(TryBeginError::RetryLater {
+                        retry_at: *retry_at,
                     });
+                }
+                (attempt.saturating_add(1), Arc::clone(message))
+            },
+            Phase::Probing { attempt, .. } => {
+                return Err(TryBeginError::AlreadyInProgress { attempt: *attempt });
+            },
+        };
+        core.tickets += 1;
+        let number = core.tickets;
+        let probing = Phase::Probing {
+            attempt,
+            ticket: number,
+        };
+        self.inner.enter(core, probing);
+        Ok(RecoveryTicket {
+            gate: Arc::clone(&self.inner),
+            number,
+            attempt,
+            previous,
+        })
+    }
+
+    /// Lets a caller through at once, or says what it has to wait for.
+    pub(crate) fn try_pass(&self) -> Result<Pass, TryBeginError> {
+        let ticket = if self.inner.calm.load(Ordering::Acquire) {
+            None
+        } else {
+            let mut core = self.inner.core();
+            match core.phase {
+                Phase::Open => None,
+                Phase::Closed { .. } | Phase::Probing { .. } => Some(self.begin(&mut core)?),
+            }
+        };
+        Ok(Pass::new(Some(Arc::clone(&self.inner)), ticket))
+    }
+
+    /// Lets a caller through when the gate is open or its turn to try has
+    /// come, waiting for that at most [`MAX_GATE_WAIT`] and never past `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// When to come back, if the gate stays closed for longer.
+    ///
+    /// # Cancel safety
+    ///
+    /// Dropping the future gives nothing up: it holds no attempt.
+    pub(crate) async fn pass(&self, deadline: Option<Instant>) -> Result<Pass, Duration> {
+        if let Ok(pass) = self.try_pass() {
+            return Ok(pass);
+        }
+        let limit = now() + MAX_GATE_WAIT;
+        let limit = deadline.map_or(limit, |deadline| deadline.min(limit));
+        loop {
+            // Created before the state is read: `notify_waiters` reaches a
+            // future that exists, polled or not, so no change is missed.
+            let changed = self.inner.changed.notified();
+            let (wake_at, retry_after) = match self.try_pass() {
+                Ok(pass) => return Ok(pass),
+                Err(TryBeginError::RetryLater { retry_at }) => {
+                    (retry_at, retry_at.saturating_duration_since(now()))
                 },
+                // The next try after the one under way, should that fail.
+                Err(TryBeginError::AlreadyInProgress { attempt }) => {
+                    (limit, self.inner.config.nominal_backoff(attempt))
+                },
+            };
+            if wake_at > limit || limit <= now() {
+                return Err(retry_after);
+            }
+            tokio::select! {
+                () = changed => {},
+                () = tokio::time::sleep_until(wake_at.into()) => {},
             }
         }
     }
 
-    /// Attempts a CAS transition from `Failed` to either `PermanentlyFailed`
-    /// (when max attempts exceeded) or `InProgress`.
-    ///
-    /// Returns `Some(result)` on successful CAS, `None` if CAS failed and the
-    /// caller should retry.
-    fn try_begin_from_failed(
-        &self,
-        current: &arc_swap::Guard<Arc<GateState>>,
-        attempt: u32,
-    ) -> Option<Result<RecoveryTicket, TryBeginError>> {
-        let next_attempt = attempt + 1;
-        if next_attempt > self.inner.max_attempts {
-            return self.cas_to_permanently_failed(current);
-        }
-        let next = Arc::new(GateState::InProgress {
-            attempt: next_attempt,
-        });
-        let prev = self
-            .inner
-            .state
-            .compare_and_swap(current, Arc::clone(&next));
-        if !Arc::ptr_eq(&prev, current) {
-            return None; // CAS failed
-        }
-        // CAS succeeded — publish the transition (see `try_begin` for the
-        // emit-after-swap rationale).
-        self.inner.emit_state(&next);
-        Some(Ok(RecoveryTicket {
-            gate: Arc::clone(&self.inner),
-            attempt: next_attempt,
-            consumed: false,
-        }))
-    }
-
-    /// CAS transition to [`GateState::PermanentlyFailed`] when max attempts
-    /// are exceeded.
-    ///
-    /// Returns `Some(Err(...))` on success, `None` if CAS failed.
-    fn cas_to_permanently_failed(
-        &self,
-        current: &arc_swap::Guard<Arc<GateState>>,
-    ) -> Option<Result<RecoveryTicket, TryBeginError>> {
-        let msg = format!(
-            "max recovery attempts ({}) exceeded",
-            self.inner.max_attempts
-        );
-        let next = Arc::new(GateState::PermanentlyFailed {
-            message: msg.clone(),
-        });
-        let prev = self
-            .inner
-            .state
-            .compare_and_swap(current, Arc::clone(&next));
-        if !Arc::ptr_eq(&prev, current) {
-            return None; // CAS failed
-        }
-        // CAS succeeded — publish the transition (emit-after-swap, same
-        // rationale as `try_begin`).
-        self.inner.emit_state(&next);
-        self.inner.notify.notify_waiters();
-        Some(Err(TryBeginError::PermanentlyFailed { message: msg }))
+    /// Whether callers go through.
+    pub(crate) fn is_open(&self) -> bool {
+        self.inner.is_open()
     }
 
     /// Returns a snapshot of the current gate state.
+    #[must_use]
     pub fn state(&self) -> GateState {
-        (**self.inner.state.load()).clone()
+        self.inner.core().phase.state()
     }
 
-    /// Forces the gate back to [`GateState::Idle`] (admin override).
+    /// Opens the gate: what is known of the service no longer holds, as after
+    /// a change of the address.
     pub fn reset(&self) {
-        let next = Arc::new(GateState::Idle);
-        // Store-then-emit ordering: see `RecoveryTicket::resolve` for the
-        // rationale.
-        self.inner.state.store(Arc::clone(&next));
-        self.inner.emit_state(&next);
-        self.inner.notify.notify_waiters();
+        let mut core = self.inner.core();
+        if matches!(core.phase, Phase::Open) && core.failures == 0 {
+            return;
+        }
+        self.inner.enter(&mut core, Phase::Open);
     }
 }
 
-/// Computes exponential backoff: `base * 2^(attempt - 1)`, capped at 5 min.
+/// The time every deadline of a gate is measured in: that of the runtime, so a
+/// test can move it.
+fn now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+impl RecoveryGateConfig {
+    /// How long the gate stays closed after the `attempt`-th failure (1-based)
+    /// before jitter: `base * 2^(attempt - 1)`, at most `max_backoff`.
+    pub(crate) fn nominal_backoff(&self, attempt: u32) -> Duration {
+        compute_backoff(self.base_backoff, self.max_backoff, attempt)
+    }
+}
+
+/// Computes exponential backoff: `base * 2^(attempt - 1)`, at most `cap`.
 ///
 /// Computed in `u128` nanoseconds so a sub-millisecond `base` still
 /// escalates (instead of truncating to a zero delay) and no `base`/`attempt`
 /// combination can wrap below the cap. A zero `base` stays zero.
-fn compute_backoff(base: Duration, attempt: u32) -> Duration {
+fn compute_backoff(base: Duration, cap: Duration, attempt: u32) -> Duration {
     if base.is_zero() {
         return Duration::ZERO;
     }
     let backoff = 1u128
         .checked_shl(attempt.saturating_sub(1))
         .and_then(|multiplier| base.as_nanos().checked_mul(multiplier))
-        .map_or(MAX_BACKOFF, |nanos| {
-            // Anything at or below the cap fits in `u64` nanoseconds.
-            u64::try_from(nanos).map_or(MAX_BACKOFF, Duration::from_nanos)
-        });
-    backoff.min(MAX_BACKOFF)
+        .and_then(|nanos| u64::try_from(nanos).ok())
+        .map_or(cap, Duration::from_nanos);
+    backoff.min(cap)
 }
 
 /// Spread of the equal-jitter band below `nominal`, passed to
@@ -572,7 +793,7 @@ fn compute_backoff(base: Duration, attempt: u32) -> Duration {
 /// herd the gate exists to prevent, just phase-shifted. Keeping at least
 /// half the nominal delay preserves the exponential-escalation contract
 /// (`retry_at` never lands before `nominal/2`, never after `nominal`, so the
-/// [`MAX_BACKOFF`] cap still holds). See [`crate::jitter::apply_jitter`] for
+/// cap still holds). See [`crate::jitter::apply_jitter`] for
 /// the shared algorithm, entropy source, and zero-nominal edge case — its
 /// other consumer is the pool reaper's much smaller `max_lifetime`
 /// attenuation, which is *why* the spread is a parameter there rather than

@@ -174,7 +174,6 @@ where
         options: &AcquireOptions,
         metrics: Option<ResourceOpsMetrics>,
     ) -> Result<ResourceGuard<R>, Error> {
-        let _ = options;
         // Every author hook below sees the row's limit through the context,
         // and the topology the fingerprint stored with this config snapshot.
         let admitted = self.admitted_config();
@@ -200,8 +199,9 @@ where
         //      `accept` hook, `prepare` below) schedules an async
         //      `destroy(into_owned_instance(entry))` via the ReleaseQueue instead of
         //      leaking the instance through a plain `Drop`.
-        let (mut cancel_guard, checkout_epoch, created) =
-            self.checkout_or_create(ctx, &config).await?;
+        let (mut cancel_guard, checkout_epoch, created) = self
+            .checkout_or_create(ctx, &config, options.new_instance)
+            .await?;
 
         // 6. Per-acquire session init. `prepare` borrows the entry mutably from
         //    the cancel guard (a distinct object from `self`), so the topology
@@ -258,7 +258,8 @@ where
     ///
     /// An acquire that spent [`IDLE_REJECTION_BUDGET`] on idle entries it
     /// rejected creates instead of trying the next one: when one connection of
-    /// a pool does not answer, its idle siblings rarely do.
+    /// a pool does not answer, its idle siblings rarely do. With
+    /// `new_instance` it does not ask them at all.
     ///
     /// Complexity: O(stale + 1) idle pops per call (average and worst case);
     /// bounded by the store's idle capacity.
@@ -266,6 +267,7 @@ where
         self: &Arc<Self>,
         ctx: &ResourceContext,
         config: &R::Config,
+        new_instance: bool,
     ) -> Result<(EntryCreateGuard<R>, u64, bool), Error> {
         let mut spent_on_rejected = std::time::Duration::ZERO;
         loop {
@@ -279,8 +281,12 @@ where
             if let Some(refusal) = self.serving_refusal() {
                 return Err(refusal);
             }
-            let checkout = if spent_on_rejected < IDLE_REJECTION_BUDGET || woken.is_some() {
+            let checkout = if woken.is_some()
+                || (!new_instance && spent_on_rejected < IDLE_REJECTION_BUDGET)
+            {
                 self.store.checkout().await
+            } else if new_instance {
+                Checkout::empty()
             } else {
                 tracing::warn!(
                     resource.key = %crate::key_of::<R>(),
@@ -930,18 +936,13 @@ where
     /// gap between *this* attempt's headroom read and its own deposit), but
     /// bounded to a single in-flight create rather than the full batch.
     ///
-    /// **Gated on the recovery gate.** When a [`RecoveryGate`](crate::recovery::gate::RecoveryGate)
-    /// is attached and its state is anything other than
-    /// [`GateState::Idle`](crate::recovery::gate::GateState::Idle) (a
-    /// recovery attempt is in progress, backed off, or permanently failed),
-    /// this is a no-op for the tick: creating replacement entries against a
-    /// backend the gate itself has already flagged unhealthy would recreate
-    /// the exact thundering-herd the gate exists to prevent, just from the
-    /// maintenance side instead of the acquire side. A resource with no gate
-    /// attached always refills. This check is a plain non-blocking read
-    /// ([`RecoveryGate::state`](crate::recovery::gate::RecoveryGate::state)
-    /// loads an `ArcSwap`) — no ticket is taken, so a healthy refill never
-    /// contends with an in-flight acquire's own gate admission.
+    /// **Gated on the recovery gate.** While the row's
+    /// [`RecoveryGate`](crate::recovery::gate::RecoveryGate) is closed this is a
+    /// no-op for the tick: creating replacement entries against a backend that
+    /// does not answer would recreate the exact thundering-herd the gate exists
+    /// to prevent, just from the maintenance side instead of the acquire side.
+    /// The check takes no ticket, so a refill never uses up the attempt of a
+    /// caller.
     ///
     /// # Cancel safety
     ///
@@ -957,8 +958,10 @@ where
         if !self.accepts_new_instances() {
             return 0;
         }
-        if let Some(gate) = &self.recovery_gate
-            && !matches!(gate.state(), crate::recovery::gate::GateState::Idle)
+        if self
+            .recovery_gate
+            .as_ref()
+            .is_some_and(|gate| !gate.is_open())
         {
             return 0;
         }

@@ -117,6 +117,9 @@ pub(crate) trait ManagedHandle: Send + Sync + 'static {
     /// tainted.
     fn revoked_slot(&self) -> Option<&str>;
 
+    /// The state of the row's recovery gate; `None` for a row without one.
+    fn gate_state(&self) -> Option<crate::GateState>;
+
     /// Whether credential revoke already fenced this row's refresh admission.
     fn is_tainted(&self) -> bool;
 
@@ -439,6 +442,10 @@ where
         self.revoked_slot.get().map(String::as_str)
     }
 
+    fn gate_state(&self) -> Option<crate::GateState> {
+        self.recovery_gate.as_ref().map(|gate| gate.state())
+    }
+
     fn bump_revoke_epoch(&self) {
         ManagedResource::bump_revoke_epoch(self);
     }
@@ -707,6 +714,15 @@ impl ManagedResourceView {
     /// it.
     pub fn revoked_credential_slot(&self) -> Option<&str> {
         self.managed.revoked_slot()
+    }
+
+    /// Returns the state of the row's
+    /// [recovery gate](crate::recovery::gate), or `None` when it has none.
+    /// Any state but [`GateState::Idle`](crate::GateState::Idle) means that the
+    /// service did not answer the last calls and that new ones are held back,
+    /// whatever the row's [`phase`](Self::phase).
+    pub fn gate_state(&self) -> Option<crate::GateState> {
+        self.managed.gate_state()
     }
 
     /// Returns where the credential installed in `slot` was read: its

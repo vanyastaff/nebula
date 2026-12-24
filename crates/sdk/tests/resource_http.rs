@@ -23,8 +23,8 @@ use std::{
 };
 
 use nebula_resource::{
-    AcquireOptions, IdempotencyKey, Manager, RegistrationSpec, ResidentConfig, ScopeLevel,
-    ShutdownConfig, SlotIdentity,
+    AcquireOptions, GateState, IdempotencyKey, Manager, RegistrationSpec, ResidentConfig,
+    ScopeLevel, ShutdownConfig, SlotIdentity,
     call::journal::{
         CallGrant, CallOutcome, Crossing, EffectJournal, InFlight, JournalIntent, JournalRefusal,
         JournalSlot, SlotPhase,
@@ -625,6 +625,67 @@ async fn a_503_without_retry_after_is_interrupted() {
         .expect_err("unavailable");
     assert_unit_error(&error, &ErrorKind::Transient, SentState::MaybeSent);
     assert!(error.is_retryable(), "a read");
+}
+
+/// Whether the resource holds its calls back.
+fn paused(harness: &Harness) -> bool {
+    let health = harness
+        .manager
+        .health_check::<Api>(&ScopeLevel::Global)
+        .expect("the row's health");
+    health
+        .gate_state
+        .is_some_and(|gate| !matches!(gate, GateState::Idle))
+}
+
+/// A proxy that has no service behind it pauses the resource. The page it
+/// answers one attempt with is not the service's.
+#[tokio::test]
+async fn gateway_errors_in_a_row_pause_the_resource_and_an_answer_ends_it() {
+    let mut replies: Vec<Reply> = [502, 503, 504, 502, 522]
+        .map(|code| status(code, ""))
+        .into();
+    replies.push(ok("{}"));
+    let server = Server::start(replies).await;
+    let harness = Harness::bearer(&server);
+    let managed = harness.managed();
+    for _ in 0..5 {
+        assert!(!paused(&harness));
+        managed
+            .submit(Request::get("/status").expect("path"))
+            .await
+            .expect_err("no service behind the proxy");
+    }
+    assert!(paused(&harness));
+
+    let asked = Instant::now();
+    managed
+        .submit(Request::get("/status").expect("path"))
+        .await
+        .expect("the service is back");
+    assert!(
+        asked.elapsed() >= Duration::from_millis(400),
+        "it waited for its turn: {:?}",
+        asked.elapsed()
+    );
+    assert!(!paused(&harness));
+    assert_eq!(server.seen().len(), 6);
+}
+
+/// One broken endpoint must not keep the runs from the others.
+#[tokio::test]
+async fn a_service_that_answers_with_errors_is_not_paused() {
+    let server = Server::start((0..8).map(|_| status(500, "")).collect()).await;
+    let harness = Harness::bearer(&server);
+    for _ in 0..8 {
+        harness
+            .managed()
+            .submit(Request::get("/broken").expect("path"))
+            .await
+            .expect_err("an internal error");
+        assert!(!paused(&harness));
+    }
+    assert_eq!(server.seen().len(), 8);
 }
 
 #[tokio::test]

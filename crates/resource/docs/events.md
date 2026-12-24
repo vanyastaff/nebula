@@ -49,7 +49,7 @@ ADR-0092; it reports per-resource, so there is no aggregate `CredentialRefreshed
 | `Released` | Queue-owned cleanup for a released handle completes; rejected or abandoned cleanup emits no success event | `key`, `held: Duration`, `tainted: bool` |
 | `HealthChanged` | A shutdown gave up on its drain (`DrainTimeoutPolicy::Abort`) and marked the row failed. Always `healthy: false`; it is not a feed of backend health | `key`, `healthy: bool` |
 | `ConfigReloaded` | Config is hot-reloaded | `key` |
-| `RetryAttempt` | An acquire goes ahead as the probe of a recovery gate that opened after transient failures. `backoff` is how long the gate stays closed if the probe fails, `error` the previous failure | `key`, `attempt: u32`, `backoff: Duration`, `error: String` |
+| `RetryAttempt` | An acquire or a `ResourceHandle` attempt goes ahead to try a service that did not answer the last calls. `backoff` is how long the recovery gate stays closed if it fails too, `error` the previous failure | `key`, `attempt: u32`, `backoff: Duration`, `error: String` |
 | `BackpressureDetected` | An acquire found no free lease or its hooks did not finish within its deadline, or a `ResourceHandle` unit waited for a lease until its deadline | `key` |
 | `RecoveryGateChanged` | A recovery gate transitioned. A gate shared by several resources reports under the key registered first | `key`, `state: String` |
 | `MaintenanceEvicted` | A background pool-maintenance sweep evicted idle-timed-out, max-lifetime-exceeded, stale-fingerprint, or revoked idle instances, or ones that failed the background health check. Emitted only when at least one instance was evicted | `key`, `evicted: usize` |
