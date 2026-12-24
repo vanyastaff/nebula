@@ -18,7 +18,7 @@ use nebula_workflow::{
 use semver::{BuildMetadata, Version};
 
 use crate::plan::{
-    ExecutablePlanRevision, INTRINSIC_ERROR_PORT, PlanCompilationError, PlanEpoch,
+    ExecutablePlanRevision, INTRINSIC_ERROR_PORT, ParameterFault, PlanCompilationError, PlanEpoch,
     RECORD_VERSION_V1, RecordedActionKindV1, RecordedActionV1, RecordedAuthPatternV1,
     RecordedBindingContractV1, RecordedBindingSelectorProvenanceV1, RecordedBindingSiteV1,
     RecordedBindingV1, RecordedCheckpointPolicyV1, RecordedCheckpointingV1, RecordedConnectionV1,
@@ -328,14 +328,35 @@ impl Diagnostics {
         actual: DiagnosticValue<'_>,
         remediation: Remediation,
     ) {
-        if let Some(diagnostic) = ActivationDiagnostic::new(
+        self.values.extend(ActivationDiagnostic::new(
             code.stable_code(),
             path.into_string(),
             expected.render(),
             actual.render(),
             remediation.text(),
-        ) {
-            self.values.push(diagnostic);
+        ));
+    }
+
+    /// One diagnostic for each field that breaks a rule of its action's form.
+    fn push_faults(
+        &mut self,
+        code: DiagnosticCode,
+        settings: &JsonPointer,
+        expected: DiagnosticValue<'_>,
+        remediation: Remediation,
+        faults: &[ParameterFault],
+    ) {
+        for fault in faults {
+            let diagnostic = ActivationDiagnostic::new(
+                code.stable_code(),
+                settings.clone().at(fault.error.path()).into_string(),
+                expected.render(),
+                DiagnosticValue::UnsupportedVariant.render(),
+                remediation.text(),
+            );
+            self.values.extend(
+                diagnostic.map(|it| it.with_rule(fault.error.code(), fault.error.message())),
+            );
         }
     }
 
@@ -999,18 +1020,15 @@ impl<'a> GraphCompiler<'a> {
             if let Err(faults) =
                 validate_node_parameters(&node.parameters, &action, PlanEpoch::CURRENT)
             {
-                for fault in faults {
-                    self.diagnostics.push(
-                        DiagnosticCode::InvalidParameterContract,
-                        JsonPointer::root("nodes")
-                            .child(node.id.as_str())
-                            .child("parameters")
-                            .at(&fault.place),
-                        DiagnosticValue::ValidParameterContract,
-                        DiagnosticValue::UnsupportedVariant,
-                        Remediation::AlignParameterContract,
-                    );
-                }
+                self.diagnostics.push_faults(
+                    DiagnosticCode::InvalidParameterContract,
+                    &JsonPointer::root("nodes")
+                        .child(node.id.as_str())
+                        .child("parameters"),
+                    DiagnosticValue::ValidParameterContract,
+                    Remediation::AlignParameterContract,
+                    &faults,
+                );
                 continue;
             }
             let Some(dependencies) = self.action_dependencies.get(full_key.as_str()).cloned()
@@ -1085,16 +1103,17 @@ impl<'a> GraphCompiler<'a> {
                 continue;
             }
             let configuration = trigger.config.clone();
-            if validate_trigger_configuration(&configuration, &action, PlanEpoch::CURRENT).is_err()
+            if let Err(faults) =
+                validate_trigger_configuration(&configuration, &action, PlanEpoch::CURRENT)
             {
-                self.diagnostics.push(
+                self.diagnostics.push_faults(
                     DiagnosticCode::InvalidTriggerConfiguration,
-                    JsonPointer::root("trigger_bindings")
+                    &JsonPointer::root("trigger_bindings")
                         .child(trigger.id.as_str())
                         .child("config"),
                     DiagnosticValue::ValidTriggerConfiguration,
-                    DiagnosticValue::UnsupportedVariant,
                     Remediation::AlignTriggerConfiguration,
+                    &faults,
                 );
                 continue;
             }

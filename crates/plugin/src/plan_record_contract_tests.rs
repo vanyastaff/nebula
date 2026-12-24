@@ -1514,19 +1514,18 @@ fn trigger_configuration_rejects_a_secret_read_alias() {
             .build()
             .unwrap(),
     );
-    let error = validate_trigger_configuration(
+    let faults = validate_trigger_configuration(
         &json!({"legacy_token": SECRET_PAYLOAD}),
         &action,
         PlanEpoch::CURRENT,
     )
     .expect_err("trigger aliases cannot retain secrets");
-    assert_matches!(
-        error,
-        ExecutablePlanIntegrityError::NonCanonical {
-            section: "triggers.configuration.secret"
-        }
-    );
-    assert!(!format!("{error:?}: {error}").contains(SECRET_PAYLOAD));
+    let [fault] = faults.as_slice() else {
+        panic!("one fault for one secret: {faults:?}");
+    };
+    assert_eq!(fault.section, "triggers.configuration.secret");
+    assert_eq!(fault.error.path().as_str(), "/legacy_token");
+    assert!(!format!("{fault:?}: {}", fault.error).contains(SECRET_PAYLOAD));
 }
 
 #[test]

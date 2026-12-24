@@ -583,7 +583,7 @@ impl Checks {
                 // Move, rather than clone, payload-bearing causes into private custody.
                 for error in errors {
                     let message = match custody {
-                        Custody::NoValue => error.message.to_string(),
+                        Custody::NoValue => error.rendered_message().into_owned(),
                         _ => "secret value violates its validation rule".to_owned(),
                     };
                     self.result.report.push(
@@ -953,7 +953,7 @@ pub(super) fn merge_validator_errors(
         report.push(
             ValidationError::builder(error.code.to_string())
                 .at(validator_error_path(error, fallback))
-                .message(error.message.to_string())
+                .message(error.rendered_message().into_owned())
                 .source(error.clone())
                 .build(),
         );

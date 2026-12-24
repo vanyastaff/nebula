@@ -156,7 +156,8 @@ use nebula_validator::foundation::ValidationError;
 
 #[test]
 fn validation_error_conversion_preserves_code_and_pointer() {
-    let err = ValidationError::new("min_length", "Must be at least 3 characters")
+    let err = ValidationError::new("min_length", "Must be at least {min} characters")
+        .with_param("min", "3")
         .with_field("profile.name");
 
     let api_error = ApiError::from(err);
@@ -166,6 +167,8 @@ fn validation_error_conversion_preserves_code_and_pointer() {
     let errors = problem.errors.expect("validation errors must be present");
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].code, "min_length");
+    assert_eq!(errors[0].detail, "Must be at least 3 characters");
+    assert!(errors[0].rule.is_none());
     assert_eq!(errors[0].pointer.as_deref(), Some("/profile/name"));
 }
 

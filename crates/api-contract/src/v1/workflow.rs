@@ -4,6 +4,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
 
+use super::problem::ValidationFieldError;
+
 fn deserialize_present_json_value<'de, D>(
     deserializer: D,
 ) -> Result<Option<serde_json::Value>, D::Error>
@@ -131,6 +133,7 @@ pub struct WorkflowValidateResponse {
     /// Whether the workflow definition is valid
     pub valid: bool,
 
-    /// List of human-readable validation error messages (empty when `valid` is `true`)
-    pub errors: Vec<String>,
+    /// What activation would refuse, in the shape its own rejection has (empty
+    /// when `valid` is `true`)
+    pub errors: Vec<ValidationFieldError>,
 }

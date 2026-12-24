@@ -6,18 +6,24 @@ pub use nebula_api_contract::v1::problem::{ProblemDetails, ValidationFieldError}
 ///
 /// `detail` stays populated for a human reading the response, but every
 /// field it summarises is also present on its own, so a client never has to
-/// parse prose to recover a value.
+/// parse prose to recover a value. When a form rule was broken, `detail` is
+/// the text of that rule, which a form shows next to the field.
 pub(crate) fn validation_error_from_diagnostic(
     diagnostic: &nebula_error::ActivationDiagnostic,
 ) -> ValidationFieldError {
-    ValidationFieldError {
-        code: diagnostic.code().to_owned(),
-        detail: format!(
+    let detail = match diagnostic.rule() {
+        Some(rule) => rule.message().to_owned(),
+        None => format!(
             "{}: expected {}, found {}",
             diagnostic.code(),
             diagnostic.expected(),
             diagnostic.actual()
         ),
+    };
+    ValidationFieldError {
+        code: diagnostic.code().to_owned(),
+        detail,
+        rule: diagnostic.rule().map(|rule| rule.code().to_owned()),
         pointer: None,
         path: Some(diagnostic.path().to_owned()),
         expected: Some(diagnostic.expected().to_owned()),

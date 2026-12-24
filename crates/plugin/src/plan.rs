@@ -16,8 +16,8 @@ use nebula_error::ActivationDiagnostic;
 use nebula_schema::{
     Assignability, AuthoredValue, Declaration, DeferredReason, FieldKey, InputSchema, OutputSchema,
     PathWalk, PendingValidation, ProgramSyntax, Property, RequiredMode, ResolvedValue, RootShape,
-    Schema, SchemaKind, ValidSchema, ValidationError, ValuePath, canonical_json_v1,
-    explain_assignable, explain_field_assignable,
+    Schema, SchemaKind, ValidSchema, ValidationError, ValidationReport, ValuePath,
+    canonical_json_v1, explain_assignable, explain_field_assignable,
 };
 use nebula_workflow::{NodeParameters, ValueSource};
 use semver::{BuildMetadata, Prerelease, Version};
@@ -2066,11 +2066,71 @@ fn is_canonical_reference_path(path: &str) -> bool {
     })
 }
 
-/// What is wrong with the parameters of a node, and where in them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What is wrong with the parameters of a node or the settings of a trigger.
+#[derive(Debug, Clone)]
 pub(crate) struct ParameterFault {
-    pub(crate) place: ValuePath,
+    /// The part of a recorded plan that the fault makes invalid.
     pub(crate) section: &'static str,
+    /// The place, the broken rule and a text for the author of the workflow.
+    pub(crate) error: ValidationError,
+}
+
+impl ParameterFault {
+    fn new(
+        section: &'static str,
+        place: ValuePath,
+        code: &'static str,
+        message: &'static str,
+    ) -> Self {
+        let error = ValidationError::builder(code)
+            .at(place)
+            .message(message)
+            .build();
+        Self { section, error }
+    }
+
+    fn undeclared(section: &'static str, place: ValuePath) -> Self {
+        Self::new(
+            section,
+            place,
+            "field.not_found",
+            "the action has no such field",
+        )
+    }
+
+    fn plain_secret(section: &'static str, place: ValuePath) -> Self {
+        Self::new(
+            section,
+            place,
+            "secret.plain_text",
+            "a workflow does not store a secret; take it from a credential",
+        )
+    }
+
+    fn open_rules(section: &'static str) -> Self {
+        Self::new(
+            section,
+            ValuePath::root(),
+            "validation.incomplete",
+            "a rule of the whole form cannot be checked before the workflow runs",
+        )
+    }
+
+    /// Everything a schema refused.
+    fn refused(section: &'static str, report: &ValidationReport) -> Vec<Self> {
+        report
+            .errors()
+            .map(|error| Self {
+                section,
+                error: error.clone(),
+            })
+            .collect()
+    }
+}
+
+/// The part of a recorded plan that the first fault makes invalid.
+fn invalid_section(whole: &'static str, faults: &[ParameterFault]) -> ExecutablePlanIntegrityError {
+    noncanonical(faults.first().map_or(whole, |fault| fault.section))
 }
 
 /// Prove the parameters of a node against the input of its action.
@@ -2084,18 +2144,34 @@ pub(crate) fn validate_node_parameters(
     action: &RecordedActionV1,
     epoch: PlanEpoch,
 ) -> Result<(), Vec<ParameterFault>> {
+    const SECTION: &str = "nodes.parameters";
     let mut faults = Vec::new();
-    let mut fault = |place: ValuePath, section| faults.push(ParameterFault { place, section });
     for (key, value) in parameters.data() {
-        if FieldKey::new(key).is_err() || canonical_json_v1(value).is_err() {
-            fault(ValuePath::single(key), "nodes.parameters");
+        let place = ValuePath::single(key);
+        if FieldKey::new(key).is_err() {
+            faults.push(ParameterFault::new(
+                SECTION,
+                place,
+                "invalid_key",
+                "a field cannot have this name",
+            ));
+        } else if let Err(error) = canonical_json_v1(value) {
+            faults.push(ParameterFault {
+                section: SECTION,
+                error: error.at(place),
+            });
         }
     }
     let mut later = Vec::new();
     for source in parameters.sources() {
         match source {
             ValueSource::Expression { path, text } if text.trim().is_empty() => {
-                fault(path.clone(), "nodes.parameters");
+                faults.push(ParameterFault::new(
+                    SECTION,
+                    path.clone(),
+                    "expression.parse",
+                    "the expression is empty",
+                ));
             },
             ValueSource::Reference { path, .. } => later.push(path.clone()),
             _ => {},
@@ -2103,7 +2179,12 @@ pub(crate) fn validate_node_parameters(
     }
     let values = parameters
         .authored(|_, _, _| Ok::<_, ValidationError>(Value::Null))
-        .map_err(|error| fault(error.path().clone(), "nodes.parameters.schema"))
+        .map_err(|error| {
+            faults.push(ParameterFault {
+                section: "nodes.parameters.schema",
+                error,
+            });
+        })
         .ok()
         .filter(|_| faults.is_empty());
     let Some(values) = values else {
@@ -2123,15 +2204,9 @@ pub(crate) fn validate_node_parameters(
     if schema.scalar_schema().is_some() {
         return Ok(());
     }
-    let pending = schema.validate_partial(values, &later).map_err(|report| {
-        report
-            .errors()
-            .map(|error| ParameterFault {
-                place: error.path().clone(),
-                section: "nodes.parameters.schema",
-            })
-            .collect::<Vec<_>>()
-    })?;
+    let pending = schema
+        .validate_partial(values, &later)
+        .map_err(|report| ParameterFault::refused("nodes.parameters.schema", &report))?;
     // Without parameters the input is a payload this check has never seen, so an
     // empty object proves nothing about it. The engine finishes a rule that reads a
     // supplied field, as it does the pending checks of the properties: it validates
@@ -2143,10 +2218,9 @@ pub(crate) fn validate_node_parameters(
                 .iter()
                 .any(|check| check.path().is_root() && !waits_for_field(check)))
     {
-        return Err(vec![ParameterFault {
-            place: ValuePath::root(),
-            section: "nodes.parameters.root_rules",
-        }]);
+        return Err(vec![ParameterFault::open_rules(
+            "nodes.parameters.root_rules",
+        )]);
     }
     Ok(())
 }
@@ -2160,17 +2234,13 @@ fn check_declared_parameters(
     epoch: PlanEpoch,
 ) -> Result<(), Vec<ParameterFault>> {
     let schema = &action.input_schema.schema;
-    let at_root = |section| {
-        Err(vec![ParameterFault {
-            place: ValuePath::root(),
-            section,
-        }])
-    };
     if !schema.root_rules().is_empty()
         && (!epoch.supports_static_root_rules() || schema.scalar_schema().is_some())
     {
         // A scalar passthrough has no concrete payload to prove at compilation.
-        return at_root("nodes.parameters.root_rules");
+        return Err(vec![ParameterFault::open_rules(
+            "nodes.parameters.root_rules",
+        )]);
     }
     if schema.scalar_schema().is_some() {
         // No parameters pass the predecessor/root payload through. Parameters
@@ -2178,25 +2248,31 @@ fn check_declared_parameters(
         return if parameters.is_empty() {
             Ok(())
         } else {
-            at_root("nodes.parameters.schema")
+            Err(vec![ParameterFault::new(
+                "nodes.parameters.schema",
+                ValuePath::root(),
+                "type_mismatch",
+                "the action takes one value, not a set of fields",
+            )])
         };
     }
 
     let mut faults = Vec::new();
-    let mut fault = |place: ValuePath, section| faults.push(ParameterFault { place, section });
     for (key, value) in parameters.data() {
         let place = ValuePath::single(key);
         match FieldKey::new(key)
             .ok()
             .and_then(|key| schema.find_property(&key))
         {
-            None => fault(place, "nodes.parameters.schema"),
+            None => faults.push(ParameterFault::undeclared("nodes.parameters.schema", place)),
             Some(field) => {
                 let mut secrets = Vec::new();
                 secret_literals(field, value, place, parameters, &mut secrets);
-                for place in secrets {
-                    fault(place, "nodes.parameters.secret");
-                }
+                faults.extend(
+                    secrets.into_iter().map(|place| {
+                        ParameterFault::plain_secret("nodes.parameters.secret", place)
+                    }),
+                );
             },
         }
     }
@@ -2204,17 +2280,24 @@ fn check_declared_parameters(
         let key = field.key().as_str();
         if matches!(field.required(), RequiredMode::Always) && !parameters.data().contains_key(key)
         {
-            fault(ValuePath::single(key), "nodes.parameters.required");
+            faults.push(ParameterFault::new(
+                "nodes.parameters.required",
+                ValuePath::single(key),
+                "required",
+                "field is required",
+            ));
         }
         if field_context_depends_on_reference(field, later) {
-            fault(
-                ValuePath::single(key),
+            faults.push(ParameterFault::new(
                 "nodes.parameters.conditional_reference",
-            );
+                ValuePath::single(key),
+                "rule.reads_reference",
+                "another node's output decides whether the field is required, and it is not known before the workflow runs",
+            ));
         }
     }
     if let Some(place) = schema.first_undeclared_path_outside_open_objects(values) {
-        fault(place, "nodes.parameters.schema");
+        faults.push(ParameterFault::undeclared("nodes.parameters.schema", place));
     }
     if faults.is_empty() {
         Ok(())
@@ -2354,13 +2437,6 @@ fn secret_literals(
     }
 }
 
-fn value_populates_secret(field: &Property, value: &Value) -> bool {
-    let mut found = Vec::new();
-    let nothing = NodeParameters::default();
-    secret_literals(field, value, ValuePath::root(), &nothing, &mut found);
-    !found.is_empty()
-}
-
 fn validate_nodes<'a>(
     nodes: &'a [RecordedNodeV1],
     actions: &HashMap<&str, &RecordedActionV1>,
@@ -2398,15 +2474,8 @@ fn validate_nodes<'a>(
         if !grammar_matches {
             return Err(noncanonical("nodes.parameters"));
         }
-        validate_node_parameters(&*node.parameters.node_parameters()?, action, epoch).map_err(
-            |faults| {
-                noncanonical(
-                    faults
-                        .first()
-                        .map_or("nodes.parameters", |fault| fault.section),
-                )
-            },
-        )?;
+        validate_node_parameters(&*node.parameters.node_parameters()?, action, epoch)
+            .map_err(|faults| invalid_section("nodes.parameters", &faults))?;
         if let Some(retry) = &node.retry_policy {
             validate_retry(retry, "nodes.retry_policy")?;
         }
@@ -2453,7 +2522,8 @@ fn validate_triggers<'a>(
         if contract_mismatch || !matches!(action.kind, RecordedActionKindV1::Trigger) {
             return Err(noncanonical("triggers.action"));
         }
-        validate_trigger_configuration(&trigger.configuration, action, epoch)?;
+        validate_trigger_configuration(&trigger.configuration, action, epoch)
+            .map_err(|faults| invalid_section("triggers.configuration", &faults))?;
         by_id.insert(trigger.id.as_str(), trigger);
     }
     Ok(by_id)
@@ -2463,7 +2533,8 @@ pub(crate) fn validate_trigger_configuration(
     configuration: &Value,
     action: &RecordedActionV1,
     epoch: PlanEpoch,
-) -> Result<(), ExecutablePlanIntegrityError> {
+) -> Result<(), Vec<ParameterFault>> {
+    const SECTION: &str = "triggers.configuration.schema";
     let normalized = if !epoch.supports_scalar_schema() && configuration.is_null() {
         Value::Object(serde_json::Map::new())
     } else {
@@ -2475,33 +2546,51 @@ pub(crate) fn validate_trigger_configuration(
     } else {
         AuthoredValue::from_data(normalized)
     }
-    .map_err(|_| noncanonical("triggers.configuration.schema"))?;
+    .map_err(|error| {
+        vec![ParameterFault {
+            section: SECTION,
+            error,
+        }]
+    })?;
     if !epoch.supports_scalar_schema() && schema.kind() != SchemaKind::Record {
         if values.as_object().is_some_and(IndexMap::is_empty) {
             return Ok(());
         }
-        return Err(noncanonical("triggers.configuration.schema"));
+        return Err(vec![ParameterFault::new(
+            SECTION,
+            ValuePath::root(),
+            "type_mismatch",
+            "the trigger takes no settings",
+        )]);
     }
+    let mut faults = Vec::new();
     if schema.kind() != SchemaKind::Any
-        && schema
-            .first_undeclared_path_outside_open_objects(&values)
-            .is_some()
+        && let Some(place) = schema.first_undeclared_path_outside_open_objects(&values)
     {
-        return Err(noncanonical("triggers.configuration.schema"));
+        faults.push(ParameterFault::undeclared(SECTION, place));
     }
+    let mut secrets = Vec::new();
+    let no_sources = NodeParameters::default();
     for field in schema.properties() {
-        if std::iter::once(field.key())
-            .chain(field.read_aliases())
-            .filter_map(|key| values.get(key.as_str()))
-            .any(|value| value_populates_secret(field, &value.to_json()))
-        {
-            return Err(noncanonical("triggers.configuration.secret"));
+        for key in std::iter::once(field.key()).chain(field.read_aliases()) {
+            if let Some(value) = values.get(key.as_str()) {
+                let place = ValuePath::single(key.as_str());
+                secret_literals(field, &value.to_json(), place, &no_sources, &mut secrets);
+            }
         }
+    }
+    faults.extend(
+        secrets
+            .into_iter()
+            .map(|place| ParameterFault::plain_secret("triggers.configuration.secret", place)),
+    );
+    if !faults.is_empty() {
+        return Err(faults);
     }
     schema
         .validate(values)
-        .map(|_| ())
-        .map_err(|_| noncanonical("triggers.configuration.schema"))
+        .map(drop)
+        .map_err(|report| ParameterFault::refused(SECTION, &report))
 }
 
 fn validate_variables(

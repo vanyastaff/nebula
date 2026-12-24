@@ -256,6 +256,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `required_when` or `visible_when` on a secret never held. The secret itself
   stays unreadable for a condition, and an empty one counts as absent.
 
+### Fixed: Numbers in Messages
+
+- `ValidationError::message` of a rule without its own text has the numbers of
+  the rule in it: `Value must be at most 3`. It was the template, `Value must be
+  at most {max}`.
+
 ### Fixed: Conditions of Embedded Records
 
 - A record embedded by `#[derive(Schema)]` in another record or in a union

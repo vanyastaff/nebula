@@ -48,7 +48,7 @@ pub(super) fn flatten_validation_error(
 
     out.push(ValidationFieldError::field(
         err.code.to_string(),
-        err.message.to_string(),
+        err.rendered_message(),
         normalize_pointer(Some(&pointer)),
     ));
 
@@ -75,6 +75,7 @@ impl From<DocumentError> for ApiError {
             errors: vec![ValidationFieldError {
                 code: code.to_string(),
                 detail,
+                rule: None,
                 pointer: None,
                 path: error.address().map(ToOwned::to_owned),
                 expected: None,
@@ -92,9 +93,9 @@ impl From<ValidationError> for ApiError {
         let mut errors = Vec::new();
         flatten_validation_error(&value, None, &mut errors);
         let detail = if value.code.is_empty() {
-            value.message.to_string()
+            value.rendered_message().into_owned()
         } else {
-            format!("[{}] {}", value.code, value.message)
+            format!("[{}] {}", value.code, value.rendered_message())
         };
 
         Self::Validation { detail, errors }
