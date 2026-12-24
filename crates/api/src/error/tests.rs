@@ -125,6 +125,27 @@ fn binding_resolution_failures_are_secret_free_and_backend_outage_is_retryable()
     );
 }
 
+#[test]
+fn a_workflow_of_another_build_is_the_callers_to_check_and_not_a_server_fault() {
+    use nebula_engine::{BuildIncompatibility, WorkflowStartError};
+    use nebula_error::Classify;
+
+    let error = ApiError::from(&WorkflowStartError::IncompatibleBuild(Box::new(
+        BuildIncompatibility::Format("record-canary".into()),
+    )));
+    assert_eq!(error.code().as_str(), "API:WORKFLOW_INCOMPATIBLE_BUILD");
+    assert_eq!(error.category(), nebula_error::ErrorCategory::Validation);
+    let (status, problem) = error.to_problem_details();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let encoded = serde_json::to_value(problem).expect("problem details serialize");
+    assert_eq!(
+        encoded["errors"][0]["code"],
+        "WORKFLOW_START:UNSUPPORTED_FORMAT"
+    );
+    assert_eq!(encoded["errors"][0]["path"], "/workflow");
+    assert!(!encoded.to_string().contains("canary"));
+}
+
 use axum::{
     http::{StatusCode, header},
     response::IntoResponse,

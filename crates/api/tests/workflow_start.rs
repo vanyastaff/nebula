@@ -149,6 +149,57 @@ async fn unkeyed_starts_each_commit_a_checked_bundle_and_command() {
 }
 
 #[tokio::test]
+async fn an_active_workflow_keeps_starting_on_a_new_build() {
+    let (mut state, handles) = create_state_with_port_handles().await;
+    let workflow = nebula_core::WorkflowId::new();
+    handles
+        .seed_workflow(workflow, make_valid_workflow_definition(&workflow))
+        .await;
+    publish(&state, workflow, 1).await;
+
+    state.workflow_start = Some(handles.start_on_another_build("1.1.0"));
+    for route in ["execute", "executions"] {
+        let (status, receipt) =
+            request(&state, workflow, route, None, serde_json::Value::Null).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    }
+    assert_eq!(handles.control_queue.snapshot().len(), 2);
+}
+
+#[tokio::test]
+async fn a_workflow_that_does_not_fit_a_new_build_says_what_to_check() {
+    let (mut state, handles) = create_state_with_port_handles().await;
+    let workflow = nebula_core::WorkflowId::new();
+    handles
+        .seed_workflow(workflow, make_valid_workflow_definition(&workflow))
+        .await;
+    publish(&state, workflow, 1).await;
+
+    state.workflow_start = Some(handles.start_on_another_build("2.0.0"));
+    for route in ["execute", "executions"] {
+        let (status, problem) =
+            request(&state, workflow, route, None, serde_json::Value::Null).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+        assert_eq!(
+            problem["type"],
+            "https://nebula.dev/problems/workflow-incompatible-build"
+        );
+        let errors = problem["errors"].as_array().unwrap();
+        assert!(!errors.is_empty(), "{problem}");
+        for error in errors {
+            assert_eq!(error["code"], "PLUGIN_PLAN_SUCCESSION:ACTION_CHANGED");
+            assert!(
+                error["path"].as_str().unwrap().starts_with("/nodes/"),
+                "{error}"
+            );
+            assert_eq!(error["expected"], "1.x");
+            assert_eq!(error["actual"], "2.0.0");
+        }
+    }
+    assert!(handles.control_queue.snapshot().is_empty());
+}
+
+#[tokio::test]
 async fn missing_start_owner_fails_closed_without_writes() {
     let (mut state, handles) = create_state_with_port_handles().await;
     state.workflow_start = None;

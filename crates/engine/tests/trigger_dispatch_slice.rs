@@ -435,6 +435,14 @@ async fn activated_start_service(
     )
     .await
     .unwrap();
+    start_service_on(stores, registry)
+}
+
+/// The start service of a build with the components of `registry`.
+fn start_service_on(
+    stores: &TestStores,
+    registry: Arc<nebula_plugin::FrozenPluginRegistry>,
+) -> Arc<nebula_engine::WorkflowStartService> {
     Arc::new(
         nebula_engine::WorkflowStartService::new(
             stores.workflow_stores(),
@@ -443,6 +451,9 @@ async fn activated_start_service(
                 &stores.execution,
             )),
             nebula_engine::PlanFlavorRevisionLoader::new(Arc::new(
+                stores.execution.plan_flavor_catalog(),
+            )),
+            nebula_engine::PlanFlavorRevisionInstaller::new(Arc::new(
                 stores.execution.plan_flavor_catalog(),
             )),
             registry,
@@ -736,22 +747,7 @@ async fn unsupported_selected_flavor_writes_no_execution_dispatch_or_dedup() {
     let _ = activated_start_service(&stores, &workflow).await;
     let registry = test_registry(&["unrelated.plugin".parse().unwrap()]);
     let flavor_id = nebula_plugin::WorkerFlavorContext::from_registry(&registry).revision_id();
-    let service = Arc::new(
-        nebula_engine::WorkflowStartService::new(
-            stores.workflow_stores(),
-            stores.execution.clone(),
-            Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
-                &stores.execution,
-            )),
-            nebula_engine::PlanFlavorRevisionLoader::new(Arc::new(
-                stores.execution.plan_flavor_catalog(),
-            )),
-            registry,
-            Arc::new(nebula_core::accessor::SystemClock),
-            nebula_execution::context::ExecutionBudget::default(),
-        )
-        .unwrap(),
-    );
+    let service = start_service_on(&stores, registry);
     let emitter = DurableExecutionEmitter::new(
         service,
         workflow.definition().id,
@@ -1591,10 +1587,14 @@ struct HandoffFailureFixture {
 
 impl HandoffFailureFixture {
     async fn new() -> Self {
+        Self::at(Arc::new(nebula_core::accessor::SystemClock)).await
+    }
+
+    async fn at(clock: Arc<dyn nebula_core::accessor::Clock>) -> Self {
         let stores = TestStores::new();
         let workflow = save_echo_workflow(&stores).await;
         let starts = activated_start_service(&stores, &workflow).await;
-        let runtime = Arc::new(nebula_storage::InMemoryResourceRuntime::new());
+        let runtime = Arc::new(nebula_storage::InMemoryResourceRuntime::with_clock(clock));
         seed_resource_deliveries(&runtime, &workflow, 1).await;
         let claim = ClaimResourceRuntimeWorkRequest::new(
             ResourceLeaseHolder::new("handoff-failure-fixture").unwrap(),
@@ -1678,6 +1678,85 @@ async fn resource_fanout_fenced_handoff_heartbeat_cannot_start_or_acknowledge() 
     );
 }
 
+/// A clock that a test moves.
+struct StepClock(parking_lot::Mutex<chrono::DateTime<chrono::Utc>>);
+
+impl StepClock {
+    fn new() -> Self {
+        Self(parking_lot::Mutex::new(chrono::Utc::now()))
+    }
+
+    fn advance(&self, by: Duration) {
+        *self.0.lock() += by;
+    }
+}
+
+impl nebula_core::accessor::Clock for StepClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        *self.0.lock()
+    }
+
+    fn monotonic(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+}
+
+#[tokio::test]
+async fn resource_fanout_keeps_an_event_for_the_build_that_starts_the_workflow() {
+    let clock = Arc::new(StepClock::new());
+    let mut fixture = HandoffFailureFixture::at(clock.clone()).await;
+    let handoffs = fixture.handoffs(false);
+    let on_this_build = fixture.coordinator(handoffs.clone());
+    fixture.starts = start_service_on(
+        &fixture.stores,
+        test_registry(&["unrelated.plugin".parse().unwrap()]),
+    );
+    let on_another_build = fixture.coordinator(handoffs.clone());
+
+    for pause in [30, 60, 120] {
+        let outcome = on_another_build.drain_once().await.unwrap();
+        assert_eq!(outcome.acknowledged_handoffs, 0);
+        let claims = handoffs.heartbeat_calls.load(Ordering::SeqCst);
+        clock.advance(Duration::from_secs(pause - 1));
+        on_another_build.drain_once().await.unwrap();
+        assert_eq!(
+            handoffs.heartbeat_calls.load(Ordering::SeqCst),
+            claims,
+            "the event is out of the way of others for {pause} seconds"
+        );
+        clock.advance(Duration::from_secs(1));
+    }
+    assert_eq!(handoffs.acknowledge_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(handoffs.release_calls.load(Ordering::SeqCst), 0);
+
+    let outcome = on_this_build.drain_once().await.unwrap();
+    assert_eq!(outcome.acknowledged_handoffs, 1);
+    let executions = fixture.stores.execution.count(&scope(), None).await;
+    assert_eq!(executions.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn resource_fanout_drops_an_event_that_no_build_starts_for_a_day() {
+    let clock = Arc::new(StepClock::new());
+    let mut fixture = HandoffFailureFixture::at(clock.clone()).await;
+    fixture.starts = start_service_on(
+        &fixture.stores,
+        test_registry(&["unrelated.plugin".parse().unwrap()]),
+    );
+    let handoffs = fixture.handoffs(false);
+    let coordinator = fixture.coordinator(handoffs.clone());
+    let mut minutes = 0;
+    while handoffs.acknowledge_calls.load(Ordering::SeqCst) == 0 {
+        assert!(minutes < 48 * 60, "the event is never dropped");
+        coordinator.drain_once().await.unwrap();
+        clock.advance(Duration::from_secs(60));
+        minutes += 1;
+    }
+    assert_eq!(minutes / 60, 24, "after {minutes} minutes");
+    let executions = fixture.stores.execution.count(&scope(), None).await;
+    assert_eq!(executions.unwrap(), 0);
+}
+
 /// Injects the owner's typed materialization invariant while retaining real reads.
 #[derive(Debug)]
 struct FingerprintMismatchStartStore {
@@ -1736,6 +1815,9 @@ async fn resource_fanout_injected_materialization_invariant_is_fatal_without_ack
             fixture.stores.execution.clone(),
             starts.clone(),
             nebula_engine::PlanFlavorRevisionLoader::new(Arc::new(
+                fixture.stores.execution.plan_flavor_catalog(),
+            )),
+            nebula_engine::PlanFlavorRevisionInstaller::new(Arc::new(
                 fixture.stores.execution.plan_flavor_catalog(),
             )),
             fixture.stores.frozen.get().unwrap().clone(),

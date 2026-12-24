@@ -63,6 +63,7 @@ mod plugin;
 pub mod plugin_toml;
 mod registry;
 mod resolved_plugin;
+mod succession;
 #[cfg(feature = "test-util")]
 pub mod testing;
 
@@ -91,3 +92,4 @@ pub use plugin::Plugin;
 pub use registry::PluginRegistry;
 pub use registry::{FrozenPluginRegistry, RegistryFreezeError};
 pub use resolved_plugin::ResolvedPlugin;
+pub use succession::PlanSuccessionError;

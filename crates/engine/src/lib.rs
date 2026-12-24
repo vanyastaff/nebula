@@ -169,8 +169,8 @@ pub use scoped_resources::{
     ScopedResourceGuard, ScopedResourceMap, run_cleanup, run_cleanup_with_timeout,
 };
 pub use start_materialization::{
-    IndeterminateWorkflowStart, WorkflowStartBuildError, WorkflowStartDisposition,
-    WorkflowStartError, WorkflowStartReceipt, WorkflowStartService,
+    BuildIncompatibility, IndeterminateWorkflowStart, WorkflowStartBuildError,
+    WorkflowStartDisposition, WorkflowStartError, WorkflowStartReceipt, WorkflowStartService,
 };
 pub use store_seam::{ExecutionStores, WorkflowStores};
 pub use workflow_activation::{

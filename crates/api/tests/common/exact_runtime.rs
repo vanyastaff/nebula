@@ -11,6 +11,11 @@ use nebula_plugin::{Plugin, PluginManifest, PluginRegistry, ResolvedPlugin};
 use nebula_storage::{InMemoryExecutionStore, InMemoryWorkflowStore};
 use nebula_storage_port::store::WorkflowVersionStore;
 
+thread_local! {
+    /// The version of `core.echo` in the build that a test puts together.
+    static ECHO_VERSION: std::cell::Cell<&'static str> = const { std::cell::Cell::new("1.0.0") };
+}
+
 #[derive(Debug)]
 struct Echo;
 
@@ -21,6 +26,7 @@ impl Action for Echo {
 
     fn metadata() -> ActionMetadata {
         ActionMetadata::new(nebula_action::metadata_name!("Echo"), "HTTP fixture echo")
+            .with_version(ECHO_VERSION.get().parse().unwrap())
             .with_effect_contract(nebula_action::effect::ActionEffectContract::ReadOnly)
     }
 
@@ -80,27 +86,8 @@ pub(super) fn services(
     Arc<WorkflowStartService>,
     RuntimeFixture,
 ) {
-    let mut registry = PluginRegistry::new();
     let slow_started = Arc::new(tokio::sync::Notify::new());
-    registry
-        .register(Arc::new(
-            ResolvedPlugin::from(FixturePlugin {
-                manifest: PluginManifest::builder("core", "HTTP fixture")
-                    .build()
-                    .unwrap(),
-                slow_started: Arc::clone(&slow_started),
-            })
-            .unwrap(),
-        ))
-        .unwrap();
-    let frozen = Arc::new(
-        registry
-            .freeze(
-                nebula_core::ArtifactSetDigest::from_bytes([0x63; 32]),
-                "1.0.0".parse().unwrap(),
-            )
-            .unwrap(),
-    );
+    let frozen = build(0x63, Arc::clone(&slow_started));
     let activation = Arc::new(WorkflowActivationService::new(
         Arc::new(workflows.clone()),
         Arc::clone(&versions),
@@ -108,23 +95,7 @@ pub(super) fn services(
         PlanFlavorRevisionInstaller::new(Arc::new(executions.plan_flavor_catalog())),
         Arc::new(nebula_core::accessor::SystemClock),
     ));
-    let start = Arc::new(
-        WorkflowStartService::new(
-            WorkflowStores {
-                workflow: Arc::new(workflows.clone()),
-                versions,
-            },
-            Arc::new(executions.clone()),
-            Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
-                executions,
-            )),
-            PlanFlavorRevisionLoader::new(Arc::new(executions.plan_flavor_catalog())),
-            Arc::clone(&frozen),
-            Arc::new(nebula_core::accessor::SystemClock),
-            Default::default(),
-        )
-        .unwrap(),
-    );
+    let start = start_service(workflows, versions, executions, Arc::clone(&frozen));
     (
         activation,
         start,
@@ -135,6 +106,71 @@ pub(super) fn services(
             ))),
             slow_started,
         },
+    )
+}
+
+/// Starts workflows on the same stores as [`services`], from a build that has
+/// `core.echo` in another version.
+pub(super) fn start_on_another_build(
+    workflows: &InMemoryWorkflowStore,
+    versions: Arc<dyn WorkflowVersionStore>,
+    executions: &InMemoryExecutionStore,
+    echo_version: &'static str,
+) -> Arc<WorkflowStartService> {
+    ECHO_VERSION.set(echo_version);
+    let registry = build(0x64, Arc::new(tokio::sync::Notify::new()));
+    start_service(workflows, versions, executions, registry)
+}
+
+fn build(
+    digest: u8,
+    slow_started: Arc<tokio::sync::Notify>,
+) -> Arc<nebula_plugin::FrozenPluginRegistry> {
+    let mut registry = PluginRegistry::new();
+    registry
+        .register(Arc::new(
+            ResolvedPlugin::from(FixturePlugin {
+                manifest: PluginManifest::builder("core", "HTTP fixture")
+                    .build()
+                    .unwrap(),
+                slow_started,
+            })
+            .unwrap(),
+        ))
+        .unwrap();
+    Arc::new(
+        registry
+            .freeze(
+                nebula_core::ArtifactSetDigest::from_bytes([digest; 32]),
+                "1.0.0".parse().unwrap(),
+            )
+            .unwrap(),
+    )
+}
+
+fn start_service(
+    workflows: &InMemoryWorkflowStore,
+    versions: Arc<dyn WorkflowVersionStore>,
+    executions: &InMemoryExecutionStore,
+    registry: Arc<nebula_plugin::FrozenPluginRegistry>,
+) -> Arc<WorkflowStartService> {
+    Arc::new(
+        WorkflowStartService::new(
+            WorkflowStores {
+                workflow: Arc::new(workflows.clone()),
+                versions,
+            },
+            Arc::new(executions.clone()),
+            Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
+                executions,
+            )),
+            PlanFlavorRevisionLoader::new(Arc::new(executions.plan_flavor_catalog())),
+            PlanFlavorRevisionInstaller::new(Arc::new(executions.plan_flavor_catalog())),
+            registry,
+            Arc::new(nebula_core::accessor::SystemClock),
+            Default::default(),
+        )
+        .unwrap(),
     )
 }
 

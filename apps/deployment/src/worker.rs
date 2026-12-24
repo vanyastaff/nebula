@@ -273,6 +273,9 @@ pub struct CoreFlavorRevisionInputs {
     pub artifact_set_digest: ArtifactSetDigest,
     /// Catalog on the same persistence backend as admitted executions.
     pub catalog: Arc<dyn nebula_storage_port::PlanFlavorCatalog>,
+    /// Insert capability on the same catalog, for workflows that another build
+    /// activated.
+    pub installer: Arc<dyn nebula_storage_port::PlanFlavorCatalogWriter>,
     /// Contract reader on the same persistence backend as admitted executions.
     pub bundles: Arc<dyn nebula_storage_port::store::StartAcceptanceStore>,
     /// Read/project-only credential capability on the deployment credential store.
@@ -385,6 +388,7 @@ fn build_core_flavor_runtime_impl(
         Arc::clone(&execution_stores.execution),
         Arc::clone(&revisions.bundles),
         nebula_engine::PlanFlavorRevisionLoader::new(Arc::clone(&revisions.catalog)),
+        nebula_engine::PlanFlavorRevisionInstaller::new(revisions.installer),
         Arc::clone(&frozen),
         start_clock,
         Default::default(),

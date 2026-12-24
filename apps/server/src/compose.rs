@@ -297,6 +297,7 @@ pub(crate) struct WorkerStoreProjection {
     pub(crate) bundles: Arc<dyn nebula_storage_port::store::StartAcceptanceStore>,
     pub(crate) metrics: MetricsRegistry,
     pub(crate) revision_catalog: Arc<dyn nebula_storage_port::PlanFlavorCatalog>,
+    pub(crate) revision_installer: Arc<dyn nebula_storage_port::PlanFlavorCatalogWriter>,
     pub(crate) execution_stores: nebula_engine::ExecutionStores,
     /// The **same** control queue `AppState` enqueues accepted commands onto.
     ///
@@ -585,6 +586,7 @@ impl ServerRuntime {
                                 metrics: projection.metrics,
                                 artifact_set_digest,
                                 catalog: projection.revision_catalog,
+                                installer: projection.revision_installer,
                                 bundles: projection.bundles,
                                 credential_resolver: credential_service.clone(),
                             },
@@ -931,7 +933,7 @@ pub(crate) fn default_state(
         Arc::clone(&workflow_store),
         Arc::clone(&workflow_version_store),
         Arc::clone(&registry),
-        nebula_engine::PlanFlavorRevisionInstaller::new(revision_installer),
+        nebula_engine::PlanFlavorRevisionInstaller::new(Arc::clone(&revision_installer)),
         Arc::new(nebula_core::accessor::SystemClock),
     ));
     let mut start = nebula_engine::WorkflowStartService::new(
@@ -942,6 +944,7 @@ pub(crate) fn default_state(
         Arc::clone(&execution_store),
         Arc::clone(&start_acceptance),
         nebula_engine::PlanFlavorRevisionLoader::new(revision_catalog),
+        nebula_engine::PlanFlavorRevisionInstaller::new(revision_installer),
         registry,
         Arc::new(nebula_core::accessor::SystemClock),
         Default::default(),

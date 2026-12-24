@@ -174,7 +174,7 @@ pub async fn get_execution(
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
         (status = 404, description = "Workflow does not exist.", body = ProblemDetails),
         (status = 409, description = "Start key mismatch or exact revision admission conflict; nothing was written.", body = ProblemDetails),
-        (status = 422, description = "The workflow is not activated or its recorded runtime requirements cannot be admitted.", body = ProblemDetails),
+        (status = 422, description = "The workflow is not activated, its recorded runtime requirements cannot be admitted, or it was activated on another build and does not carry over to this one. In the last case `errors` names the places to check before activating it again.", body = ProblemDetails),
         (status = 500, description = "Stored workflow or receipt identities are inconsistent.", body = ProblemDetails),
         (status = 503, description = "Start admission is unavailable, its outcome is indeterminate, or an accepted execution's receipt cannot be read. Reconcile any returned original execution identity before submitting another start.", body = ProblemDetails),
     ),

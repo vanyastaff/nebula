@@ -9,8 +9,8 @@ use nebula_storage_port::{
         ClaimResourceRuntimeWorkRequest, ClaimedResourceDelivery, ClaimedResourceHandoff,
         CompleteResourceDeliveryRequest, HeartbeatResourceHandoffRequest,
         ReleaseResourceDeliveryRequest, ResourceConsumerIdentity, ResourceConsumerKind,
-        ResourceDeliveryCompletion, ResourceHandoffClaimRequest, ResourceSubscriptionState,
-        TerminalDeliveryIneligibility, TriggerStartKey,
+        ResourceDeliveryCompletion, ResourceHandoffClaimRequest, ResourceLeaseTtl,
+        ResourceSubscriptionState, TerminalDeliveryIneligibility, TriggerStartKey,
     },
     store::{
         ResourceEventFanoutStore, ResourceExecutionHandoffStore, ResourceRuntimeRecovery,
@@ -27,6 +27,12 @@ const WORKFLOW_TRIGGER_CODEC_MAGIC: &[u8; 4] = b"NWTC";
 const WORKFLOW_TRIGGER_CODEC_VERSION: u8 = 1;
 const WORKFLOW_TRIGGER_TARGET_TAG: u8 = 1;
 const RESOURCE_EVENT_SCHEMA_VERSION: u32 = 1;
+
+/// How often an event is claimed for a workflow that no build has started yet.
+/// The pauses double up to 128 claim times, so with a claim of 30 seconds the
+/// last one is about a day after the first. The store counts every claim, so
+/// those that ended in a failure for a moment shorten the wait.
+const MAX_CLAIMS_FOR_ANOTHER_BUILD: u64 = 30;
 
 /// Exact workflow and trigger selected by a resource subscription.
 #[derive(Clone, PartialEq, Eq)]
@@ -277,6 +283,8 @@ impl ResourceFanoutCoordinatorError {
 enum ProcessOutcome {
     Completed,
     OwnershipLost,
+    /// The claim is kept until it expires, so that the work is done later.
+    Left,
 }
 
 /// Work completed by one authoritative storage drain.
@@ -361,7 +369,7 @@ impl ResourceFanoutCoordinator {
                 Ok(ProcessOutcome::Completed) => {
                     outcome.completed_deliveries = outcome.completed_deliveries.saturating_add(1);
                 },
-                Ok(ProcessOutcome::OwnershipLost) => {},
+                Ok(ProcessOutcome::OwnershipLost | ProcessOutcome::Left) => {},
                 Err(error) if !error.failure_kind.is_retryable() => return Err(error),
                 Err(error) => {
                     item_failure =
@@ -384,7 +392,7 @@ impl ResourceFanoutCoordinator {
                 Ok(ProcessOutcome::Completed) => {
                     outcome.acknowledged_handoffs = outcome.acknowledged_handoffs.saturating_add(1);
                 },
-                Ok(ProcessOutcome::OwnershipLost) => {},
+                Ok(ProcessOutcome::OwnershipLost | ProcessOutcome::Left) => {},
                 Err(error) if !error.failure_kind.is_retryable() => return Err(error),
                 Err(error) => {
                     item_failure =
@@ -633,6 +641,9 @@ impl ResourceFanoutCoordinator {
                     WorkflowStartFailureClass::Terminal => {
                         self.acknowledge_handoff(claim, Some(error_code)).await
                     },
+                    WorkflowStartFailureClass::AnotherBuild => {
+                        self.leave_to_another_build(claim, error_code).await
+                    },
                     WorkflowStartFailureClass::Retry => {
                         self.fail_handoff(claim, workflow_start_retry_failure(&error))
                             .await
@@ -642,6 +653,46 @@ impl ResourceFanoutCoordinator {
                         ResourceFanoutFailureKind::InvariantViolation,
                     )),
                 }
+            },
+        }
+    }
+
+    /// Keep the event of a workflow that does not start on this build.
+    ///
+    /// During an upgrade a worker of the other build may start the workflow
+    /// right now, and later this one does, after somebody has activated the
+    /// workflow again. The claim is left to expire and not released, because
+    /// this worker would take a released event again at once, before all newer
+    /// ones.
+    async fn leave_to_another_build(
+        &self,
+        claim: ResourceHandoffClaimRequest,
+        error_code: &'static str,
+    ) -> Result<ProcessOutcome, ResourceFanoutCoordinatorError> {
+        let claims = claim.token().generation().get();
+        if claims >= MAX_CLAIMS_FOR_ANOTHER_BUILD {
+            return self.acknowledge_handoff(claim, Some(error_code)).await;
+        }
+        let pause = longer_ttl(self.claim.ttl(), claims);
+        tracing::info!(
+            delivery_id = ?claim.delivery_id(),
+            error_code,
+            claims,
+            pause_secs = pause.get().as_secs(),
+            "resource handoff waits for a build that starts its workflow"
+        );
+        match self
+            .handoffs
+            .heartbeat_handoff(HeartbeatResourceHandoffRequest::new(claim.clone(), pause))
+            .await
+        {
+            Ok(_) => Ok(ProcessOutcome::Left),
+            Err(error) => {
+                self.fail_handoff(
+                    claim,
+                    exact_claim_failure(error, "RESOURCE_FANOUT:LEAVE_HANDOFF"),
+                )
+                .await
             },
         }
     }
@@ -691,6 +742,8 @@ impl ResourceFanoutCoordinator {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkflowStartFailureClass {
+    /// Another build may start the workflow, or this one after an activation.
+    AnotherBuild,
     Retry,
     Terminal,
     Invariant,
@@ -703,6 +756,7 @@ fn classify_workflow_start_error(error: &WorkflowStartError) -> WorkflowStartFai
         {
             WorkflowStartFailureClass::Retry
         },
+        WorkflowStartError::IncompatibleBuild(_) => WorkflowStartFailureClass::AnotherBuild,
         WorkflowStartError::ReceiptUnavailable { .. }
         | WorkflowStartError::MaterializationIndeterminate(_)
         | WorkflowStartError::BackendUnavailable => WorkflowStartFailureClass::Retry,
@@ -721,6 +775,12 @@ fn classify_workflow_start_error(error: &WorkflowStartError) -> WorkflowStartFai
         | WorkflowStartError::UnsupportedRecordedSemantics
         | WorkflowStartError::MaterializationRejected => WorkflowStartFailureClass::Terminal,
     }
+}
+
+/// The pause after the given number of claims: it doubles with each of them.
+fn longer_ttl(ttl: ResourceLeaseTtl, claims: u64) -> ResourceLeaseTtl {
+    let doublings = u32::try_from(claims.saturating_sub(1).min(7)).unwrap_or(0);
+    ResourceLeaseTtl::new(ttl.get().saturating_mul(1 << doublings)).unwrap_or(ttl)
 }
 
 impl fmt::Debug for ResourceFanoutCoordinator {
