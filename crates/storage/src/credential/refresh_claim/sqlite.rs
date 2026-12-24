@@ -636,7 +636,9 @@ impl RefreshClaimReclaimer for SqliteRefreshClaimRepo {
                                                  admission_epoch = ?6, \
                                                  refresh_retry_mode = NULL, refresh_retry_not_before = NULL, \
                                                  refresh_retry_phase = NULL, refresh_retry_kind = NULL, \
-                                                 refresh_retry_diagnostic_code = NULL \
+                                                 refresh_retry_diagnostic_code = NULL, \
+                                                 refresh_unknown_attempts = NULL, \
+                                                 refresh_unknown_not_before = NULL \
                                              WHERE org_id = ?1 AND workspace_id = ?7 AND id = ?2 \
                                                AND record_state = 'live' AND reauth_required = 0",
                                         )
@@ -865,7 +867,8 @@ impl RefreshClaimAdjudicator for SqliteRefreshClaimRepo {
                              reauth_required = 0, metadata = '{}', record_state = 'tombstoned', \
                              tombstoned_at = ?4, refresh_retry_mode = NULL, \
                              refresh_retry_not_before = NULL, refresh_retry_phase = NULL, \
-                             refresh_retry_kind = NULL, refresh_retry_diagnostic_code = NULL \
+                             refresh_retry_kind = NULL, refresh_retry_diagnostic_code = NULL, \
+                             refresh_unknown_attempts = NULL, refresh_unknown_not_before = NULL \
                              WHERE org_id = ?1 AND workspace_id = ?6 AND id = ?2 \
                                AND record_state = 'live' AND version = ?5",
                         )

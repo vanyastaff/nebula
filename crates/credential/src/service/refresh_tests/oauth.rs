@@ -1,14 +1,15 @@
 //! How each answer of an OAuth2 token endpoint ends a refresh.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
-use nebula_error::ErrorCategory;
+use nebula_error::{Classify as _, ErrorCategory};
 use nebula_storage_port::DueCredentialRefresh;
 
 use super::fixtures::{
-    ProviderAnswer, Replica, ScriptedClaims, ScriptedProvider, assert_classified, five_minutes_ago,
-    oauth2_row, oauth2_row_with, stored_row, test_selector,
+    ProviderAnswer, Replica, ScriptedClaims, ScriptedProvider, assert_classified, first_epoch,
+    five_minutes_ago, oauth2_row, oauth2_row_with, stored_row, test_selector,
 };
 use super::store::ScriptedStore;
 use crate::runtime::refresh::{ScheduledRefreshDisposition, ScheduledRefreshExecutor};
@@ -17,45 +18,13 @@ use crate::{
     ReauthReason, RefreshDiagnosticCode, RefreshErrorKind, RetryAdvice,
 };
 
+/// A lost, failed or unusable answer does not say whether the provider already
+/// replaced the grant. The same request goes out again after a pause that every
+/// replica keeps.
 #[tokio::test]
-async fn a_lost_response_keeps_the_claim_against_an_immediate_repeat() {
-    let store = Arc::new(ScriptedStore::new(oauth2_row()));
-    let claims = Arc::new(ScriptedClaims::default());
-    let provider = Arc::new(ScriptedProvider::new(ProviderAnswer::ResponseLost));
-    let replica = Replica::new(&OAuth2Credential, &store, &claims, &provider);
-
-    let error = replica
-        .refresh()
-        .await
-        .expect_err("a lost response proves nothing about the grant");
-
-    assert_classified(
-        &error,
-        "CREDENTIAL_SERVICE:OUTCOME_UNKNOWN",
-        ErrorCategory::Internal,
-        false,
-    );
-    assert_eq!(provider.call_count(), 1);
-    assert_eq!(store.replacement_count(), 0);
-    claims.assert_retained().await;
-
-    let second = replica.spawn_refresh();
-    claims.wait_for_try_claims(2).await;
-    assert_eq!(
-        provider.call_count(),
-        1,
-        "the kept claim stops a second token request"
-    );
-    second.abort();
-    let _ = second.await;
-    claims.assert_retained().await;
-}
-
-/// A failed or unusable answer does not say whether the provider already rotated
-/// the grant.
-#[tokio::test]
-async fn an_inconclusive_answer_is_outcome_unknown_and_keeps_the_claim() {
+async fn an_unconfirmed_refresh_waits_and_binds_every_replica() {
     for answer in [
+        ProviderAnswer::ResponseLost,
         ProviderAnswer::ServerError,
         ProviderAnswer::MalformedSuccess,
     ] {
@@ -71,15 +40,104 @@ async fn an_inconclusive_answer_is_outcome_unknown_and_keeps_the_claim() {
 
         assert_classified(
             &error,
-            "CREDENTIAL_SERVICE:OUTCOME_UNKNOWN",
-            ErrorCategory::Internal,
-            false,
+            "CREDENTIAL_SERVICE:REFRESH_UNCONFIRMED",
+            ErrorCategory::External,
+            true,
         );
+        assert_eq!(retry_after(&error), Duration::from_mins(1), "{answer:?}");
         assert_eq!(replica.result_counts(), [0, 0, 0, 1, 0], "{answer:?}");
-        assert_eq!(provider.call_count(), 1, "{answer:?}");
-        assert_eq!(store.replacement_count(), 0, "{answer:?}");
-        claims.assert_retained().await;
+        let row = store.live_snapshot();
+        assert_eq!(row.material_epoch(), first_epoch(), "{answer:?}");
+        assert!(!row.reauth_required(), "{answer:?}");
+        claims.assert_released().await;
+
+        let second = Replica::new(&OAuth2Credential, &store, &claims, &provider);
+        let error = second
+            .refresh()
+            .await
+            .expect_err("the pause binds the other replica");
+        assert_eq!(retry_after(&error), Duration::from_mins(1), "{answer:?}");
+        assert_eq!(provider.call_count(), 1, "nobody asks during the pause");
+        assert_eq!(claims.try_claim_count(), 1, "{answer:?}");
     }
+}
+
+#[track_caller]
+fn retry_after(error: &CredentialServiceError) -> Duration {
+    match error {
+        CredentialServiceError::RefreshUnconfirmed { retry_after } => retry_after.get(),
+        other => panic!("expected an unconfirmed refresh, got {other:?}"),
+    }
+}
+
+/// A provider that is down for a while is asked less and less often. The first
+/// clear answer ends the count.
+#[tokio::test]
+async fn the_pause_grows_until_the_provider_answers() {
+    let store = Arc::new(ScriptedStore::new(oauth2_row()));
+    let claims = Arc::new(ScriptedClaims::default());
+    let refresh_with = async |answer| {
+        let provider = Arc::new(ScriptedProvider::new(answer));
+        let result = Replica::new(&OAuth2Credential, &store, &claims, &provider)
+            .refresh()
+            .await;
+        (result, provider.call_count())
+    };
+    let last_moment = Duration::from_secs(1);
+
+    for minutes in [1, 2, 4, 8, 15, 15] {
+        let until_last_moment = Duration::from_secs(minutes * 60 - 1);
+        let pause = until_last_moment + last_moment;
+        let (result, calls) = refresh_with(ProviderAnswer::ServerError).await;
+        let error = result.expect_err("the provider is still down");
+        assert_eq!((retry_after(&error), calls), (pause, 1));
+
+        store.advance_clock(until_last_moment);
+        let (result, calls) = refresh_with(ProviderAnswer::Success).await;
+        let error = result.expect_err("the pause is not over yet");
+        assert_eq!((retry_after(&error), calls), (last_moment, 0));
+        store.advance_clock(last_moment);
+    }
+
+    let (result, calls) = refresh_with(ProviderAnswer::Success).await;
+    assert!(result.expect("the provider is back").refreshed);
+    assert_eq!(calls, 1);
+    assert!(store.live_snapshot().refresh_retry_gate().is_none());
+
+    let (result, _) = refresh_with(ProviderAnswer::ServerError).await;
+    let error = result.expect_err("the provider is down again");
+    assert_eq!(retry_after(&error), Duration::from_mins(1));
+}
+
+/// The lost answer did replace the grant, so the repeat is refused. The
+/// credential then asks for a new login.
+#[tokio::test]
+async fn a_repeat_with_a_used_grant_asks_for_a_new_login() {
+    let store = Arc::new(ScriptedStore::new(oauth2_row()));
+    for (answer, code) in [
+        (
+            ProviderAnswer::ResponseLost,
+            "CREDENTIAL_SERVICE:REFRESH_UNCONFIRMED",
+        ),
+        (
+            ProviderAnswer::InvalidGrant,
+            "CREDENTIAL_SERVICE:REAUTH_REQUIRED",
+        ),
+    ] {
+        let claims = Arc::new(ScriptedClaims::default());
+        let provider = Arc::new(ScriptedProvider::new(answer));
+        let error = Replica::new(&OAuth2Credential, &store, &claims, &provider)
+            .refresh()
+            .await
+            .expect_err("neither answer brings a token");
+        assert_eq!(error.code().as_str(), code);
+        assert_eq!(provider.call_count(), 1);
+        claims.assert_released().await;
+        store.advance_clock(Duration::from_mins(1));
+    }
+    let row = store.live_snapshot();
+    assert!(row.reauth_required());
+    assert!(row.refresh_retry_gate().is_none());
 }
 
 /// A provider that is asked too often refuses before it looks at the grant. The
@@ -337,4 +395,34 @@ async fn scheduled_refresh_records_one_terminal_result() {
         assert_eq!(replica.result_counts(), counts, "{answer:?}");
         assert_eq!(provider.call_count(), 1, "{answer:?}");
     }
+}
+
+/// The scheduler sees the row at every pass and is the one that sends the
+/// request again.
+#[tokio::test]
+async fn the_scheduler_repeats_an_unconfirmed_refresh_after_the_pause() {
+    let store = Arc::new(ScriptedStore::new(oauth2_row()));
+    let claims = Arc::new(ScriptedClaims::default());
+    let refresh_due = async |answer| {
+        let provider = Arc::new(ScriptedProvider::new(answer));
+        let disposition = Replica::new(&OAuth2Credential, &store, &claims, &provider)
+            .service
+            .refresh_due(due_candidate(&store, OAuth2Credential::KEY))
+            .await;
+        (disposition, provider.call_count())
+    };
+
+    assert_eq!(
+        refresh_due(ProviderAnswer::ServerError).await,
+        (ScheduledRefreshDisposition::OutcomeUnknown, 1)
+    );
+    assert_eq!(
+        refresh_due(ProviderAnswer::Success).await,
+        (ScheduledRefreshDisposition::Deferred, 0)
+    );
+    store.advance_clock(Duration::from_mins(1));
+    assert_eq!(
+        refresh_due(ProviderAnswer::Success).await,
+        (ScheduledRefreshDisposition::Refreshed, 1)
+    );
 }

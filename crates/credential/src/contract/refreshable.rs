@@ -133,7 +133,10 @@ pub trait Refreshable: Credential {
     /// The runtime supplies one linear [`RefreshAttempt`]. Implementations
     /// consume it before dispatch, through its provider-dispatch boundary, or
     /// through a providerless local completion. A failed dispatched future can
-    /// produce only an outcome-unknown report.
+    /// produce only an outcome-unknown report, and the runtime then calls this
+    /// method again with the same stored state after a growing pause. If the
+    /// provider had already replaced the refresh token, it refuses that repeat:
+    /// report it as [`provider_rejected`](crate::CompletedResponseProof::provider_rejected).
     fn refresh(
         state: &mut Self::State,
         attempt: RefreshAttempt<'_>,

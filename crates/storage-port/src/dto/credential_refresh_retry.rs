@@ -4,7 +4,7 @@
 //! separate from user-visible metadata and from the short-lived refresh claim
 //! used only for cross-replica coordination.
 
-use std::{fmt, time::Duration};
+use std::{fmt, num::NonZeroU8, time::Duration};
 
 /// Sole dispatch-proof phase for a replay-safe refresh refusal.
 ///
@@ -151,8 +151,11 @@ impl RefreshRetryEvidence {
 pub struct RefreshRetryDelay(u32);
 
 impl RefreshRetryDelay {
-    /// Maximum supported retry delay: 365 days.
-    pub const MAX_SECS: u64 = 31_536_000;
+    /// The longest supported retry delay: 365 days.
+    pub const MAX: Self = Self(31_536_000);
+
+    /// [`MAX`](Self::MAX) in seconds.
+    pub const MAX_SECS: u64 = Self::MAX.as_secs();
 
     /// Normalize a duration upward to a non-zero whole-second delay.
     ///
@@ -174,6 +177,16 @@ impl RefreshRetryDelay {
         let seconds =
             u32::try_from(rounded_seconds).map_err(|_| RefreshRetryDelayError::TooLong)?;
         Ok(Self(seconds))
+    }
+
+    /// As [`new`](Self::new), with the nearest supported delay in place of an
+    /// error.
+    #[must_use]
+    pub fn saturating(duration: Duration) -> Self {
+        Self::new(duration).unwrap_or_else(|error| match error {
+            RefreshRetryDelayError::Zero => Self(1),
+            RefreshRetryDelayError::TooLong => Self::MAX,
+        })
     }
 
     /// Construct from an already whole-second database value.
@@ -235,6 +248,18 @@ pub enum RefreshRetryGate {
         /// Proof that the failure is safe to retry after the delay.
         evidence: RefreshRetryEvidence,
     },
+    /// The provider may or may not have carried out the last refresh, and the
+    /// same request is sent again at the backend-authored absolute instant.
+    ///
+    /// There is no proof to keep. If the lost refresh did take effect at a
+    /// provider that issues a new refresh token each time, the repeat is
+    /// rejected and the credential asks for a new login.
+    OutcomeUnknown {
+        /// Absolute instant computed from the persistence backend's clock.
+        not_before: chrono::DateTime<chrono::Utc>,
+        /// Attempts in a row that ended this way; it stops at 255.
+        attempts: NonZeroU8,
+    },
 }
 
 /// Evidence-free durable retry state for secret-free management projections.
@@ -257,7 +282,8 @@ impl From<&RefreshRetryGate> for RefreshRetryProjection {
     fn from(gate: &RefreshRetryGate) -> Self {
         match gate {
             RefreshRetryGate::Never { .. } => Self::Never,
-            RefreshRetryGate::NotBefore { not_before, .. } => Self::NotBefore {
+            RefreshRetryGate::NotBefore { not_before, .. }
+            | RefreshRetryGate::OutcomeUnknown { not_before, .. } => Self::NotBefore {
                 not_before: *not_before,
             },
         }
@@ -265,11 +291,12 @@ impl From<&RefreshRetryGate> for RefreshRetryProjection {
 }
 
 impl RefreshRetryGate {
-    /// Borrow the proof attached to this gate.
+    /// Borrow the proof attached to this gate, when it has one.
     #[must_use]
-    pub const fn evidence(&self) -> &RefreshRetryEvidence {
+    pub const fn evidence(&self) -> Option<&RefreshRetryEvidence> {
         match self {
-            Self::Never { evidence } | Self::NotBefore { evidence, .. } => evidence,
+            Self::Never { evidence } | Self::NotBefore { evidence, .. } => Some(evidence),
+            Self::OutcomeUnknown { .. } => None,
         }
     }
 
@@ -278,7 +305,9 @@ impl RefreshRetryGate {
     pub const fn not_before(&self) -> Option<chrono::DateTime<chrono::Utc>> {
         match self {
             Self::Never { .. } => None,
-            Self::NotBefore { not_before, .. } => Some(*not_before),
+            Self::NotBefore { not_before, .. } | Self::OutcomeUnknown { not_before, .. } => {
+                Some(*not_before)
+            },
         }
     }
 }
@@ -303,6 +332,14 @@ pub enum RefreshRetryTransition {
         delay: RefreshRetryDelay,
         /// Proof that provider application is exactly known.
         evidence: RefreshRetryEvidence,
+    },
+    /// Install the gate of a refresh whose outcome is unknown, using the
+    /// persistence backend's clock.
+    SetOutcomeUnknown {
+        /// Normalized, bounded whole-second delay.
+        delay: RefreshRetryDelay,
+        /// Attempts in a row that ended this way, this one included.
+        attempts: NonZeroU8,
     },
 }
 
@@ -392,6 +429,14 @@ pub enum RefreshRetryBlock {
         remaining: RefreshRetryDelay,
         /// Proof attached to the durable gate.
         evidence: RefreshRetryEvidence,
+    },
+    /// The outcome of the last refresh is unknown, and it is not sent again for
+    /// the remaining backend-clock duration.
+    OutcomeUnknown {
+        /// Remaining delay, rounded up to whole seconds.
+        remaining: RefreshRetryDelay,
+        /// Attempts in a row that ended this way.
+        attempts: NonZeroU8,
     },
 }
 

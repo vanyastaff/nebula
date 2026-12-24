@@ -265,7 +265,7 @@ What a token endpoint answers is read in one of three ways:
 |---|---|---|
 | Tokens. Scopes may be separated by spaces or commas or be a list, and may differ from the requested ones; `token_type` may be missing | stored | stored |
 | A refusal: any 4xx, or a known error code with status 2xx | fails with a code that names what to change, such as `oauth.redirect_uri_mismatch` | `invalid_grant` needs a new login. After 408, 425, 429, `temporarily_unavailable`, `server_error` or a 4xx without a reason it is tried again a minute later; any other reason stops the renewals until the credential is changed |
-| Anything else, such as a 5xx or no answer | fails; a success that cannot be read is an unknown outcome | the outcome is unknown and the claim is kept, so the refresh token is not sent twice |
+| Anything else, such as a 5xx or no answer | fails; a success that cannot be read is an unknown outcome | the outcome is unknown. The same request is sent again after 1 minute, then 2, 4, 8 and every 15 minutes. If the lost answer had replaced the refresh token, the provider refuses the repeat and a new login is needed |
 
 ## Invariants
 
@@ -282,9 +282,9 @@ What a token endpoint answers is read in one of three ways:
   they can be constructed; unchecked raw pools are not a composition surface.
 - Each refresh implementation receives one move-only `RefreshAttempt`. Provider dispatch consumes
   that witness; transport failure or an ambiguous/malformed response can produce only an
-  outcome-unknown report and retains the durable claim. Only a pre-dispatch witness or a complete
-  response proving no effect may release it. Coalescing and persistence outcomes remain
-  framework-owned.
+  outcome-unknown report. The durable claim is released only over a stored result: new material, a
+  reauthentication decision, or a retry gate, which for an unknown outcome is a growing pause
+  (`RefreshUnconfirmed`). Coalescing and persistence outcomes remain framework-owned.
 - Refresh authority is compared through the durable material epoch, never serialized-byte
   equality or the general row version. Display-only writes preserve the epoch and are merged before
   provider dispatch and again into the post-provider write-back, so a rename during the provider
@@ -372,7 +372,8 @@ material-update acknowledgements remain separate work.
   the selected admitted SQLite/PostgreSQL credential pool, uses a process-unique replica ID, and retains the sole
   periodic poison-accounting sweep for its complete serving lifecycle.
 - A lost database acknowledgement after commit is `OutcomeUnknown`. K2 never replays it
-  automatically. An expired provider-side-effect claim remains durable fail-closed poison, and
+  automatically. The same holds for a process that stops while a provider is being asked: nothing
+  stored tells how far the call came. An expired provider-side-effect claim remains durable fail-closed poison, and
   elapsed TTL never grants replay authority. Owner-qualified reconciliation ships as the credential
   reconcile command, and the operator decision it records is what authorizes the credential's use
   again; safe operation replay/idempotency belongs to K3.

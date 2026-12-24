@@ -27,6 +27,7 @@ belongs to the executions and dispatch aggregates; it has no separate empty migr
 | `0014_drop_job_dispatch_queue.sql` | Drops the unused `job_dispatch_queue` table of the removed job-dispatch channel |
 | `0015_oauth_state_verifier_envelope.sql` | Recreates `oauth_states` with the PKCE verifier as an identity-secret envelope instead of plaintext; in-flight logins restart |
 | `0016_execution_finished_retention.sql` | Partial index of terminal executions by `finished_at`, for the finished-execution retention sweep |
+| `0017_credential_refresh_unknown.sql` | When a credential refresh with an unknown outcome is sent again, and how many ended that way in a row |
 
 `credential_migration_catalog` checks this inventory against the SQL files, including
 future additions. The baseline is a fixed named prefix, not the maximum catalog size.

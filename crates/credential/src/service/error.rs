@@ -8,9 +8,13 @@
 
 use std::fmt;
 
+use nebula_storage_port::RefreshRetryBlock;
 use thiserror::Error;
 
-use crate::{ReauthReason, RefreshNotAppliedContext, RetryAdvice, StateEnvelopeError};
+use crate::{
+    ReauthReason, RefreshFailureSpec, RefreshNotAppliedContext, RetryAdvice, RetryDelay,
+    StateEnvelopeError,
+};
 
 /// One secret-safe credential validation issue.
 ///
@@ -200,6 +204,18 @@ pub enum CredentialServiceError {
     /// `Never` is non-retryable, while `After` exposes the exact delay floor.
     #[error("credential refresh was not applied: {0}")]
     RefreshNotApplied(Box<RefreshNotAppliedContext>),
+
+    /// The provider answered a refresh with a server error, or not at all, so
+    /// it may or may not have carried it out.
+    ///
+    /// The stored material is unchanged and stays usable until it expires. The
+    /// scheduler sends the same refresh again after `retry_after`; the pause
+    /// grows with every attempt that ends this way.
+    #[error("the provider did not confirm the credential refresh; it is sent again later")]
+    RefreshUnconfirmed {
+        /// How long no refresh of this credential is sent.
+        retry_after: RetryDelay,
+    },
 
     /// The credential can no longer refresh itself and needs interactive
     /// re-authentication — the IdP rejected the stored grant
@@ -393,6 +409,7 @@ impl nebula_error::Classify for CredentialServiceError {
             Self::Provider(_)
             | Self::TransientProvider(_)
             | Self::RefreshNotApplied(_)
+            | Self::RefreshUnconfirmed { .. }
             | Self::PersistenceUnavailable => ErrorCategory::External,
             Self::Store
             | Self::OutcomeUnknown
@@ -423,6 +440,7 @@ impl nebula_error::Classify for CredentialServiceError {
             Self::Provider(_) => "CREDENTIAL_SERVICE:PROVIDER",
             Self::TransientProvider(_) => "CREDENTIAL_SERVICE:TRANSIENT_PROVIDER",
             Self::RefreshNotApplied(_) => "CREDENTIAL_SERVICE:REFRESH_NOT_APPLIED",
+            Self::RefreshUnconfirmed { .. } => "CREDENTIAL_SERVICE:REFRESH_UNCONFIRMED",
             Self::ReauthRequired { .. } => "CREDENTIAL_SERVICE:REAUTH_REQUIRED",
             Self::Store => "CREDENTIAL_SERVICE:STORE",
             Self::PersistenceUnavailable => "CREDENTIAL_SERVICE:PERSISTENCE_UNAVAILABLE",
@@ -458,6 +476,7 @@ impl nebula_error::Classify for CredentialServiceError {
             Self::RefreshNotApplied(context) => {
                 matches!(context.retry(), RetryAdvice::After(_))
             },
+            Self::RefreshUnconfirmed { .. } => true,
             _ => self.category().is_default_retryable(),
         }
     }
@@ -468,12 +487,39 @@ impl nebula_error::Classify for CredentialServiceError {
                 RetryAdvice::Never => None,
                 RetryAdvice::After(delay) => Some(nebula_error::RetryHint::after(delay.get())),
             },
+            Self::RefreshUnconfirmed { retry_after } => {
+                Some(nebula_error::RetryHint::after(retry_after.get()))
+            },
             _ => None,
         }
     }
 }
 
 impl CredentialServiceError {
+    /// What a caller learns from the gate that keeps a refresh back.
+    pub(crate) fn from_refresh_block(block: RefreshRetryBlock) -> Self {
+        let (evidence, retry) = match block {
+            RefreshRetryBlock::Never { evidence } => (evidence, RetryAdvice::Never),
+            RefreshRetryBlock::After {
+                remaining,
+                evidence,
+            } => (evidence, RetryAdvice::After(remaining)),
+            RefreshRetryBlock::OutcomeUnknown { remaining, .. } => {
+                return Self::RefreshUnconfirmed {
+                    retry_after: remaining,
+                };
+            },
+        };
+        let mut spec = RefreshFailureSpec::new(evidence.kind(), retry);
+        if let Some(code) = evidence.diagnostic_code() {
+            spec = spec.with_diagnostic_code(code.clone());
+        }
+        Self::RefreshNotApplied(Box::new(RefreshNotAppliedContext::from_spec(
+            evidence.phase(),
+            spec,
+        )))
+    }
+
     pub(crate) fn validation(path: impl Into<String>, code: impl Into<String>) -> Self {
         Self::ValidationFailed {
             report: CredentialValidationReport::single(path, code),
@@ -673,6 +719,28 @@ mod tests {
         assert_eq!(
             after.retry_hint().and_then(|hint| hint.after),
             Some(Duration::from_secs(7))
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_refresh_is_worth_a_later_try() {
+        use nebula_error::Classify;
+
+        let error = CredentialServiceError::from_refresh_block(
+            nebula_storage_port::RefreshRetryBlock::OutcomeUnknown {
+                remaining: crate::RetryDelay::from_seconds(60).expect("a minute is a valid delay"),
+                attempts: std::num::NonZeroU8::MIN,
+            },
+        );
+        assert_eq!(error.category(), nebula_error::ErrorCategory::External);
+        assert_eq!(
+            error.code().as_str(),
+            "CREDENTIAL_SERVICE:REFRESH_UNCONFIRMED"
+        );
+        assert!(error.is_retryable());
+        assert_eq!(
+            error.retry_hint().and_then(|hint| hint.after),
+            Some(std::time::Duration::from_mins(1))
         );
     }
 }

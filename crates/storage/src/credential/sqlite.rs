@@ -679,6 +679,8 @@ struct CredentialRow {
     refresh_retry_phase: Option<String>,
     refresh_retry_kind: Option<String>,
     refresh_retry_diagnostic_code: Option<String>,
+    refresh_unknown_attempts: Option<i64>,
+    refresh_unknown_not_before: Option<i64>,
 }
 
 /// A physical record with the claim that governs its use, read in one
@@ -762,6 +764,7 @@ struct CredentialHeadRow {
     reauth_required: i64,
     refresh_retry_mode: Option<String>,
     refresh_retry_not_before: Option<i64>,
+    refresh_unknown_not_before: Option<i64>,
     backend_now: i64,
     metadata: String,
     operation_kind: Option<String>,
@@ -831,6 +834,9 @@ impl CredentialHeadRow {
             self.refresh_retry_not_before
                 .map(micros_to_utc)
                 .transpose()?,
+            self.refresh_unknown_not_before
+                .map(micros_to_utc)
+                .transpose()?,
             micros_to_utc(self.backend_now)?,
         )?;
         StoredCredentialHead::new_with_refresh_retry(
@@ -861,15 +867,21 @@ impl CredentialRow {
         let material_epoch = stored_material_epoch(self.material_epoch)?;
         let created_at = micros_to_utc(self.created_at)?;
         let updated_at = micros_to_utc(self.updated_at)?;
-        let refresh_retry_gate = retry_gate::decode_gate(
-            self.refresh_retry_mode,
-            self.refresh_retry_not_before
+        let refresh_retry_gate = retry_gate::decode_gate(retry_gate::StoredGate {
+            mode: self.refresh_retry_mode,
+            not_before: self
+                .refresh_retry_not_before
                 .map(micros_to_utc)
                 .transpose()?,
-            self.refresh_retry_phase,
-            self.refresh_retry_kind,
-            self.refresh_retry_diagnostic_code,
-        )?;
+            phase: self.refresh_retry_phase,
+            kind: self.refresh_retry_kind,
+            diagnostic_code: self.refresh_retry_diagnostic_code,
+            unknown_attempts: self.refresh_unknown_attempts,
+            unknown_not_before: self
+                .refresh_unknown_not_before
+                .map(micros_to_utc)
+                .transpose()?,
+        })?;
 
         match self.record_state.as_str() {
             "live" => {
@@ -1015,6 +1027,8 @@ struct RefreshRetrySnapshotRow {
     refresh_retry_phase: Option<String>,
     refresh_retry_kind: Option<String>,
     refresh_retry_diagnostic_code: Option<String>,
+    refresh_unknown_attempts: Option<i64>,
+    refresh_unknown_not_before: Option<i64>,
     backend_now: i64,
 }
 
@@ -1038,15 +1052,21 @@ impl RefreshRetrySnapshotRow {
             1 => true,
             _ => return Err(CredentialPersistenceError::CorruptRecord),
         };
-        let gate = retry_gate::decode_gate(
-            self.refresh_retry_mode,
-            self.refresh_retry_not_before
+        let gate = retry_gate::decode_gate(retry_gate::StoredGate {
+            mode: self.refresh_retry_mode,
+            not_before: self
+                .refresh_retry_not_before
                 .map(micros_to_utc)
                 .transpose()?,
-            self.refresh_retry_phase,
-            self.refresh_retry_kind,
-            self.refresh_retry_diagnostic_code,
-        )?;
+            phase: self.refresh_retry_phase,
+            kind: self.refresh_retry_kind,
+            diagnostic_code: self.refresh_retry_diagnostic_code,
+            unknown_attempts: self.refresh_unknown_attempts,
+            unknown_not_before: self
+                .refresh_unknown_not_before
+                .map(micros_to_utc)
+                .transpose()?,
+        })?;
         let admission = retry_gate::evaluate_gate(gate.as_ref(), micros_to_utc(self.backend_now)?)?;
         Ok(RefreshRetrySnapshot::new(
             version,
@@ -1106,6 +1126,8 @@ impl CredentialRefreshSchedule for SqliteCredentialRefreshSchedule {
                              OR c.refresh_retry_not_before IS NULL
                              OR c.refresh_retry_not_before <= clock.now_us))
                )
+               AND (c.refresh_unknown_not_before IS NULL
+                    OR c.refresh_unknown_not_before <= clock.now_us)
                AND (?4 IS NULL OR c.expires_at > ?4
                     OR (c.expires_at = ?4 AND c.id > ?5))
              ORDER BY c.expires_at, c.id
@@ -1182,7 +1204,8 @@ impl CredentialPersistence for SqliteCredentialPersistence {
              created_at, updated_at, expires_at, reauth_required, metadata, \
              record_state, tombstoned_at, refresh_retry_mode, \
              refresh_retry_not_before, refresh_retry_phase, refresh_retry_kind, \
-             refresh_retry_diagnostic_code \
+             refresh_retry_diagnostic_code, refresh_unknown_attempts, \
+             refresh_unknown_not_before \
              FROM credentials \
              WHERE id = ?1 AND org_id = ?2 AND workspace_id = ?3 AND deleted_at IS NULL",
         )
@@ -1272,6 +1295,7 @@ impl CredentialPersistence for SqliteCredentialPersistence {
                     c.reauth_required, c.metadata, c.record_state, c.tombstoned_at, \
                     c.refresh_retry_mode, c.refresh_retry_not_before, c.refresh_retry_phase, \
                     c.refresh_retry_kind, c.refresh_retry_diagnostic_code, \
+                    c.refresh_unknown_attempts, c.refresh_unknown_not_before, \
                     claim.operation_kind, claim.sentinel AS operation_sentinel, \
                     claim.expires_at AS operation_expires_at, claim.claim_id AS operation_claim_id, ",
             sqlite_now_us!(),
@@ -1318,7 +1342,8 @@ impl CredentialPersistence for SqliteCredentialPersistence {
         let row: Option<RefreshRetrySnapshotRow> = sqlx::query_as(concat!(
             "SELECT version, material_epoch, reauth_required, record_state, refresh_retry_mode, \
                     refresh_retry_not_before, refresh_retry_phase, \
-                    refresh_retry_kind, refresh_retry_diagnostic_code, ",
+                    refresh_retry_kind, refresh_retry_diagnostic_code, \
+                    refresh_unknown_attempts, refresh_unknown_not_before, ",
             sqlite_now_us!(),
             " AS backend_now \
              FROM credentials \
@@ -1344,7 +1369,7 @@ impl CredentialPersistence for SqliteCredentialPersistence {
         let row: Option<CredentialHeadRow> = sqlx::query_as(concat!(
             "SELECT id, name, credential_key, state_kind, state_version, version, material_epoch, \
              admission_epoch, created_at, updated_at, expires_at, reauth_required, \
-             refresh_retry_mode, refresh_retry_not_before, ",
+             refresh_retry_mode, refresh_retry_not_before, refresh_unknown_not_before, ",
             sqlite_now_us!(),
             " AS backend_now, metadata, NULL AS operation_kind, \
              NULL AS operation_sentinel, NULL AS operation_expires_at, NULL AS operation_claim_id \
@@ -1374,7 +1399,8 @@ impl CredentialPersistence for SqliteCredentialPersistence {
         let row: Option<CredentialHeadRow> = sqlx::query_as(concat!(
             "SELECT c.id, c.name, c.credential_key, c.state_kind, c.state_version, \
              c.version, c.material_epoch, c.admission_epoch, c.created_at, c.updated_at, \
-             c.expires_at, c.reauth_required, c.refresh_retry_mode, c.refresh_retry_not_before, ",
+             c.expires_at, c.reauth_required, c.refresh_retry_mode, c.refresh_retry_not_before, \
+             c.refresh_unknown_not_before, ",
             sqlite_now_us!(),
             " AS backend_now, \
              c.metadata, claim.operation_kind, claim.sentinel AS operation_sentinel, \
@@ -1407,7 +1433,8 @@ impl CredentialPersistence for SqliteCredentialPersistence {
         let rows: Vec<CredentialHeadRow> = sqlx::query_as(concat!(
             "SELECT c.id, c.name, c.credential_key, c.state_kind, c.state_version, \
              c.version, c.material_epoch, c.admission_epoch, c.created_at, c.updated_at, \
-             c.expires_at, c.reauth_required, c.refresh_retry_mode, c.refresh_retry_not_before, ",
+             c.expires_at, c.reauth_required, c.refresh_retry_mode, c.refresh_retry_not_before, \
+             c.refresh_unknown_not_before, ",
             sqlite_now_us!(),
             " AS backend_now, \
              c.metadata, claim.operation_kind, claim.sentinel AS operation_sentinel, \
@@ -1566,7 +1593,8 @@ impl CredentialPersistence for SqliteCredentialPersistence {
                  record_state = 'tombstoned', tombstoned_at = ?5,
                  refresh_retry_mode = NULL, refresh_retry_not_before = NULL,
                  refresh_retry_phase = NULL, refresh_retry_kind = NULL,
-                 refresh_retry_diagnostic_code = NULL
+                 refresh_retry_diagnostic_code = NULL,
+                 refresh_unknown_attempts = NULL, refresh_unknown_not_before = NULL
              WHERE org_id = ?1 AND workspace_id = ?2 AND id = ?3 AND record_state = 'live'
                AND deleted_at IS NULL AND material_epoch = ?6
              RETURNING id, version, record_state, created_at, updated_at, tombstoned_at",
@@ -1623,7 +1651,7 @@ impl CredentialPersistence for SqliteCredentialPersistence {
         let rows: Vec<CredentialHeadRow> = sqlx::query_as(concat!(
             "SELECT id, name, credential_key, state_kind, state_version, version, material_epoch, \
              admission_epoch, created_at, updated_at, expires_at, reauth_required, \
-             refresh_retry_mode, refresh_retry_not_before, ",
+             refresh_retry_mode, refresh_retry_not_before, refresh_unknown_not_before, ",
             sqlite_now_us!(),
             " AS backend_now, metadata, NULL AS operation_kind, \
              NULL AS operation_sentinel, NULL AS operation_expires_at, NULL AS operation_claim_id \
@@ -1873,6 +1901,7 @@ impl SqliteCredentialPersistence {
                    WHEN 1 THEN NULL \
                    WHEN 2 THEN 'never' \
                    WHEN 3 THEN 'not_before' \
+                   ELSE NULL \
                END, \
                refresh_retry_not_before = CASE ?13 \
                    WHEN 0 THEN refresh_retry_not_before \
@@ -1895,6 +1924,17 @@ impl SqliteCredentialPersistence {
                    WHEN 0 THEN refresh_retry_diagnostic_code \
                    WHEN 1 THEN NULL \
                    ELSE ?17 \
+               END, \
+               refresh_unknown_attempts = CASE ?13 \
+                   WHEN 0 THEN refresh_unknown_attempts \
+                   ELSE ?22 \
+               END, \
+               refresh_unknown_not_before = CASE ?13 \
+                   WHEN 0 THEN refresh_unknown_not_before \
+                   WHEN 4 THEN ",
+            sqlite_now_us!(),
+            " + (?14 * 1000000) \
+                   ELSE NULL \
                END \
              WHERE id = ?1 AND org_id = ?2 AND workspace_id = ?21 \
                AND record_state = 'live' AND deleted_at IS NULL AND version = ?18 \
@@ -1925,6 +1965,7 @@ impl SqliteCredentialPersistence {
         .bind(i64::from(material.is_some()))
         .bind(next_admission_epoch.get())
         .bind(&scope.workspace_id)
+        .bind(retry_transition.unknown_attempts)
         .fetch_optional(&mut **transaction)
         .await
         .map_err(read_error)?;
@@ -1965,7 +2006,9 @@ impl SqliteCredentialPersistence {
                refresh_retry_not_before = NULL, \
                refresh_retry_phase = NULL, \
                refresh_retry_kind = NULL, \
-               refresh_retry_diagnostic_code = NULL \
+               refresh_retry_diagnostic_code = NULL, \
+               refresh_unknown_attempts = NULL, \
+               refresh_unknown_not_before = NULL \
              WHERE id = ?1 AND org_id = ?2 AND workspace_id = ?6 \
                AND record_state = 'live' AND deleted_at IS NULL AND version = ?5 \
              RETURNING id, version, record_state, created_at, updated_at, tombstoned_at",

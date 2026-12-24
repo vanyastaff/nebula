@@ -522,7 +522,10 @@ async fn redirect_307_and_308_never_issue_a_second_request() {
             .await
             .expect_err("redirect response must fail refresh");
 
-        assert!(matches!(error, CredentialServiceError::OutcomeUnknown));
+        assert!(matches!(
+            error,
+            CredentialServiceError::RefreshUnconfirmed { .. }
+        ));
         sleep(Duration::from_millis(50)).await;
         assert_eq!(
             fixture.requests.load(Ordering::SeqCst),
@@ -555,14 +558,17 @@ async fn private_and_mixed_dns_answers_fail_before_connect() {
             .await
             .expect_err("non-global DNS set must fail");
 
-        assert!(matches!(error, CredentialServiceError::OutcomeUnknown));
+        assert!(matches!(
+            error,
+            CredentialServiceError::RefreshUnconfirmed { .. }
+        ));
         assert_eq!(fixture.connections.load(Ordering::SeqCst), 0);
         assert_eq!(fixture.requests.load(Ordering::SeqCst), 0);
     }
 }
 
 #[tokio::test]
-async fn aborted_provider_post_is_never_retried() {
+async fn the_http_client_never_repeats_an_aborted_post() {
     let fixture = TlsFixture::spawn(ServerBehavior::AbortAfterRequest).await;
     let transport = fixture.transport(vec![PUBLIC_DNS_CONTROL]);
     let state = oauth_state(fixture.endpoint());
@@ -571,7 +577,10 @@ async fn aborted_provider_post_is_never_retried() {
         .await
         .expect_err("aborted response must fail refresh");
 
-    assert!(matches!(error, CredentialServiceError::OutcomeUnknown));
+    assert!(matches!(
+        error,
+        CredentialServiceError::RefreshUnconfirmed { .. }
+    ));
     sleep(Duration::from_millis(100)).await;
     assert_eq!(
         fixture.requests.load(Ordering::SeqCst),
@@ -646,12 +655,15 @@ async fn oversized_response_bodies_fail_with_closed_diagnostics() {
         let error = refresh_through_service(state, transport)
             .await
             .expect_err("response above the fixed cap must fail");
-        assert!(matches!(error, CredentialServiceError::OutcomeUnknown));
+        assert!(matches!(
+            error,
+            CredentialServiceError::RefreshUnconfirmed { .. }
+        ));
         let diagnostic = format!("{error:?} {error}");
         assert!(!diagnostic.contains("response-body-diagnostic-canary"));
         assert_eq!(
             error.to_string(),
-            "credential mutation outcome is unknown; reconcile before retrying"
+            "the provider did not confirm the credential refresh; it is sent again later"
         );
     }
 }

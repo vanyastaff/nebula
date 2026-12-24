@@ -130,7 +130,7 @@ impl crate::CredentialPersistence for SlotStore {
             _ => &self.row,
         };
         match row {
-            StoredCredential::Live(stored) => Ok(StoredCredentialHead::from(stored)),
+            StoredCredential::Live(stored) => Ok(StoredCredentialHead::at(stored, Utc::now())),
             StoredCredential::Tombstoned(_) => Err(CredentialPersistenceError::NotFound),
         }
     }

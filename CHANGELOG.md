@@ -598,9 +598,20 @@ changes are expected between minor releases — call them out here.
   administrator reconciled it. A 4xx says that the request was not fulfilled, so
   the renewal is tried again a minute later, or stops with its reason. The same
   goes for a renewal without a provider whose result could not be stored: it told
-  the caller to try again and then refused every attempt. A 5xx and a lost answer
-  still need an administrator, because the provider may have used up the refresh
-  token.
+  the caller to try again and then refused every attempt.
+
+- **A renewal is sent again after a 5xx or a lost answer.** Such an answer does
+  not say whether the provider carried out the renewal, and the credential stayed
+  unusable until an administrator reconciled it. Now the same request goes out
+  again after 1 minute, then 2, 4, 8 and every 15 minutes, while the stored token
+  serves until it expires. The pause is stored with the credential, so it holds
+  for every replica and across a restart (migration 0017). If the lost answer had
+  replaced the refresh token, the provider refuses the repeat and the credential
+  asks for a new login. A refresh command in the pause answers 409
+  `credential-refresh-unconfirmed` (`API:CREDENTIAL_REFRESH_UNCONFIRMED`) with
+  `Retry-After`. An administrator is still needed where Nebula itself stopped
+  during a renewal, where a renewed token could not be stored, and after a revoke
+  with an unknown outcome.
 
 - **A refused OAuth2 login says what to change.** A wrong client secret, a
   redirect URI that is not registered or a user who declined all answered 503

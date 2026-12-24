@@ -507,6 +507,16 @@ fn gateway_error_mapping_statuses() {
             if retry_after_secs.get() == 17
     ));
     assert!(matches!(
+        map_gateway_err(
+            CredentialGatewayError::RefreshUnconfirmed {
+                retry_after_secs: std::num::NonZeroU64::new(60).expect("test delay is non-zero"),
+            },
+            "cred_x"
+        ),
+        ApiError::CredentialRefreshUnconfirmed { retry_after_secs }
+            if retry_after_secs.get() == 60
+    ));
+    assert!(matches!(
         map_gateway_err(CredentialGatewayError::Unavailable, "cred_x"),
         ApiError::ServiceUnavailable(_)
     ));
@@ -597,6 +607,9 @@ fn gateway_error_contract_cannot_carry_dynamic_reason_payloads() {
             retry: CredentialGatewayRefreshRetry::After {
                 seconds: std::num::NonZeroU64::new(17).expect("test delay is non-zero"),
             },
+        },
+        CredentialGatewayError::RefreshUnconfirmed {
+            retry_after_secs: std::num::NonZeroU64::new(60).expect("test delay is non-zero"),
         },
         CredentialGatewayError::Unavailable,
         CredentialGatewayError::OutcomeUnknown,

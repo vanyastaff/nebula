@@ -69,7 +69,7 @@ impl CredentialPersistence for CountingStore {
             return Err(CredentialPersistenceError::NotFound);
         }
         let answer = *self.answer.lock().expect("script lock");
-        let head = StoredCredentialHead::from(&self.row);
+        let head = StoredCredentialHead::at(&self.row, Utc::now());
         let open = |reauth_required| CredentialOperationStatus::Open {
             version: head.version(),
             material_epoch: head.material_epoch(),
@@ -96,7 +96,7 @@ impl CredentialPersistence for CountingStore {
                     None,
                 )
                 .expect("flagged row is valid");
-                let head = StoredCredentialHead::from(&row);
+                let head = StoredCredentialHead::at(&row, Utc::now());
                 // The status alone does not carry the flag here: the head does.
                 Ok(StoredCredentialOperationalHead::new(head, open(false)))
             },

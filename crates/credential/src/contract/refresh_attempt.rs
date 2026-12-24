@@ -67,7 +67,9 @@ impl<'ctx> RefreshAttempt<'ctx> {
         )))
     }
 
-    /// Conservatively report that the provider-side outcome is unknown.
+    /// Conservatively report that the provider-side outcome is unknown. The
+    /// runtime calls the type again with the same state after a pause that grows
+    /// with every such report in a row.
     pub const fn outcome_unknown(self) -> RefreshReport {
         RefreshReport(RefreshReportKind::OutcomeUnknown)
     }
@@ -164,7 +166,9 @@ impl CompletedResponseProof {
         )))
     }
 
-    /// Report that the complete response cannot prove the provider outcome.
+    /// Report that the complete response cannot prove the provider outcome. The
+    /// runtime calls the type again with the same state after a pause that grows
+    /// with every such report in a row.
     pub const fn outcome_unknown(self) -> RefreshReport {
         RefreshReport(RefreshReportKind::OutcomeUnknown)
     }

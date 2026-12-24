@@ -321,21 +321,45 @@ impl ScriptedStore {
                 not_before,
                 evidence,
             }) => {
-                let remaining = *not_before - self.now();
-                if remaining <= chrono::Duration::zero() {
+                let Some(remaining) = self.remaining(*not_before)? else {
                     return Ok(RefreshRetryAdmission::Open);
-                }
-                let remaining = remaining
-                    .to_std()
-                    .map_err(|_| CredentialPersistenceError::CorruptRecord)?;
+                };
                 RefreshRetryBlock::After {
-                    remaining: RefreshRetryDelay::new(remaining)
-                        .map_err(|_| CredentialPersistenceError::CorruptRecord)?,
+                    remaining,
                     evidence: evidence.clone(),
+                }
+            },
+            Some(RefreshRetryGate::OutcomeUnknown {
+                not_before,
+                attempts,
+            }) => {
+                let Some(remaining) = self.remaining(*not_before)? else {
+                    return Ok(RefreshRetryAdmission::Open);
+                };
+                RefreshRetryBlock::OutcomeUnknown {
+                    remaining,
+                    attempts: *attempts,
                 }
             },
         };
         Ok(RefreshRetryAdmission::Blocked(block))
+    }
+
+    /// What is left until `not_before`, unless it has passed.
+    fn remaining(
+        &self,
+        not_before: DateTime<Utc>,
+    ) -> Result<Option<RefreshRetryDelay>, CredentialPersistenceError> {
+        let remaining = not_before - self.now();
+        if remaining <= chrono::Duration::zero() {
+            return Ok(None);
+        }
+        remaining
+            .to_std()
+            .ok()
+            .and_then(|remaining| RefreshRetryDelay::new(remaining).ok())
+            .map(Some)
+            .ok_or(CredentialPersistenceError::CorruptRecord)
     }
 
     // Synchronous so the trait futures hold no lock across an `.await`.
@@ -450,18 +474,25 @@ fn retry_gate_after(
     current: Option<&RefreshRetryGate>,
     updated_at: DateTime<Utc>,
 ) -> Result<Option<RefreshRetryGate>, CredentialPersistenceError> {
+    let after = |delay: &RefreshRetryDelay| {
+        chrono::Duration::from_std(delay.get())
+            .map(|delay| updated_at + delay)
+            .map_err(|_| CredentialPersistenceError::CorruptRecord)
+    };
     Ok(match transition {
         RefreshRetryTransition::Preserve => current.cloned(),
         RefreshRetryTransition::Clear => None,
         RefreshRetryTransition::SetNever { evidence } => Some(RefreshRetryGate::Never {
             evidence: evidence.clone(),
         }),
-        RefreshRetryTransition::SetAfter { delay, evidence } => {
-            let delay = chrono::Duration::from_std(delay.get())
-                .map_err(|_| CredentialPersistenceError::CorruptRecord)?;
-            Some(RefreshRetryGate::NotBefore {
-                not_before: updated_at + delay,
-                evidence: evidence.clone(),
+        RefreshRetryTransition::SetAfter { delay, evidence } => Some(RefreshRetryGate::NotBefore {
+            not_before: after(delay)?,
+            evidence: evidence.clone(),
+        }),
+        RefreshRetryTransition::SetOutcomeUnknown { delay, attempts } => {
+            Some(RefreshRetryGate::OutcomeUnknown {
+                not_before: after(delay)?,
+                attempts: *attempts,
             })
         },
     })
@@ -618,7 +649,7 @@ impl CredentialPersistence for ScriptedStore {
     ) -> Result<StoredCredentialHead, CredentialPersistenceError> {
         *self.head_reads.lock() += 1;
         let row = self.row.lock();
-        select_live(&row, selector).map(StoredCredentialHead::from)
+        select_live(&row, selector).map(|live| StoredCredentialHead::at(live, self.now()))
     }
 
     async fn get_operational_head(

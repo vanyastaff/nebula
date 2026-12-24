@@ -412,9 +412,9 @@ impl RefreshCoordinator {
                             self.metrics.coalesced_l1.inc();
                             return Err(RefreshError::CoalescedByOtherReplica);
                         },
-                        RefreshRecheck::Suppressed(context) => {
+                        RefreshRecheck::Suppressed(block) => {
                             tracing::Span::current().record("tier", "l1_no_progress");
-                            return Err(RefreshError::RetrySuppressed(context));
+                            return Err(RefreshError::RetrySuppressed(block));
                         },
                         RefreshRecheck::Needed => {},
                     }
@@ -565,12 +565,12 @@ impl RefreshCoordinator {
                 self.metrics.coalesced_l2.inc();
                 return Err(RefreshError::CoalescedByOtherReplica);
             },
-            Ok(Ok(RefreshRecheck::Suppressed(context))) => {
+            Ok(Ok(RefreshRecheck::Suppressed(block))) => {
                 lease
                     .finish(ClaimFinalization::Release, L1Completion::StateAdvanced)
                     .await;
                 self.metrics.coalesced_l2.inc();
-                return Err(RefreshError::RetrySuppressed(context));
+                return Err(RefreshError::RetrySuppressed(block));
             },
             Ok(Err(error)) => {
                 lease
@@ -805,10 +805,10 @@ impl RefreshCoordinator {
                             self.metrics.coalesced_l2.inc();
                             return Err(RefreshError::CoalescedByOtherReplica);
                         },
-                        Ok(RefreshRecheck::Suppressed(context)) => {
+                        Ok(RefreshRecheck::Suppressed(block)) => {
                             tracing::Span::current().record("tier", "l2_coalesced");
                             self.metrics.coalesced_l2.inc();
-                            return Err(RefreshError::RetrySuppressed(context));
+                            return Err(RefreshError::RetrySuppressed(block));
                         },
                         Err(error) => {
                             tracing::warn!(

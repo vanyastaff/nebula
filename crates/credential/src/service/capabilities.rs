@@ -9,12 +9,14 @@
 
 use std::sync::Arc;
 
-use nebula_storage_port::store::RefreshClaimError;
+use nebula_storage_port::store::{CredentialPersistence, RefreshClaimError};
+use nebula_storage_port::{CredentialSelector, RefreshRetryBlock, StoredLiveCredential};
 use serde_json::Value;
 
 use crate::resolve::TestResult;
 use crate::runtime::refresh::{
-    ReauthWrite, RetryGateWrite, context_from_block, persist_reauth_required, persist_retry_gate,
+    ReauthWrite, RetryGateWrite, block_refused, block_unknown_outcome, persist_reauth_required,
+    persist_retry_gate,
 };
 use crate::runtime::{RefreshDisposition, RefreshError, RefreshRecheck, RefreshRecheckError};
 use crate::{
@@ -31,6 +33,60 @@ use crate::TenantScope;
 enum CoordinatedRefreshResult {
     Committed(CredentialHead),
     Reevaluate,
+}
+
+/// Keep further refreshes of this credential back for as long as `block` says,
+/// and let the claim go: the gate, not the claim, then guards the refresh token.
+///
+/// A gate that is not durable leaves the claim in place, because nothing else
+/// would stop the next replica from sending the request again at once.
+async fn pause_refreshes(
+    store: &dyn CredentialPersistence,
+    selector: &CredentialSelector,
+    observed: StoredLiveCredential,
+    block: RefreshRetryBlock,
+) -> RefreshDisposition<Result<CoordinatedRefreshResult, CredentialServiceError>> {
+    let id = selector.credential_id().to_string();
+    let unknown = match &block {
+        RefreshRetryBlock::OutcomeUnknown {
+            remaining,
+            attempts,
+        } => {
+            tracing::warn!(
+                credential.id = %id,
+                attempts = attempts.get(),
+                retry_after_secs = remaining.as_secs(),
+                "the provider did not confirm the credential refresh; it is sent again later"
+            );
+            true
+        },
+        RefreshRetryBlock::Never { .. } | RefreshRetryBlock::After { .. } => false,
+    };
+    match persist_retry_gate(store, selector, observed, block).await {
+        RetryGateWrite::Applied(block) => RefreshDisposition::state_advanced(Err(
+            CredentialServiceError::from_refresh_block(*block),
+        )),
+        RetryGateWrite::OutcomeUnknown => {
+            RefreshDisposition::outcome_unknown(Err(CredentialServiceError::OutcomeUnknown))
+        },
+        RetryGateWrite::Superseded(error) => RefreshDisposition::no_state_change(Err(
+            CredentialService::map_store_err_for(&id, error),
+        )),
+        RetryGateWrite::DefiniteFailure(error) => {
+            tracing::warn!(
+                credential.id = %id,
+                ?error,
+                "durable refresh retry gate finalization failed; retaining claim"
+            );
+            if unknown {
+                RefreshDisposition::outcome_unknown(Err(CredentialServiceError::OutcomeUnknown))
+            } else {
+                RefreshDisposition::retry_unsafe(Err(
+                    CredentialServiceError::RefreshRetryGateFinalization,
+                ))
+            }
+        },
+    }
 }
 
 impl CredentialService {
@@ -120,16 +176,19 @@ impl CredentialService {
     ///
     /// A fallback is allowed only when coordination fails **before** the
     /// sentinel/provider boundary and the currently stored material remains
-    /// non-expired. Errors from an erased integration after dispatch are
-    /// `OutcomeUnknown` and always propagate; serving a cached head there would
-    /// hide a possibly consumed rotating grant.
+    /// non-expired. An unknown outcome after dispatch always propagates:
+    /// serving a cached head there would hide a possibly consumed rotating
+    /// grant.
     ///
     /// # Errors
     ///
     /// - [`CredentialServiceError::NotFound`] — absent or cross-tenant id.
     /// - [`CredentialServiceError::CapabilityUnsupported`] — type is not `Refreshable`.
-    /// - [`CredentialServiceError::OutcomeUnknown`] — provider/persistence
-    ///   acknowledgement is ambiguous; reconcile before any retry.
+    /// - [`CredentialServiceError::RefreshUnconfirmed`] — the provider answered
+    ///   with a server error or not at all; the refresh is sent again after the
+    ///   pause it names.
+    /// - [`CredentialServiceError::OutcomeUnknown`] — the acknowledgement of a
+    ///   write is ambiguous; reconcile before any retry.
     /// - [`CredentialServiceError::RefreshReconciliationRequired`] — a
     ///   concurrent winner produced an exact retry-unsafe result; its durable
     ///   state must be reconciled before another refresh.
@@ -163,7 +222,10 @@ impl CredentialService {
                 Ok(_) => MetricResult::Success,
                 Err(CredentialServiceError::ReauthRequired { .. }) => MetricResult::ReauthRequired,
                 Err(CredentialServiceError::RefreshNotApplied(_)) => MetricResult::NotApplied,
-                Err(CredentialServiceError::OutcomeUnknown) => MetricResult::OutcomeUnknown,
+                Err(
+                    CredentialServiceError::RefreshUnconfirmed { .. }
+                    | CredentialServiceError::OutcomeUnknown,
+                ) => MetricResult::OutcomeUnknown,
                 Err(_) => MetricResult::Failure,
             };
             self.refresh_coordinator.metrics().record_result(outcome);
@@ -207,9 +269,7 @@ impl CredentialService {
         let credential_id = stored.credential_id();
         let observed_material_epoch = stored.material_epoch();
         let selector = scope.selector(credential_id);
-        if let Some(context) = self.active_refresh_retry_context(&selector, id).await? {
-            return Err(CredentialServiceError::RefreshNotApplied(context));
-        }
+        self.ensure_refresh_not_paused(&selector, id).await?;
 
         // A contender that slept behind another replica may proceed while the
         // durable material epoch is still current. Display-only writes advance
@@ -225,8 +285,7 @@ impl CredentialService {
                 match store.refresh_retry_snapshot(&selector).await {
                     Ok(snapshot) => {
                         if let RefreshRetryAdmission::Blocked(block) = snapshot.admission() {
-                            let context = Box::new(context_from_block(block.clone()));
-                            return Ok(RefreshRecheck::Suppressed(context));
+                            return Ok(RefreshRecheck::Suppressed(Box::new(block.clone())));
                         }
                         Ok(
                             if snapshot.material_epoch() == observed_material_epoch
@@ -358,9 +417,17 @@ impl CredentialService {
                             };
                         },
                         RefreshExecutionResult::OutcomeUnknown => {
-                            return RefreshDisposition::outcome_unknown(Err(
-                                CredentialServiceError::OutcomeUnknown,
-                            ));
+                            let block = block_unknown_outcome(
+                                stored.refresh_retry_gate(),
+                                policy.min_retry_backoff,
+                            );
+                            return pause_refreshes(
+                                store.as_ref(),
+                                &selector_for_task,
+                                stored,
+                                block,
+                            )
+                            .await;
                         },
                         RefreshExecutionResult::PostProviderPersistence => {
                             return RefreshDisposition::retry_unsafe(Err(
@@ -375,41 +442,14 @@ impl CredentialService {
                             ));
                         },
                         RefreshExecutionResult::NotApplied(context) => {
-                            return match persist_retry_gate(
+                            let block = block_refused(*context, policy.min_retry_backoff);
+                            return pause_refreshes(
                                 store.as_ref(),
                                 &selector_for_task,
                                 stored,
-                                context,
-                                policy.min_retry_backoff,
+                                block,
                             )
-                            .await
-                            {
-                                RetryGateWrite::Applied(context) => {
-                                    RefreshDisposition::state_advanced(Err(
-                                        CredentialServiceError::RefreshNotApplied(context),
-                                    ))
-                                },
-                                RetryGateWrite::OutcomeUnknown => {
-                                    RefreshDisposition::outcome_unknown(Err(
-                                        CredentialServiceError::OutcomeUnknown,
-                                    ))
-                                },
-                                RetryGateWrite::Superseded(error) => {
-                                    RefreshDisposition::no_state_change(Err(
-                                        Self::map_store_err_for(&id_owned, error),
-                                    ))
-                                },
-                                RetryGateWrite::DefiniteFailure(error) => {
-                                    tracing::warn!(
-                                        credential.id = %id_owned,
-                                        ?error,
-                                        "durable refresh retry gate finalization failed; retaining claim"
-                                    );
-                                    RefreshDisposition::retry_unsafe(Err(
-                                        CredentialServiceError::RefreshRetryGateFinalization,
-                                    ))
-                                },
-                            };
+                            .await;
                         },
                         RefreshExecutionResult::PreparationFailed(error) => {
                             return RefreshDisposition::no_state_change(Err(error));
@@ -427,7 +467,7 @@ impl CredentialService {
                     // Display fields come from the row the write is based on,
                     // which is re-read when a rename landed during the
                     // provider call.
-                    let validated = |base: &nebula_storage_port::StoredLiveCredential| {
+                    let validated = |base: &StoredLiveCredential| {
                         let mut metadata = base.metadata().clone();
                         metadata.insert(
                             LAST_VALIDATED_AT_METADATA_KEY.to_owned(),
@@ -435,7 +475,7 @@ impl CredentialService {
                         );
                         metadata
                     };
-                    let build = |base: &nebula_storage_port::StoredLiveCredential| {
+                    let build = |base: &StoredLiveCredential| {
                         CredentialReplacement::new(
                             base.version(),
                             base.name().map(str::to_owned),
@@ -530,9 +570,7 @@ impl CredentialService {
             Ok(Ok(CoordinatedRefreshResult::Committed(head))) => Ok(head),
             Ok(Ok(CoordinatedRefreshResult::Reevaluate))
             | Err(RefreshError::CoalescedByOtherReplica) => {
-                if let Some(context) = self.active_refresh_retry_context(&selector, id).await? {
-                    return Err(CredentialServiceError::RefreshNotApplied(context));
-                }
+                self.ensure_refresh_not_paused(&selector, id).await?;
                 let current = self.load_owned(scope, id).await?;
                 if current.reauth_required() {
                     return Err(CredentialServiceError::ReauthRequired {
@@ -571,8 +609,8 @@ impl CredentialService {
                 "concurrent credential refresh completed without changing authoritative state"
                     .to_owned(),
             )),
-            Err(RefreshError::RetrySuppressed(context)) => {
-                Err(CredentialServiceError::RefreshNotApplied(context))
+            Err(RefreshError::RetrySuppressed(block)) => {
+                Err(CredentialServiceError::from_refresh_block(*block))
             },
             // The row was revoked or deleted after this caller read it.
             Err(RefreshError::Repo(RefreshClaimError::AggregateUnavailable)) => {
@@ -594,16 +632,16 @@ impl CredentialService {
         }
     }
 
-    async fn active_refresh_retry_context(
+    async fn ensure_refresh_not_paused(
         &self,
-        selector: &crate::CredentialSelector,
+        selector: &CredentialSelector,
         id: &str,
-    ) -> Result<Option<Box<crate::RefreshNotAppliedContext>>, CredentialServiceError> {
+    ) -> Result<(), CredentialServiceError> {
         match self.store.refresh_retry_snapshot(selector).await {
-            Ok(snapshot) => match snapshot.admission() {
-                RefreshRetryAdmission::Open => Ok(None),
+            Ok(snapshot) => match snapshot.into_admission() {
+                RefreshRetryAdmission::Open => Ok(()),
                 RefreshRetryAdmission::Blocked(block) => {
-                    Ok(Some(Box::new(context_from_block(block.clone()))))
+                    Err(CredentialServiceError::from_refresh_block(block))
                 },
             },
             Err(error) => Err(Self::map_store_err_for(id, error)),

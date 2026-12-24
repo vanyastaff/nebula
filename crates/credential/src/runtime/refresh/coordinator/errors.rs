@@ -1,6 +1,4 @@
-use crate::RefreshNotAppliedContext;
-
-use nebula_storage_port::store::RefreshClaimError as RepoError;
+use nebula_storage_port::{RefreshRetryBlock, store::RefreshClaimError as RepoError};
 
 // ──────────────────────────────────────────────────────────────────────────
 // Errors surfaced from refresh_coalesced
@@ -67,8 +65,8 @@ pub enum RefreshError {
     ///
     /// The caller must re-read the typed gate evidence rather than treating
     /// this as successful coalescing or a generic retryable failure.
-    #[error("credential refresh retry is suppressed by durable aggregate state: {0}")]
-    RetrySuppressed(Box<RefreshNotAppliedContext>),
+    #[error("credential refresh retry is suppressed by durable aggregate state")]
+    RetrySuppressed(Box<RefreshRetryBlock>),
     /// The authoritative credential state could not be rechecked after
     /// contention, so provider dispatch was denied.
     ///
@@ -111,7 +109,7 @@ pub enum RefreshRecheck {
     /// Authoritative state advanced or no longer needs this operation.
     Satisfied,
     /// A durable retry gate forbids dispatch for the current epoch.
-    Suppressed(Box<RefreshNotAppliedContext>),
+    Suppressed(Box<RefreshRetryBlock>),
 }
 
 /// Exact disposition of an owned provider/persistence refresh section.

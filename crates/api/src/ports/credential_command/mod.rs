@@ -491,6 +491,15 @@ pub enum CredentialGatewayError {
         /// Exact retry policy retained from the credential integration.
         retry: CredentialGatewayRefreshRetry,
     },
+    /// The provider answered a refresh with a server error, or not at all.
+    ///
+    /// The credential is unchanged, and the same refresh is sent again by
+    /// itself after the delay.
+    #[error("the provider did not confirm the credential refresh")]
+    RefreshUnconfirmed {
+        /// Whole seconds until the next attempt may go out.
+        retry_after_secs: NonZeroU64,
+    },
     /// The refresh outcome is known, but durable local refresh finalization
     /// definitely failed.
     ///
