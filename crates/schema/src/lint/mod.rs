@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use nebula_validator::{
     DeferredRule, Predicate, Rule, RuleBuildError, RuleRef, RuleView, ValueRule,
+    foundation::FieldPath as DataPath,
 };
 
 use crate::{
@@ -1777,8 +1778,8 @@ const fn predicate_reads_value(predicate: &Predicate) -> bool {
 /// secret would slip the guard and reach the unscrubbed root-rule context.
 /// Drop list indices the same way `normalize_rule_target_path` does, yielding
 /// the key-only segment vector to compare against the secret set.
-fn normalized_predicate_key_segments(predicate: &Predicate) -> Option<Vec<String>> {
-    let resolved = resolve_rule_dependency(predicate.field().as_str())?;
+fn normalized_key_segments(reference: &DataPath) -> Option<Vec<String>> {
+    let resolved = resolve_rule_dependency(reference.as_str())?;
     let normalized = normalize_rule_target_path(&resolved);
     let mut keys = Vec::with_capacity(normalized.segments().len());
     for segment in normalized.segments() {
@@ -1794,9 +1795,9 @@ fn normalized_predicate_key_segments(predicate: &Predicate) -> Option<Vec<String
     Some(keys)
 }
 
-/// Walk a rule tree, flagging every value-comparing predicate whose target
-/// path is a `Property::Secret`. Recurses `Logic` children and `Described` inner
-/// rules so a buried predicate is still caught.
+/// Walk a rule tree, flagging every value-comparing predicate or relation whose
+/// target path is a `Property::Secret`. Recurses `Logic` children and `Described`
+/// inner rules so a buried predicate is still caught.
 fn walk_rule_for_secret_value_predicates(
     rule: &Rule,
     secrets: &HashSet<Vec<String>>,
@@ -1807,40 +1808,53 @@ fn walk_rule_for_secret_value_predicates(
     while let Some(rule) = pending.pop() {
         match rule.view() {
             RuleView::Predicate(predicate) if predicate_reads_value(predicate) => {
-                // Match either the raw pointer segments or the index-normalized
-                // key segments. The union strictly widens detection: a secret
-                // addressed through a concrete list instance (`/items/0/token`)
-                // normalizes to the same key path the secret set is keyed by, so
-                // it can no longer slip the guard into the unscrubbed root-rule
-                // context. Never narrows — anything the raw check caught before
-                // still matches.
-                let raw: Vec<String> = predicate
-                    .field()
-                    .segments()
-                    .map(std::borrow::Cow::into_owned)
-                    .collect();
-                let normalized = normalized_predicate_key_segments(predicate);
-                let hit = secrets.contains(&raw)
-                    || normalized.is_some_and(|segs| secrets.contains(&segs));
-                if hit {
-                    let pointer = predicate.field().as_str();
-                    report.push(
-                        ValidationError::builder("secret.predicate_on_value")
-                            .at(path.clone())
-                            .message(format!(
-                                "predicate targets secret field `{pointer}` by value; only \
-                             Set/Empty (presence) predicates may reference a secret"
-                            ))
-                            .build(),
-                    );
+                lint_secret_comparison(predicate.field(), secrets, path, report);
+            },
+            RuleView::Relation(relation) if relation.kind().compares_values() => {
+                for field in relation.fields() {
+                    lint_secret_comparison(field, secrets, path, report);
                 }
             },
-            RuleView::Predicate(_) => {},
+            RuleView::Predicate(_) | RuleView::Relation(_) => {},
             RuleView::All(children) | RuleView::Any(children) => pending.extend(children),
             RuleView::Not(inner) | RuleView::Described { inner, .. } => pending.push(inner),
             _ => {},
         }
     }
+}
+
+fn lint_secret_comparison(
+    reference: &DataPath,
+    secrets: &HashSet<Vec<String>>,
+    path: &FieldPath,
+    report: &mut ValidationReport,
+) {
+    // Match either the raw pointer segments or the index-normalized
+    // key segments. The union strictly widens detection: a secret
+    // addressed through a concrete list instance (`/items/0/token`)
+    // normalizes to the same key path the secret set is keyed by, so
+    // it can no longer slip the guard into the unscrubbed root-rule
+    // context. Never narrows — anything the raw check caught before
+    // still matches.
+    let raw: Vec<String> = reference
+        .segments()
+        .map(std::borrow::Cow::into_owned)
+        .collect();
+    if !secrets.contains(&raw)
+        && !normalized_key_segments(reference).is_some_and(|keys| secrets.contains(&keys))
+    {
+        return;
+    }
+    let pointer = reference.as_str();
+    report.push(
+        ValidationError::builder("secret.predicate_on_value")
+            .at(path.clone())
+            .message(format!(
+                "rule targets secret field `{pointer}` by value; only a rule about presence \
+                 (set, empty, at_least_one, exactly_one, at_most_one) may reference a secret"
+            ))
+            .build(),
+    );
 }
 
 /// Reject a schema where any value-comparing predicate (`Eq`/`Ne`/`Gt`/`Gte`/

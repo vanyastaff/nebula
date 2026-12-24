@@ -319,6 +319,7 @@ fn field_with_rule(key: &str) -> Property {
         "matches" => text(rule(json!(["/text", "^a"]))),
         "in" => text(rule(json!(["/text", ["a", "b"]]))),
         "at_least_one" | "exactly_one" | "at_most_one" => text(rule(json!(["/text", "/number"]))),
+        "before" | "ordered" => text(rule(json!(["/number", "/other_number"]))),
         "all" | "any" => text(rule(json!([{"set": "/text"}, {"is_true": "/flag"}]))),
         "not" => text(rule(json!({"set": "/text"}))),
         "described" => text(rule(json!([{"set": "/text"}, "Fill the text"]))),
@@ -335,6 +336,7 @@ fn the_form_describes_every_kind_of_rule() {
             .property(field_with_rule(key))
             .property(Property::string(field_key!("text")))
             .property(Property::number(field_key!("number")))
+            .property(Property::number(field_key!("other_number")))
             .property(Property::boolean(field_key!("flag")))
             .property(
                 Property::list(field_key!("texts")).item(Property::string(field_key!("item"))),

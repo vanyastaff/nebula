@@ -88,6 +88,11 @@ format, and the `Rule` wire encoding — are catalogued in
   understands it. The wire form is `{"at_least_one": ["/email", "/phone"]}` and the error
   code is the same name; error registry 1.5.0. A reader from before this version refuses
   the rule. A `Condition` does not take it.
+- **`RelationKind::Before` and `RelationKind::Ordered`.** They compare the values that are
+  given, each with the next one: numbers by size, and texts of one `TextFormat` as what
+  they stand for, so `"9"` comes before `"10"` and an instant is taken with its offset.
+  Two values without a common order break the relation. Error registry 1.6.0.
+- `TextFormat::has_order` and `RelationKind::compares_values`.
 - `Rule::wire_keys` and `TextFormat::ALL` list every kind of rule and of format, for
   whoever translates rules into another language.
 - **`ValueRule::MaxBytes` and `Rule::max_bytes`.** They limit a string in bytes of UTF-8,

@@ -1172,7 +1172,7 @@ pub(crate) enum RecordRule {
         condition: Expr,
         message: LitStr,
     },
-    /// `at_least_one(a, b)` and the like, with an optional message.
+    /// `at_least_one(a, b)`, `before(a, b)` and the like, with an optional message.
     Relation {
         name: syn::Ident,
         fields: Vec<syn::Ident>,
@@ -1348,7 +1348,7 @@ impl Parse for SchemaEntry {
                     name.span(),
                     format!(
                         "unknown list-form #[schema(..)] option `{other}`; expected reserved, \
-                         condition, rule, at_least_one, exactly_one or at_most_one"
+                         condition, rule, at_least_one, exactly_one, at_most_one, before or ordered"
                     ),
                 )),
             };

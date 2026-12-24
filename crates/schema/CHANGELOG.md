@@ -41,12 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rule(C, message = "..")` on a record, or on an enum variant with named fields,
   say what must hold between its fields. The conditions of `#[property]` and of
   `rule` have `set(field(x))` and `empty(field(x))`.
+- `before(start, end)` and `ordered(least, most)` compare the values of numbers,
+  or of texts with one format. Schema construction reports `rule.no_order` for
+  fields that cannot be compared.
 - The rules of a record go with it into a field, a list row and the payload of a
   union. Before, a record with rules failed there with
   `derive.unsupported_nested_rules` or `union.newtype_root_rules`; both are gone.
 - `FormSchema::rules` and `FormField::rules` carry them to the client as a
   `FormRule`: a condition and the author's message. `FormCondition` has
-  `at_least_one`, `exactly_one` and `at_most_one`. `server_rules` is now set only
+  `at_least_one`, `exactly_one`, `at_most_one`, `before` and `ordered`. `server_rules` is now set only
   for a rule that neither `constraints` nor `rules` describes.
 - A rule that only asks whether fields have a value names the author's message
   also when one of them is a secret.

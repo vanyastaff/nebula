@@ -425,14 +425,16 @@ impl Rule {
 | `Predicate::Matches(path, pattern)` | string matches the checked regex |
 | `Predicate::In(path, values)` | `values.contains(ctx[path])` |
 
-**Relations** — `Relation`, two or more fields of a `PredicateContext` counted by
-`Predicate::Set`. The name in the wire form is also the error code:
+**Relations** — `Relation`, two or more fields of a `PredicateContext`. A field has a
+value when `Predicate::Set` holds for it. The name in the wire form is also the error code:
 
 | Variant | Code | Holds when |
 |---------|------|------------|
 | `RelationKind::AtLeastOne` | `at_least_one` | one or more fields have a value |
 | `RelationKind::ExactlyOne` | `exactly_one` | one field has a value |
 | `RelationKind::AtMostOne` | `at_most_one` | no field or one field has a value |
+| `RelationKind::Before` | `before` | of the given values, each comes before the next one |
+| `RelationKind::Ordered` | `ordered` | of the given values, none comes after the next one |
 
 **Logical nodes** — reached through `RuleView::All` / `RuleView::Any` / `RuleView::Not`.
 Each logical node is created with `Rule::all` / `Rule::any` / `Rule::not`.
@@ -522,7 +524,7 @@ entire rule tree.
 | `multiple_field_errors` | `MultiField` (2+ failures) |
 | `custom` | `ValidationError::custom` |
 | `unique_by` | `DeferredRule::UniqueBy` (params `path`, `index`) |
-| `at_least_one` / `exactly_one` / `at_most_one` | `Relation` (param `fields`) |
+| `at_least_one` / `exactly_one` / `at_most_one` / `before` / `ordered` | `Relation` (param `fields`) |
 | `invalid_range` | `LengthRange::new` when `min > max` |
 
 ---

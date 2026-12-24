@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
+  "version": "1.6.0",
   "artifact": "validator_error_registry",
   "error_codes": [
     {
@@ -313,6 +313,18 @@
       "meaning": "several fields of a group have a value",
       "stability": "stable",
       "source": "rule::relation::RelationKind::AtMostOne"
+    },
+    {
+      "code": "before",
+      "meaning": "a value does not come before the value of the next field",
+      "stability": "stable",
+      "source": "rule::relation::RelationKind::Before"
+    },
+    {
+      "code": "ordered",
+      "meaning": "a value comes after the value of the next field",
+      "stability": "stable",
+      "source": "rule::relation::RelationKind::Ordered"
     },
     {
       "code": "multiple_field_errors",

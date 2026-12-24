@@ -74,14 +74,20 @@ struct Message {
   count those that have a value. `null`, `""` and `[]` are no value; `false` and
   `0` are. A field that is always required does not belong there, and
   construction fails with `rule.always_filled`.
+- `before(start, end)` wants each value to come before the next one, and
+  `ordered(least, most)` lets them be equal. A field without a value is passed
+  over. The fields must be numbers, or texts with one
+  [format](#dates-times-and-exact-numbers) other than `uuid`; construction fails
+  with `rule.no_order` otherwise. Values are compared as what they stand for: an
+  instant with its offset, a duration by its length, `"9"` before `"10"`.
 - `rule(C)` says what must hold, in the grammar of conditions with `set(field(x))`
   and `empty(field(x))`. It needs a `message`, the text for the person; the
-  three groups have one of their own when you leave it out.
+  others have one of their own when you leave it out.
 - The rules follow the record as its conditions do: into a field, a list row and
   the payload of a union. An enum takes them on a variant with named fields. They
   are not checked where an optional record is left out.
-- A violation has the path of the record, not of one of the fields, and the code
-  `at_least_one`, `exactly_one` or `at_most_one`.
+- A violation has the path of the record, not of one of the fields, and the name
+  of the rule as its code, such as `at_least_one` or `before`.
 
 A choice from a fixed list is an enum whose variants carry nothing:
 
@@ -465,7 +471,8 @@ the choice in `credential_bindings` under the slot's `name`.
    result is unknown, so show the field. `set` and `empty` may refer to a
    `secret` input, and the server answers them by whether one was submitted.
    `at_least_one`, `exactly_one` and `at_most_one` count the `paths` for which
-   `set` holds.
+   `set` holds. `before` and `ordered` compare the values of those `paths`, each
+   with the next one: numbers by size, texts as their `constraints.format` says.
 4. `required` holds whether or not the field is shown. Submit a hidden field
    only while it is required, with the value already entered or its `default`.
    If it has neither, name the missing field: the server will refuse the form.

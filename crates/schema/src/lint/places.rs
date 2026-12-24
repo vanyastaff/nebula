@@ -74,7 +74,7 @@ pub(super) fn lint_rule(
     let mut pending = vec![rule.root()];
     while let Some(rule) = pending.pop() {
         match rule.view() {
-            RuleView::Relation(relation) => {
+            RuleView::Relation(relation) if !relation.kind().compares_values() => {
                 for field in relation.fields() {
                     if let Some(member) = field.strip_prefix(place)
                         && always_filled(members, &member)

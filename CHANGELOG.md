@@ -548,7 +548,8 @@ changes are expected between minor releases — call them out here.
   ([rule 3 for clients](crates/schema/docs/FORM_SCHEMA.md#client-rules)).
 
 - **Rules between the fields of a form.**
-  `#[schema(at_least_one(subject, body), exactly_one(file, url))]` on a record, and
+  `#[schema(at_least_one(subject, body), exactly_one(file, url))]` on a record,
+  `before(start, end)` for values that must go in order, and
   `rule(C, message = "..")` for any other condition. The server checks them
   wherever the record stands, and the form document carries them as `rules` with
   the author's message

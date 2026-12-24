@@ -12,6 +12,7 @@ mod deserialize;
 mod format;
 mod limits;
 mod logic;
+mod order;
 mod pattern;
 pub mod predicate;
 mod relation;

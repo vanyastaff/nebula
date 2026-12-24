@@ -563,6 +563,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "rule.budget_exceeded",
     "secret.predicate_on_value",
     "rule.always_filled",
+    "rule.no_order",
     "rule.impossible_value",
     "rule.outside_row",
     "mode.no_payload_variant_must_forbid_expression",
