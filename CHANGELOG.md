@@ -655,6 +655,11 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **The form of an API key no longer asks for a server URL.** The address was
+  accepted and then lost: nothing stored or used it. Where a key is sent is set
+  in the resource, such as the base URL of `http.api`. A request that still
+  sends `server` works as before. In Rust, `ApiKeyProperties` has no `server`.
+
 - **A resource is not reported ready without its credential.** After its
   credential was deleted or revoked, `GET .../resources/{res}/status` went on
   answering `ready`, `healthy: true` and `accepting: true` until a workflow ran

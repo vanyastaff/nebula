@@ -27,9 +27,6 @@ use crate::{
 /// trusted typed decode.
 #[derive(Schema, Deserialize)]
 pub struct ApiKeyProperties {
-    /// Optional base URL of the service (e.g. `https://api.example.com`).
-    #[property(display(label = "Server URL", placeholder = "https://api.example.com"))]
-    pub server: Option<String>,
     /// Secret API token or personal access token.
     #[property(display(label = "API Key"), input(secret, required))]
     pub api_key: SecretString,
@@ -141,36 +138,24 @@ mod tests {
     }
 
     #[test]
-    fn parameters_contains_server_and_api_key() {
+    fn the_form_asks_for_the_key_alone() {
         let params = nebula_schema::schema_of::<<ApiKeyCredential as Component>::Config>()
             .expect("valid API key schema");
-        assert!(
-            params
-                .properties()
-                .iter()
-                .any(|f| f.key().as_str() == "server")
-        );
-        assert!(
-            params
-                .properties()
-                .iter()
-                .any(|f| f.key().as_str() == "api_key")
-        );
-        assert_eq!(params.properties().len(), 2);
+        let keys: Vec<_> = params
+            .properties()
+            .iter()
+            .map(|f| f.key().as_str())
+            .collect();
+        assert_eq!(keys, ["api_key"]);
     }
 
     #[test]
-    fn server_is_optional() {
-        let params = nebula_schema::schema_of::<<ApiKeyCredential as Component>::Config>()
-            .expect("valid API key schema");
-        let server = params
-            .properties()
-            .iter()
-            .find(|f| f.key().as_str() == "server")
-            .unwrap();
-        assert!(!matches!(
-            server.required(),
-            nebula_schema::RequiredMode::Always
-        ));
+    fn a_request_with_the_former_server_field_still_resolves() {
+        let properties = resolve_properties::<ApiKeyCredential>(serde_json::json!({
+            "server": "https://api.example.com",
+            "api_key": "sk-secret-123"
+        }))
+        .expect("a client that still sends the address keeps working");
+        assert_eq!(properties.api_key.expose_secret(), "sk-secret-123");
     }
 }
