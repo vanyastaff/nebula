@@ -154,6 +154,10 @@ pub struct CredentialResponse {
     /// User-defined tags. Omitted when empty, so absence decodes as empty.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub tags: HashMap<String, String>,
+    /// Name of the account at the service as of the last login, such as a login
+    /// or an email address. Omitted when the service did not tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 impl fmt::Debug for CredentialResponse {
@@ -172,6 +176,7 @@ impl fmt::Debug for CredentialResponse {
             .field("version", &self.version)
             .field("lifecycle", &self.lifecycle)
             .field("tag_count", &self.tags.len())
+            .field("account_present", &self.account.is_some())
             .finish()
     }
 }
@@ -195,6 +200,10 @@ pub struct CredentialSummary {
     pub version: u64,
     /// Durable credential availability state.
     pub lifecycle: CredentialLifecycleState,
+    /// Name of the account at the service as of the last login. Omitted when
+    /// the service did not tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 impl fmt::Debug for CredentialSummary {
@@ -208,6 +217,7 @@ impl fmt::Debug for CredentialSummary {
             .field("expires_at", &self.expires_at)
             .field("version", &self.version)
             .field("lifecycle", &self.lifecycle)
+            .field("account_present", &self.account.is_some())
             .finish()
     }
 }
@@ -517,6 +527,10 @@ pub enum TestCredentialResponse {
         message: String,
         /// ISO 8601 timestamp of when the test was performed.
         tested_at: String,
+        /// Name of the account at the service. Omitted when the service did not
+        /// tell.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
     /// The provider rejected the credential.
     Failed {
@@ -533,10 +547,13 @@ pub enum TestCredentialResponse {
 impl fmt::Debug for TestCredentialResponse {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Success { tested_at, .. } => formatter
+            Self::Success {
+                tested_at, account, ..
+            } => formatter
                 .debug_struct("Success")
                 .field("message", &"[PLATFORM MESSAGE]")
                 .field("tested_at", tested_at)
+                .field("account_present", &account.is_some())
                 .finish(),
             Self::Failed {
                 code, tested_at, ..

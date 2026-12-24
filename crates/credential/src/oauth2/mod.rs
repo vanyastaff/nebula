@@ -6,7 +6,8 @@
 //! token-endpoint response into issued tokens, a refusal, or neither.
 //! `state` holds what is stored: the pending login and the issued tokens
 //! with what renews them. `service` says what differs from one service to the
-//! next, and `login` and `renewal` put the parts together.
+//! next, and `login` and `renewal` put the parts together. `whoami` asks a
+//! service whose token it is.
 //!
 //! A credential type of a service is a form and an [`OAuth2Service`]; the
 //! `oauth2` type takes the service's addresses from its form as well. Neither
@@ -23,6 +24,7 @@ mod renewal;
 mod request;
 mod service;
 mod state;
+mod whoami;
 
 use answer::{Refusal, UnclearAnswer};
 pub(crate) use login::client_credentials;
@@ -32,6 +34,7 @@ pub(crate) use request::Client;
 pub use service::OAuth2Service;
 use state::Renewal;
 pub use state::{OAuth2Pending, OAuth2State};
+pub use whoami::OAuth2Whoami;
 
 fn log_unclear(answer: UnclearAnswer) {
     tracing::warn!(

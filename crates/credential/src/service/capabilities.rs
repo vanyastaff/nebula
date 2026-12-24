@@ -31,7 +31,7 @@ use super::ops::{RefreshCommitPhase, RefreshExecutionResult, RefreshOperation, S
 use crate::TenantScope;
 
 enum CoordinatedRefreshResult {
-    Committed(CredentialHead),
+    Committed(Box<CredentialHead>),
     Reevaluate,
 }
 
@@ -464,7 +464,7 @@ impl CredentialService {
 
                     let now = chrono::Utc::now();
                     let refreshed_bytes: nebula_storage_port::SecretBytes = refreshed.clone().into();
-                    // Display fields come from the row the write is based on,
+                    // The names for people come from the row the write is based on,
                     // which is re-read when a rename landed during the
                     // provider call.
                     let validated = |base: &StoredLiveCredential| {
@@ -499,7 +499,7 @@ impl CredentialService {
                             ),
                         )
                     };
-                    let (commit, display) = match crate::runtime::refresh::write_refreshed(
+                    let (commit, metadata) = match crate::runtime::refresh::write_refreshed(
                         store.as_ref(),
                         &selector_for_task,
                         &stored,
@@ -507,9 +507,7 @@ impl CredentialService {
                     )
                     .await
                     {
-                        Ok((commit, base)) => {
-                            (commit, Self::display_from_metadata(&validated(&base)))
-                        },
+                        Ok((commit, base)) => (commit, validated(&base)),
                         Err(CredentialPersistenceError::OutcomeUnknown)
                             if commit_phase
                                 == RefreshCommitPhase::ProviderConfirmed =>
@@ -549,7 +547,7 @@ impl CredentialService {
                     observer.on_refresh(&credential_id);
                     tracing::info!(credential.id = %id_owned, "credential refreshed");
                     RefreshDisposition::state_advanced(Ok(CoordinatedRefreshResult::Committed(
-                        CredentialHead {
+                        Box::new(CredentialHead {
                             id: commit.credential_id().to_string(),
                             credential_key: stored.credential_key().to_owned(),
                             version: commit.version().get() as u64,
@@ -559,15 +557,16 @@ impl CredentialService {
                             last_validated_at: Some(now),
                             lifecycle: crate::CredentialLifecycleState::Ready,
                             reauth_required: false,
-                            display,
-                        },
+                            display: Self::display_from_metadata(&metadata),
+                            account: Self::account_from_metadata(&metadata),
+                        }),
                     )))
                 },
             )
             .await;
 
         match result {
-            Ok(Ok(CoordinatedRefreshResult::Committed(head))) => Ok(head),
+            Ok(Ok(CoordinatedRefreshResult::Committed(head))) => Ok(*head),
             Ok(Ok(CoordinatedRefreshResult::Reevaluate))
             | Err(RefreshError::CoalescedByOtherReplica) => {
                 self.ensure_refresh_not_paused(&selector, id).await?;

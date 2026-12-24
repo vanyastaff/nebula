@@ -1206,7 +1206,7 @@ mod probe_credential {
             _scheme: &SecretToken,
             _ctx: &CredentialContext,
         ) -> Result<TestResult, CredentialError> {
-            Ok(TestResult::Success)
+            Ok(TestResult::Success { account: None })
         }
 
         async fn revoke(

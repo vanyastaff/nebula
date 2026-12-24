@@ -12,9 +12,9 @@ use nebula_credential::{
     CredentialObserver, CredentialRegistry, CredentialService, ErasedPendingStore,
     EventMetricObserver,
     runtime::{
-        CredentialLifecycleRuntime, CredentialRefreshSchedulerConfig,
+        AcquisitionTransport, CredentialLifecycleRuntime, CredentialRefreshSchedulerConfig,
         CredentialRefreshSchedulerConfigError, ReclaimSweepHandle, RefreshCoordConfig,
-        RefreshCoordMetrics, RefreshCoordinator, SentinelEscalationPolicy,
+        RefreshCoordMetrics, RefreshCoordinator, RefreshTransport, SentinelEscalationPolicy,
     },
 };
 use nebula_crypto::EncryptionKey;
@@ -295,16 +295,17 @@ struct CredentialLifecyclePolicy {
     scheduler: CredentialRefreshSchedulerConfig,
 }
 
-// The concrete transport retains first-party egress policy. Tests supply its
-// existing TLS/DNS fixture constructor and their own timing; production always
-// enters through `compose_runtime`.
-fn compose_runtime_with<P>(
+// Production always enters through `compose_runtime`, whose transport has the
+// first-party egress policy. Tests supply that transport on a TLS/DNS fixture, or
+// one that answers for the services, and their own timing.
+fn compose_runtime_with<P, T>(
     parts: CredentialRuntimeParts<P>,
-    oauth_transport: Arc<ReqwestOAuthTransport>,
+    oauth_transport: Arc<T>,
     policy: CredentialLifecyclePolicy,
 ) -> Result<CredentialRuntime, CredentialCompositionError>
 where
     P: CredentialPersistence + 'static,
+    T: RefreshTransport + AcquisitionTransport + 'static,
 {
     let CredentialRuntimeParts {
         types,
@@ -598,15 +599,17 @@ mod tests {
                 "slack.oauth2",
             ])
         );
-        for key in keys.iter().filter(|key| key.ends_with("oauth2")) {
-            assert_eq!(
-                types.capabilities_of(key),
-                Some(
-                    nebula_credential::Capabilities::INTERACTIVE
-                        | nebula_credential::Capabilities::REFRESHABLE
-                ),
-                "{key}"
-            );
+        let renews = nebula_credential::Capabilities::INTERACTIVE
+            | nebula_credential::Capabilities::REFRESHABLE;
+        let answers = renews | nebula_credential::Capabilities::TESTABLE;
+        for (key, expected) in [
+            ("oauth2", renews),
+            ("google.oauth2", renews),
+            ("microsoft.oauth2", renews),
+            ("github.oauth2", answers),
+            ("slack.oauth2", answers),
+        ] {
+            assert_eq!(types.capabilities_of(key), Some(expected), "{key}");
         }
     }
 
@@ -807,6 +810,10 @@ pub(crate) async fn provision_file_owner(path: &str, owner: &nebula_storage_port
 #[cfg(test)]
 #[path = "credential_acquisition_restart_tests.rs"]
 mod acquisition_restart_tests;
+
+#[cfg(test)]
+#[path = "credential_account_tests.rs"]
+mod account_tests;
 
 #[cfg(test)]
 #[path = "credential_plugin_type_tests.rs"]

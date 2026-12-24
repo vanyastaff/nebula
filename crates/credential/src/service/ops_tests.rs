@@ -317,9 +317,10 @@ impl InteractiveEvidenceCredential {
         _: &UserInput,
         _: &CredentialContext,
     ) -> Result<ResolveResult<Self::State, Self::Pending>, CredentialError> {
-        Ok(ResolveResult::Complete(SecretToken::new(
-            SecretString::new("provider-result"),
-        )))
+        Ok(ResolveResult::Complete {
+            state: SecretToken::new(SecretString::new("provider-result")),
+            account: None,
+        })
     }
 }
 

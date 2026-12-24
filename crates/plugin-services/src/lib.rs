@@ -14,8 +14,11 @@
 //! | [`SlackOAuth2Credential`] (`slack.oauth2`) | Slack, as the bot of an app |
 //!
 //! A type is its form and an [`OAuth2Service`](nebula_credential::OAuth2Service);
-//! the login and the renewal are the ones every OAuth2 credential has. The
-//! facts about a service stand in its module with the page they come from.
+//! the login and the renewal are the ones every OAuth2 credential has. Each
+//! service also tells whose account it is: Google and Microsoft with the login
+//! itself, GitHub and Slack when asked, which checks the token as well
+//! ([`OAuth2Whoami`](nebula_credential::OAuth2Whoami)). The facts about a
+//! service stand in its module with the page they come from.
 //!
 //! The plugins share a crate because none has more than a credential type yet.
 //! A key belongs to its plugin and not to this crate, so a service that gets
@@ -28,6 +31,7 @@ mod github;
 mod google;
 mod microsoft;
 mod plugin;
+mod scopes;
 mod slack;
 
 pub use github::{GitHubOAuth2Credential, GitHubOAuth2Properties};

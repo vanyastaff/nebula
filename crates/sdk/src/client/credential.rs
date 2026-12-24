@@ -151,6 +151,9 @@ pub mod v1 {
         /// User-defined tags.
         #[serde(default)]
         pub tags: BTreeMap<String, String>,
+        /// Name of the account at the service as of the last login, when the
+        /// service told it.
+        pub account: Option<String>,
     }
 
     impl fmt::Debug for Credential {
@@ -168,6 +171,7 @@ pub mod v1 {
                 .field("version", &self.version)
                 .field("lifecycle", &self.lifecycle)
                 .field("tag_count", &self.tags.len())
+                .field("account_present", &self.account.is_some())
                 .finish()
         }
     }
@@ -195,6 +199,9 @@ pub mod v1 {
         pub version: u64,
         /// Durable availability state.
         pub lifecycle: CredentialLifecycleState,
+        /// Name of the account at the service as of the last login, when the
+        /// service told it.
+        pub account: Option<String>,
     }
 
     impl fmt::Debug for CredentialSummary {
@@ -207,6 +214,7 @@ pub mod v1 {
                 .field("expires_at", &self.expires_at)
                 .field("version", &self.version)
                 .field("lifecycle", &self.lifecycle)
+                .field("account_present", &self.account.is_some())
                 .finish()
         }
     }

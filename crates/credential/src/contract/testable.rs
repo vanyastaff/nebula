@@ -42,7 +42,7 @@ use crate::{Credential, CredentialContext, error::CredentialError, resolve::Test
 ///
 /// ```
 /// use nebula_credential::{
-///     Component, Credential, CredentialContext, Metadata, kind, Testable,
+///     AccountName, Component, Credential, CredentialContext, Metadata, kind, Testable,
 ///     SecretString, scheme::SecretToken,
 /// };
 /// use nebula_credential::error::CredentialError;
@@ -81,7 +81,10 @@ use crate::{Credential, CredentialContext, error::CredentialError, resolve::Test
 ///     ) -> Result<TestResult, CredentialError> {
 ///         // Probe a lightweight authenticated "whoami" endpoint with `scheme`.
 ///         let _ = scheme;
-///         Ok(TestResult::Success)
+///         let login = "octocat";
+///         Ok(TestResult::Success {
+///             account: AccountName::new(login),
+///         })
 ///     }
 /// }
 ///
@@ -94,12 +97,15 @@ pub trait Testable: Credential {
     ///
     /// Implementations should perform a lightweight authenticated call
     /// against the provider (token introspection, "whoami" endpoint)
-    /// and return [`TestResult::Success`] on a 2xx response or
-    /// [`TestResult::Failed`] with a payload-free,
-    /// extensible [`TestFailureCode`](crate::TestFailureCode) when the provider
-    /// definitively rejects the credential. Network, transport, and
+    /// and return [`TestResult::Success`] on a 2xx response, with the name of
+    /// the account if the answer has one, or [`TestResult::Failed`] with a
+    /// payload-free, extensible [`TestFailureCode`](crate::TestFailureCode)
+    /// when the provider definitively rejects the credential. Network, transport, and
     /// provider-internal errors that prevent determining validity surface as
     /// `Err(CredentialError)`; they are not negative probe outcomes.
+    ///
+    /// The framework also calls this once after a login whose own answer did
+    /// not name the account.
     fn test(
         scheme: &Self::Scheme,
         ctx: &CredentialContext,

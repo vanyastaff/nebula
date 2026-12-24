@@ -6,21 +6,50 @@
 //! so it reads the same `pub(crate)` [`CredentialService`] internals
 //! (`ensure_local_source`, `owner_context`, `persist_resolved`).
 
+use std::time::Duration;
+
 use serde_json::Value;
 
 use super::acquisition_intent::AcquisitionIntent;
 use super::head::CredentialHead;
 use super::ops::{AcquisitionCompletionEvidence, ResolvedState};
+use crate::contract::registry::RegisteredCredential;
 use crate::resolve::UserInput;
 use crate::{
-    CredentialDisplay, CredentialId, CredentialMaterialTransition, CredentialReplacement,
-    LAST_VALIDATED_AT_METADATA_KEY, PendingToken, StoredCredentialHead,
+    AccountName, CredentialContext, CredentialDisplay, CredentialId, CredentialMaterialTransition,
+    CredentialReplacement, LAST_VALIDATED_AT_METADATA_KEY, PendingToken, StoredCredentialHead,
+    TestResult,
 };
 use nebula_storage_port::{CredentialPersistenceError, CredentialReplacementFence};
 
 use super::error::CredentialServiceError;
 use super::facade::{Acquisition, CredentialService};
 use crate::TenantScope;
+
+/// How long a finished login waits for the name of its account.
+const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Ask the provider whose account a login ended in, if the type has a check.
+///
+/// The login is complete by now, and the name is only for people. So the
+/// question gets little time, and no answer to it fails the login.
+async fn ask_account(
+    registered: &RegisteredCredential,
+    resolved: &ResolvedState,
+    ctx: &CredentialContext,
+) -> Option<AccountName> {
+    let test = registered.test().ok()?;
+    match tokio::time::timeout(ACCOUNT_TIMEOUT, test(resolved.into(), ctx)).await {
+        Ok(Ok(TestResult::Success { account })) => account,
+        Ok(Ok(TestResult::Failed { .. }) | Err(_)) | Err(_) => {
+            tracing::warn!(
+                credential.key = %registered.definition.base().key(),
+                "the provider did not say whose account the credential is"
+            );
+            None
+        },
+    }
+}
 
 impl CredentialService {
     /// Acquire a credential of `credential_key` from `props`, persisting
@@ -56,7 +85,7 @@ impl CredentialService {
         let outcome = registered
             .acquire(props, &ctx, &self.pending, intent.clone())
             .await?;
-        self.finish_acquire(scope, credential_key, outcome, &intent)
+        self.finish_acquire(scope, registered, &ctx, outcome, &intent)
             .await
     }
 
@@ -85,7 +114,8 @@ impl CredentialService {
         let outcome = registered
             .acquire(props, &ctx, &self.pending, intent.clone())
             .await?;
-        self.finish_acquire(scope, key, outcome, &intent).await
+        self.finish_acquire(scope, registered, &ctx, outcome, &intent)
+            .await
     }
 
     /// Continue an acquisition according to its authenticated durable intent.
@@ -138,7 +168,7 @@ impl CredentialService {
             intent.expectation(),
         )
         .await?;
-        self.finish_acquire(scope, credential_key, outcome, &intent)
+        self.finish_acquire(scope, registered, &ctx, outcome, &intent)
             .await
     }
 
@@ -148,12 +178,17 @@ impl CredentialService {
     async fn finish_acquire(
         &self,
         scope: &TenantScope,
-        credential_key: &str,
+        registered: &RegisteredCredential,
+        ctx: &CredentialContext,
         outcome: super::ops::AcquireOutcome,
         intent: &AcquisitionIntent,
     ) -> Result<Acquisition, CredentialServiceError> {
+        let credential_key = registered.definition.base().key().as_str();
         match outcome {
-            super::ops::AcquireOutcome::Complete(resolved) => {
+            super::ops::AcquireOutcome::Complete(mut resolved) => {
+                if resolved.account.is_none() {
+                    resolved.account = ask_account(registered, &resolved, ctx).await;
+                }
                 let evidence = resolved.completion_evidence;
                 if matches!(intent, AcquisitionIntent::ReauthorizeExisting { .. }) {
                     let head = self
@@ -209,6 +244,7 @@ impl CredentialService {
             super::ops::AcquireOutcome::Retry { after } => Ok(Acquisition::Retry { after }),
         }
     }
+
     async fn validate_acquisition_intent(
         &self,
         scope: &TenantScope,
@@ -259,6 +295,7 @@ impl CredentialService {
             LAST_VALIDATED_AT_METADATA_KEY.to_owned(),
             Value::String(now.to_rfc3339()),
         );
+        Self::set_account(&mut metadata, resolved.account.as_ref());
         let replacement = CredentialReplacement::new(
             existing.version(),
             display.display_name.clone(),
@@ -300,6 +337,7 @@ impl CredentialService {
             lifecycle: crate::CredentialLifecycleState::Ready,
             reauth_required: false,
             display,
+            account: resolved.account,
         })
     }
 
@@ -370,7 +408,74 @@ fn validate_reauthorization_fence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        CredentialError, CredentialRegistry, SecretString, SecretToken, StaticResolveResult,
+        TestFailureCode,
+    };
     use nebula_storage_port::{CredentialMaterialEpoch, CredentialVersion};
+
+    /// What its provider says about a token stands in the token.
+    struct Asked;
+
+    #[nebula_credential::credential(key = "asked", name = "Asked")]
+    impl Asked {
+        type Config = Value;
+        type Scheme = SecretToken;
+        type State = SecretToken;
+
+        fn project(state: &SecretToken) -> SecretToken {
+            state.clone()
+        }
+
+        async fn resolve(
+            properties: &Value,
+            _ctx: &CredentialContext,
+        ) -> Result<StaticResolveResult<SecretToken>, CredentialError> {
+            let token = properties["token"].as_str().unwrap_or_default();
+            Ok(StaticResolveResult::Complete(SecretToken::new(
+                SecretString::new(token),
+            )))
+        }
+
+        async fn test(
+            scheme: &SecretToken,
+            _ctx: &CredentialContext,
+        ) -> Result<TestResult, CredentialError> {
+            match scheme.token().expose_secret() {
+                "silent" => std::future::pending().await,
+                "broken" => Err(CredentialError::AcquisitionTransportUnavailable),
+                "refused" => Ok(TestResult::Failed {
+                    code: TestFailureCode::AuthenticationRejected,
+                }),
+                account => Ok(TestResult::Success {
+                    account: AccountName::new(account),
+                }),
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_that_names_no_account_does_not_hold_the_login() {
+        let mut registry = CredentialRegistry::new();
+        registry.register(&Asked).expect("the fixture is admitted");
+        let registered = registry.get("asked").expect("it is registered");
+        let ctx = CredentialContext::for_owner("owner");
+        let started = tokio::time::Instant::now();
+        for (token, expected) in [
+            ("octocat", Some("octocat")),
+            ("refused", None),
+            ("broken", None),
+            ("silent", None),
+        ] {
+            let resolved = registered
+                .resolve(serde_json::json!({ "token": token }), &ctx)
+                .await
+                .expect("the login itself is complete");
+            let account = ask_account(registered, &resolved, &ctx).await;
+            assert_eq!(account.map(String::from).as_deref(), expected, "{token}");
+        }
+        assert_eq!(started.elapsed(), ACCOUNT_TIMEOUT);
+    }
 
     fn row(id: CredentialId, key: &str, version: u64, epoch: u64) -> StoredCredentialHead {
         let now = chrono::Utc::now();

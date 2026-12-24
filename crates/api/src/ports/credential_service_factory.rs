@@ -10,8 +10,9 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use nebula_credential::runtime::{
-    AcquisitionTransport, AcquisitionTransportError, RefreshCoordConfig, RefreshCoordinator,
-    RefreshTransport, RefreshTransportError, TokenPostRequest, TokenPostResponse,
+    AccountRequest, AcquisitionTransport, AcquisitionTransportError, OAuthResponse,
+    RefreshCoordConfig, RefreshCoordinator, RefreshTransport, RefreshTransportError,
+    TokenPostRequest,
 };
 use nebula_credential::{
     CredentialRegistry, CredentialService, CredentialServiceError, ErasedPendingStore, NoopObserver,
@@ -292,7 +293,7 @@ impl RefreshTransport for NoNetworkRefreshTransport {
     fn post_token<'a>(
         &'a self,
         _request: TokenPostRequest,
-    ) -> Pin<Box<dyn Future<Output = Result<TokenPostResponse, RefreshTransportError>> + Send + 'a>>
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, RefreshTransportError>> + Send + 'a>>
     {
         Box::pin(async { Err(RefreshTransportError::Send) })
     }
@@ -302,9 +303,16 @@ impl AcquisitionTransport for NoNetworkRefreshTransport {
     fn post_token<'a>(
         &'a self,
         _request: TokenPostRequest,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<TokenPostResponse, AcquisitionTransportError>> + Send + 'a>,
-    > {
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + 'a>>
+    {
+        Box::pin(async { Err(AcquisitionTransportError::Send) })
+    }
+
+    fn ask_account<'a>(
+        &'a self,
+        _request: AccountRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<OAuthResponse, AcquisitionTransportError>> + Send + 'a>>
+    {
         Box::pin(async { Err(AcquisitionTransportError::Send) })
     }
 }

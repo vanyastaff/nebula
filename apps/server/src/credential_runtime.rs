@@ -412,12 +412,15 @@ fn map_head(head: nebula_credential::CredentialHead) -> CredentialGatewayRecord 
         display_name: head.display.display_name,
         description: head.display.description,
         tags: head.display.tags,
+        account: head.account,
     }
 }
 
 fn map_test_result(result: nebula_credential::TestResult) -> CredentialGatewayTestResult {
     match result {
-        nebula_credential::TestResult::Success => CredentialGatewayTestResult::Success,
+        nebula_credential::TestResult::Success { account } => {
+            CredentialGatewayTestResult::Success { account }
+        },
         nebula_credential::TestResult::Failed { code } => {
             CredentialGatewayTestResult::Failed(match code {
                 TestFailureCode::AuthenticationRejected => {

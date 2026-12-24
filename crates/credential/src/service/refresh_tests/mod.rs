@@ -27,7 +27,7 @@ use credentials::{
     VersionTwoCredential, VersionTwoState,
 };
 use fixtures::{
-    HeldProvider, ProviderAnswer, Replica, ScriptedClaims, ScriptedProvider, decode_state,
+    ACCOUNT, HeldProvider, ProviderAnswer, Replica, ScriptedClaims, ScriptedProvider, decode_state,
     oauth2_row, second_epoch, stored_row, test_state_row,
 };
 use store::ScriptedStore;
@@ -78,6 +78,11 @@ async fn refresh_without_a_race_commits_once_and_stamps_validation() {
         report.head.last_validated_at.map(|at| at.to_rfc3339()),
         Some(stamped.to_owned())
     );
+    assert_eq!(
+        report.head.account.map(String::from).as_deref(),
+        Some(ACCOUNT)
+    );
+    assert_eq!(row.metadata()["account"], ACCOUNT);
     assert_eq!(report.head.version, row.version().get() as u64);
     assert_eq!(replica.announced_refreshes(), 1);
     claims.assert_released().await;

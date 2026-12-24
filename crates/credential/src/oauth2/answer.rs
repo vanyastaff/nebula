@@ -9,12 +9,14 @@
 
 use std::{collections::HashSet, fmt};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use serde::{Deserialize, Deserializer, de::IgnoredAny};
+use serde_json::{Map, Value};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::request::{is_scope, is_token};
-use crate::{SecretString, runtime::TokenPostResponse};
+use crate::{AccountName, SecretString, runtime::OAuthResponse};
 
 /// Bound on the scopes kept from one answer. They are informational, so the
 /// bound is on size alone: Microsoft and Slack report far more than were asked.
@@ -41,6 +43,8 @@ pub(crate) struct IssuedTokens {
     pub(crate) expires_at: Option<DateTime<Utc>>,
     /// Absent when the provider reports none, which means "as requested".
     pub(crate) scopes: Option<Vec<String>>,
+    /// Whose tokens they are, if the answer has an ID token.
+    pub(crate) account: Option<AccountName>,
 }
 
 impl fmt::Debug for IssuedTokens {
@@ -135,7 +139,7 @@ impl Refusal {
 }
 
 /// Read one complete token-endpoint answer. `now` is when it arrived.
-pub(crate) fn read_token_answer(response: &TokenPostResponse, now: DateTime<Utc>) -> TokenAnswer {
+pub(crate) fn read_token_answer(response: &OAuthResponse, now: DateTime<Utc>) -> TokenAnswer {
     let status = response.status();
     let unclear = |problem| TokenAnswer::Unclear(UnclearAnswer { status, problem });
     let body = serde_json::from_slice::<AnswerBody>(response.body().as_ref());
@@ -188,7 +192,44 @@ struct AnswerBody {
     expires_in: Option<Lifetime>,
     #[zeroize(skip)]
     scope: Option<GrantedScopes>,
+    /// Added by OpenID Connect for the scope `openid`. It serves only to name
+    /// the account, so nothing in it makes the answer unusable.
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    id_token: Option<SecretString>,
     error: Option<SecretString>,
+}
+
+/// A text, or nothing in place of any other value.
+fn text_or_nothing<'de, D>(deserializer: D) -> Result<Option<SecretString>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Field {
+        Text(SecretString),
+        Other(IgnoredAny),
+    }
+    Ok(match Field::deserialize(deserializer)? {
+        Field::Text(text) => Some(text),
+        Field::Other(_) => None,
+    })
+}
+
+/// The name in an ID token.
+///
+/// The signature is not checked. OpenID Connect Core 3.1.3.7 allows that for a
+/// token that came from the token endpoint itself, and the name decides nothing.
+fn account_of(id_token: &SecretString) -> Option<AccountName> {
+    let claims = id_token.expose_secret().split('.').nth(1)?;
+    let claims = Zeroizing::new(URL_SAFE_NO_PAD.decode(claims).ok()?);
+    let claims: Map<String, Value> = serde_json::from_slice(&claims).ok()?;
+    // Microsoft keeps `preferred_username` for showing it to people; Google has
+    // only the address.
+    ["preferred_username", "email", "name"]
+        .iter()
+        .filter_map(|claim| claims.get(*claim)?.as_str())
+        .find_map(AccountName::new)
 }
 
 /// Seconds, as a number or, from some providers, as text.
@@ -243,6 +284,7 @@ impl AnswerBody {
             refresh_token,
             expires_at,
             scopes,
+            account: self.id_token.as_ref().and_then(account_of),
         })
     }
 }

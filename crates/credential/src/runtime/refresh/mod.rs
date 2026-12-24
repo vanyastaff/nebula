@@ -42,7 +42,7 @@ pub(crate) use scheduler::{
     CredentialRefreshSchedulerTask, ScheduledRefreshDisposition, ScheduledRefreshExecutor,
 };
 pub use transport::{
-    OAUTH_TOKEN_HTTP_MAX_RESPONSE_BYTES, RefreshTransport, RefreshTransportError, TokenPostRequest,
-    TokenPostResponse, TokenPostResponseError,
+    OAUTH_TOKEN_HTTP_MAX_RESPONSE_BYTES, OAuthResponse, OAuthResponseError, RefreshTransport,
+    RefreshTransportError, TokenPostRequest,
 };
 pub(crate) use write_back::write_refreshed;

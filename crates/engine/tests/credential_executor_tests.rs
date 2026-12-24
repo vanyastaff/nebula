@@ -31,7 +31,7 @@ async fn execute_resolve_static_credential_returns_complete() {
         nebula_credential::runtime::execute_resolve::<ApiKeyCredential>(&properties, &ctx).await;
 
     match result {
-        Ok(nebula_credential::runtime::ResolveResponse::Complete(state)) => {
+        Ok(nebula_credential::runtime::ResolveResponse::Complete { state, .. }) => {
             assert_eq!(state.token().expose_secret(), "sk-test-key");
         },
         other => panic!("expected Complete, got: {other:?}"),

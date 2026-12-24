@@ -69,7 +69,7 @@ impl AcmeToken {
         _context: &CredentialContext,
     ) -> Result<TestResult, CredentialError> {
         assert_eq!(scheme.token().expose_secret(), "wile:anvil");
-        Ok(TestResult::Success)
+        Ok(TestResult::Success { account: None })
     }
 }
 
@@ -164,7 +164,10 @@ async fn a_plugin_credential_type_is_listed_stored_tested_and_read_into_a_slot()
         CredentialCommand::Test { credential_id },
     )
     .await;
-    std::assert_matches!(tested, CredentialCommandResult::Tested(TestResult::Success));
+    std::assert_matches!(
+        tested,
+        CredentialCommandResult::Tested(TestResult::Success { .. })
+    );
 
     let token = service
         .resolve_slot(

@@ -103,6 +103,9 @@ impl OAuth2Service<'_> {
 impl OAuth2Pending {
     /// Exchange the code of the callback for tokens.
     ///
+    /// The result names the account if the service sent an ID token, which the
+    /// scope `openid` asks for.
+    ///
     /// # Errors
     ///
     /// [`CredentialError::InvalidInput`] when the callback does not belong to
@@ -120,13 +123,12 @@ impl OAuth2Pending {
         };
         let request =
             token_request(&self.token_url, self.client(), grant).map_err(invalid_request)?;
-        let tokens = acquire_tokens(request, ctx).await?;
-        Ok(ResolveResult::Complete(OAuth2State::from_login(
-            self.client(),
-            &self.token_url,
-            &self.scopes,
-            tokens,
-        )))
+        let mut tokens = acquire_tokens(request, ctx).await?;
+        let account = tokens.account.take();
+        Ok(ResolveResult::Complete {
+            state: OAuth2State::from_login(self.client(), &self.token_url, &self.scopes, tokens),
+            account,
+        })
     }
 
     /// The authorization code of a callback that belongs to this login.

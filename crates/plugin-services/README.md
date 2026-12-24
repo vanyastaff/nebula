@@ -30,9 +30,10 @@ to a live one.
 
 | Service | What the type takes care of |
 |---|---|
-| Google | Asks for offline access and for consent every time; otherwise a user who agreed before gets no refresh token |
-| Microsoft | Adds the scope `offline_access`, without which there is no refresh token. The other scopes must belong to one API |
-| Slack | Joins scopes with commas. Sends no PKCE: an app has to turn it on, cannot turn it off again, and its refresh tokens then end after 30 days |
+| GitHub | Asks `GET /user` whose token it is, which no scope is needed for |
+| Google | Adds the scopes `openid` and `email`, so that the login names the account. Asks for offline access and for consent every time; otherwise a user who agreed before gets no refresh token |
+| Microsoft | Adds the scopes `offline_access`, without which there is no refresh token, and `openid` and `profile`, so that the login names the account. The other scopes must belong to one API |
+| Slack | Joins scopes with commas. Sends no PKCE: an app has to turn it on, cannot turn it off again, and its refresh tokens then end after 30 days. Asks `auth.test` which workspace the token belongs to, which no scope is needed for |
 
 A token of a GitHub OAuth app or of a Slack app without token rotation may not
 expire. There is nothing to renew then.
@@ -43,16 +44,19 @@ expire. There is nothing to renew then.
   addresses: use the `oauth2` type.
 - Slack can issue a token for the user who installs the app as well.
   `slack.oauth2` asks only for the one of the bot.
-- The types check nothing at the service beyond the login: a missing permission
-  shows when an action uses the account.
+- `github.oauth2` and `slack.oauth2` can be checked: the check says whether the
+  service still takes the token. `google.oauth2` and `microsoft.oauth2` cannot.
+- No type checks permissions: a missing one shows when an action uses the
+  account.
 
 ## Adding a service
 
 Read the authorization and refresh pages of the service first; almost each has
 one deviation. A service is one file with a `#[credential]` type and an
 `OAuth2Service`, a constructor in `ServicePlugin`, and a case in `src/tests.rs`
-that compares the login request and the token request with the documentation. The
-key is `<plugin>.oauth2`. It is stored with every credential and never changes.
+that compares the login request and the token request with the documentation. A
+service that sends no ID token gets a `test` with an `OAuth2Whoami`, and a case in
+`apps/server/src/credential_account_tests.rs`. The key is `<plugin>.oauth2`. It is stored with every credential and never changes.
 
 A plugin outside this repository does the same with
 `nebula_sdk::integration::credential`, whose documentation has an example.
