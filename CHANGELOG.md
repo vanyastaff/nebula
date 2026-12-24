@@ -621,6 +621,9 @@ changes are expected between minor releases — call them out here.
     `executions:answer`.
   - `nebula_engine_questions_total` counts what was asked, answered, expired and
     lost.
+- **Questions in the desktop client.** `nebula-client` lists the questions that wait for
+  you, shows the form with its proposal, and answers. What the server refuses is
+  marked beside its field. A run that waits for an answer leads to its question.
 - **A person can answer with a form.** `core.ask` 1.1.0 has `fields`: texts, whole
   numbers, numbers, amounts of money, dates, one of several, yes or no, each with a
   label, a help, limits and whether it is required. `proposal` says what stands in
