@@ -280,6 +280,12 @@ fn shared_condition_syntax_distinguishes_schema_and_receiver_scope() {
     let local: syn::Expr = parse_quote!(all(eq(field(mode), "active"), condition(other)));
     assert!(validate_condition(&local, ConditionScope::LocalRecord).is_ok());
     assert!(validate_condition(&local, ConditionScope::AssociatedData).is_err());
+    // A slot is bound by what the data says, a record can also ask what is given.
+    for presence in ["set(root(\"/a\"))", "empty(root(\"/a\"))"] {
+        let expression = syn::parse_str(presence).expect("Rust syntax");
+        assert!(validate_condition(&expression, ConditionScope::LocalRecord).is_ok());
+        assert!(validate_condition(&expression, ConditionScope::AssociatedData).is_err());
+    }
     for malformed in [
         "eq(field(\"name\"), true)",
         "eq(field(other::name), true)",
