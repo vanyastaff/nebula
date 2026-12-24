@@ -2,9 +2,11 @@
 //! admitted only when one of its slots takes that credential.
 
 use nebula_credential::{BearerTokenCredential, Component, Metadata, WithCredential, kind};
+use nebula_metadata::MetadataBuildError;
 use nebula_resource::{
-    CredentialSlot, Error, KindActivator, Resident, Resource, ResourceConfig, ResourceContext,
-    ResourceFactory, resource::Provider, topology::ResidentProvider,
+    CredentialSlot, Error, KindActivator, Resident, Resource, ResourceAdmissionError,
+    ResourceConfig, ResourceContext, ResourceFactory, resource::Provider,
+    topology::ResidentProvider,
 };
 use nebula_schema::{
     LoaderContext, LoaderResult, OptionSource, Schema, SelectOption, ValidationError,
@@ -85,6 +87,9 @@ fn a_config_source_needs_a_slot_for_its_credential() {
 
     let open = KindActivator::configurable(|| OpenCluster);
     let refused = open.definition().expect_err("there is no slot");
-    let refused = format!("{refused:?}");
-    assert!(refused.contains("loader.no_credential_slot"), "{refused}");
+    let ResourceAdmissionError::Definition(MetadataBuildError::Schema(report)) = refused else {
+        panic!("the schema is what is refused: {refused:?}");
+    };
+    let codes: Vec<_> = report.errors().map(ValidationError::code).collect();
+    assert_eq!(codes, ["loader.no_credential_slot"]);
 }
