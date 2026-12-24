@@ -91,7 +91,8 @@ configuration, and process lifecycle.
   an unknown commit permits one retry of the identical original envelope.
 - `FormSources` — loads the options of selects and the fields of dynamic records in
   action and resource forms through the loaders their factories declare, with a time
-  limit per load and a limit per workspace.
+  limit per load and a limit per workspace. `with_credentials` lets it open the
+  credential that a form has chosen, for a source that works with one.
 - `DurableExecutionEmitter` — delegates trigger fan-out to `WorkflowStartService`.
   It creates one Control Start command.
   Unkeyed uncertain acceptance is non-retryable at the action boundary because

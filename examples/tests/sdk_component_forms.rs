@@ -16,27 +16,34 @@ use axum::{
 use nebula_api::{
     ApiConfig, AppState, app,
     error::ApiError,
-    ports::credential_schema_registry::try_default_registry_port,
+    ports::{
+        credential_command::test_gateway_from_service,
+        credential_schema_registry::try_default_registry_port,
+        credential_service_factory::with_memory_store,
+    },
     state::{OrgResolver, WorkspaceResolver},
 };
 use nebula_core::{CredentialId, OrgId, WorkspaceId};
-use nebula_credential::{ApiKeyCredential, BasicAuthCredential};
+use nebula_credential::{ApiKeyCredential, BasicAuthCredential, CredentialService};
 use nebula_engine::{
-    ActionRegistry, ResourceFactory,
+    ActionRegistry, FormSources, ResourceFactory,
     resource::{KindActivator, ResourceActivatorRegistry},
 };
 use nebula_resource::{CredentialSlot, Resource, prelude::*, topology::pooled::PoolProvider};
 use nebula_sdk::{
     prelude::{
         AuthoredValue, FieldSource, LoaderContext, LoaderResult, OptionSource, Property, Schema,
-        SecretString, SelectOption, SourceField, ValidationError,
+        SecretString, SelectOption, SourceField, ValidationError, WithCredential,
     },
     simple_action,
 };
-use nebula_storage::inmem::{
-    InMemoryControlQueue, InMemoryExecutionStore, InMemoryJournalReader, InMemoryNodeResultStore,
-    InMemoryResourceStore, InMemoryStartAcceptanceStore, InMemoryTurnHandoff,
-    InMemoryWorkflowStore, InMemoryWorkflowVersionStore,
+use nebula_storage::{
+    credential::EnvKeyProvider,
+    inmem::{
+        InMemoryControlQueue, InMemoryExecutionStore, InMemoryJournalReader,
+        InMemoryNodeResultStore, InMemoryResourceStore, InMemoryStartAcceptanceStore,
+        InMemoryTurnHandoff, InMemoryWorkflowStore, InMemoryWorkflowVersionStore,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,6 +65,7 @@ pub struct Retry {
 struct Known;
 
 impl OptionSource for Known {
+    type Access = ();
     const KEY: &'static str = "example.known";
 
     async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
@@ -69,10 +77,27 @@ impl OptionSource for Known {
     }
 }
 
+/// Lists what the account of the form may read.
+struct Readable;
+
+impl OptionSource for Readable {
+    type Access = WithCredential<ApiKeyCredential>;
+    const KEY: &'static str = "example.readable";
+
+    async fn load(
+        context: LoaderContext<Self::Access>,
+    ) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        let key = context.access.token().expose_secret();
+        let account = key.rsplit('-').next().unwrap_or("nobody");
+        Ok(vec![SelectOption::new("logs", format!("logs of {account}"))].into())
+    }
+}
+
 /// Names the placeholders of the text that the form holds.
 struct Placeholders;
 
 impl FieldSource for Placeholders {
+    type Access = ();
     const KEY: &'static str = "example.placeholders";
 
     async fn load(context: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
@@ -95,6 +120,8 @@ struct SearchConfig {
     endpoint: String,
     #[property(options(source = Known, depends_on(endpoint)))]
     index: String,
+    #[property(options(source = Readable))]
+    collection: Option<String>,
     #[property(fields(source = Placeholders, depends_on(endpoint)))]
     variables: Option<serde_json::Map<String, Value>>,
     #[property(display(label = "Retry"))]
@@ -109,6 +136,7 @@ impl ResourceConfig for SearchConfig {
         nebula_resource::ConfigFingerprint::new()
             .field("endpoint", &self.endpoint)
             .field("index", &self.index)
+            .field("collection", &self.collection.is_some())
             .field("variables", &json!(self.variables).to_string())
             .field("strategy", &self.retry.strategy)
             .field("legacy_token", &self.legacy_token.is_some())
@@ -261,6 +289,7 @@ impl WorkspaceResolver for Tenant {
 struct Installed {
     kind: Arc<dyn ResourceFactory>,
     stored: InMemoryResourceStore,
+    credentials: Option<Arc<CredentialService>>,
 }
 
 impl Installed {
@@ -274,6 +303,7 @@ impl Installed {
                 .with_one_credential(),
             ),
             stored: stored.clone(),
+            credentials: None,
         }
     }
 
@@ -281,6 +311,7 @@ impl Installed {
         Self {
             kind: Arc::new(KindActivator::configurable(|| FirstSearch)),
             stored: stored.clone(),
+            credentials: None,
         }
     }
 }
@@ -318,6 +349,12 @@ fn router(config: &ApiConfig, installed: &Installed) -> Router {
     .with_resource_store(Arc::new(installed.stored.clone()))
     .with_action_registry(Arc::new(actions))
     .with_credential_schema(try_default_registry_port().expect("first-party credential catalog"));
+    let state = match &installed.credentials {
+        Some(service) => state
+            .with_form_sources(FormSources::default().with_credentials(Arc::clone(service) as _))
+            .with_credential_gateway(test_gateway_from_service(Arc::clone(service))),
+        None => state,
+    };
     app::build_app(state, config)
 }
 
@@ -327,14 +364,16 @@ async fn get(path: &str) -> Value {
 
 /// Ask for the `options` or the `fields` of a form field, as an editor does.
 async fn load(what: &str, component: &str, field: &str, values: Value) -> Value {
-    let request = Request::post(format!(
-        "/api/v1/orgs/{ORG}/workspaces/{WORKSPACE}/{component}/{what}"
-    ))
-    .header("content-type", "application/json")
-    .header("x-csrf-token", "token")
-    .header("cookie", "__Host-nebula-csrf=token");
+    let request = editor_post(&format!("/{component}/{what}"));
     let body = json!({"field": field, "values": values});
     call(request, Body::from(body.to_string())).await[what].take()
+}
+
+fn editor_post(path: &str) -> axum::http::request::Builder {
+    Request::post(format!("/api/v1/orgs/{ORG}/workspaces/{WORKSPACE}{path}"))
+        .header("content-type", "application/json")
+        .header("x-csrf-token", "token")
+        .header("cookie", "__Host-nebula-csrf=token")
 }
 
 async fn call(request: axum::http::request::Builder, body: Body) -> Value {
@@ -538,6 +577,35 @@ async fn every_first_party_credential_serves_its_form() {
     // One of several grants: the editor offers a choice, then its fields.
     let oauth2 = get("/credentials/types/oauth2/form").await;
     assert_eq!(oauth2["form"]["root"]["kind"], "choice");
+}
+
+/// The editor sends the id of the credential, and the server lists with its key.
+#[tokio::test]
+async fn a_form_lists_what_its_credential_may_read() {
+    let key = EnvKeyProvider::from_base64("QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=").unwrap();
+    let installed = Installed {
+        credentials: Some(with_memory_store(Arc::new(key)).await.unwrap()),
+        ..Installed::today(&InMemoryResourceStore::new())
+    };
+    let body = json!({
+        "credential_key": "api_key",
+        "name": "Search key",
+        "data": {"api_key": "sk-live-team"},
+    });
+    let request = editor_post("/credentials");
+    let (status, stored) = send(&installed, request, Body::from(body.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+
+    for (slot, expected) in [("key", StatusCode::OK), ("login", StatusCode::BAD_REQUEST)] {
+        let body = json!({"field": "/collection", "credential_bindings": {slot: stored["id"]}});
+        let request = editor_post("/resource-types/example.search/options");
+        let (status, answer) = send(&installed, request, Body::from(body.to_string())).await;
+        assert_eq!(status, expected, "{answer}");
+        if status == StatusCode::OK {
+            assert_eq!(answer["options"][0]["label"], "logs of team");
+        }
+        assert!(!answer.to_string().contains("sk-live"), "{answer}");
+    }
 }
 
 /// What an editor needs to offer credentials: which slots there are, what goes

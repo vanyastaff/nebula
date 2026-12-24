@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nebula_action::{
     Action, ActionAdmissionError, ActionContext, ActionError, ActionFactory, ActionResult,
-    GenericStatelessFactory, MetadataBuildError, StatelessAction,
+    CredentialHandle, GenericStatelessFactory, MetadataBuildError, StatelessAction,
 };
+use nebula_credential::{BearerTokenCredential, WithCredential};
 use nebula_schema::{
     HasSchema, LoaderContext, LoaderResult, OptionSource, Schema, SelectOption, ValidSchema,
     ValidationError, ValidationReport,
@@ -155,6 +156,7 @@ struct Channels;
 struct Users;
 
 impl OptionSource for Channels {
+    type Access = ();
     const KEY: &'static str = "chat.lookup";
 
     async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
@@ -163,6 +165,7 @@ impl OptionSource for Channels {
 }
 
 impl OptionSource for Users {
+    type Access = ();
     const KEY: &'static str = "chat.lookup";
 
     async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
@@ -237,4 +240,72 @@ fn option_sources_that_share_a_key_prevent_factory_construction() {
         ActionAdmissionError::Schema(MetadataBuildError::Schema(report))
             if report.errors().next().unwrap().code() == "loader.duplicate_key"
     );
+}
+
+/// Lists the channels that a token can see.
+struct OwnChannels;
+
+impl OptionSource for OwnChannels {
+    type Access = WithCredential<BearerTokenCredential>;
+    const KEY: &'static str = "chat.own_channels";
+
+    async fn load(
+        _: LoaderContext<Self::Access>,
+    ) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        Ok(vec![].into())
+    }
+}
+
+#[derive(Deserialize, Schema)]
+#[expect(dead_code, reason = "only the schema is admitted")]
+struct Post {
+    #[property(options(source = OwnChannels))]
+    channel: String,
+}
+
+macro_rules! posting_action {
+    ($name:ident, $key:literal, { $($slot:ident),* }) => {
+        /// Posts to a channel.
+        #[derive(Action)]
+        #[action(key = $key, input = Post, output = ())]
+        struct $name {
+            $(
+                #[credential]
+                #[expect(dead_code, reason = "only the slot is admitted")]
+                $slot: CredentialHandle<BearerTokenCredential>,
+            )*
+        }
+
+        impl StatelessAction for $name {
+            async fn execute(
+                &self,
+                _: Post,
+                _: &(impl ActionContext + ?Sized),
+            ) -> Result<ActionResult<()>, ActionError> {
+                Ok(ActionResult::success(()))
+            }
+        }
+    };
+}
+
+posting_action!(PostAsAccount, "test.post_as_account", { account });
+posting_action!(PostAsNobody, "test.post_as_nobody", {});
+posting_action!(PostAsEither, "test.post_as_either", { sender, reader });
+
+#[test]
+fn a_source_needs_exactly_one_slot_for_its_credential() {
+    GenericStatelessFactory::<PostAsAccount>::new().expect("the slot gives the source its token");
+
+    let nobody = GenericStatelessFactory::<PostAsNobody>::new().map(drop);
+    let either = GenericStatelessFactory::<PostAsEither>::new().map(drop);
+    for (refused, code) in [
+        (nobody, "loader.no_credential_slot"),
+        (either, "loader.ambiguous_credential_slot"),
+    ] {
+        assert_matches!(
+            &refused,
+            Err(ActionAdmissionError::Schema(MetadataBuildError::Schema(report)))
+                if report.errors().next().unwrap().code() == code
+        );
+    }
 }

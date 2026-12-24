@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 struct Columns;
 
 impl FieldSource for Columns {
+    type Access = ();
     const KEY: &'static str = "columns";
 
     async fn load(_: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {

@@ -439,6 +439,10 @@ pub struct FormOptionSource {
     /// of [`FormCondition`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+    /// Key of the credential type that the owner of the form has to be given
+    /// before the source can load anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
 }
 
 /// Why a schema has no form description.
@@ -729,7 +733,7 @@ impl Addresses<'_> {
             Property::Select(field) => FormInput::Select {
                 options: field.options.clone(),
                 source: (field.dynamic || field.loader.is_some())
-                    .then(|| self.source(property, field.loader.as_ref(), &field.depends_on))
+                    .then(|| self.source(property))
                     .transpose()?,
                 multiple: field.multiple,
                 allow_custom: !field.is_closed(),
@@ -772,7 +776,7 @@ impl Addresses<'_> {
                 source: field
                     .loader
                     .is_some()
-                    .then(|| self.source(property, field.loader.as_ref(), &field.depends_on))
+                    .then(|| self.source(property))
                     .transpose()?,
             },
             Property::Notice(field) => FormInput::Notice {
@@ -797,21 +801,18 @@ impl Addresses<'_> {
         })
     }
 
-    fn source(
-        &self,
-        property: &Property,
-        loader: Option<&String>,
-        depends_on: &[FieldPath],
-    ) -> Result<FormOptionSource, FormExportError> {
+    fn source(&self, property: &Property) -> Result<FormOptionSource, FormExportError> {
         Ok(FormOptionSource {
-            loader: loader.cloned(),
-            depends_on: depends_on
+            loader: property.loader_key().map(str::to_owned),
+            depends_on: property
+                .loader_dependencies()
                 .iter()
                 .map(|path| {
                     self.declaration(path)
                         .ok_or_else(|| unaddressable(property))
                 })
                 .collect::<Result<_, _>>()?,
+            credential: property.loader_credential().map(str::to_owned),
         })
     }
 

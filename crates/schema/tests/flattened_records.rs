@@ -230,6 +230,7 @@ fn moving_fields_into_a_flattened_struct_does_not_change_the_schema() {
 struct Channels;
 
 impl OptionSource for Channels {
+    type Access = ();
     const KEY: &'static str = "test.flattened_channels";
 
     async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {

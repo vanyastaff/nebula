@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 struct Columns;
 
 impl FieldSource for Columns {
+    type Access = ();
     const KEY: &'static str = "test.columns";
 
     async fn load(context: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
@@ -160,6 +161,7 @@ fn a_record_without_a_loader_keeps_taking_any_value() {
 struct SameKey;
 
 impl OptionSource for SameKey {
+    type Access = ();
     const KEY: &'static str = Columns::KEY;
 
     async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
@@ -171,6 +173,7 @@ impl OptionSource for SameKey {
 struct Impostor;
 
 impl FieldSource for Impostor {
+    type Access = ();
     const KEY: &'static str = Columns::KEY;
 
     async fn load(_: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {

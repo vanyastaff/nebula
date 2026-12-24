@@ -251,6 +251,7 @@ fn union_properties_pipeline_refuses_expression_payload() {
 struct Regions;
 
 impl OptionSource for Regions {
+    type Access = ();
     const KEY: &'static str = "test.regions";
 
     async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {

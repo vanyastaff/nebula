@@ -1155,6 +1155,7 @@ async fn drift_smoke_known_paths_are_present() {
         // Catalog
         "/api/v1/actions",
         "/api/v1/actions/{key}/form",
+        "/api/v1/actions/{key}/credential-slots",
         "/api/v1/credentials/types/{key}/form",
         "/api/v1/plugins",
         "/api/v1/resource-types",

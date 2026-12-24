@@ -1,5 +1,15 @@
+use std::pin::Pin;
+
+use nebula_action::{
+    Action, ActionError, ActionResult, CredentialHandle, GenericStatelessFactory, StatelessAction,
+};
+use nebula_credential::{
+    BearerTokenCredential, CredentialGuard, CredentialGuardMetadata, CredentialKey,
+    ErasedCredentialGuard, SecretString, SecretToken, WithCredential,
+};
 use nebula_schema::{
-    AuthoredValue, LoaderContext, OptionSource, Schema, SelectOption, loaders_of, schema_of,
+    AuthoredValue, FieldSource, LoaderContext, OptionSource, Property, Schema, SelectOption,
+    SourceField, loaders_of, schema_of,
 };
 use serde_json::{Value, json};
 
@@ -11,6 +21,7 @@ const SECRET: &str = "provider said: token sk-live-1";
 struct Channels;
 
 impl OptionSource for Channels {
+    type Access = ();
     const KEY: &'static str = "test.channels";
 
     async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
@@ -47,14 +58,14 @@ async fn load(
     field: &str,
     values: Value,
 ) -> Result<Vec<SelectOption>, FormSourceError> {
-    let schema = schema_of::<Message>().expect("valid schema");
+    let form = Form {
+        schema: &schema_of::<Message>().expect("valid schema"),
+        dependencies: &Dependencies::new(),
+        loaders: loaders_of::<Message>(),
+    };
+    let request = SourceRequest::new(field, values);
     sources
-        .options(
-            &scope(workspace),
-            &schema,
-            &loaders_of::<Message>(),
-            SourceRequest::new(field, values),
-        )
+        .options(&scope(workspace), &form, &ChosenCredentials::new(), request)
         .await
         .map(|page| page.items)
 }
@@ -149,4 +160,209 @@ async fn a_waiting_request_takes_its_turn() {
 
     assert!(matches!(hanging, Err(FormSourceError::TimedOut)));
     assert_eq!(waiting.expect("the turn came").len(), 1);
+}
+
+/// Lists what the token can see.
+struct Repositories;
+
+impl OptionSource for Repositories {
+    type Access = WithCredential<BearerTokenCredential>;
+    const KEY: &'static str = "test.repositories";
+
+    async fn load(
+        context: LoaderContext<Self::Access>,
+    ) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        let seen = format!("seen by {}", context.access.token().expose_secret());
+        Ok(vec![SelectOption::new("R1", seen)].into())
+    }
+}
+
+/// The columns of a table that the token can see.
+struct Columns;
+
+impl FieldSource for Columns {
+    type Access = WithCredential<BearerTokenCredential>;
+    const KEY: &'static str = "test.columns";
+
+    async fn load(
+        context: LoaderContext<Self::Access>,
+    ) -> Result<Vec<SourceField>, ValidationError> {
+        let seen = format!("seen by {}", context.access.token().expose_secret());
+        Ok(vec![SourceField::new(seen, Property::string)])
+    }
+}
+
+#[derive(Schema, serde::Deserialize)]
+struct Report {
+    #[property(options(source = Repositories))]
+    repository: String,
+    #[property(options(source = Channels))]
+    channel: String,
+    #[property(fields(source = Columns))]
+    row: Option<serde_json::Map<String, Value>>,
+}
+
+/// Sends a report.
+#[derive(Action)]
+#[action(key = "test.report", input = Report, output = Value, read_only)]
+struct SendReport {
+    #[credential]
+    account: CredentialHandle<BearerTokenCredential>,
+}
+
+impl StatelessAction for SendReport {
+    async fn execute(
+        &self,
+        input: Report,
+        _: &(impl nebula_action::ActionContext + ?Sized),
+    ) -> Result<ActionResult<Value>, ActionError> {
+        let form = json!([input.repository, input.channel, input.row]);
+        Ok(ActionResult::success(json!([
+            form,
+            self.account.token().expose_secret().len()
+        ])))
+    }
+}
+
+/// Keeps one credential of the workspace `ws_a`, or fails as told.
+struct Vault {
+    id: CredentialId,
+    fails: Option<CredentialSlotResolveError>,
+}
+
+impl CredentialSlotResolver for Vault {
+    fn resolve_slot<'a>(
+        &'a self,
+        tenant: &'a TenantScope,
+        credential_id: CredentialId,
+        expected_key: CredentialKey,
+        _: Capabilities,
+        _: CancellationToken,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<ErasedCredentialGuard, CredentialSlotResolveError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            if let Some(error) = self.fails {
+                return Err(error);
+            }
+            if *tenant != TenantScope::from_scope(&scope("ws_a")) || credential_id != self.id {
+                return Err(CredentialSlotResolveError::NotFound);
+            }
+            Ok(ErasedCredentialGuard::from_typed(
+                CredentialGuard::new(SecretToken::new(SecretString::new("tok-1"))),
+                CredentialGuardMetadata::new(credential_id, expected_key, 1, 1),
+            ))
+        })
+    }
+}
+
+fn vault(fails: Option<CredentialSlotResolveError>) -> (FormSources, ChosenCredentials) {
+    let id = CredentialId::new();
+    let chosen = ChosenCredentials::from([("account".to_owned(), id.to_string())]);
+    let sources = FormSources::default().with_credentials(Arc::new(Vault { id, fails }));
+    (sources, chosen)
+}
+
+async fn repositories(
+    sources: &FormSources,
+    workspace: &str,
+    chosen: &ChosenCredentials,
+) -> Result<Vec<SelectOption>, FormSourceError> {
+    let factory = GenericStatelessFactory::<SendReport>::new().expect("the action admits");
+    let request = SourceRequest::new("/repository", json!({}));
+    sources
+        .options_for_action(&scope(workspace), &factory, chosen, request)
+        .await
+        .map(|page| page.items)
+}
+
+#[tokio::test]
+async fn a_source_works_with_the_credential_chosen_for_the_slot() {
+    let (sources, chosen) = vault(None);
+
+    let items = repositories(&sources, "ws_a", &chosen).await;
+    assert_eq!(
+        items.expect("options load"),
+        [SelectOption::new("R1", "seen by tok-1")]
+    );
+
+    let factory = GenericStatelessFactory::<SendReport>::new().expect("the action admits");
+    let fields = sources
+        .fields_for_action(
+            &scope("ws_a"),
+            &factory,
+            &chosen,
+            SourceRequest::new("/row", json!({})),
+        )
+        .await
+        .expect("fields load");
+    assert_eq!(fields[0].key, "seen by tok-1");
+}
+
+#[tokio::test]
+async fn a_source_without_a_credential_asks_for_none() {
+    let factory = GenericStatelessFactory::<SendReport>::new().expect("the action admits");
+
+    let page = FormSources::default()
+        .options_for_action(
+            &scope("ws_a"),
+            &factory,
+            &ChosenCredentials::new(),
+            SourceRequest::new("/channel", json!({})),
+        )
+        .await
+        .expect("options load");
+
+    assert_eq!(page.items.len(), 1);
+}
+
+#[tokio::test]
+async fn a_credential_that_cannot_be_used_is_named_by_its_slot() {
+    let (sources, chosen) = vault(None);
+
+    let none = repositories(&sources, "ws_a", &ChosenCredentials::new()).await;
+    assert!(
+        matches!(&none, Err(FormSourceError::NoCredential { slot }) if slot == "account"),
+        "{none:?}"
+    );
+
+    let no_id = ChosenCredentials::from([("account".to_owned(), "mine".to_owned())]);
+    let (revoked, _) = vault(Some(CredentialSlotResolveError::Revoked));
+    for (sources, workspace, chosen, expected) in [
+        (
+            &sources,
+            "ws_a",
+            &no_id,
+            CredentialSlotResolveError::NotFound,
+        ),
+        (
+            &sources,
+            "ws_b",
+            &chosen,
+            CredentialSlotResolveError::NotFound,
+        ),
+        (
+            &revoked,
+            "ws_a",
+            &chosen,
+            CredentialSlotResolveError::Revoked,
+        ),
+    ] {
+        let refused = repositories(sources, workspace, chosen).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(FormSourceError::Credential { slot, reason })
+                    if slot == "account" && *reason == expected
+            ),
+            "{refused:?}"
+        );
+    }
+
+    let unwired = repositories(&FormSources::default(), "ws_a", &chosen).await;
+    assert!(matches!(unwired, Err(FormSourceError::NoCredentialStore)));
 }

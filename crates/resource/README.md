@@ -111,7 +111,8 @@ carries neither a key nor a schema: the factory stamps `Component::KEY` and deri
 catalog failures propagate as `ResourceAdmissionError`; registry insertion fails
 before mutation. Catalog enumeration must not drop a failing entry.
 `ResourceFactory::loaders()` returns the loaders of the options that the `Config`
-form offers; topology settings cannot name an option source.
+form offers; topology settings cannot name an option source. A source that works
+with a credential needs exactly one credential slot of that type.
 `ResourceFactory` is sealed: plugins can store and invoke the erased contract but
 cannot implement it. They must use a typed `KindActivator`; derive-emitted
 `<Name>Factory` wrappers yield that crate-issued capability through

@@ -119,7 +119,9 @@ when the current node is a list.
   `S: OptionSource` loads at run time. They are suggestions and never decide
   whether a value is valid. `ValidSchema::load_field_options` serves a form's
   request and `ValidSchema::check_loaders` lets admission refuse a schema whose
-  source nobody registered; see `docs/FORM_SCHEMA.md`.
+  source nobody registered. `S::Access` says what the source works with:
+  nothing, or the credential of a slot, which `ValidSchema::check_source_credentials`
+  requires at admission; see `docs/FORM_SCHEMA.md`.
 - `#[property(fields(source = S, depends_on(field, ...)))]` on a map declares a
   record whose fields `S: FieldSource` describes at run time, such as the columns
   of a chosen table. `ValidSchema::load_record_fields` serves them in the form's

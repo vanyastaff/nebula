@@ -802,6 +802,19 @@ async fn catalog_read_models_return_their_contract_types() {
     .await;
     let form: v1::catalog::ComponentFormResponse = serde_json::from_value(form).unwrap();
     assert!(form.form.is_some(), "an action describes its input form");
+    exchange(
+        &app,
+        &spec,
+        "get_action_credential_slots",
+        request(
+            "GET",
+            "/api/v1/actions/core.echo/credential-slots",
+            Some(&jwt),
+            None,
+        ),
+        200,
+    )
+    .await;
     let (_, listed) = exchange(
         &app,
         &spec,
@@ -870,8 +883,10 @@ async fn form_sources_return_their_contract_types() {
         Some(wire(v1::catalog::FormOptionsRequest {
             field: "/channel".to_owned(),
             values: serde_json::Map::from_iter([("workspace".to_owned(), json!(workspace))]),
+            credential_bindings: Default::default(),
             filter: None,
             cursor: None,
+            chosen: Vec::new(),
         }))
     };
     let action = ws_path("/actions/chat.send/options");
@@ -904,6 +919,7 @@ async fn form_sources_return_their_contract_types() {
         Some(wire(v1::catalog::FormFieldsRequest {
             field: "/extras".to_owned(),
             values: serde_json::Map::from_iter([("workspace".to_owned(), json!(workspace))]),
+            credential_bindings: Default::default(),
         }))
     };
     let action = ws_path("/actions/chat.send/fields");

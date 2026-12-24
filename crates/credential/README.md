@@ -127,6 +127,8 @@ runtime proof and must not be used as a properties declaration.
 - `RefreshCoordinator` for the one path that contacts a provider to refresh or revoke:
   single-flight in the process, a durable claim across replicas, and a durable retry gate.
 - `CredentialGuard` for redacted, zeroizing access to projected material.
+- `WithCredential<C>` for an option source of a form that lists the data of an
+  account.
 - Pending-state, refresh, and revocation contracts.
 - `ValidatedCredentialBinding` for slot binding without caller-created tenant authority.
 - `CredentialSlotResolver` for object-safe, tenant-scoped action/resource projection. It reads a

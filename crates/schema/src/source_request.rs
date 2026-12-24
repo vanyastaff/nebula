@@ -12,8 +12,9 @@ use serde_json::Value;
 
 use crate::{
     AuthoredValue, FieldKey, FieldPath, FormField, FormRoot, LoaderContext, LoaderRegistry,
-    LoaderResult, Property, RootShape, Schema, SelectOption, SerdeTagging, SourceField, UnionShape,
-    ValidSchema, ValidationError, ValidationReport, ValuePath,
+    LoaderResult, MAX_CHOSEN_VALUES, Property, RedactedLoaderContext, RootShape, Schema,
+    SelectOption, SerdeTagging, SourceField, SourceGrant, UnionShape, ValidSchema, ValidationError,
+    ValidationReport, ValuePath,
     context::{field_subtree_has_secret, projected_values},
     embed::{MODE_PAYLOAD_KEY, MODE_SELECTOR_KEY, is_conditional},
     field::ModeField,
@@ -25,7 +26,6 @@ use crate::{
 ///
 /// `Debug` never prints the values, which may hold what a user typed into a
 /// secret field.
-#[derive(Clone)]
 #[non_exhaustive]
 pub struct SourceRequest {
     /// JSON Pointer to the field's value in the submitted data, for example
@@ -37,7 +37,11 @@ pub struct SourceRequest {
     pub filter: Option<String>,
     /// Where the previous page ended.
     pub cursor: Option<String>,
+    /// Values already chosen in the field, to get their options instead of a
+    /// page.
+    pub chosen: Vec<Value>,
     literal: bool,
+    grant: SourceGrant,
 }
 
 impl std::fmt::Debug for SourceRequest {
@@ -59,7 +63,9 @@ impl SourceRequest {
             values,
             filter: None,
             cursor: None,
+            chosen: Vec::new(),
             literal: false,
+            grant: SourceGrant::default(),
         }
     }
 
@@ -74,6 +80,21 @@ impl SourceRequest {
     #[must_use]
     pub fn with_cursor(mut self, cursor: Option<String>) -> Self {
         self.cursor = cursor;
+        self
+    }
+
+    /// Ask for the options of these values instead of a page, unless there are
+    /// none. A filter and a cursor do not apply then.
+    #[must_use]
+    pub fn with_chosen(mut self, chosen: Vec<Value>) -> Self {
+        self.chosen = chosen;
+        self
+    }
+
+    /// Hand the source what [`ValidSchema::source_credential`] says it needs.
+    #[must_use]
+    pub fn with_grant(mut self, grant: SourceGrant) -> Self {
+        self.grant = grant;
         self
     }
 
@@ -95,6 +116,9 @@ impl ValidSchema {
     /// dependencies with the same name are keyed by their full path. A value
     /// that is missing, is an expression or is a secret is left out.
     ///
+    /// For [`SourceRequest::chosen`] values the result has the options that the
+    /// source found for them, on one page.
+    ///
     /// This applies no timeout, rate limit or cache; see [`crate::loader`].
     ///
     /// # Errors
@@ -102,6 +126,8 @@ impl ValidSchema {
     /// - `field.not_found`: no field has a value at that address.
     /// - `field.type_mismatch`: the field is not a select.
     /// - `loader.missing_config`: the select has only declared options.
+    /// - `loader.too_many_chosen`: more than [`MAX_CHOSEN_VALUES`] values are
+    ///   looked up.
     /// - `loader.not_registered`, `loader.failed`, `loader.result_too_large`:
     ///   the loader is unknown, failed or returned too much.
     /// - `union.*`, `value.limit_exceeded`, `recursion_limit`: the values do not
@@ -117,8 +143,21 @@ impl ValidSchema {
         registry: &LoaderRegistry,
         request: SourceRequest,
     ) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        let chosen = request.chosen.clone();
+        if chosen.len() > MAX_CHOSEN_VALUES {
+            return Err(ValidationError::builder("loader.too_many_chosen")
+                .message("too many chosen values in one request")
+                .param("limit", MAX_CHOSEN_VALUES as u64)
+                .build());
+        }
         let (loader, context) = self.source_call(request, "select")?;
-        registry.load_options(loader, context.projected()).await
+        let page = registry.load_options(loader, context).await?;
+        if chosen.is_empty() {
+            return Ok(page);
+        }
+        let mut found = page.items;
+        found.retain(|option| chosen.contains(&option.value));
+        Ok(LoaderResult::done(found))
     }
 
     /// Load the fields of the dynamic record a form shows at `request.field`.
@@ -146,7 +185,7 @@ impl ValidSchema {
     ) -> Result<Vec<FormField>, ValidationError> {
         let literal = request.literal;
         let (loader, context) = self.source_call(request, "dynamic")?;
-        let page = registry.load_records(loader, context.projected()).await?;
+        let page = registry.load_records(loader, context).await?;
         let fields = if page.next_cursor.is_some() {
             // A form asks once, so the rest would be missing without a trace.
             Err(ValidationError::builder("loader.failed")
@@ -165,13 +204,28 @@ impl ValidSchema {
         })
     }
 
-    /// The loader behind the field of type `expected` at `request.field`, and
-    /// what it may see.
-    fn source_call(
+    /// Key of the credential type that the source behind `request.field` works
+    /// with, or `None` when it needs no credential.
+    ///
+    /// The host opens a credential of that type, one the owner of the form was
+    /// given, and hands it over with [`SourceRequest::with_grant`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `field.not_found` when no field has a value at that address.
+    pub fn source_credential(
         &self,
-        request: SourceRequest,
-        expected: &'static str,
-    ) -> Result<(&str, LoaderContext), ValidationError> {
+        request: &SourceRequest,
+    ) -> Result<Option<&str>, ValidationError> {
+        let (_, property) = self.source_property(request)?;
+        Ok(property.loader_credential())
+    }
+
+    /// The field that a form shows at `request.field`.
+    fn source_property(
+        &self,
+        request: &SourceRequest,
+    ) -> Result<(ValuePath, &Property), ValidationError> {
         let address = ValuePath::from_pointer(&request.field).map_err(|error| {
             ValidationError::builder("field.not_found")
                 .message("the field address is not a JSON Pointer")
@@ -184,6 +238,17 @@ impl ValidSchema {
                 .message("no field has a value at this address")
                 .build()
         })?;
+        Ok((address, property))
+    }
+
+    /// The loader behind the field of type `expected` at `request.field`, and
+    /// what it may see.
+    fn source_call(
+        &self,
+        request: SourceRequest,
+        expected: &'static str,
+    ) -> Result<(&str, RedactedLoaderContext), ValidationError> {
+        let (address, property) = self.source_property(&request)?;
         if property.type_name() != expected {
             return Err(ValidationError::builder("field.type_mismatch")
                 .at(address)
@@ -218,9 +283,12 @@ impl ValidSchema {
                 &values,
             )?,
         );
-        context.filter = request.filter;
-        context.cursor = request.cursor;
-        Ok((loader, context))
+        if request.chosen.is_empty() {
+            context.filter = request.filter;
+            context.cursor = request.cursor;
+        }
+        context.chosen = request.chosen;
+        Ok((loader, context.projected(request.grant)))
     }
 
     /// Check that `registry` can serve every loader this schema names.
@@ -261,6 +329,52 @@ impl ValidSchema {
                 );
             }
             push_children(property, &mut pending);
+        }
+        if report.has_errors() {
+            return Err(report);
+        }
+        Ok(())
+    }
+
+    /// Check that the owner of the schema can give each source its credential.
+    ///
+    /// `slots` are the keys of the credential types that the owner has slots for,
+    /// a key once for every slot. Its admission runs this next to
+    /// [`check_loaders`](Self::check_loaders).
+    ///
+    /// # Errors
+    ///
+    /// Reports `loader.no_credential_slot` for a source whose credential type has
+    /// no slot, and `loader.ambiguous_credential_slot` for one with several, of
+    /// which the form could not tell the right one.
+    pub fn check_source_credentials<'a>(
+        &self,
+        slots: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), ValidationReport> {
+        let slots: Vec<&str> = slots.into_iter().collect();
+        let mut report = ValidationReport::new();
+        let mut pending: Vec<&Property> = self.properties().iter().collect();
+        while let Some(property) = pending.pop() {
+            push_children(property, &mut pending);
+            let Some(credential) = property.loader_credential() else {
+                continue;
+            };
+            let (code, count) = match slots.iter().filter(|slot| **slot == credential).count() {
+                0 => ("loader.no_credential_slot", "no slot"),
+                1 => continue,
+                _ => ("loader.ambiguous_credential_slot", "more than one slot"),
+            };
+            report.push(
+                ValidationError::builder(code)
+                    .param("field", property.key().as_str().to_owned())
+                    .param("credential", credential.to_owned())
+                    .message(format!(
+                        "the source of field `{}` works with a credential of type \
+                         `{credential}`, for which there is {count}",
+                        property.key()
+                    ))
+                    .build(),
+            );
         }
         if report.has_errors() {
             return Err(report);

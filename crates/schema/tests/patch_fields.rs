@@ -355,6 +355,7 @@ impl SecretInput for Token {}
 struct Channels;
 
 impl OptionSource for Channels {
+    type Access = ();
     const KEY: &'static str = "test.patch_channels";
 
     async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {

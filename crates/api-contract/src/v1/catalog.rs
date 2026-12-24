@@ -1,6 +1,6 @@
 //! Catalog DTOs: action, plugin and resource type catalog response types.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
@@ -91,15 +91,16 @@ pub struct ComponentFormResponse {
     pub topology_form: Option<serde_json::Value>,
 }
 
-/// Response for `GET /resource-types/{key}/credential-slots`: the credentials
-/// that a resource of the type can be given.
+/// Response for `GET /actions/{key}/credential-slots` and
+/// `GET /resource-types/{key}/credential-slots`: the credentials that a node with
+/// the action, or a resource of the type, can be given.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct CredentialSlotsResponse {
-    /// Slots in the order to show them. Empty when the type takes no credential.
+    /// Slots in the order to show them. Empty when no credential is taken.
     pub slots: Vec<CredentialSlotInfo>,
     /// Whether the slots are alternatives, such as a token or a login: a
-    /// resource that binds two of them is refused.
+    /// resource that binds two of them is refused. Always `false` for an action.
     pub at_most_one: bool,
 }
 
@@ -107,13 +108,14 @@ pub struct CredentialSlotsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct CredentialSlotInfo {
-    /// Name of the slot, the key to use in `credential_bindings`.
+    /// Name of the slot, the key to use in `credential_bindings` and in the
+    /// `slot_bindings` of a workflow node.
     pub name: String,
     /// Credential type that the slot takes. It is the `credential_key` of a
     /// credential, by which the credential list can be filtered, and the key of
     /// `GET /credentials/types/{key}`.
     pub credential_key: String,
-    /// Whether a resource without a credential in this slot is refused.
+    /// Whether a node or a resource without a credential in this slot is refused.
     pub required: bool,
     /// Short text to show with the choice, when the author gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,12 +136,22 @@ pub struct FormOptionsRequest {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(schema_with = form_values_schema))]
     pub values: serde_json::Map<String, serde_json::Value>,
+    /// Ids of the credentials chosen in the form, by the name of the slot, for a
+    /// source that names a `credential` type in the form description. The other
+    /// slots are ignored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub credential_bindings: BTreeMap<String, String>,
     /// Text the user typed to narrow the options of a searchable field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
     /// `next_cursor` of the previous page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Values already chosen in the field, at most 100. The response then has the
+    /// options that were found for them, whose labels the form shows, instead of a
+    /// page; `filter` and `cursor` do not apply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<serde_json::Value>,
 }
 
 impl fmt::Debug for FormOptionsRequest {
@@ -196,6 +208,11 @@ pub struct FormFieldsRequest {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(schema_with = form_values_schema))]
     pub values: serde_json::Map<String, serde_json::Value>,
+    /// Ids of the credentials chosen in the form, by the name of the slot, for a
+    /// source that names a `credential` type in the form description. The other
+    /// slots are ignored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub credential_bindings: BTreeMap<String, String>,
 }
 
 impl fmt::Debug for FormFieldsRequest {
@@ -204,7 +221,7 @@ impl fmt::Debug for FormFieldsRequest {
             .debug_struct("FormFieldsRequest")
             .field("field", &self.field)
             .field("values", &"[REDACTED]")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

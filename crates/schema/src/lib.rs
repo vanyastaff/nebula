@@ -371,8 +371,9 @@ pub use json_schema::JsonSchemaExportError;
 pub use key::FieldKey;
 pub use loader::{
     FieldSource, Loader, LoaderContext, LoaderFuture, LoaderRegistry, LoaderResult,
-    MAX_LOADER_ITEM_DEPTH, MAX_LOADER_ITEMS, MAX_LOADER_PAGE_BYTES, OptionLoader, OptionSource,
-    RecordLoader, RedactedLoaderContext, SourceField,
+    MAX_CHOSEN_VALUES, MAX_LOADER_ITEM_DEPTH, MAX_LOADER_ITEMS, MAX_LOADER_PAGE_BYTES,
+    OptionLoader, OptionSource, RecordLoader, RedactedLoaderContext, SourceAccess, SourceField,
+    SourceGrant,
 };
 pub use mode::{ExpressionMode, RequiredMode, VisibilityMode};
 pub use nebula_schema_macros::{EnumSelect, Schema, field_key};

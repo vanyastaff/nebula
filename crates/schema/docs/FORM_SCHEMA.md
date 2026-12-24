@@ -311,6 +311,7 @@ Options that are known only at run time come from a source:
 struct Channels;
 
 impl OptionSource for Channels {
+    type Access = ();
     const KEY: &'static str = "chat.channels";
     const SEARCHABLE: bool = true;
 
@@ -333,6 +334,9 @@ struct Message {
 - The options are suggestions. The server accepts a value that is not among
   them, because the list may span pages or change after the choice was made. A
   fixed list of values is an enum with `EnumSelect`.
+- A form that opens with a stored value asks for its label. The options come from
+  the first page of `load`; a source with more pages implements `find_chosen`,
+  which looks the values in `context.chosen` up.
 - `depends_on` names fields of the same record. The source receives those values
   and no others, under their field names, also when the record is embedded in
   another one. A value that is missing or is an expression is left out.
@@ -344,8 +348,32 @@ struct Message {
 - A source works in action inputs and resource configurations. The admission of a
   credential, whose form is filled in before there is anything to load with, and
   of topology settings refuses it.
-- A source does not receive credentials yet, so it can list only what is
-  reachable without them.
+
+A list that belongs to an account, such as the channels it can see, needs the
+credential that the form has chosen. The source names its type as `Access`:
+
+```rust
+impl OptionSource for Channels {
+    type Access = WithCredential<BearerTokenCredential>;
+    const KEY: &'static str = "chat.channels";
+
+    async fn load(
+        context: LoaderContext<Self::Access>,
+    ) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        list_channels(context.access.token(), context.filter, context.cursor).await
+    }
+}
+```
+
+- `WithCredential` comes from `nebula-credential` and the SDK prelude, and reads
+  as what the credential opens to. `type Access = ()` is a source that needs none.
+- The action or the resource needs exactly one `#[credential]` slot of that type.
+  Admission fails without one, and with two, because the form could not tell which
+  is meant. The credential of a resource that an action uses is not available.
+- Whoever may edit the workflow or the resource sees the list. They can run the
+  node with the same credential, so this shows nothing new. Return what a person
+  needs to choose, and never the credential.
+- When a source fails, the form learns only that it did.
 
 A record whose fields are known only at run time, such as a row of the chosen
 table, gets them from a source too:
@@ -354,6 +382,7 @@ table, gets them from a source too:
 struct Columns;
 
 impl FieldSource for Columns {
+    type Access = ();
     const KEY: &'static str = "shop.columns";
 
     async fn load(context: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
@@ -468,7 +497,13 @@ action and `.../resource-types/{key}/options` for a resource configuration:
 - Send `filter` only when `searchable` is true. Without it, filter the loaded
   options in the client.
 - `next_cursor` is present while there are more options.
+- When the form opens with stored values, send them as `chosen`, at most 100 in
+  one request, and get their options instead of a page:
+  `{"field": "/channel", "values": {"workspace": "acme"}, "chosen": ["C1"]}`.
+  `filter` and `cursor` do not apply then.
 - Show a value that is not among the options as it is. It is valid.
+- `source.credential`, when present, is the type of the credential that the
+  options are listed with. See [below](#loading-with-a-credential).
 - On `429` and `502` offer to try again. The user can still type a value:
   `allow_custom` is always true for a field with a source.
 - `value_type` is the JSON type of such a value: send `42`, not `"42"`, when it
@@ -505,6 +540,33 @@ and `.../resource-types/{key}/fields` for a resource configuration:
   what the user entered.
 - Until the fields are loaded, on `429`, on `502`, and for a `dynamic` field
   without `source`, offer a JSON editor.
+
+## Loading with a credential
+
+A `source` with a `credential` lists what an account can see:
+
+```json
+{"type": "select", "options": [], "searchable": true, "allow_custom": true,
+ "source": {"loader": "chat.channels", "credential": "bearer_token"}}
+```
+
+1. `GET /actions/{key}/credential-slots`, or `.../resource-types/{key}/...`, lists
+   the slots. Exactly one has this type as its `credential_key`.
+2. Until the user has chosen a credential for that slot, ask for it first.
+3. Send the id of the chosen one with the request for options or fields, under the
+   `name` of the slot. The other slots may be there too and are ignored.
+
+   ```json
+   {"field": "/channel", "credential_bindings": {"account": "cred_01J..."}}
+   ```
+
+4. Ask again when the user chooses another credential.
+
+`400` with the pointer `/credential_bindings/{slot}` says that the slot has no
+credential (`credential.required`), or one that is not in this workspace
+(`credential.not_found`), is revoked (`credential.revoked`) or has another type
+(`credential.wrong_type`). `409` says that the account needs a new login or is
+blocked. The credential itself never leaves the server.
 
 ## Editing a stored resource
 

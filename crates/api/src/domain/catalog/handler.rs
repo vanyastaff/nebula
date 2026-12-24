@@ -7,9 +7,11 @@ use axum::{
     extract::{Path, State},
 };
 use nebula_action::{ActionDefinition, ActionFactory};
-use nebula_core::TenantContext;
+use nebula_core::{Dependencies, TenantContext};
+use nebula_credential::CredentialSlotResolveError;
 use nebula_engine::{
-    FormField, FormSourceError, LoaderResult, ResourceFactory, SelectOption, SourceRequest,
+    ChosenCredentials, FormField, FormSourceError, LoaderResult, ResourceFactory, SelectOption,
+    SourceRequest,
 };
 
 use crate::{
@@ -313,8 +315,14 @@ pub async fn get_resource_type_credential_slots(
     Path(key): Path<String>,
 ) -> ApiResult<Json<CredentialSlotsResponse>> {
     let factory = registered_resource_type(&state, &key)?;
-    let slots = factory
-        .dependencies()
+    Ok(Json(CredentialSlotsResponse {
+        slots: credential_slots(factory.dependencies()),
+        at_most_one: factory.takes_one_credential(),
+    }))
+}
+
+fn credential_slots(dependencies: &Dependencies) -> Vec<CredentialSlotInfo> {
+    dependencies
         .credential_slots()
         .map(|(slot, credential_key)| CredentialSlotInfo {
             name: slot.slot_key.to_owned(),
@@ -322,10 +330,44 @@ pub async fn get_resource_type_credential_slots(
             required: slot.required,
             purpose: slot.purpose.map(str::to_owned),
         })
-        .collect();
+        .collect()
+}
+
+/// Get the credential slots of an action.
+///
+/// A form offers the credentials of each slot's type. The chosen ones go into the
+/// `slot_bindings` of the workflow node, and into `credential_bindings` of a
+/// request for the options or fields of this form.
+///
+/// # Errors
+///
+/// - [`ApiError::ServiceUnavailable`] if no action registry is configured.
+/// - [`ApiError::NotFound`] if the action key is not registered.
+#[utoipa::path(
+    get,
+    path = "/actions/{key}/credential-slots",
+    tag = "catalog",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("key" = String, Path, description = "Action key (e.g. `http.request`)."),
+    ),
+    responses(
+        (status = 200, description = "Credentials that a node with the action can be given.", body = CredentialSlotsResponse),
+        (status = 400, description = "Invalid action key format.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to the catalog.", body = ProblemDetails),
+        (status = 404, description = "Action key is not registered.", body = ProblemDetails),
+        (status = 503, description = "Action registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+pub async fn get_action_credential_slots(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> ApiResult<Json<CredentialSlotsResponse>> {
+    let (_, factory) = registered_action(&state, &key)?;
     Ok(Json(CredentialSlotsResponse {
-        slots,
-        at_most_one: factory.takes_one_credential(),
+        slots: credential_slots(factory.dependencies()),
+        at_most_one: false,
     }))
 }
 
@@ -338,7 +380,10 @@ pub async fn get_resource_type_credential_slots(
 /// # Errors
 ///
 /// - [`ApiError::NotFound`] if the action key is not registered.
-/// - [`ApiError::Validation`] if the request does not fit the form.
+/// - [`ApiError::Validation`] if the request does not fit the form, or the source
+///   needs a credential and the request names none that it can use.
+/// - [`ApiError::CredentialReauthRequired`] and the like if the credential cannot be
+///   used now.
 /// - [`ApiError::UpstreamError`] if the source failed or did not answer in time.
 /// - [`ApiError::RateLimitExceeded`] if the workspace is loading too much.
 #[utoipa::path(
@@ -354,13 +399,14 @@ pub async fn get_resource_type_credential_slots(
     request_body = FormOptionsRequest,
     responses(
         (status = 200, description = "One page of options.", body = FormOptionsResponse),
-        (status = 400, description = "Invalid action key, no field with a source at this address, or values of another shape.", body = ProblemDetails),
+        (status = 400, description = "Invalid action key, no field with a source at this address, values of another shape, or a credential that the source cannot use.", body = ProblemDetails),
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller cannot edit workflows in this workspace.", body = ProblemDetails),
         (status = 404, description = "Action key is not registered.", body = ProblemDetails),
+        (status = 409, description = "The chosen credential needs a new login or is held by another operation.", body = ProblemDetails),
         (status = 429, description = "The workspace is already loading too many options.", body = ProblemDetails),
         (status = 502, description = "The option source failed or did not answer in time.", body = ProblemDetails),
-        (status = 503, description = "Action registry is not configured on this instance.", body = ProblemDetails),
+        (status = 503, description = "Action registry is not configured on this instance, or the chosen credential cannot be opened now.", body = ProblemDetails),
     ),
 )]
 pub async fn load_action_options(
@@ -371,9 +417,10 @@ pub async fn load_action_options(
 ) -> ApiResult<Json<FormOptionsResponse>> {
     let scope = request_scope(&tenant)?;
     let (_, factory) = registered_action(&state, &key)?;
+    let (credentials, request) = options_request(body);
     let page = state
         .form_sources
-        .options_for_action(&scope, &*factory, options_request(body))
+        .options_for_action(&scope, &*factory, &credentials, request)
         .await
         .map_err(source_error)?;
     Ok(Json(options_response(page)))
@@ -400,13 +447,14 @@ pub async fn load_action_options(
     request_body = FormOptionsRequest,
     responses(
         (status = 200, description = "One page of options.", body = FormOptionsResponse),
-        (status = 400, description = "No field with a source at this address, or values of another shape.", body = ProblemDetails),
+        (status = 400, description = "No field with a source at this address, values of another shape, or a credential that the source cannot use.", body = ProblemDetails),
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller cannot edit resources in this workspace.", body = ProblemDetails),
         (status = 404, description = "Resource type is not registered.", body = ProblemDetails),
+        (status = 409, description = "The chosen credential needs a new login or is held by another operation.", body = ProblemDetails),
         (status = 429, description = "The workspace is already loading too many options.", body = ProblemDetails),
         (status = 502, description = "The option source failed or did not answer in time.", body = ProblemDetails),
-        (status = 503, description = "Resource registry is not configured on this instance.", body = ProblemDetails),
+        (status = 503, description = "Resource registry is not configured on this instance, or the chosen credential cannot be opened now.", body = ProblemDetails),
     ),
 )]
 pub async fn load_resource_type_options(
@@ -417,9 +465,10 @@ pub async fn load_resource_type_options(
 ) -> ApiResult<Json<FormOptionsResponse>> {
     let scope = request_scope(&tenant)?;
     let factory = registered_resource_type(&state, &key)?;
+    let (credentials, request) = options_request(body);
     let page = state
         .form_sources
-        .options_for_resource(&scope, &**factory, options_request(body))
+        .options_for_resource(&scope, &**factory, &credentials, request)
         .await
         .map_err(source_error)?;
     Ok(Json(options_response(page)))
@@ -446,13 +495,14 @@ pub async fn load_resource_type_options(
     request_body = FormFieldsRequest,
     responses(
         (status = 200, description = "The fields of the record.", body = FormFieldsResponse),
-        (status = 400, description = "Invalid action key, no record with a source at this address, or values of another shape.", body = ProblemDetails),
+        (status = 400, description = "Invalid action key, no record with a source at this address, values of another shape, or a credential that the source cannot use.", body = ProblemDetails),
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller cannot edit workflows in this workspace.", body = ProblemDetails),
         (status = 404, description = "Action key is not registered.", body = ProblemDetails),
+        (status = 409, description = "The chosen credential needs a new login or is held by another operation.", body = ProblemDetails),
         (status = 429, description = "The workspace is already loading too much.", body = ProblemDetails),
         (status = 502, description = "The source failed or did not answer in time.", body = ProblemDetails),
-        (status = 503, description = "Action registry is not configured on this instance.", body = ProblemDetails),
+        (status = 503, description = "Action registry is not configured on this instance, or the chosen credential cannot be opened now.", body = ProblemDetails),
     ),
 )]
 pub async fn load_action_fields(
@@ -463,9 +513,10 @@ pub async fn load_action_fields(
 ) -> ApiResult<Json<FormFieldsResponse>> {
     let scope = request_scope(&tenant)?;
     let (_, factory) = registered_action(&state, &key)?;
+    let (credentials, request) = fields_request(body);
     let fields = state
         .form_sources
-        .fields_for_action(&scope, &*factory, fields_request(body))
+        .fields_for_action(&scope, &*factory, &credentials, request)
         .await
         .map_err(source_error)?;
     fields_response(&fields)
@@ -491,13 +542,14 @@ pub async fn load_action_fields(
     request_body = FormFieldsRequest,
     responses(
         (status = 200, description = "The fields of the record.", body = FormFieldsResponse),
-        (status = 400, description = "No record with a source at this address, or values of another shape.", body = ProblemDetails),
+        (status = 400, description = "No record with a source at this address, values of another shape, or a credential that the source cannot use.", body = ProblemDetails),
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller cannot edit resources in this workspace.", body = ProblemDetails),
         (status = 404, description = "Resource type is not registered.", body = ProblemDetails),
+        (status = 409, description = "The chosen credential needs a new login or is held by another operation.", body = ProblemDetails),
         (status = 429, description = "The workspace is already loading too much.", body = ProblemDetails),
         (status = 502, description = "The source failed or did not answer in time.", body = ProblemDetails),
-        (status = 503, description = "Resource registry is not configured on this instance.", body = ProblemDetails),
+        (status = 503, description = "Resource registry is not configured on this instance, or the chosen credential cannot be opened now.", body = ProblemDetails),
     ),
 )]
 pub async fn load_resource_type_fields(
@@ -508,16 +560,18 @@ pub async fn load_resource_type_fields(
 ) -> ApiResult<Json<FormFieldsResponse>> {
     let scope = request_scope(&tenant)?;
     let factory = registered_resource_type(&state, &key)?;
+    let (credentials, request) = fields_request(body);
     let fields = state
         .form_sources
-        .fields_for_resource(&scope, &**factory, fields_request(body))
+        .fields_for_resource(&scope, &**factory, &credentials, request)
         .await
         .map_err(source_error)?;
     fields_response(&fields)
 }
 
-fn fields_request(body: FormFieldsRequest) -> SourceRequest {
-    SourceRequest::new(body.field, body.values.into())
+fn fields_request(body: FormFieldsRequest) -> (ChosenCredentials, SourceRequest) {
+    let request = SourceRequest::new(body.field, body.values.into());
+    (body.credential_bindings, request)
 }
 
 fn fields_response(fields: &[FormField]) -> ApiResult<Json<FormFieldsResponse>> {
@@ -529,10 +583,12 @@ fn fields_response(fields: &[FormField]) -> ApiResult<Json<FormFieldsResponse>> 
     Ok(Json(FormFieldsResponse { fields }))
 }
 
-fn options_request(body: FormOptionsRequest) -> SourceRequest {
-    SourceRequest::new(body.field, body.values.into())
+fn options_request(body: FormOptionsRequest) -> (ChosenCredentials, SourceRequest) {
+    let request = SourceRequest::new(body.field, body.values.into())
         .with_filter(body.filter)
         .with_cursor(body.cursor)
+        .with_chosen(body.chosen);
+    (body.credential_bindings, request)
 }
 
 fn options_response(page: LoaderResult<SelectOption>) -> FormOptionsResponse {
@@ -555,12 +611,12 @@ fn options_response(page: LoaderResult<SelectOption>) -> FormOptionsResponse {
 fn source_error(error: FormSourceError) -> ApiError {
     match error {
         FormSourceError::Request(cause) => {
-            let at_field =
-                cause.code().starts_with("field.") || cause.code().starts_with("loader.");
-            let pointer = if at_field {
-                "/field".to_owned()
-            } else {
-                format!("/values{}", cause.path())
+            let pointer = match cause.code() {
+                "loader.too_many_chosen" => "/chosen".to_owned(),
+                code if code.starts_with("field.") || code.starts_with("loader.") => {
+                    "/field".to_owned()
+                },
+                _ => format!("/values{}", cause.path()),
             };
             ApiError::Validation {
                 detail: "The request does not fit the form".to_owned(),
@@ -571,8 +627,55 @@ fn source_error(error: FormSourceError) -> ApiError {
                 )],
             }
         },
+        FormSourceError::NoCredential { slot } => {
+            binding_error(&slot, "credential.required", "Choose a credential first")
+        },
+        FormSourceError::Credential { slot, reason } => credential_error(&slot, &reason),
+        FormSourceError::NoCredentialStore => {
+            ApiError::ServiceUnavailable("Credential service not configured".into())
+        },
         FormSourceError::Busy => ApiError::RateLimitExceeded,
         other => ApiError::UpstreamError(other.to_string()),
+    }
+}
+
+/// A credential of another workspace and one that does not exist look the same.
+fn credential_error(slot: &str, reason: &CredentialSlotResolveError) -> ApiError {
+    match reason {
+        CredentialSlotResolveError::NotFound => {
+            binding_error(slot, "credential.not_found", "Credential not found")
+        },
+        CredentialSlotResolveError::Revoked => {
+            binding_error(slot, "credential.revoked", "Credential is revoked")
+        },
+        CredentialSlotResolveError::WrongCredentialKey
+        | CredentialSlotResolveError::MissingCapabilities => binding_error(
+            slot,
+            "credential.wrong_type",
+            "The slot takes a credential of another type",
+        ),
+        CredentialSlotResolveError::ReauthRequired => ApiError::CredentialReauthRequired,
+        CredentialSlotResolveError::StoredStateRefused(_) => ApiError::CredentialStateRefused,
+        CredentialSlotResolveError::OperationBlocked { operation } => {
+            ApiError::CredentialOperationBlocked {
+                operation: operation.as_str(),
+            }
+        },
+        CredentialSlotResolveError::RefreshInFlight { .. }
+        | CredentialSlotResolveError::Unavailable
+        | CredentialSlotResolveError::Cancelled => ApiError::ServiceUnavailable(reason.to_string()),
+        _ => ApiError::Internal(reason.to_string()),
+    }
+}
+
+fn binding_error(slot: &str, code: &str, message: &str) -> ApiError {
+    ApiError::Validation {
+        detail: "The form source cannot use the credential".to_owned(),
+        errors: vec![ValidationFieldError::field(
+            code,
+            message,
+            format!("/credential_bindings/{slot}"),
+        )],
     }
 }
 

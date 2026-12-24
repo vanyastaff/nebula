@@ -34,7 +34,7 @@
 //! another.
 
 use std::{
-    any::TypeId,
+    any::{Any, TypeId},
     collections::{BTreeSet, HashMap},
     future::Future,
     io::Write,
@@ -54,12 +54,62 @@ use crate::{
 pub type LoaderFuture<T> =
     Pin<Box<dyn Future<Output = Result<LoaderResult<T>, ValidationError>> + Send>>;
 
+/// What a source works with besides the values of the form.
+///
+/// It is the `Access` of an [`OptionSource`] or a [`FieldSource`]: `()` for a
+/// source that needs nothing else, or the credential of an account whose data the
+/// source lists. The type of the latter lives with the credentials, which this
+/// crate does not know.
+pub trait SourceAccess: Sized + Send + 'static {
+    /// Key of the credential type that has to be chosen before the source can
+    /// load anything.
+    const CREDENTIAL: Option<&'static str> = None;
+
+    /// Take the access out of what the host granted, or `None` when the host
+    /// granted something else.
+    fn from_grant(grant: SourceGrant) -> Option<Self>;
+}
+
+impl SourceAccess for () {
+    fn from_grant(_: SourceGrant) -> Option<Self> {
+        Some(())
+    }
+}
+
+/// What the host of a form opened for one request of a source, without its type.
+///
+/// Neither the form nor the schema can look inside.
+#[derive(Default)]
+pub struct SourceGrant(Option<Box<dyn Any + Send>>);
+
+impl SourceGrant {
+    /// Grant `access`, which [`SourceAccess::from_grant`] takes out by its type.
+    #[must_use]
+    pub fn new<T: Any + Send>(access: T) -> Self {
+        Self(Some(Box::new(access)))
+    }
+
+    /// The granted value, if it is a `T`.
+    #[must_use]
+    pub fn take<T: Any>(self) -> Option<T> {
+        self.0?.downcast().ok().map(|access| *access)
+    }
+}
+
+impl std::fmt::Debug for SourceGrant {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SourceGrant")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Request context before or after schema-bound redaction.
 ///
 /// A raw context may contain unvalidated authored input. Schema entrypoints
 /// apply `redacted` before dispatch; loaders receive data-only snapshots.
 #[derive(Clone)]
-pub struct LoaderContext {
+pub struct LoaderContext<A = ()> {
     /// Key or schema path of the field currently requesting dynamic data.
     pub field_key: String,
     /// Input values, or the data-only snapshot after schema-bound redaction.
@@ -72,11 +122,16 @@ pub struct LoaderContext {
     pub filter: Option<String>,
     /// Optional pagination cursor from previous response.
     pub cursor: Option<String>,
+    /// Values whose options [`OptionSource::find_chosen`] looks up; empty in a
+    /// request for a page.
+    pub chosen: Vec<Value>,
     /// Loader-specific metadata.
     pub metadata: Option<Value>,
+    /// What the source declared as its `Access`, such as a credential.
+    pub access: A,
 }
 
-impl std::fmt::Debug for LoaderContext {
+impl<A> std::fmt::Debug for LoaderContext<A> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("LoaderContext")
@@ -92,7 +147,9 @@ impl LoaderContext {
             values,
             filter: None,
             cursor: None,
+            chosen: Vec::new(),
             metadata: None,
+            access: (),
         }
     }
 
@@ -121,13 +178,13 @@ impl LoaderContext {
     ) -> Result<RedactedLoaderContext, ValidationError> {
         let snapshot = crate::context::redacted_loader_json(fields, &self.values)?;
         self.values = AuthoredValue::from_data(snapshot)?;
-        Ok(RedactedLoaderContext(self))
+        Ok(self.projected(SourceGrant::default()))
     }
 
     /// Marks a context whose values were already projected without secrets and
     /// expressions.
-    pub(crate) const fn projected(self) -> RedactedLoaderContext {
-        RedactedLoaderContext(self)
+    pub(crate) fn projected(self, grant: SourceGrant) -> RedactedLoaderContext {
+        RedactedLoaderContext(self.with_access(grant))
     }
 
     /// Attach text filter.
@@ -152,11 +209,25 @@ impl LoaderContext {
     }
 }
 
+impl<A> LoaderContext<A> {
+    fn with_access<B>(self, access: B) -> LoaderContext<B> {
+        LoaderContext {
+            field_key: self.field_key,
+            values: self.values,
+            filter: self.filter,
+            cursor: self.cursor,
+            chosen: self.chosen,
+            metadata: self.metadata,
+            access,
+        }
+    }
+}
+
 /// Proof that a loader request was scrubbed against its owning schema.
 ///
 /// Construction is crate-private so executable loader paths cannot accept an
 /// unbound [`LoaderContext`].
-pub struct RedactedLoaderContext(LoaderContext);
+pub struct RedactedLoaderContext(LoaderContext<SourceGrant>);
 
 impl RedactedLoaderContext {
     /// Returns the data-only, schema-scrubbed value snapshot.
@@ -190,6 +261,7 @@ impl std::fmt::Debug for RedactedLoaderContext {
 /// struct Channels;
 ///
 /// impl OptionSource for Channels {
+///     type Access = ();
 ///     const KEY: &'static str = "chat.channels";
 ///
 ///     async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
@@ -214,6 +286,10 @@ impl std::fmt::Debug for RedactedLoaderContext {
 /// # Ok::<(), nebula_schema::ValidationReport>(())
 /// ```
 pub trait OptionSource: 'static {
+    /// What the source works with besides the values of the form; `()` for
+    /// nothing.
+    type Access: SourceAccess;
+
     /// Key that names the source in the schema; unique within one input type.
     const KEY: &'static str;
 
@@ -226,8 +302,21 @@ pub trait OptionSource: 'static {
     /// The form learns only that loading failed and the log only the code of the
     /// error, because its text could quote what a provider answered.
     fn load(
-        context: LoaderContext,
+        context: LoaderContext<Self::Access>,
     ) -> impl Future<Output = Result<LoaderResult<SelectOption>, ValidationError>> + Send;
+
+    /// Find the options of the values in [`LoaderContext::chosen`], so that a form
+    /// that opens with stored values can show their labels.
+    ///
+    /// The form gets only the options with one of these values and shows a value
+    /// that has none as it is. By default they are looked for in the first page of
+    /// [`load`](Self::load), so a source with more pages looks them up by value
+    /// here.
+    fn find_chosen(
+        context: LoaderContext<Self::Access>,
+    ) -> impl Future<Output = Result<LoaderResult<SelectOption>, ValidationError>> + Send {
+        Self::load(context)
+    }
 }
 
 /// Where a dynamic field gets the fields of its record, which are known only at
@@ -243,6 +332,7 @@ pub trait OptionSource: 'static {
 /// struct Columns;
 ///
 /// impl FieldSource for Columns {
+///     type Access = ();
 ///     const KEY: &'static str = "shop.columns";
 ///
 ///     async fn load(context: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
@@ -269,6 +359,9 @@ pub trait OptionSource: 'static {
 /// may have is the source's answer of one moment, so the owner checks them when
 /// it uses the value.
 pub trait FieldSource: 'static {
+    /// As [`OptionSource::Access`].
+    type Access: SourceAccess;
+
     /// Key that names the source in the schema; unique within one input type.
     const KEY: &'static str;
 
@@ -276,7 +369,7 @@ pub trait FieldSource: 'static {
     ///
     /// Errors are reported as those of [`OptionSource::load`].
     fn load(
-        context: LoaderContext,
+        context: LoaderContext<Self::Access>,
     ) -> impl Future<Output = Result<Vec<SourceField>, ValidationError>> + Send;
 }
 
@@ -316,7 +409,7 @@ impl SourceField {
 
 /// Generic async loader wrapper.
 pub struct Loader<T: Send + 'static>(
-    Arc<dyn Fn(LoaderContext) -> LoaderFuture<T> + Send + Sync + 'static>,
+    Arc<dyn Fn(LoaderContext<SourceGrant>) -> LoaderFuture<T> + Send + Sync + 'static>,
 );
 
 impl<T: Send + 'static> Loader<T> {
@@ -326,7 +419,26 @@ impl<T: Send + 'static> Loader<T> {
         F: Fn(LoaderContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<LoaderResult<T>, ValidationError>> + Send + 'static,
     {
-        Self(Arc::new(move |context| Box::pin(loader(context))))
+        Self::with_access(loader)
+    }
+
+    /// As [`Self::new`], for a loader that needs the access `A`.
+    fn with_access<A, F, Fut>(loader: F) -> Self
+    where
+        A: SourceAccess,
+        F: Fn(LoaderContext<A>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<LoaderResult<T>, ValidationError>> + Send + 'static,
+    {
+        Self(Arc::new(move |mut context| {
+            match A::from_grant(std::mem::take(&mut context.access)) {
+                Some(access) => Box::pin(loader(context.with_access(access))),
+                None => Box::pin(std::future::ready(Err(ValidationError::builder(
+                    "loader.no_access",
+                )
+                .message("the host did not grant what the source needs")
+                .build()))),
+            }
+        }))
     }
 
     /// Executes a schema-scrubbed request.
@@ -433,6 +545,8 @@ fn field_path_from_err_or(fallback: &ValuePath, err: &ValidationError) -> ValueP
 /// Item bytes and depth have separate ceilings below. Timeout, rate-limit, and
 /// cache concerns belong to the caller's runtime (see [`LoaderRegistry`]).
 pub const MAX_LOADER_ITEMS: usize = 10_000;
+/// Maximum number of chosen values whose options one request looks up.
+pub const MAX_CHOSEN_VALUES: usize = 100;
 
 /// Hard ceiling on the serialized bytes of one loader page: its items and cursor.
 pub const MAX_LOADER_PAGE_BYTES: usize = 1_048_576;
@@ -717,17 +831,22 @@ impl LoaderRegistry {
     /// may use it. A different loader under the same key is kept out and
     /// reported by [`ValidSchema::check_loaders`](crate::ValidSchema::check_loaders).
     pub fn add_option_source<S: OptionSource>(&mut self) {
-        self.options
-            .add_source::<S>(S::KEY, OptionLoader::new(S::load));
+        let loader = OptionLoader::with_access(|context: LoaderContext<S::Access>| async move {
+            if context.chosen.is_empty() {
+                S::load(context).await
+            } else {
+                S::find_chosen(context).await
+            }
+        });
+        self.options.add_source::<S>(S::KEY, loader);
     }
 
     /// Register a [`FieldSource`] under its key, by the rules of
     /// [`add_option_source`](Self::add_option_source).
     pub fn add_field_source<S: FieldSource>(&mut self) {
-        let loader =
-            RecordLoader::new(
-                |context| async move { S::load(context).await.map(LoaderResult::done) },
-            );
+        let loader = RecordLoader::with_access(|context| async move {
+            S::load(context).await.map(LoaderResult::done)
+        });
         self.records.add_source::<S>(S::KEY, loader);
     }
 
