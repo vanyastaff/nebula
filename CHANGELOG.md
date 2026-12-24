@@ -505,6 +505,19 @@ changes are expected between minor releases — call them out here.
     `openid email` and `openid profile`. Their consent page says so.
   - Integration authors describe the question with `OAuth2Whoami`.
 
+- **A token that a service refuses is renewed.** A service can stop taking a
+  token before its expiry, and every node that used it failed until that expiry
+  came or somebody refreshed the credential by hand. Now a `401` from the service
+  makes the credential due: the server renews it within 30 seconds, and a node
+  with a retry policy runs again after 40, a `POST` too. Nothing changes for a
+  credential that cannot be renewed, such as an API key: the node fails with
+  `401 Unauthorized`. Neither does it for a token younger than five minutes.
+  - It works in `http.request` and in the SDK's HTTP client. An answer taken with
+    `accept_rejections` renews nothing.
+  - An author of another client returns `OperationError::credential_refused`.
+  - The refusals are counted as `reason="refused"` in
+    `nebula_resource_credential_admission_denied_total`.
+
 - **The catalog says which credentials a resource type takes.**
   `GET /resource-types/{key}/credential-slots` lists the slots with the
   credential type of each, whether it is required, and whether the slots are

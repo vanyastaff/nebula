@@ -1,10 +1,12 @@
-//! Read/project-only credential composition for execution workers.
+//! Credential composition for execution workers.
 //!
 //! This module opens the credential store on the worker's deployment database
 //! (credentials live beside tenancy and executions), applies the key policy,
 //! secures the concrete persistence adapter, and constructs the
 //! credential-owned projection runtime. It deliberately has no management
-//! command gateway, refresh coordinator, or reclaim sweep.
+//! command gateway, refresh coordinator, or reclaim sweep. All it ever writes
+//! is that a credential which a service refused is due for its refresh; the
+//! server does the refresh.
 
 use std::sync::Arc;
 

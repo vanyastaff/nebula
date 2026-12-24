@@ -41,7 +41,16 @@
 //! There is no re-pin mid-unit: whether the unit is retried is the settled
 //! outcome's call (a `Write` whose earlier attempt was sent is
 //! `OutcomeUnknown`).
+//!
+//! # A refused credential
+//!
+//! What a read cannot know is that the provider no longer takes the material.
+//! The answer to a call says so, and [`report_refused_credentials`] passes it on
+//! to the owner of the credentials through the same observer. The unit still
+//! runs on its pin to the end; what changes is how it settles.
 
+use futures::future::join_all;
+use nebula_credential::CredentialRefusalOutcome;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -247,6 +256,45 @@ pub(super) fn register_grant<R: Provider, P>(
         ));
     }
     shared.grant()
+}
+
+/// Reports that the provider refused the credentials an attempt sent, which are
+/// those of `pin`. Answers why they are unavailable for now when the next unit
+/// will run on other material, and nothing when it would run on the same.
+///
+/// The provider does not say which slot it refused, so every bound credential
+/// is reported; its owner knows which of them can be renewed. The read of a
+/// slot and the check of the pin are not one step, but a pin that is current
+/// after the slots were read is the material they held.
+pub(super) async fn report_refused_credentials<R: Provider, P>(
+    managed: &ManagedResource<R>,
+    pin: &UnitPin<P>,
+) -> Option<CredentialUnavailableReason> {
+    let reads = managed.credential_reads.as_deref()?;
+    let bound = managed.bound_material();
+    let reason = if pin_is_current(managed, pin) {
+        let outcomes = join_all(bound.iter().map(|material| reads.report_refusal(material))).await;
+        let outcome_is = |expected| outcomes.contains(&Some(expected));
+        if outcome_is(CredentialRefusalOutcome::Refreshing) {
+            CredentialUnavailableReason::Refused
+        } else if outcome_is(CredentialRefusalOutcome::Replaced) {
+            CredentialUnavailableReason::Rebinding
+        } else {
+            return None;
+        }
+    } else {
+        // A rotation replaced the material while the call was out.
+        CredentialUnavailableReason::Rebinding
+    };
+    if let Some(metrics) = reads.metrics() {
+        metrics.record_denied(reason);
+    }
+    tracing::info!(
+        resource.key = %crate::key_of::<R>(),
+        %reason,
+        "the provider refused the credential of a call; the next unit runs on new material"
+    );
+    Some(reason)
 }
 
 #[cfg(test)]

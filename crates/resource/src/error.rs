@@ -41,7 +41,8 @@ use nebula_core::ResourceKey;
 /// between two materials ([`Rebinding`](Self::Rebinding),
 /// [`RefreshInFlight`](Self::RefreshInFlight)), its availability could not be
 /// read ([`CheckUnavailable`](Self::CheckUnavailable)), or it is gone
-/// ([`Absent`](Self::Absent)).
+/// ([`Absent`](Self::Absent)). One comes from a provider's answer
+/// ([`Refused`](Self::Refused)); it does not change the row either.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CredentialUnavailableReason {
@@ -72,16 +73,23 @@ pub enum CredentialUnavailableReason {
     /// The credential no longer exists for this owner (deleted, or bound to
     /// another contract); only a new binding helps.
     Absent,
+    /// The provider refused the credential in an answer to a call, and new
+    /// material was asked for: it applied nothing, and the next unit runs on
+    /// the new material. Not a refusal of the runtime, unlike every other
+    /// reason.
+    Refused,
 }
 
 impl CredentialUnavailableReason {
     /// The wait before retrying a call refused for this reason: 30 s for
-    /// reauthentication and an absent credential (operator-paced), 1 s
+    /// reauthentication and an absent credential (operator-paced), 40 s for a
+    /// refused one (the server looks for due refreshes every 30 s), 1 s
     /// otherwise.
     #[must_use]
     pub fn retry_after(self) -> Duration {
         match self {
             Self::ReauthRequired | Self::Absent => Duration::from_secs(30),
+            Self::Refused => Duration::from_secs(40),
             Self::OperationBlocked
             | Self::RefreshInFlight
             | Self::Rebinding
@@ -99,6 +107,7 @@ impl fmt::Display for CredentialUnavailableReason {
             Self::Rebinding => "credential rebinding to newer material",
             Self::CheckUnavailable => "credential availability could not be checked",
             Self::Absent => "credential absent",
+            Self::Refused => "credential refused by the provider and being renewed",
         })
     }
 }
@@ -332,8 +341,9 @@ impl Error {
     ///   a short floor avoids a hot retry loop without stalling recovery).
     /// - `CredentialUnavailable` errors return the reason's hint
     ///   ([`CredentialUnavailableReason::retry_after`]): 30 s for
-    ///   reauthentication and an absent credential (operator-paced), 1 s
-    ///   otherwise (operations, refreshes and store outages settle quickly).
+    ///   reauthentication and an absent credential (operator-paced), 40 s for a
+    ///   refused one (the server renews it), 1 s otherwise (operations, refreshes
+    ///   and store outages settle quickly).
     pub fn retry_after(&self) -> Option<Duration> {
         match &self.kind {
             ErrorKind::Exhausted { retry_after } => *retry_after,
@@ -796,6 +806,11 @@ mod tests {
                 CredentialUnavailableReason::Absent,
                 Duration::from_secs(30),
                 "credential absent",
+            ),
+            (
+                CredentialUnavailableReason::Refused,
+                Duration::from_secs(40),
+                "credential refused by the provider and being renewed",
             ),
         ] {
             let error = Error::credential_unavailable(reason);

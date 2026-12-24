@@ -1,7 +1,13 @@
 //! The plugin against a local HTTP server: a row registered through its
 //! factory, the action run through its own, as the engine does both.
 
-use std::{any::Any, sync::Arc};
+use std::{
+    any::Any,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use nebula_action::{
     ActionError, ActionHandle, ActionInput, ActionResult, testing::TestContextBuilder,
@@ -11,14 +17,16 @@ use nebula_core::{
     accessor::ResourceAccessor, node_key,
 };
 use nebula_credential::{
-    CredentialGuard, CredentialGuardMetadata, ErasedCredentialGuard, IdentityPassword, OAuth2Token,
-    SecretString, SecretToken,
+    CredentialAvailability, CredentialAvailabilityObservation, CredentialAvailabilityObserver,
+    CredentialGuard, CredentialGuardMetadata, CredentialObserveError, CredentialRefusalOutcome,
+    ErasedCredentialGuard, IdentityPassword, OAuth2Token, SecretString, SecretToken, TenantScope,
 };
 use nebula_plugin::Plugin;
 use nebula_plugin_http::{AddressPolicy, HttpPlugin};
 use nebula_resource::{
-    AcquireOptions, CredentialSlotInstall, Manager, RegisterRequest, ResourceActivatorRegistry,
-    ResourceConfigInput, ResourceContext, SlotBinding, SlotDispatchOutcome, SlotIdentity,
+    AcquireOptions, CredentialSlotInstall, Manager, ManagerConfig, RegisterRequest,
+    ResourceActivatorRegistry, ResourceConfigInput, ResourceContext, SlotBinding,
+    SlotDispatchOutcome, SlotIdentity,
 };
 use nebula_workflow::NodeDefinition;
 use rstest::rstest;
@@ -51,7 +59,8 @@ impl Bound {
             slot,
             guard: ErasedCredentialGuard::from_typed(
                 CredentialGuard::new(material),
-                CredentialGuardMetadata::new(CredentialId::new(), key, 1, 1),
+                CredentialGuardMetadata::new(CredentialId::new(), key, 1, 1)
+                    .with_scope(TenantScope::new("org", "workspace")),
             ),
         }
     }
@@ -86,8 +95,17 @@ impl Row {
         config: Value,
         bound: Vec<Bound>,
     ) -> Result<Self, String> {
+        Self::on(Manager::new(), addresses, config, bound).await
+    }
+
+    async fn on(
+        manager: Manager,
+        addresses: AddressPolicy,
+        config: Value,
+        bound: Vec<Bound>,
+    ) -> Result<Self, String> {
         let plugin = plugin(addresses);
-        let manager = Arc::new(Manager::new());
+        let manager = Arc::new(manager);
         let mut kinds = ResourceActivatorRegistry::new();
         for factory in plugin.resources() {
             kinds
@@ -377,6 +395,100 @@ async fn a_refusal_fails_the_node_unless_it_is_asked_for() {
     assert_eq!(answer["status"], 404);
     assert_eq!(answer["body"], json!({"why": "gone"}));
     assert_eq!(seen(&server).await.len(), 2, "neither was repeated");
+}
+
+/// The credentials' side of a deployment: every credential can be used, and a
+/// refused one is answered with `outcome`.
+struct Credentials {
+    outcome: CredentialRefusalOutcome,
+    refused: Mutex<Vec<(String, u64)>>,
+}
+
+type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, CredentialObserveError>> + Send + 'a>>;
+
+impl CredentialAvailabilityObserver for Credentials {
+    fn observe_availability<'a>(
+        &'a self,
+        _scope: &'a TenantScope,
+        _credential_id: CredentialId,
+        _expected_key: CredentialKey,
+        _cancel: CancellationToken,
+    ) -> Answer<'a, CredentialAvailabilityObservation> {
+        let usable =
+            CredentialAvailabilityObservation::new(1, 1, CredentialAvailability::Available);
+        Box::pin(std::future::ready(Ok(usable)))
+    }
+
+    fn report_refusal<'a>(
+        &'a self,
+        _scope: &'a TenantScope,
+        _credential_id: CredentialId,
+        expected_key: CredentialKey,
+        material_epoch: u64,
+        _cancel: CancellationToken,
+    ) -> Answer<'a, CredentialRefusalOutcome> {
+        self.refused
+            .lock()
+            .expect("not poisoned")
+            .push((expected_key.to_string(), material_epoch));
+        Box::pin(std::future::ready(Ok(self.outcome)))
+    }
+}
+
+/// A `401` is about the credential, a `403` about what it may do.
+#[rstest]
+#[case::renewed(
+    401,
+    CredentialRefusalOutcome::Refreshing,
+    Some(Duration::from_secs(40))
+)]
+#[case::replaced(401, CredentialRefusalOutcome::Replaced, Some(Duration::from_secs(1)))]
+#[case::not_renewable(401, CredentialRefusalOutcome::Kept, None)]
+#[case::forbidden(403, CredentialRefusalOutcome::Refreshing, None)]
+#[tokio::test]
+async fn a_refused_credential_is_reported_and_the_node_waits_for_a_new_one(
+    #[case] status: u16,
+    #[case] outcome: CredentialRefusalOutcome,
+    #[case] waits: Option<Duration>,
+    #[values("GET", "POST")] method: &str,
+) {
+    let server = server(ResponseTemplate::new(status)).await;
+    let credentials = Arc::new(Credentials {
+        outcome,
+        refused: Mutex::default(),
+    });
+    let observer = Arc::clone(&credentials) as Arc<dyn CredentialAvailabilityObserver>;
+    let row = Row::on(
+        Manager::with_config(ManagerConfig::default().with_credential_observer(observer)),
+        AddressPolicy::Any,
+        json!({"base_url": server.uri()}),
+        vec![Bound::account("github")],
+    )
+    .await
+    .expect("registers");
+    let reported = || credentials.refused.lock().expect("not poisoned").clone();
+
+    let error = row
+        .send(json!({"path": "/x", "method": method}))
+        .await
+        .expect_err("refused");
+    assert_eq!(error.is_retryable(), waits.is_some(), "{error}");
+    assert_eq!(error.backoff_hint(), waits);
+    let expected = if status == 401 {
+        vec![("github.oauth2".to_owned(), 1)]
+    } else {
+        vec![]
+    };
+    assert_eq!(reported(), expected);
+    assert_eq!(seen(&server).await.len(), 1, "not repeated in the node");
+
+    // Taken as an answer, it is the workflow's to deal with.
+    let answer = row
+        .send(json!({"path": "/x", "method": method, "accept_rejections": true}))
+        .await
+        .expect("answers");
+    assert_eq!(answer["status"], status);
+    assert_eq!(reported(), expected);
 }
 
 /// A `500` says nothing about whether the provider acted.

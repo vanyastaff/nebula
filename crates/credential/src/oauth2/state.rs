@@ -210,6 +210,10 @@ impl CredentialState for OAuth2State {
     fn expires_at(&self) -> Option<DateTime<Utc>> {
         self.expires_at
     }
+
+    fn can_refresh(&self) -> bool {
+        self.renewal().is_some()
+    }
 }
 
 /// A login that waits for the browser to come back.

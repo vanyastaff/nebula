@@ -24,11 +24,16 @@
 //! - **Answers.** Each exchange classifies its answer once with an
 //!   [`OperationError`](nebula_resource::call::OperationError) constructor
 //!   ([`send`] has the table) — a connect failure `unreachable`, a lost
-//!   connection or a `5xx` `interrupted`, a `429` `throttled`, another
-//!   `4xx` `rejected` — and the runtime derives the sent state, the rate
+//!   connection or a `5xx` `interrupted`, a `429` `throttled`, a `401`
+//!   `credential_refused`, another `4xx` `rejected` — and the runtime derives the sent state, the rate
 //!   limit's verdict and any re-attempt from it: a throttle pauses the
 //!   quota, a `Write` that may have been sent is never re-attempted, and a
 //!   failed unit's error never carries the provider's text.
+//! - **A refused credential.** A `401` has the credential renewed ahead of its
+//!   expiry, when it can be, and the unit fails with a retryable error: the
+//!   next one runs on the new material. A `401` taken as an answer
+//!   ([`Request::accept_rejections`]) and one that a provider hides in a `200`
+//!   renew nothing.
 //! - **Streams.** [`open_stream`] runs one exchange as one streaming unit
 //!   and returns a [`ResponseStream`] once the head arrived; the body is
 //!   read in chunks through a small buffer, so a slow reader pushes back on
@@ -41,9 +46,8 @@
 //! status, sent state).
 //!
 //! Out of scope: following absolute or next-page URLs, query-parameter API
-//! keys, client certificates (mTLS), streaming request bodies, turning
-//! `401` / `403` into a credential signal, and per-key throttles
-//! (`KeyThrottled`). The ready resource for any API is `http.api` of
+//! keys, client certificates (mTLS), streaming request bodies, and per-key
+//! throttles (`KeyThrottled`). The ready resource for any API is `http.api` of
 //! `nebula-plugin-http`, written on this adapter.
 
 mod address;

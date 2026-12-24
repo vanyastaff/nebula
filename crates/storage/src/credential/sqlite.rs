@@ -1881,7 +1881,8 @@ impl SqliteCredentialPersistence {
         let retry_transition =
             retry_gate::encode_material_transition(replacement.material_transition())?;
         // Material columns are written only for `Advance { Replace }`; every
-        // other transition leaves them byte-identical (`?19 = 0`).
+        // other transition leaves them byte-identical (`?19 = 0`), but for the
+        // expiry that `Expire` brings forward (`?23 = 1`).
         let material = replacement.material_transition().material();
         let row: Option<CredentialCommitRow> = sqlx::query_as(concat!(
             "UPDATE credentials SET \
@@ -1893,7 +1894,11 @@ impl SqliteCredentialPersistence {
                material_epoch  = ?8, \
                admission_epoch = ?20, \
                updated_at      = ?9, \
-               expires_at      = CASE ?19 WHEN 1 THEN ?10 ELSE expires_at END, \
+               expires_at      = CASE \
+                   WHEN ?19 = 1 THEN ?10 \
+                   WHEN ?23 = 1 THEN MIN(COALESCE(expires_at, ?9), ?9) \
+                   ELSE expires_at \
+               END, \
                reauth_required = ?11, \
                metadata        = ?12, \
                refresh_retry_mode = CASE ?13 \
@@ -1966,6 +1971,9 @@ impl SqliteCredentialPersistence {
         .bind(next_admission_epoch.get())
         .bind(&scope.workspace_id)
         .bind(retry_transition.unknown_attempts)
+        .bind(i64::from(
+            replacement.material_transition().expires_material(),
+        ))
         .fetch_optional(&mut **transaction)
         .await
         .map_err(read_error)?;

@@ -97,6 +97,7 @@ impl<C: Credential> CredentialOperations<C> {
     {
         self.table.refresh = Some(RefreshOperation {
             run: refresh::<C>,
+            can_run: can_refresh::<C>,
             policy: C::REFRESH_POLICY,
             family_can_refresh: <C::Scheme as AuthScheme>::Family::supports_active_refresh(),
             family_pattern: <C::Scheme as AuthScheme>::Family::pattern(),
@@ -236,6 +237,8 @@ pub(crate) struct InteractiveOperations {
 #[derive(Clone, Copy)]
 pub(crate) struct RefreshOperation {
     pub(crate) run: StoredStateFn<RefreshExecutionResult>,
+    /// Whether the stored state holds what `run` needs.
+    pub(crate) can_run: fn(StoredState<'_>) -> Result<bool, CredentialServiceError>,
     pub(crate) policy: RefreshPolicy,
     pub(crate) family_can_refresh: bool,
     pub(crate) family_pattern: AuthPattern,
@@ -535,6 +538,11 @@ fn test<'a, C: Testable>(
             CredentialServiceError::Provider(format!("credential test failed: {error}"))
         })
     })
+}
+
+fn can_refresh<C: Refreshable>(stored: StoredState<'_>) -> Result<bool, CredentialServiceError> {
+    let state: C::State = deserialize_state(stored)?;
+    Ok(state.can_refresh())
 }
 
 /// Bridges to the type's own refresh. The caller already owns the durable claim

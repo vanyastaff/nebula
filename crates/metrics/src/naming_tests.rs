@@ -155,8 +155,9 @@ fn credential_admission_labels_are_closed_sets() {
                 credential_admission_denied_reason::REBINDING,
                 credential_admission_denied_reason::CHECK_UNAVAILABLE,
                 credential_admission_denied_reason::ABSENT,
+                credential_admission_denied_reason::REFUSED,
             ][..],
-            6,
+            7,
         ),
     ] {
         let mut unique = HashSet::new();

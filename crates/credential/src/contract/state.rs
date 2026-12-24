@@ -32,6 +32,18 @@ pub trait CredentialState:
     fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
         None
     }
+
+    /// Whether this state holds what a refresh of a [`Refreshable`] type needs.
+    ///
+    /// Asked before the state is refreshed ahead of its expiry because a service
+    /// refused it. A state that answers `false`, such as an OAuth2 token issued
+    /// without a refresh token, is left as it is: its refresh could only end in
+    /// a request for a new login.
+    ///
+    /// [`Refreshable`]: crate::Refreshable
+    fn can_refresh(&self) -> bool {
+        true
+    }
 }
 
 /// Compile-time identity of a credential state type's serde wire shape.

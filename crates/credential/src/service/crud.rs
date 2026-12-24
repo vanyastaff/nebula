@@ -322,11 +322,7 @@ impl CredentialService {
                 ),
                 existing.expires_at(),
                 existing.reauth_required(),
-                metadata
-                    .get(LAST_VALIDATED_AT_METADATA_KEY)
-                    .and_then(Value::as_str)
-                    .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-                    .map(|instant| instant.with_timezone(&chrono::Utc)),
+                super::head::last_validated_at(&metadata),
             ),
         };
 

@@ -29,6 +29,8 @@ pub(super) enum Head {
     Throttled(Option<Duration>),
     /// A failure worth another attempt (`408`, `425`, `5xx`).
     Transient(&'static str),
+    /// The credential was refused (`401`).
+    Unauthorized,
     /// A failure another attempt repeats (other `4xx`).
     Permanent(&'static str),
 }
@@ -43,6 +45,10 @@ impl Head {
             Self::Transient(detail) => {
                 Some((OperationError::interrupted(detail), SentState::MaybeSent))
             },
+            Self::Unauthorized => Some((
+                OperationError::credential_refused("401 Unauthorized"),
+                SentState::Sent,
+            )),
             Self::Permanent(detail) => Some((OperationError::rejected(detail), SentState::Sent)),
         }
     }
@@ -63,7 +69,6 @@ macro_rules! status_lines {
 
 status_lines! {
     400 "Bad Request",
-    401 "Unauthorized",
     402 "Payment Required",
     403 "Forbidden",
     404 "Not Found",
@@ -113,6 +118,7 @@ pub(super) fn classify(status: StatusCode, headers: &HeaderMap, accepted: bool) 
         .get(RETRY_AFTER)
         .map(|value| value.to_str().ok().and_then(retry_after_from_header));
     match status.as_u16() {
+        401 => Head::Unauthorized,
         429 => Head::Throttled(retry_after.flatten()),
         503 => match retry_after {
             Some(after) => Head::Throttled(after),
@@ -347,7 +353,8 @@ where
 /// | `2xx`, `3xx`, an accepted status | success | `Sent` | — (a [`Response`]) |
 /// | `429`, or `503` with `Retry-After` | `throttled` (the quota pauses) | `Sent` | `Exhausted { retry_after }` |
 /// | `408`, `425`, other `5xx` | `interrupted` | `MaybeSent` | `Transient` |
-/// | other `4xx` (`401` / `403` included), unless [`Request::accept_rejections`] | `rejected` | `Sent` | `Permanent`, detail the status and its reason phrase |
+/// | `401`, unless [`Request::accept_rejections`] | `credential_refused` | `Sent` | `CredentialUnavailable` when the credential can be renewed (retryable: the next unit runs on the new material), else as other `4xx` |
+/// | other `4xx` (`403` included), unless [`Request::accept_rejections`] | `rejected` | `Sent` | `Permanent`, detail the status and its reason phrase |
 /// | body over its budget | success: the provider applied the request, and an execution journal records it without output | `Sent` | `Permanent` |
 /// | body read failed | `interrupted` | `MaybeSent` | `Transient` |
 ///
@@ -460,11 +467,11 @@ mod tests {
     /// The request decides what a rejection is by its status; the head is
     /// classified here.
     #[test]
-    fn accept_rejections_accepts_exactly_the_heads_classified_permanent() {
+    fn accept_rejections_accepts_exactly_the_heads_that_a_repeat_would_not_change() {
         let request = Request::get("/user").expect("path").accept_rejections();
         for status in 100..600 {
             let code = StatusCode::from_u16(status).expect("status");
-            let rejected = matches!(head(status, None), Head::Permanent(_));
+            let rejected = matches!(head(status, None), Head::Unauthorized | Head::Permanent(_));
             assert_eq!(
                 request.accepts(code),
                 rejected && code.is_client_error(),
@@ -509,7 +516,6 @@ mod tests {
 
     #[rstest]
     #[case(400, "400 Bad Request")]
-    #[case(401, "401 Unauthorized")]
     #[case(403, "403 Forbidden")]
     #[case(404, "404 Not Found")]
     #[case(422, "422 Unprocessable Entity")]
@@ -522,8 +528,8 @@ mod tests {
     fn a_status_line_is_the_one_the_http_crate_writes() {
         for code in 400..600 {
             let status = StatusCode::from_u16(code).expect("status");
-            // `429` is throttled and never needs one.
-            if code == 429 {
+            // `429` is throttled, `401` has its own head: neither needs one.
+            if matches!(code, 401 | 429) {
                 continue;
             }
             assert_eq!(
@@ -574,8 +580,10 @@ mod tests {
                 "{status}: rejected"
             );
         }
-        let (error, _) = head(404, None).error().expect("an error head");
-        assert_eq!(error.detail(), "404 Not Found", "the status line");
+        for (status, line) in [(401, "401 Unauthorized"), (404, "404 Not Found")] {
+            let (error, _) = head(status, None).error().expect("an error head");
+            assert_eq!(error.detail(), line, "the status line");
+        }
     }
 
     #[test]

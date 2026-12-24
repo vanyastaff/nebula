@@ -21,7 +21,7 @@ use nebula_storage_port::{
     CredentialOperationKind, CredentialOperationStatus, RefreshRetryProjection,
 };
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Secret-free management view of one stored credential row.
 ///
@@ -58,6 +58,16 @@ pub struct CredentialHead {
     /// Whose account at the provider it is, as of the last login. A provider
     /// that does not tell leaves it empty.
     pub account: Option<AccountName>,
+}
+
+/// When the provider last issued or confirmed the material of a row, by the
+/// clock of the process that wrote it.
+pub(crate) fn last_validated_at(metadata: &Map<String, Value>) -> Option<DateTime<Utc>> {
+    metadata
+        .get(LAST_VALIDATED_AT_METADATA_KEY)
+        .and_then(Value::as_str)
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|instant| instant.with_timezone(&Utc))
 }
 
 impl CredentialHead {
@@ -115,12 +125,7 @@ impl CredentialHead {
             created_at: stored.created_at(),
             updated_at: stored.updated_at(),
             expires_at: stored.expires_at(),
-            last_validated_at: stored
-                .metadata()
-                .get(LAST_VALIDATED_AT_METADATA_KEY)
-                .and_then(Value::as_str)
-                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                .map(|instant| instant.with_timezone(&Utc)),
+            last_validated_at: last_validated_at(stored.metadata()),
             lifecycle: if stored.reauth_required() {
                 CredentialLifecycleState::ReauthRequired
             } else {
@@ -167,7 +172,7 @@ mod tests {
             now,
             expires_at,
             false,
-            serde_json::Map::new(),
+            Map::new(),
         )
         .expect("fixture is a live head")
     }

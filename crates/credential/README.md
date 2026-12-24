@@ -68,7 +68,7 @@ describe ownership, not separate supported APIs:
 | `contract/`, `scheme/`, `credentials/` | Authoring contracts, projected auth types, and built-in implementations |
 | `oauth2/` | The OAuth2 protocol: composition of requests, reading of answers, stored state. A login and a renewal both go through it |
 | `scope.rs` | Shared tenant identity and interactive authentication binding; neither grants authority |
-| `runtime/projection/` | Read-only slot contract, guarded projection, and worker runtime construction |
+| `runtime/projection/` | Slot contract, guarded projection, reports of a refused credential, and worker runtime construction |
 | `runtime/refresh/` | Refresh coordination: single flight, the durable claim, reclaim and scheduling |
 | `runtime/lifecycle.rs` | Process-lifetime owner for the service, backend-clock refresh scheduling, and reclaim maintenance |
 | `service/` | Management commands, authorization, semantic mutations, catalog dispatch, and service adapters |
@@ -144,12 +144,16 @@ runtime proof and must not be used as a properties declaration.
   upcast, and as an owned `Arc` through `into_availability_observer`. Resource rows use it to
   suspend while a credential denies use at the material they hold, and to project only when
   material advanced; a strict resource manager holds the owned observer and reads it before
-  every new unit of work. The bounded refresh join every consumer shares
+  every new unit of work. Its `report_refusal` is the way back: a service answered that it does
+  not take the material of one epoch, and the owner of the credential says what will come of it
+  (`CredentialRefusalOutcome`). See [When a service refuses a
+  credential](#when-a-service-refuses-a-credential). The bounded refresh join every consumer shares
   (`REFRESH_JOIN_WAIT`, `REFRESH_JOIN_FIRST_PAUSE`, `REFRESH_JOIN_MAX_PAUSE`,
   `REFRESH_BUSY_RETRY_AFTER`) is public.
 - `CredentialProjectionRuntime` for worker-side read/project composition from an already-secured
   persistence stack and a registry. The runtime owns no refresh coordinator, reclaim sweep,
-  pending acquisition state, or management authority.
+  pending acquisition state, or management authority. The only thing it writes is that a refused
+  credential is due for its refresh.
 
 ### Management
 
@@ -371,10 +375,12 @@ material-update acknowledgements remain separate work.
 - First-party OAuth acquisition uses the universal authenticated resolve/continue flow;
   reauthorization preserves the existing credential identity through a durable fenced intent.
 - Proactive pre-expiry refresh and some rotation behavior remain evolving.
+- A refused credential is reported by the calls of a managed resource. An action that holds the
+  credential itself, in a `#[credential]` slot of its own, has no way to report it yet.
 - Material always comes from the encrypted local store. Reading it from an external secret
   manager (Vault and the like) and issuing short-lived leased secrets are not supported.
 - Production management composition (key policy, catalog, refresh transport, and
-  authority) lives in `apps/server`; workers may compose only the read/project runtime over the
+  authority) lives in `apps/server`; workers may compose only the projection runtime over the
   same secured persistence backend. API fixtures inject a deterministic no-network refresh adapter; they do
   not carry a second HTTP implementation. The first-party refresh transport enforces
   rustls/HTTPS-only, no redirects/retries/implicit proxies, and connect-time all-answer

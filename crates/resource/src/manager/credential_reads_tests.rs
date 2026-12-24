@@ -14,13 +14,17 @@ use std::{
 
 use nebula_credential::{
     CredentialAvailability, CredentialAvailabilityObservation, CredentialAvailabilityObserver,
-    CredentialBlock, CredentialId, CredentialKey, CredentialObserveError, TenantScope,
+    CredentialBlock, CredentialId, CredentialKey, CredentialObserveError, CredentialRefusalOutcome,
+    TenantScope,
 };
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use super::{CredentialAdmissionMetrics, CredentialReads, Published, ReadFailure};
 use crate::manager::AdmissionLink;
+
+/// What the observer answers to a reported refusal; `None` never answers.
+pub(crate) type RefusalAnswer = Option<Result<CredentialRefusalOutcome, CredentialObserveError>>;
 
 /// A scripted, counting availability observer. Each call reads its answer
 /// when it starts (so a read issued before a block committed answers with
@@ -32,6 +36,9 @@ pub(crate) struct ScriptedObserver {
     calls: AtomicUsize,
     gated: AtomicBool,
     gate: Semaphore,
+    on_refusal: Mutex<RefusalAnswer>,
+    on_refusal_of: Mutex<HashMap<CredentialId, RefusalAnswer>>,
+    refused: Mutex<Vec<(CredentialId, u64)>>,
 }
 
 impl ScriptedObserver {
@@ -44,6 +51,9 @@ impl ScriptedObserver {
             calls: AtomicUsize::new(0),
             gated: AtomicBool::new(false),
             gate: Semaphore::new(0),
+            on_refusal: Mutex::new(Some(Ok(CredentialRefusalOutcome::Kept))),
+            on_refusal_of: Mutex::new(HashMap::new()),
+            refused: Mutex::new(Vec::new()),
         })
     }
 
@@ -83,6 +93,24 @@ impl ScriptedObserver {
         self.gate.add_permits(1024);
     }
 
+    /// Answers `answer` to every reported refusal.
+    pub(crate) fn on_refusal(&self, answer: RefusalAnswer) {
+        *self.on_refusal.lock().expect("script lock") = answer;
+    }
+
+    /// Answers `answer` to a reported refusal of `credential_id` only.
+    pub(crate) fn on_refusal_of(&self, credential_id: CredentialId, answer: RefusalAnswer) {
+        self.on_refusal_of
+            .lock()
+            .expect("script lock")
+            .insert(credential_id, answer);
+    }
+
+    /// The refusals reported so far: the credential and its material.
+    pub(crate) fn refused(&self) -> Vec<(CredentialId, u64)> {
+        self.refused.lock().expect("script lock").clone()
+    }
+
     /// Observer calls so far.
     pub(crate) fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
@@ -97,6 +125,38 @@ impl ScriptedObserver {
 }
 
 impl CredentialAvailabilityObserver for ScriptedObserver {
+    fn report_refusal<'a>(
+        &'a self,
+        _scope: &'a TenantScope,
+        credential_id: CredentialId,
+        _expected_key: CredentialKey,
+        material_epoch: u64,
+        _cancel: CancellationToken,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<CredentialRefusalOutcome, CredentialObserveError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            self.refused
+                .lock()
+                .expect("script lock")
+                .push((credential_id, material_epoch));
+            let own = self
+                .on_refusal_of
+                .lock()
+                .expect("script lock")
+                .get(&credential_id)
+                .copied();
+            match own.unwrap_or_else(|| *self.on_refusal.lock().expect("script lock")) {
+                Some(answer) => answer,
+                None => std::future::pending().await,
+            }
+        })
+    }
+
     fn observe_availability<'a>(
         &'a self,
         _scope: &'a TenantScope,

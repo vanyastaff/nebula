@@ -354,7 +354,7 @@ impl<S: CredentialPersistence> CredentialPersistence for EncryptionLayer<S> {
         selector: &CredentialSelector,
         replacement: CredentialReplacement,
     ) -> Result<CredentialCommit, CredentialPersistenceError> {
-        // Only newly installed material is sealed. `Preserve` and
+        // Only newly installed material is sealed. `Preserve`, `Expire` and
         // `Advance { Unchanged }` carry no bytes, so the stored ciphertext —
         // including its key id — stays byte-identical below this layer.
         let material_transition = match replacement.material_transition() {
@@ -369,6 +369,7 @@ impl<S: CredentialPersistence> CredentialPersistence for EncryptionLayer<S> {
                 ),
             )),
             transition @ (CredentialMaterialTransition::Preserve { .. }
+            | CredentialMaterialTransition::Expire
             | CredentialMaterialTransition::Advance {
                 material: MaterialUpdate::Unchanged,
             }) => transition.clone(),

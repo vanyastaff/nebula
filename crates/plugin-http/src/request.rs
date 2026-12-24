@@ -16,7 +16,9 @@ use crate::{
 ///
 /// A `2xx` or `3xx` is an answer; redirects are not followed. A `4xx` fails the
 /// node unless [`RequestInput::accept_rejections`] is set, and a `5xx` always
-/// does. Whether a failed request is repeated follows from its method: a `POST`
+/// does. A `401` also has the credential renewed, where that is possible, and the
+/// error then says that a retry policy may repeat the node, whatever its method.
+/// Whether another failed request is repeated follows from its method: a `POST`
 /// or `PATCH` that may have arrived is not, unless it has an idempotency key.
 #[derive(Action)]
 #[action(

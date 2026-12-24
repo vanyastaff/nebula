@@ -14,19 +14,21 @@ use std::{
 use nebula_core::UserId;
 use nebula_credential::{
     Acquisition, AuthorizationDecision, CredentialActor, CredentialAuthenticationBinding,
-    CredentialAuthorizationError, CredentialCommand, CredentialCommandResult, CredentialController,
-    CredentialLifecycleOperation, CredentialLifecycleState, CredentialOperation,
-    CredentialTenantAuthority, InteractionRequest, UserInput,
+    CredentialAuthorizationError, CredentialAvailabilityObserver as _, CredentialCommand,
+    CredentialCommandResult, CredentialController, CredentialLifecycleOperation,
+    CredentialLifecycleState, CredentialOperation, CredentialProjectionRuntime,
+    CredentialRefusalOutcome, CredentialTenantAuthority, InteractionRequest, TenantScope,
+    UserInput,
     runtime::{CredentialRefreshSchedulerConfig, RefreshCoordConfig},
 };
 use nebula_metrics::{
     MetricsRegistry, NEBULA_CREDENTIAL_REFRESH_SCHEDULER_CANDIDATES_TOTAL,
     refresh_scheduler_candidate_outcome,
 };
-use nebula_storage::credential::SqliteCredentialPersistence;
+use nebula_storage::credential::{EncryptionLayer, SqliteCredentialPersistence};
 use nebula_storage_port::{
     CredentialOwner, CredentialPersistence, CredentialRefreshHorizon, CredentialRefreshPageSize,
-    CredentialSelector, Scope,
+    CredentialRefreshSchedule as _, CredentialSelector, Scope,
     store::{
         ClaimAttempt, CredentialOperationDecision, CredentialOperationIntent, ExpiredClaim,
         RefreshClaimError, RefreshClaimReclaimer, RefreshClaimStore, RefreshOutcomeDecision,
@@ -518,4 +520,138 @@ async fn crashed_refresh_is_reclaimed_without_replay_then_reauthorized_once() {
     drop(second_controller);
     second.shutdown().await;
     assert!(second.reclaim_sweep_is_finished());
+}
+
+/// A worker has neither the transport nor the authority to refresh. It learns
+/// from a service that a token no longer works long before its expiry, and says
+/// so; the server, here after a restart, renews it at its next look.
+#[tokio::test]
+async fn a_refusal_reported_by_a_worker_is_renewed_by_the_server() {
+    let provider = TlsFixture::refreshable_success().await;
+    let directory = tempfile::tempdir().expect("temporary database directory");
+    let database = directory.path().join("credentials.db");
+    let database = database.to_str().expect("UTF-8 fixture path");
+    let actor = CredentialActor::user(UserId::new());
+    let scope = Scope::new("refusal-workspace", "refusal-organization");
+    let owner = CredentialOwner::from_scope(&scope);
+
+    let (mut first, store, _claims, _metrics, _reclaim_gate) =
+        open_runtime(database, &provider, restart_policy(), false).await;
+    super::provision_file_owner(database, &owner).await;
+    let created = complete_interaction(
+        &controller(&first, &actor, &scope),
+        &actor,
+        &scope,
+        CredentialCommand::Resolve {
+            credential_key: nebula_core::credential_key!("oauth2"),
+            properties: oauth_properties(&provider),
+            authentication_binding: binding(),
+        },
+    )
+    .await;
+    first.shutdown().await;
+    assert_eq!(provider.request_count(), 1);
+
+    // The fixture's token lives for a minute. Make it one that was issued an
+    // hour ago and lives for a month.
+    let id = nebula_core::CredentialId::parse(&created.id).expect("persisted credential id");
+    let issued_at = created.updated_at - Duration::from_hours(1);
+    let expires_at = created.updated_at + Duration::from_hours(30 * 24);
+    {
+        use sqlx::Connection;
+
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("open the credential row");
+        let affected = sqlx::query(
+            "UPDATE credentials SET expires_at = ?1, \
+             metadata = json_set(metadata, '$.last_validated_at', ?2) WHERE id = ?3",
+        )
+        .bind(expires_at.timestamp_micros())
+        .bind(issued_at.to_rfc3339())
+        .bind(id.to_string())
+        .execute(&mut connection)
+        .await
+        .expect("age the credential")
+        .rows_affected();
+        assert_eq!(affected, 1);
+        connection.close().await.expect("close fixture connection");
+    }
+    let selector = CredentialSelector::new(owner, id);
+    let refused_epoch = store
+        .get_head(&selector)
+        .await
+        .expect("credential head read")
+        .material_epoch();
+    let due = async || {
+        store
+            .refresh_schedule()
+            .scan_due(
+                None,
+                CredentialRefreshHorizon::default(),
+                CredentialRefreshPageSize::default(),
+            )
+            .await
+            .expect("the schedule answers")
+            .len()
+    };
+    assert_eq!(due().await, 0, "a month is no reason to renew it");
+
+    let worker = CredentialProjectionRuntime::from_secure_parts(
+        Arc::new(EncryptionLayer::new(
+            store.clone(),
+            encryption(super::DEVELOPMENT_KEY_BASE64).key_provider,
+        )),
+        linked_credential_types(),
+    );
+    let report = async |epoch: i64| {
+        worker
+            .report_refusal(
+                &TenantScope::new(&scope.org_id, &scope.workspace_id),
+                id,
+                nebula_core::credential_key!("oauth2"),
+                epoch.cast_unsigned(),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .expect("the worker reaches the store")
+    };
+    assert_eq!(
+        report(refused_epoch.get()).await,
+        CredentialRefusalOutcome::Refreshing
+    );
+    assert_eq!(due().await, 1);
+    assert_eq!(provider.request_count(), 1, "the worker calls no provider");
+
+    let (mut second, _store, _claims, _metrics, _reclaim_gate) =
+        open_runtime(database, &provider, restart_policy(), false).await;
+    let renewed_epoch = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let head = store
+                .get_head(&selector)
+                .await
+                .expect("credential head read");
+            if head.material_epoch() > refused_epoch {
+                break head.material_epoch();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the scheduler renews the refused credential");
+    assert_eq!(provider.request_count(), 2);
+
+    // A late report about the old token, and one about a token that is a moment
+    // old: neither asks for another.
+    assert_eq!(
+        report(refused_epoch.get()).await,
+        CredentialRefusalOutcome::Replaced
+    );
+    assert_eq!(
+        report(renewed_epoch.get()).await,
+        CredentialRefusalOutcome::Kept
+    );
+    second.shutdown().await;
+    assert_eq!(provider.request_count(), 2);
 }

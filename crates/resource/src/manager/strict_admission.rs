@@ -58,9 +58,9 @@ use std::time::Duration;
 
 use nebula_core::ResourceKey;
 use nebula_credential::{
-    CredentialAvailability, CredentialAvailabilityObservation, CredentialBlock, CredentialId,
-    CredentialKey, CredentialObserveError, REFRESH_JOIN_FIRST_PAUSE, REFRESH_JOIN_MAX_PAUSE,
-    REFRESH_JOIN_WAIT, TenantScope,
+    CredentialAvailability, CredentialAvailabilityObservation, CredentialBlock,
+    CredentialGuardMetadata, CredentialId, CredentialKey, CredentialObserveError,
+    REFRESH_JOIN_FIRST_PAUSE, REFRESH_JOIN_MAX_PAUSE, REFRESH_JOIN_WAIT, TenantScope,
 };
 
 use super::{
@@ -150,9 +150,11 @@ impl StrictVerdict {
 /// Priority of a refusal when several slots refuse (higher wins).
 const fn rank(reason: CredentialUnavailableReason) -> u8 {
     match reason {
-        CredentialUnavailableReason::Absent => 6,
-        CredentialUnavailableReason::ReauthRequired => 5,
-        CredentialUnavailableReason::OperationBlocked => 4,
+        CredentialUnavailableReason::Absent => 7,
+        CredentialUnavailableReason::ReauthRequired => 6,
+        CredentialUnavailableReason::OperationBlocked => 5,
+        // Never read: it comes from a provider's answer.
+        CredentialUnavailableReason::Refused => 4,
         CredentialUnavailableReason::Rebinding => 3,
         CredentialUnavailableReason::RefreshInFlight => 2,
         CredentialUnavailableReason::CheckUnavailable => 1,
@@ -252,6 +254,21 @@ impl<R: Provider> ManagedResource<R> {
                 )
                 .collect(),
         )
+    }
+
+    /// The credential material every bound slot holds, each credential once. A
+    /// slot whose material carries no owner-qualified metadata is left out.
+    pub(crate) fn bound_material(&self) -> Vec<CredentialGuardMetadata> {
+        let mut bound: Vec<CredentialGuardMetadata> = Vec::new();
+        for slot in R::credential_slot_names() {
+            if let Some((_, Some(metadata))) = self.resource.credential_slot_projection(slot)
+                && metadata.scope().is_some()
+                && !bound.contains(&metadata)
+            {
+                bound.push(metadata);
+            }
+        }
+        bound
     }
 
     /// Phase 1 of strict admission: reads every bound slot's availability,

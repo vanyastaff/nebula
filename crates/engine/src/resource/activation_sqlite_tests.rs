@@ -16,8 +16,11 @@
 use std::{num::NonZeroU32, str::FromStr, time::Duration};
 
 use nebula_credential::{
-    BearerTokenCredential, Component, CredentialProjectionRuntime, CredentialRegistry,
-    CredentialState, SecretString, scheme::SecretToken,
+    BearerTokenCredential, Component, CredentialContext, CredentialError,
+    CredentialProjectionRuntime, CredentialRefusalOutcome, CredentialRegistry, CredentialState,
+    RefreshAttempt, RefreshExecutionMode, RefreshReport, SecretString,
+    resolve::StaticResolveResult,
+    scheme::{OAuth2Token, SecretToken},
 };
 use nebula_resource::call::{
     Cost, Effect, Operation, OperationCx, OperationError, PinSlots, ResourceHandle, SentState,
@@ -84,12 +87,23 @@ const BEARER_KIND: &str = "activation.bearer";
 #[derive(Clone)]
 struct BearerRow {
     auth: Arc<nebula_resource::SlotCell<nebula_credential::CredentialGuard<SecretToken>>>,
+    source: BearerSource,
+}
+
+/// Who issues the row's token.
+#[derive(Clone, Copy)]
+enum BearerSource {
+    /// The built-in [`BearerTokenCredential`]: nobody renews it.
+    Static,
+    /// [`RenewableBearer`].
+    Renewable,
 }
 
 impl BearerRow {
-    fn new() -> Self {
+    fn new(source: BearerSource) -> Self {
         Self {
             auth: Arc::new(nebula_resource::SlotCell::empty()),
+            source,
         }
     }
 }
@@ -178,7 +192,7 @@ impl nebula_resource::HasCredentialSlots for BearerRow {
         guard: nebula_credential::ErasedCredentialGuard,
         expected_generation: u64,
     ) -> Result<nebula_resource::SlotUpdate, nebula_resource::SlotInstallError> {
-        let (metadata, guard) = bearer(slot, guard)?;
+        let (metadata, guard) = bearer(self.source, slot, guard)?;
         self.auth
             .install_projected_at_generation(expected_generation, metadata, guard)
     }
@@ -201,7 +215,7 @@ impl nebula_resource::HasCredentialSlots for BearerRow {
         slot: &str,
         guard: nebula_credential::ErasedCredentialGuard,
     ) -> Result<nebula_resource::SlotUpdate, nebula_resource::SlotInstallError> {
-        let (metadata, guard) = bearer(slot, guard)?;
+        let (metadata, guard) = bearer(self.source, slot, guard)?;
         self.auth.install_projected(metadata, guard)
     }
 
@@ -217,6 +231,7 @@ impl nebula_resource::HasCredentialSlots for BearerRow {
 }
 
 fn bearer(
+    source: BearerSource,
     slot: &str,
     guard: nebula_credential::ErasedCredentialGuard,
 ) -> Result<
@@ -230,9 +245,13 @@ fn bearer(
         return Err(nebula_resource::SlotInstallError::UnknownSlot);
     }
     let metadata = guard.metadata().clone();
-    let guard = guard
-        .into_typed::<SecretToken>()
-        .map_err(|_| nebula_resource::SlotInstallError::CredentialTypeMismatch)?;
+    let guard = match source {
+        BearerSource::Static => guard.into_typed::<SecretToken>(),
+        BearerSource::Renewable => guard.into_typed::<OAuth2Token>().map(|token| {
+            nebula_credential::CredentialGuard::new(SecretToken::new(token.access_token().clone()))
+        }),
+    };
+    let guard = guard.map_err(|_| nebula_resource::SlotInstallError::CredentialTypeMismatch)?;
     Ok((metadata, Arc::new(guard)))
 }
 
@@ -302,6 +321,56 @@ impl CredentialAvailabilityObserver for CountingObserver {
             self.reads.fetch_add(1, Ordering::SeqCst);
             observed
         })
+    }
+
+    fn report_refusal<'a>(
+        &'a self,
+        scope: &'a TenantScope,
+        credential_id: CredentialId,
+        expected_key: CredentialKey,
+        material_epoch: u64,
+        cancel: CancellationToken,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<CredentialRefusalOutcome, CredentialObserveError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.inner
+            .report_refusal(scope, credential_id, expected_key, material_epoch, cancel)
+    }
+}
+
+/// The `bearer_token` contract of an issuer that renews its tokens. The
+/// scheme is one that may be renewed, which a [`SecretToken`] is not.
+struct RenewableBearer;
+
+#[nebula_credential::credential(
+    key = "bearer_token",
+    name = "Renewable bearer token",
+    description = "fixture"
+)]
+impl RenewableBearer {
+    type Config = serde_json::Value;
+    type Scheme = OAuth2Token;
+    type State = SecretToken;
+
+    const REFRESH_EXECUTION_MODE: RefreshExecutionMode = RefreshExecutionMode::Local;
+
+    fn project(state: &SecretToken) -> OAuth2Token {
+        OAuth2Token::new(state.token().clone())
+    }
+
+    async fn resolve(
+        _properties: &serde_json::Value,
+        _ctx: &CredentialContext,
+    ) -> Result<StaticResolveResult<SecretToken>, CredentialError> {
+        Err(CredentialError::InteractiveRequired)
+    }
+
+    async fn refresh(_state: &mut SecretToken, attempt: RefreshAttempt<'_>) -> RefreshReport {
+        attempt.local_refresh_completed()
     }
 }
 
@@ -513,15 +582,20 @@ struct SqliteFixture {
 impl SqliteFixture {
     /// An interim manager: no per-acquire availability read.
     async fn new() -> Self {
-        Self::build(false).await
+        Self::build(false, BearerSource::Static).await
     }
 
     /// A strict manager reading through the real runtime's observer.
     async fn strict() -> Self {
-        Self::build(true).await
+        Self::build(true, BearerSource::Static).await
     }
 
-    async fn build(strict: bool) -> Self {
+    /// As [`strict`](Self::strict), with a credential that can be renewed.
+    async fn renewable() -> Self {
+        Self::build(true, BearerSource::Renewable).await
+    }
+
+    async fn build(strict: bool, source: BearerSource) -> Self {
         let directory = tempfile::tempdir().expect("temp db directory");
         let db = directory
             .path()
@@ -551,9 +625,11 @@ impl SqliteFixture {
         });
 
         let mut registry = CredentialRegistry::new();
-        registry
-            .register(&BearerTokenCredential)
-            .expect("bearer registration");
+        let bearer: &dyn nebula_credential::AnyCredential = match source {
+            BearerSource::Static => &BearerTokenCredential,
+            BearerSource::Renewable => &RenewableBearer,
+        };
+        registry.register(bearer).expect("bearer registration");
         registry
             .register(&nebula_credential::BasicAuthCredential)
             .expect("basic auth registration");
@@ -582,7 +658,7 @@ impl SqliteFixture {
             .insert(
                 BEARER_KIND,
                 Arc::new(KindActivator::<BearerRow, _, _>::new(
-                    BearerRow::new,
+                    move || BearerRow::new(source),
                     nebula_resource::topology::fixed(|| {
                         Resident::<BearerRow>::new(resident::config::Config::default())
                     }),
@@ -1714,6 +1790,129 @@ async fn an_action_resource_handle_reads_per_attempt_and_refuses_retryably() {
         matches!(error, nebula_action::ActionError::Fatal { .. }),
         "{error}"
     );
+}
+
+/// A call to a provider that no longer takes the first token.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct NeedsSecondToken;
+
+impl Operation<BearerRow> for NeedsSecondToken {
+    type Output = u64;
+    const KEY: &'static str = "test.needs_second_token";
+    const EFFECT: Effect = Effect::Read;
+
+    async fn run(self, cx: &mut OperationCx<'_, BearerRow>) -> Result<u64, OperationError> {
+        cx.call(Cost::ONE, async |_, pinned| match pinned {
+            Some((epoch, _)) if *epoch > 1 => Ok(*epoch),
+            _ => Err(OperationError::credential_refused("401 Unauthorized")),
+        })
+        .await
+    }
+}
+
+/// F8: a provider refuses the token in its answer. The credential is due for
+/// its renewal at once, the action may repeat the call, and once there is new
+/// material the repeated unit runs on it.
+#[tokio::test]
+async fn a_token_the_provider_refuses_is_due_for_its_renewal() {
+    let fixture = SqliteFixture::renewable().await;
+    let (resource_id, key) = fixture.store_row().await;
+    let activated = fixture
+        .activate(resource_id, &key)
+        .await
+        .expect("activates");
+    let row = action_row(&fixture, &key, &activated.slot_identity).expect("the action's row");
+    let head = async || {
+        fixture
+            .store
+            .get_head(&fixture.selector())
+            .await
+            .expect("head")
+    };
+    let before = head().await;
+    assert_eq!(before.expires_at(), None, "nothing said when it ends");
+
+    // The second try comes before the renewal: refused the same way, and the
+    // row is not written again.
+    for _ in 0..2 {
+        let refused = row
+            .submit(NeedsSecondToken)
+            .await
+            .expect_err("the provider refuses the first token");
+        assert_eq!(
+            op_reason(&refused),
+            Some(CredentialUnavailableReason::Refused)
+        );
+        assert_eq!(refused.sent(), SentState::Sent);
+        let error = nebula_action::ActionError::from(refused);
+        assert!(
+            matches!(error, nebula_action::ActionError::Retryable { .. }),
+            "{error}"
+        );
+        assert_eq!(
+            error.backoff_hint(),
+            Some(CredentialUnavailableReason::Refused.retry_after())
+        );
+
+        let due = head().await;
+        assert_eq!(due.version().get(), before.version().get() + 1);
+        assert_eq!(due.material_epoch(), before.material_epoch());
+        assert!(
+            due.expires_at()
+                .is_some_and(|expiry| expiry <= due.updated_at()),
+            "due for its renewal"
+        );
+    }
+    assert!(
+        !fixture.suspended(&activated),
+        "one answer suspends nothing"
+    );
+
+    fixture.complete_reauth().await;
+    fixture
+        .activate(resource_id, &key)
+        .await
+        .expect("activation installs the new material");
+    let epoch = row
+        .submit(NeedsSecondToken)
+        .await
+        .expect("the provider takes the second token");
+    assert_eq!(epoch, 2);
+}
+
+/// A bearer token that nobody can renew stays as it is: the action fails with
+/// the provider's answer.
+#[tokio::test]
+async fn a_refused_token_that_cannot_be_renewed_fails_the_action() {
+    let fixture = SqliteFixture::strict().await;
+    let (resource_id, key) = fixture.store_row().await;
+    let activated = fixture
+        .activate(resource_id, &key)
+        .await
+        .expect("activates");
+    let row = action_row(&fixture, &key, &activated.slot_identity).expect("the action's row");
+    let version = async || {
+        fixture
+            .store
+            .get_head(&fixture.selector())
+            .await
+            .expect("head")
+            .version()
+    };
+    let before = version().await;
+
+    let refused = row
+        .submit(NeedsSecondToken)
+        .await
+        .expect_err("the provider refuses the token");
+    assert_eq!(*refused.kind(), nebula_resource::ErrorKind::Permanent);
+    assert_eq!(refused.sent(), SentState::Sent);
+    let error = nebula_action::ActionError::from(refused);
+    assert!(
+        matches!(error, nebula_action::ActionError::Fatal { .. }),
+        "{error}"
+    );
+    assert_eq!(version().await, before);
 }
 
 #[path = "session_postgres_tests.rs"]

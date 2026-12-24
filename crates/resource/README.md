@@ -554,6 +554,7 @@ execution journal records the call, and whether `call` takes another attempt:
 | `unreachable` / `unreachable_as` | `NotSent` | nothing | not crossed | yes (`unreachable_as`: a retryable kind only) |
 | `interrupted` | `MaybeSent` | nothing | ambiguous | only a replay-safe `EFFECT` |
 | `rejected` / `rejected_as` | `Sent` | pass | rejected (kind) | no |
+| `credential_refused` | `Sent` | pass | rejected, or not crossed when new material is on its way (below) | no |
 | unclassified (`OperationError::new`, `?` from an `Error`) | `MaybeSent` | nothing | ambiguous | only replay-safe with a retryable kind |
 
 Re-attempts are bounded by `Operation::max_attempts` (one by default: no
@@ -595,8 +596,8 @@ developer part when there is one.
   grant (it then settles `Cancelled`, `NotSent`); after a grant it is ignored.
 - **Settled outcome.** Each attempt is finished `NotSent` / `Sent` /
   `MaybeSent` from its classified result; one dropped unfinished is
-  `MaybeSent`. The unit folds the worst attempt, a throttled attempt only
-  when it was the last (the provider applied nothing). A unit with no grant
+  `MaybeSent`. The unit folds the worst attempt, a throttled or rejected
+  attempt only when it was the last (the provider applied nothing). A unit with no grant
   is `NotSent` whatever its attempts reported; the deadline or a panic after a
   grant is `MaybeSent`. `OperationError::is_retryable` combines that with the
   operation's `Effect`: a unit that may have been applied is retried only for
@@ -626,6 +627,16 @@ developer part when there is one.
   outcome decides the retry — a `Read` / `Idempotent` unit is retryable, a
   `Write` whose earlier attempt was sent is `OutcomeUnknown`. There is no
   re-pin mid-unit. Interim managers and slot-less rows read nothing.
+- **A refused credential.** A provider can stop taking a credential before
+  its expiry. A call that sees this in the answer (`401` over HTTP) returns
+  `OperationError::credential_refused`. A strict manager passes it on to the
+  owner of the credentials, and when new material is on its way the unit
+  settles as `CredentialUnavailable`: `Refused` (retry after 40 s) while the
+  refresh is due, `Rebinding` (1 s) when the row or the store already has
+  newer material. The provider did nothing, so that unit may be repeated even
+  as a `Write`, unless an earlier attempt of it may have been applied. In
+  every other case it stays a `Permanent` rejection. See "A credential the
+  provider refuses" in [`credential-rotation.md`](docs/credential-rotation.md).
 - **Observability.** A `nebula.resource.unit` span per unit (key, operation,
   attempts, sent, outcome); `ResourceOpsSnapshot::call_attempts`
   (granted / refused by the facade, not a driver's own retries) and

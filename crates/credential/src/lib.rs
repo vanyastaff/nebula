@@ -231,15 +231,15 @@ pub use service::{
     ValidatedCredentialBinding, ValidatedCredentialBindingError,
 };
 
-// Execution consumers receive projected guards through a read-only boundary.
+// Execution consumers receive projected guards here and report refused ones.
 /// The durable operation named by [`CredentialSlotResolveError::OperationBlocked`]
 /// and [`CredentialBlock`]; re-exported so consumers need no storage-port edge.
 pub use nebula_storage_port::store::CredentialOperationKind;
 pub use runtime::projection::{
     CredentialAvailability, CredentialAvailabilityObservation, CredentialAvailabilityObserver,
     CredentialBlock, CredentialGuardMetadata, CredentialObserveError, CredentialProjectionRuntime,
-    CredentialSlotResolveError, CredentialSlotResolver, ErasedCredentialGuard,
-    ErasedCredentialGuardTypeError,
+    CredentialRefusalOutcome, CredentialSlotResolveError, CredentialSlotResolver,
+    ErasedCredentialGuard, ErasedCredentialGuardTypeError,
 };
 // The bounded refresh join every consumer of availability shares.
 pub use runtime::availability::{

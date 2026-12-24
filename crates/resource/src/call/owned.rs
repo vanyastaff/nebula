@@ -139,8 +139,9 @@ pub(super) enum CallNote {
     /// The call succeeded: the provider applied it, whatever the unit
     /// does afterwards.
     Applied,
-    /// The provider throttled the call and applied nothing.
-    Throttled,
+    /// The provider applied nothing, and the call may be made again: it
+    /// throttled the call, or refused a credential that is being renewed.
+    NotApplied,
     /// The provider definitively rejected the call with this kind.
     Rejected(ErrorKindCode),
 }
@@ -277,7 +278,7 @@ impl OwnedEffect {
     }
 
     /// Explains the previous attempt's call when a new attempt starts: it
-    /// did not cross when it was unsent, throttled or rejected, and may
+    /// did not cross when it was unsent, applied nothing or rejected, and may
     /// have otherwise.
     pub(super) async fn flush_previous(&self) -> Result<(), OperationError> {
         let (Some(pending), Some(slot)) = (self.take_pending(), self.slot()) else {
@@ -285,7 +286,7 @@ impl OwnedEffect {
         };
         let crossing = match (pending.sent, pending.note) {
             (SentState::NotSent, _)
-            | (SentState::Sent, CallNote::Throttled | CallNote::Rejected(_)) => {
+            | (SentState::Sent, CallNote::NotApplied | CallNote::Rejected(_)) => {
                 Crossing::NotCrossed
             },
             _ => Crossing::Ambiguous,
@@ -377,7 +378,7 @@ impl OwnedEffect {
     /// |---|---|---|
     /// | `Ok` | any | settle `Applied` (`AppliedWithoutOutput` without `record_output`, or for an output over the 1 MiB cap) |
     /// | `Err` | none pending (every call already explained) | record the unsent failure |
-    /// | `Err` | `NotSent`, or throttled | explain `NotCrossed`, then record the unsent failure |
+    /// | `Err` | `NotSent`, throttled, or a refused credential that is being renewed | explain `NotCrossed`, then record the unsent failure |
     /// | `Err` | rejected | settle `Rejected` with the rejection's kind |
     /// | `Err` | `MaybeSent`, or applied (a success the unit then failed) and a retryable kind | explain `Ambiguous` |
     /// | `Err` | applied and a non-retryable kind | settle `AppliedWithoutOutput` |
@@ -434,7 +435,7 @@ impl OwnedEffect {
             Err(error) => {
                 let kind = error.kind();
                 let recorded = match (sent, pending.note) {
-                    (SentState::NotSent, _) | (SentState::Sent, CallNote::Throttled) => {
+                    (SentState::NotSent, _) | (SentState::Sent, CallNote::NotApplied) => {
                         Err(Crossing::NotCrossed)
                     },
                     (SentState::Sent, CallNote::Rejected(code)) => Ok(CallOutcome::Rejected(code)),
@@ -480,7 +481,7 @@ impl OwnedEffect {
     /// | `Ok` | pending, answer unserializable or over the cap | explain `Ambiguous`, record the failure | `Permanent`, `MaybeSent` |
     /// | `Ok` | none (no provider answer) | nothing | the output |
     /// | `Err` | rejected | settle `Rejected` | the rejection, once settled |
-    /// | `Err` | `NotSent`, or throttled | explain `NotCrossed`, record the failure | the error |
+    /// | `Err` | `NotSent`, throttled, or a refused credential that is being renewed | explain `NotCrossed`, record the failure | the error |
     /// | `Err` | anything else | explain `Ambiguous`, record the failure | the error |
     /// | `Err` | none pending | record the failure | the error |
     ///
@@ -540,7 +541,7 @@ impl OwnedEffect {
                             Err(refusal) => Err(self.withheld("settle", refusal)),
                         };
                     },
-                    (SentState::NotSent, _) | (SentState::Sent, CallNote::Throttled) => {
+                    (SentState::NotSent, _) | (SentState::Sent, CallNote::NotApplied) => {
                         Crossing::NotCrossed
                     },
                     _ => Crossing::Ambiguous,
