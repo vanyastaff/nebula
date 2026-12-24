@@ -370,6 +370,7 @@ pub struct Rule { /* private arena */ }
 impl Rule {
     pub fn value(value: ValueRule) -> Result<Self, RuleBuildError>;
     pub fn predicate(predicate: Predicate) -> Result<Self, RuleBuildError>;
+    pub fn relation(relation: Relation) -> Result<Self, RuleBuildError>;
     pub fn min_length(n: usize) -> Self;
     pub fn max_length(n: usize) -> Self;
     pub fn max_bytes(n: usize) -> Self;
@@ -385,6 +386,7 @@ impl Rule {
     pub fn unique_by(path: impl AsRef<str>) -> Result<Self, RuleBuildError>;
     pub fn check_limits(&self) -> Result<(), RuleBuildError>;
     pub fn kind(&self) -> RuleKind;
+    pub fn wire_keys() -> impl Iterator<Item = &'static str>;
     pub fn field_references<'a>(&'a self, out: &mut Vec<&'a str>);
     pub fn matches(&self, ctx: &PredicateContext) -> Result<bool, ValidationError>;
 }
@@ -422,6 +424,15 @@ impl Rule {
 | `Predicate::Contains(path, v)` | string or array contains `v` |
 | `Predicate::Matches(path, pattern)` | string matches the checked regex |
 | `Predicate::In(path, values)` | `values.contains(ctx[path])` |
+
+**Relations** — `Relation`, two or more fields of a `PredicateContext` counted by
+`Predicate::Set`. The name in the wire form is also the error code:
+
+| Variant | Code | Holds when |
+|---------|------|------------|
+| `RelationKind::AtLeastOne` | `at_least_one` | one or more fields have a value |
+| `RelationKind::ExactlyOne` | `exactly_one` | one field has a value |
+| `RelationKind::AtMostOne` | `at_most_one` | no field or one field has a value |
 
 **Logical nodes** — reached through `RuleView::All` / `RuleView::Any` / `RuleView::Not`.
 Each logical node is created with `Rule::all` / `Rule::any` / `Rule::not`.
@@ -511,6 +522,7 @@ entire rule tree.
 | `multiple_field_errors` | `MultiField` (2+ failures) |
 | `custom` | `ValidationError::custom` |
 | `unique_by` | `DeferredRule::UniqueBy` (params `path`, `index`) |
+| `at_least_one` / `exactly_one` / `at_most_one` | `Relation` (param `fields`) |
 | `invalid_range` | `LengthRange::new` when `min > max` |
 
 ---

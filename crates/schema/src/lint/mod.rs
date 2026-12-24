@@ -17,7 +17,7 @@ use crate::{
 };
 
 mod condition_values;
-mod row_references;
+mod places;
 
 fn has_nonempty_loader_key(loader: Option<&str>) -> bool {
     loader.is_some_and(|key| !key.trim().is_empty())
@@ -79,7 +79,7 @@ pub(crate) fn lint_tree(fields: &[Property], prefix: &FieldPath, report: &mut Va
     lint_loader_dependency_cycles(fields, prefix, report);
     lint_secret_predicate_on_value(fields, report);
     condition_values::lint_field_conditions(fields, report);
-    row_references::lint_fields(fields, report);
+    places::lint_fields(fields, report);
     lint_mode_no_payload_variant_must_forbid_expression(fields, report);
     if report.has_errors() || report.has_warnings() {
         tracing::debug!(
@@ -126,7 +126,7 @@ pub(crate) fn lint_root_rules(rules: &[Rule], fields: &[Property], report: &mut 
 
     for rule in rules {
         condition_values::lint_rule(rule, fields, &FieldPath::root(), report);
-        row_references::lint_rule(rule, &ValuePath::root(), report);
+        places::lint_rule(rule, fields, &ValuePath::root(), report);
         let mut refs = Vec::new();
         rule.field_references(&mut refs);
         for field_ref in refs {
@@ -1367,6 +1367,7 @@ fn rule_ref_name(mut rule: RuleRef<'_>) -> &'static str {
                 Predicate::In(..) => "in",
                 _ => "unknown_rule",
             },
+            RuleView::Relation(relation) => relation.kind().as_str(),
             RuleView::All(_) => "all",
             RuleView::Any(_) => "any",
             RuleView::Not(_) => "not",
@@ -1844,8 +1845,8 @@ fn walk_rule_for_secret_value_predicates(
 
 /// Reject a schema where any value-comparing predicate (`Eq`/`Ne`/`Gt`/`Gte`/
 /// `Lt`/`Lte`/`IsTrue`/`IsFalse`/`Contains`/`Matches`/`In`) targets a
-/// `Property::Secret` path. A secret's plaintext must never be a visibility or
-/// required discriminant. Presence-only predicates (`Set`/`Empty`) stay legal.
+/// `Property::Secret` path. A secret's plaintext must never be a visibility,
+/// required or rule discriminant. Presence-only predicates (`Set`/`Empty`) stay legal.
 ///
 /// The secret-key collection mirrors the addressable-path construction of
 /// `walk_schema_fields` (objects, list-item objects, mode variant payloads),
@@ -1863,6 +1864,9 @@ fn lint_secret_predicate_on_value(fields: &[Property], report: &mut ValidationRe
             walk_rule_for_secret_value_predicates(rule, &secrets, &node.path, report);
         }
         if let Some(rule) = field_required_rule(node.property) {
+            walk_rule_for_secret_value_predicates(rule, &secrets, &node.path, report);
+        }
+        for rule in node.property.rules() {
             walk_rule_for_secret_value_predicates(rule, &secrets, &node.path, report);
         }
     });

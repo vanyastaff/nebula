@@ -286,7 +286,7 @@ fn a_named_condition_is_checked_before_its_first_use() {
         ),
         (
             quote!(condition(a, custom_rust(field(ok)))),
-            "unknown slot condition",
+            "unknown condition",
         ),
         (
             quote!(condition(a, is_true(root("/ok")))),

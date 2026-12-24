@@ -238,7 +238,8 @@ Old empty record snapshots remain records, never implicitly become `null`.
 
 `ValidSchema::form()` projects an admitted schema into a renderable form:
 ordered fields with labels, groups, widgets, defaults, checkable constraints,
-and the conditions under which a field is shown or required. The API serves it
+the conditions under which a field is shown or required, and the rules between
+fields. The API serves it
 for credential types, actions and resource types. The document and the client's
 obligations are described in [docs/FORM_SCHEMA.md](docs/FORM_SCHEMA.md).
 
@@ -272,6 +273,7 @@ every family already has complete derive support.
 | Collections | Property-level lists, item rules, uniqueness and nested objects. `#[property(validate(items(min = 1, max = 8), unique))]` constrains supplied lists without changing optional absence. A dictionary with typed values and an array as the whole input have no declaration. |
 | Secrets | Protected value storage, redacted diagnostics, explicit trusted decoding through `SecretInput`. A password widget alone provides no protection. |
 | Defaults and conditions | Existing defaults are annotations, not automatic input materialization; construction checks cover only supported field kinds and literal rules. Conditions use checked validator rules; `#[property]` declares them with `visible_when` and `required_when` on `Option<T>` fields of the same record, in a list of the same row. |
+| Rules between fields | `#[schema(..)]` on a record: `at_least_one`, `exactly_one`, `at_most_one` and `rule(C, message = "..")`, also below a field, in a list row and in the payload of a union. The order of two values, such as a start before an end, has no rule yet. |
 | Files | A `FileField` holds a [`File`](src/file.rs): a name, a content type, and up to 512 KiB of content or an `http(s)` URL. `#[derive(Schema)]` makes one from a `File` member. A plain URL string is accepted; a path is not. `accept` and `max_size`, in a derived schema `validate(file(accept = ".pdf,image/*", max_size = 65_536))`, limit the type and the size. A file that passes as a PNG, JPEG, GIF, WebP, PDF, ZIP, gzip or Office document has to begin like one; other formats are taken at their word. Nothing reads the content behind a URL. There is no storage for larger files yet. |
 | Domain references | Identity, resource and network contracts beyond the existing URL/email rules need explicit admitted types. Input hints and unknown kind names never substitute for them. |
 

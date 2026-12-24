@@ -83,6 +83,13 @@ format, and the `Rule` wire encoding — are catalogued in
 
 ### Added
 
+- **`Relation`, `RelationKind` and `Rule::relation`.** `at_least_one`, `exactly_one` and
+  `at_most_one` count the fields of the context that have a value, as `Predicate::Set`
+  understands it. The wire form is `{"at_least_one": ["/email", "/phone"]}` and the error
+  code is the same name; error registry 1.5.0. A reader from before this version refuses
+  the rule. A `Condition` does not take it.
+- `Rule::wire_keys` and `TextFormat::ALL` list every kind of rule and of format, for
+  whoever translates rules into another language.
 - **`ValueRule::MaxBytes` and `Rule::max_bytes`.** They limit a string in bytes of UTF-8,
   where `max_length` counts characters. The wire form is `{"max_bytes": 4096}` and the error
   code `max_bytes`; error registry 1.4.0.

@@ -16,8 +16,8 @@
 use std::cmp::Ordering;
 
 use nebula_validator::{
-    DeferredRule, DiagnosticDisclosure, Predicate, RuleRef, RuleView, TextFormat, ValueRule,
-    foundation::FieldPath as DataPath,
+    DeferredRule, DiagnosticDisclosure, Predicate, RelationKind, RuleRef, RuleView, TextFormat,
+    ValueRule, foundation::FieldPath as DataPath,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -47,6 +47,9 @@ pub struct FormSchema {
     pub version: u16,
     /// What the form edits.
     pub root: FormRoot,
+    /// What must hold between the fields of the value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<FormRule>,
     /// The server also checks rules about the value as a whole that this
     /// document does not describe, so a locally valid form can be rejected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -130,8 +133,12 @@ pub struct FormField {
     /// Constraints a client can check before submitting.
     #[serde(default, skip_serializing_if = "FormConstraints::is_empty")]
     pub constraints: Box<FormConstraints>,
-    /// The server also checks rules on this field that `constraints` does not
-    /// describe.
+    /// What must hold when this field has a value, mostly between the fields of
+    /// an object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<FormRule>,
+    /// The server also checks rules on this field that `constraints` and `rules`
+    /// do not describe.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub server_rules: bool,
     /// The kind of input and its presentation.
@@ -149,6 +156,18 @@ pub enum FormPolicy {
     Never,
     /// Applies while the condition holds.
     When(FormCondition),
+}
+
+/// Something that must hold for the submitted value, else the server refuses it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FormRule {
+    /// What must hold.
+    pub condition: FormCondition,
+    /// The author's text for the person when it does not. Without one a client
+    /// explains the condition itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// A condition over the submitted value.
@@ -191,6 +210,12 @@ pub enum FormCondition {
     Contains { path: String, value: Value },
     /// The string matches the regular expression.
     Matches { path: String, pattern: String },
+    /// One or more of the values are there, as `set` understands it.
+    AtLeastOne { paths: Vec<String> },
+    /// One of the values is there and the others are not.
+    ExactlyOne { paths: Vec<String> },
+    /// None of the values or one of them is there.
+    AtMostOne { paths: Vec<String> },
     /// Every condition holds.
     All { conditions: Vec<FormCondition> },
     /// At least one condition holds.
@@ -542,6 +567,7 @@ impl ValidSchema {
         self.ensure_current_semantics()
             .map_err(FormExportError::UnsupportedSchema)?;
         let mut server_rules = false;
+        let mut rules = Vec::new();
         let root = match self.root_shape() {
             RootShape::Any => FormRoot::Any,
             RootShape::Scalar(scalar) if scalar.kind() == ScalarKind::Null => {
@@ -561,11 +587,11 @@ impl ValidSchema {
                 }
             },
             RootShape::Record(record) => {
-                server_rules = !record.root_rules().is_empty();
                 let addresses = Addresses {
                     properties: record.properties(),
                     union: None,
                 };
+                server_rules = !addresses.rules(record.root_rules(), None, &mut rules);
                 FormRoot::Fields {
                     fields: addresses.fields(record.properties())?,
                 }
@@ -601,6 +627,7 @@ impl ValidSchema {
         Ok(FormSchema {
             version: FORM_SCHEMA_VERSION,
             root,
+            rules,
             server_rules,
         })
     }
@@ -620,6 +647,16 @@ struct UnionAddress<'a> {
     tagging: &'a SerdeTagging,
 }
 
+/// Why a rule has no form as a [`FormCondition`].
+enum Untranslated {
+    /// It checks the value it stands on, not the value at an address.
+    NotATest,
+    /// It would show what a secret is compared with.
+    SecretComparison,
+    /// A path leads outside the submitted value.
+    NoAddress,
+}
+
 impl Addresses<'_> {
     fn fields(&self, properties: &[Property]) -> Result<Vec<FormField>, FormExportError> {
         properties
@@ -634,7 +671,8 @@ impl Addresses<'_> {
             constraints.min_items = list.min_items.map(|count| count as usize);
             constraints.max_items = list.max_items.map(|count| count as usize);
         }
-        let described = constraints.absorb_all(property.rules());
+        let mut rules = Vec::new();
+        let described = self.rules(property.rules(), Some(&mut constraints), &mut rules);
         // Accepted values that contain a secret are themselves secret.
         let secret_bearing = field_subtree_has_secret(property);
         let withheld = secret_bearing && constraints.one_of.take().is_some();
@@ -660,6 +698,7 @@ impl Addresses<'_> {
             },
             expression: *property.expression(),
             constraints: Box::new(constraints),
+            rules,
             server_rules: !described || withheld,
             input: self.input(property)?,
         })
@@ -777,43 +816,93 @@ impl Addresses<'_> {
         property: &Property,
         rule: &Rule,
     ) -> Result<FormCondition, FormExportError> {
-        self.condition_at(property, rule.root())
+        self.test(rule.root()).map_err(|reason| {
+            let field = property.key().as_str().to_owned();
+            match reason {
+                Untranslated::NotATest => FormExportError::UnsupportedCondition { field },
+                Untranslated::SecretComparison => FormExportError::SecretComparison { field },
+                Untranslated::NoAddress => FormExportError::UnaddressableReference { field },
+            }
+        })
     }
 
-    fn condition_at(
+    /// Describe `rules`, those over the value itself in `constraints` when there
+    /// are any; false when at least one is not described.
+    fn rules(
         &self,
-        property: &Property,
-        rule: RuleRef<'_>,
-    ) -> Result<FormCondition, FormExportError> {
+        rules: &[Rule],
+        mut constraints: Option<&mut FormConstraints>,
+        described: &mut Vec<FormRule>,
+    ) -> bool {
+        let mut complete = true;
+        let mut pending: Vec<_> = rules.iter().rev().map(Rule::root).collect();
+        while let Some(rule) = pending.pop() {
+            if let RuleView::All(children) = rule.view() {
+                let first = pending.len();
+                pending.extend(children);
+                pending[first..].reverse();
+                continue;
+            }
+            let absorbed = constraints
+                .as_deref_mut()
+                .is_some_and(|constraints| constraints.absorb(rule));
+            if absorbed {
+                continue;
+            }
+            match self.test(rule) {
+                Ok(condition) => described.push(FormRule {
+                    condition,
+                    message: match rule.view() {
+                        RuleView::Described { message, .. } => Some(message.to_owned()),
+                        _ => None,
+                    },
+                }),
+                Err(_) => complete = false,
+            }
+        }
+        complete
+    }
+
+    /// The rule as a test over the submitted value.
+    fn test(&self, rule: RuleRef<'_>) -> Result<FormCondition, Untranslated> {
         match rule.view() {
             RuleView::Predicate(predicate) => {
                 let presence = matches!(predicate, Predicate::Set(_) | Predicate::Empty(_));
                 if !presence && self.contains_secret(predicate.field()) {
-                    return Err(FormExportError::SecretComparison {
-                        field: property.key().as_str().to_owned(),
-                    });
+                    return Err(Untranslated::SecretComparison);
                 }
-                self.predicate(predicate)
-                    .ok_or_else(|| unaddressable(property))
+                self.predicate(predicate).ok_or(Untranslated::NoAddress)
+            },
+            RuleView::Relation(relation) => {
+                let paths = relation
+                    .fields()
+                    .iter()
+                    .map(|field| self.pointer(field))
+                    .collect::<Option<_>>()
+                    .ok_or(Untranslated::NoAddress)?;
+                match relation.kind() {
+                    RelationKind::AtLeastOne => Ok(FormCondition::AtLeastOne { paths }),
+                    RelationKind::ExactlyOne => Ok(FormCondition::ExactlyOne { paths }),
+                    RelationKind::AtMostOne => Ok(FormCondition::AtMostOne { paths }),
+                    _ => Err(Untranslated::NotATest),
+                }
             },
             RuleView::All(children) => Ok(FormCondition::All {
                 conditions: children
-                    .map(|child| self.condition_at(property, child))
+                    .map(|child| self.test(child))
                     .collect::<Result<_, _>>()?,
             }),
             RuleView::Any(children) => Ok(FormCondition::Any {
                 conditions: children
-                    .map(|child| self.condition_at(property, child))
+                    .map(|child| self.test(child))
                     .collect::<Result<_, _>>()?,
             }),
             RuleView::Not(inner) => Ok(FormCondition::Not {
-                condition: Box::new(self.condition_at(property, inner)?),
+                condition: Box::new(self.test(inner)?),
             }),
             // The message explains a failed validation; it does not change the test.
-            RuleView::Described { inner, .. } => self.condition_at(property, inner),
-            _ => Err(FormExportError::UnsupportedCondition {
-                field: property.key().as_str().to_owned(),
-            }),
+            RuleView::Described { inner, .. } => self.test(inner),
+            _ => Err(Untranslated::NotATest),
         }
     }
 

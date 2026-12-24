@@ -81,6 +81,10 @@ fn condition(
             arity(call, 1)?;
             reference(&call.args[0], scope)?;
         },
+        "set" | "empty" if scope == ConditionScope::LocalRecord => {
+            arity(call, 1)?;
+            reference(&call.args[0], scope)?;
+        },
         "one_of" => {
             arity(call, 2)?;
             reference(&call.args[0], scope)?;
@@ -103,7 +107,14 @@ fn condition(
         _ => {
             return Err(syn::Error::new_spanned(
                 &call.func,
-                "unknown slot condition; expected eq/ne/gt/gte/lt/lte/one_of/is_true/is_false/all/any/not/condition",
+                match scope {
+                    ConditionScope::AssociatedData => {
+                        "unknown slot condition; expected eq/ne/gt/gte/lt/lte/one_of/is_true/is_false/all/any/not/condition"
+                    },
+                    ConditionScope::LocalRecord => {
+                        "unknown condition; expected eq/ne/gt/gte/lt/lte/one_of/is_true/is_false/set/empty/all/any/not/condition"
+                    },
+                },
             ));
         },
     }

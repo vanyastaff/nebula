@@ -172,9 +172,9 @@ pub mod __private {
 
         pub mod __private {
             pub use nebula_schema::__private::{
-                LiteralFieldKey, embedded_record_fields, embedded_text, embedded_union,
-                field_key_from_validated_literal, list_item_fields, list_item_union, serde_json,
-                tracing, union_newtype_payload, union_payload_fields, validator,
+                LiteralFieldKey, embedded_record, embedded_text, embedded_union,
+                field_key_from_validated_literal, list_item_record, list_item_union, serde_json,
+                tracing, union_newtype_payload, union_payload, validator,
             };
         }
     }

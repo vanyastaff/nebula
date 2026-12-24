@@ -160,7 +160,7 @@ impl Predicate {
 }
 
 /// Whether the field holds something, also when nobody may read what.
-fn is_filled(ctx: &PredicateContext, field: &FieldPath) -> bool {
+pub(super) fn is_filled(ctx: &PredicateContext, field: &FieldPath) -> bool {
     ctx.get(field).is_some_and(|value| !is_empty_value(value)) || ctx.holds_withheld(field)
 }
 

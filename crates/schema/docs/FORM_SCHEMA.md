@@ -49,6 +49,40 @@ struct Delivery {
   the row: `/deliveries/1/template`. In a schema built by hand such a path from
   a field outside the list fails construction with `rule.outside_row`.
 
+What must hold between the fields of a record is a rule of the record:
+
+```rust
+#[derive(Schema)]
+#[schema(
+    at_least_one(subject, body),
+    exactly_one(file, url, message = "Give a file or a link"),
+    rule(
+        any(ne(field(kind), "internal"), empty(field(url))),
+        message = "An internal message has no link"
+    )
+)]
+struct Message {
+    kind: String,
+    subject: Option<String>,
+    body: Option<String>,
+    file: Option<String>,
+    url: Option<String>,
+}
+```
+
+- `at_least_one`, `exactly_one` and `at_most_one` take two or more fields and
+  count those that have a value. `null`, `""` and `[]` are no value; `false` and
+  `0` are. A field that is always required does not belong there, and
+  construction fails with `rule.always_filled`.
+- `rule(C)` says what must hold, in the grammar of conditions with `set(field(x))`
+  and `empty(field(x))`. It needs a `message`, the text for the person; the
+  three groups have one of their own when you leave it out.
+- The rules follow the record as its conditions do: into a field, a list row and
+  the payload of a union. An enum takes them on a variant with named fields. They
+  are not checked where an optional record is left out.
+- A violation has the path of the record, not of one of the fields, and the code
+  `at_least_one`, `exactly_one` or `at_most_one`.
+
 A choice from a fixed list is an enum whose variants carry nothing:
 
 ```rust
@@ -102,8 +136,7 @@ struct Request {
 - The field becomes an input of type `mode`. The tagging is fixed because a mode
   submits `{"mode": "bearer", "value": {"token": ..}}`; an enum with another
   tagging fails construction with `derive.unsupported_nested_tagging`.
-- `Option<Auth>` makes the choice optional and `Vec<Auth>` a list of choices. A
-  `Vec` item cannot declare conditions, as above.
+- `Option<Auth>` makes the choice optional and `Vec<Auth>` a list of choices.
 - An enum that is the whole input may keep any external or adjacent tagging.
 
 Pairs of a name and a value, such as headers or variables, are a list:
@@ -307,6 +340,16 @@ struct Insert {
 | `"external"` | `{"<key>": payload}` | `"<key>"` |
 | `{"adjacent": {"tag": t, "content": c}}` | `{t: "<key>", c: payload}` | `{t: "<key>"}` |
 
+`rules` lists what must hold between the fields, on the document for the fields of
+the root and on a field for those below it:
+
+```json
+{
+  "condition": {"op": "exactly_one", "paths": ["/file", "/url"]},
+  "message": "Give a file or a link"
+}
+```
+
 A field of `input.type` `mode` always submits `{"mode": "<key>", "value": payload}`.
 
 A field of `input.type` `json` takes any JSON value, and `null` too unless it is
@@ -421,12 +464,19 @@ the choice in `credential_bindings` under the slot's `name`.
    satisfies only `ne` and `empty`. If a referenced value is an expression, its
    result is unknown, so show the field. `set` and `empty` may refer to a
    `secret` input, and the server answers them by whether one was submitted.
+   `at_least_one`, `exactly_one` and `at_most_one` count the `paths` for which
+   `set` holds.
 4. `required` holds whether or not the field is shown. Submit a hidden field
    only while it is required, with the value already entered or its `default`.
    If it has neither, name the missing field: the server will refuse the form.
-5. `server_rules: true`, on the document or on a field, means the server checks
-   something the document does not describe. A locally valid form can be
-   rejected, so show the server's field errors.
+5. The server refuses a form in which a condition of `rules` does not hold. Test
+   them over what you are about to submit, those of a field only when it has a
+   value, and in a list for every row. Show the `message` at the
+   record, or a text of your own for the `op` when there is none. A
+   condition whose result is unknown breaks no rule: leave it to the server.
+   `server_rules: true`, on the document or on a field, means the server also
+   checks something the document does not describe. A locally valid form can
+   be rejected, so show the server's field errors.
 6. `constraints.format` is a server check, not a hint. `url` is narrower than
    URL syntax: it takes `http://` or `https://` and needs a dot in the host, so
    `http://localhost` is refused. `email` takes `name@host`. The other names are

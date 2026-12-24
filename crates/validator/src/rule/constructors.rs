@@ -1,8 +1,8 @@
 //! Ergonomic constructors for [`Rule`] and leaf rule enums.
 
 use super::{
-    DeferredRule, MAX_RULE_OPERANDS, Predicate, Rule, RuleBuildError, RuleNode, RulePattern,
-    TextFormat, ValueRule, drop_json_value_iteratively,
+    DeferredRule, MAX_RULE_OPERANDS, Predicate, Relation, Rule, RuleBuildError, RuleNode,
+    RulePattern, TextFormat, ValueRule, drop_json_value_iteratively,
     limits::{RuleBudgetState, RuleStats},
 };
 use crate::foundation::FieldPath;
@@ -87,6 +87,14 @@ impl Rule {
     /// Returns the exhausted operand or text budget.
     pub fn predicate(predicate: Predicate) -> Result<Self, RuleBuildError> {
         Self::from_leaf(RuleNode::Predicate(predicate))
+    }
+
+    /// Creates a rule from a relation between fields.
+    ///
+    /// # Errors
+    /// Returns the exhausted operand or text budget.
+    pub fn relation(relation: Relation) -> Result<Self, RuleBuildError> {
+        Self::from_leaf(RuleNode::Relation(relation))
     }
 
     /// Creates a minimum string-length rule.
@@ -306,7 +314,9 @@ fn compose_many(
     Ok(Rule::from_bounded_parts(nodes, root, stats))
 }
 
-fn collect_operands<T>(values: impl IntoIterator<Item = T>) -> Result<Vec<T>, RuleBuildError> {
+pub(super) fn collect_operands<T>(
+    values: impl IntoIterator<Item = T>,
+) -> Result<Vec<T>, RuleBuildError> {
     let mut collected = Vec::new();
     for value in values {
         if collected.len() == MAX_RULE_OPERANDS {

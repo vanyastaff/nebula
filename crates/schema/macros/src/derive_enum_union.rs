@@ -31,10 +31,10 @@ use std::collections::HashMap;
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::{Data, DataEnum, DeriveInput, Fields, Ident, Variant, ext::IdentExt};
+use syn::{Attribute, Data, DataEnum, DeriveInput, Fields, Ident, Variant, ext::IdentExt};
 
 use crate::{
-    attrs::{FieldAttrs, RenameRule, SerdeAttrs, ValidateAttrs, VariantAttrs},
+    attrs::{FieldAttrs, RenameRule, SchemaStructAttrs, SerdeAttrs, ValidateAttrs, VariantAttrs},
     derive_schema::{
         FieldContext, build_field_expr, cached_schema_impl, declare_condition_fields,
         loader_registration, resolve_field_key,
@@ -50,16 +50,11 @@ use crate::{
 const UNION_ROOT_KEY: &str = "_nebula_union";
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
-    if let Some(attribute) = input
-        .attrs
-        .iter()
-        .find(|attribute| attribute.path().is_ident("schema"))
-    {
-        return Err(syn::Error::new_spanned(
-            attribute,
-            "#[schema(...)] is not supported on enums; implement HasSchema explicitly for enum-level rules or reserved keys",
-        ));
-    }
+    ensure_no_schema_attribute(
+        &input.attrs,
+        "#[schema(...)] is not supported on enums; put the rules on a variant with named fields, or \
+         implement HasSchema explicitly for enum-level rules or reserved keys",
+    )?;
     let crate_path = crate::crate_path();
     let ty_name = &input.ident;
 
@@ -231,6 +226,16 @@ pub(crate) fn resolve_variant_key(
     }
 }
 
+fn ensure_no_schema_attribute(attributes: &[Attribute], message: &str) -> syn::Result<()> {
+    match attributes
+        .iter()
+        .find(|attribute| attribute.path().is_ident("schema"))
+    {
+        Some(attribute) => Err(syn::Error::new_spanned(attribute, message)),
+        None => Ok(()),
+    }
+}
+
 /// Build the `.variant(..)` / `.variant_empty(..)` call for one enum variant.
 fn build_variant_call(
     variant: &Variant,
@@ -241,6 +246,13 @@ fn build_variant_call(
     loaders: &mut Vec<TokenStream2>,
     crate_path: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
+    if !matches!(variant.fields, Fields::Named(_)) {
+        ensure_no_schema_attribute(
+            &variant.attrs,
+            "only a variant with named fields takes #[schema(..)]; for a newtype variant put it on \
+             the payload struct",
+        )?;
+    }
     match &variant.fields {
         Fields::Unit => Ok(quote! { .variant_empty(#wire_key, #label) }),
         Fields::Unnamed(unnamed) => {
@@ -304,8 +316,17 @@ fn build_variant_call(
             }
         },
         Fields::Named(named) => {
-            let mut condition_scope = FieldConditionScope::default();
+            let schema_attrs = SchemaStructAttrs::from_attrs(&variant.attrs)?;
+            if let Some(reserved) = schema_attrs.reserved.first() {
+                return Err(syn::Error::new_spanned(
+                    reserved,
+                    "the keys of an enum variant cannot be reserved; put its fields into a struct",
+                ));
+            }
+            let mut condition_scope = FieldConditionScope::new(&schema_attrs);
             declare_condition_fields(&mut condition_scope, &named.named, variant_serde.rename_all)?;
+            condition_scope.check_declarations()?;
+            let rules = condition_scope.lower_rules(&schema_attrs.rules)?;
             let mut field_exprs = Vec::with_capacity(named.named.len());
             let mut default_checks = Vec::new();
             for field in &named.named {
@@ -361,14 +382,12 @@ fn build_variant_call(
             }
             let payload = quote! {{
                 #( #default_checks )*
-                #crate_path::Property::object(
-                    #crate_path::FieldKey::new(#wire_key)?,
-                )
-                .properties(#crate_path::__private::union_payload_fields(
+                #crate_path::__private::union_payload(
                     &__union_root,
-                    &#crate_path::FieldKey::new(#wire_key)?,
-                    ::std::vec![#(#field_exprs),*],
-                )?)
+                    #crate_path::Property::object(#crate_path::FieldKey::new(#wire_key)?)
+                        #( .property(#field_exprs) )*
+                        #( .with_rule(#rules) )*,
+                )?
             }};
             Ok(quote! { .variant(#wire_key, #label, #payload) })
         },

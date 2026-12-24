@@ -562,11 +562,12 @@ pub const STANDARD_CODES: &[&str] = &[
     "reference.legacy_root",
     "rule.budget_exceeded",
     "secret.predicate_on_value",
+    "rule.always_filled",
     "rule.impossible_value",
+    "rule.outside_row",
     "mode.no_payload_variant_must_forbid_expression",
     "union.root_rules",
     "union.newtype_not_record",
-    "union.newtype_root_rules",
     "schema.invalid_numeric_bound",
     "schema.invalid_pattern",
     "schema.unsupported_policy",
@@ -576,7 +577,6 @@ pub const STANDARD_CODES: &[&str] = &[
     "derive.default_mismatch",
     "derive.unsupported_nested_root",
     "derive.unsupported_nested_tagging",
-    "derive.unsupported_nested_rules",
     // output admission
     "schema.output.protected_domain",
     "schema.output.unprojected_key",
@@ -584,7 +584,7 @@ pub const STANDARD_CODES: &[&str] = &[
     "schema.condition.invalid_number",
     "schema.condition.invalid_pointer",
     "schema.condition.invalid_rule",
-    "schema.condition.list_item",
+    "schema.condition.rebase",
 ];
 
 #[cfg(test)]

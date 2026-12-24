@@ -1,5 +1,5 @@
 {
-  "version": "1.4.0",
+  "version": "1.5.0",
   "artifact": "validator_error_registry",
   "error_codes": [
     {
@@ -295,6 +295,24 @@
       "meaning": "value is not a member of the allowed set",
       "stability": "stable",
       "source": "rule::value::ValueRule::OneOf"
+    },
+    {
+      "code": "at_least_one",
+      "meaning": "none of the fields of a group has a value",
+      "stability": "stable",
+      "source": "rule::relation::RelationKind::AtLeastOne"
+    },
+    {
+      "code": "exactly_one",
+      "meaning": "none or several fields of a group have a value",
+      "stability": "stable",
+      "source": "rule::relation::RelationKind::ExactlyOne"
+    },
+    {
+      "code": "at_most_one",
+      "meaning": "several fields of a group have a value",
+      "stability": "stable",
+      "source": "rule::relation::RelationKind::AtMostOne"
     },
     {
       "code": "multiple_field_errors",

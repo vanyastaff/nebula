@@ -5,7 +5,7 @@ use nebula_schema::{
     FormSchema, HasSchema, HasSelectOptions, ModeField, NoticeSeverity, Property, Rule,
     ScalarSchema, Schema, SelectOption, SerdeTagging, ValidSchema, VisibilityMode, field_key,
 };
-use nebula_validator::{Predicate, foundation::FieldPath};
+use nebula_validator::{Predicate, TextFormat, foundation::FieldPath};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
@@ -274,19 +274,97 @@ fn secrets_never_leave_the_schema_through_a_form() {
 
 #[test]
 fn rules_a_client_cannot_check_are_announced() {
+    let either = Rule::any([Rule::min_length(3), Rule::email()]).unwrap();
     let schema = Schema::builder()
-        .property(
-            Property::string(field_key!("code"))
-                .with_rule(Rule::any([Rule::min_length(3), Rule::email()]).unwrap()),
-        )
-        .property(Property::string(field_key!("other")))
-        .root_rule(eq("/other", "x"))
+        .property(Property::string(field_key!("code")).with_rule(either))
+        .root_rule(Rule::min_length(1))
         .build()
         .unwrap();
     let form = form(&schema);
     assert_eq!(form["server_rules"], true);
+    assert_eq!(form.get("rules"), None);
     assert_eq!(field(&form, "code")["server_rules"], true);
     assert_eq!(field(&form, "code").get("constraints"), None);
+}
+
+/// The rule under every key, on a field that it can stand on.
+fn field_with_rule(key: &str) -> Property {
+    let rule = |operand: Value| -> Rule {
+        serde_json::from_value(json!({ key: operand })).unwrap_or_else(|e| panic!("{key}: {e}"))
+    };
+    let text = |rule| Property::string(field_key!("value")).with_rule(rule).into();
+    let number = |rule| Property::number(field_key!("value")).with_rule(rule).into();
+    let list = |rule| {
+        let id = Property::string(field_key!("id"));
+        Property::list(field_key!("value"))
+            .item(Property::object(field_key!("item")).property(id))
+            .with_rule(rule)
+            .into()
+    };
+    match key {
+        "min_length" | "max_length" | "max_bytes" => text(rule(json!(3))),
+        "format" => text(rule(json!("date"))),
+        "pattern" => text(rule(json!("^a"))),
+        "min" | "max" | "greater_than" | "less_than" => number(rule(json!(3))),
+        "one_of" => text(rule(json!(["a", "b"]))),
+        "min_items" | "max_items" => list(rule(json!(3))),
+        "unique_by" => list(rule(json!("/id"))),
+        "email" => text(Rule::email()),
+        "url" => text(Rule::url()),
+        "eq" | "ne" => text(rule(json!(["/text", "a"]))),
+        "gt" | "gte" | "lt" | "lte" => text(rule(json!(["/number", 1]))),
+        "is_true" | "is_false" => text(rule(json!("/flag"))),
+        "set" | "empty" => text(rule(json!("/text"))),
+        "contains" => text(rule(json!(["/texts", "a"]))),
+        "matches" => text(rule(json!(["/text", "^a"]))),
+        "in" => text(rule(json!(["/text", ["a", "b"]]))),
+        "at_least_one" | "exactly_one" | "at_most_one" => text(rule(json!(["/text", "/number"]))),
+        "all" | "any" => text(rule(json!([{"set": "/text"}, {"is_true": "/flag"}]))),
+        "not" => text(rule(json!({"set": "/text"}))),
+        "described" => text(rule(json!([{"set": "/text"}, "Fill the text"]))),
+        other => panic!("the form does not say how it describes the rule `{other}`"),
+    }
+}
+
+/// A rule that the form cannot describe is fine for one author's rule and a gap
+/// for a kind of rule: every client would learn of it only from a refusal.
+#[test]
+fn the_form_describes_every_kind_of_rule() {
+    for key in Rule::wire_keys() {
+        let schema = Schema::builder()
+            .property(field_with_rule(key))
+            .property(Property::string(field_key!("text")))
+            .property(Property::number(field_key!("number")))
+            .property(Property::boolean(field_key!("flag")))
+            .property(
+                Property::list(field_key!("texts")).item(Property::string(field_key!("item"))),
+            )
+            .build()
+            .unwrap_or_else(|report| panic!("{key}: {report}"));
+        let form = form(&schema);
+        let value = field(&form, "value");
+        assert_eq!(value.get("server_rules"), None, "{key}");
+        assert!(
+            value.get("constraints").is_some() || value.get("rules").is_some(),
+            "{key}: {value}"
+        );
+    }
+}
+
+#[test]
+fn the_form_names_every_text_format() {
+    for &format in TextFormat::ALL {
+        let schema = Schema::builder()
+            .property(Property::string(field_key!("value")).with_rule(Rule::format(format)))
+            .build()
+            .unwrap();
+        let form = form(&schema);
+        assert_eq!(
+            field(&form, "value").get("server_rules"),
+            None,
+            "{format:?}"
+        );
+    }
 }
 
 #[test]

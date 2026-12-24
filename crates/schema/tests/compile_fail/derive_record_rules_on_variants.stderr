@@ -1,0 +1,23 @@
+error: only a variant with named fields takes #[schema(..)]; for a newtype variant put it on the payload struct
+  --> tests/compile_fail/derive_record_rules_on_variants.rs:10:5
+   |
+10 |     #[schema(at_least_one(email, phone))]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: only a variant with named fields takes #[schema(..)]; for a newtype variant put it on the payload struct
+  --> tests/compile_fail/derive_record_rules_on_variants.rs:16:5
+   |
+16 |     #[schema(at_least_one(email, phone))]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the keys of an enum variant cannot be reserved; put its fields into a struct
+  --> tests/compile_fail/derive_record_rules_on_variants.rs:22:23
+   |
+22 |     #[schema(reserved("old"))]
+   |                       ^^^^^
+
+error: #[schema(...)] is not supported on enums; put the rules on a variant with named fields, or implement HasSchema explicitly for enum-level rules or reserved keys
+  --> tests/compile_fail/derive_record_rules_on_variants.rs:27:1
+   |
+27 | #[schema(at_least_one(email, phone))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

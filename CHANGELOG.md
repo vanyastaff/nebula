@@ -547,6 +547,13 @@ changes are expected between minor releases — call them out here.
   `*`, as in `/to/*/kind`, and its version is 2
   ([rule 3 for clients](crates/schema/docs/FORM_SCHEMA.md#client-rules)).
 
+- **Rules between the fields of a form.**
+  `#[schema(at_least_one(subject, body), exactly_one(file, url))]` on a record, and
+  `rule(C, message = "..")` for any other condition. The server checks them
+  wherever the record stands, and the form document carries them as `rules` with
+  the author's message
+  ([authoring](crates/schema/docs/FORM_SCHEMA.md#authoring)).
+
 - **Dates, times and exact numbers in forms.** A `NaiveDate`, `NaiveTime` or
   `DateTime` member of a derived schema is a text that the server checks, and
   `#[property(validate(format = decimal))]` does the same for a `String`, also

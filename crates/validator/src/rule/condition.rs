@@ -53,7 +53,10 @@ impl TryFrom<Rule> for Condition {
                         "condition combinations require at least one operand",
                     ));
                 },
-                RuleNode::Value(_) | RuleNode::Deferred(_) | RuleNode::Described { .. } => {
+                RuleNode::Value(_)
+                | RuleNode::Relation(_)
+                | RuleNode::Deferred(_)
+                | RuleNode::Described { .. } => {
                     return Err(ValidationError::invalid_rule(
                         "conditions may contain only predicates and logical combinators",
                     ));
@@ -137,11 +140,12 @@ fn evaluate_node(
             ConditionOutcome::Pending => ConditionOutcome::Pending,
         }),
         // Construction rejects these kinds; keep the refusal total anyway.
-        RuleView::Value(_) | RuleView::Deferred(_) | RuleView::Described { .. } => {
-            Err(ValidationError::invalid_rule(
-                "conditions may contain only predicates and logical combinators",
-            ))
-        },
+        RuleView::Value(_)
+        | RuleView::Relation(_)
+        | RuleView::Deferred(_)
+        | RuleView::Described { .. } => Err(ValidationError::invalid_rule(
+            "conditions may contain only predicates and logical combinators",
+        )),
     }
 }
 
