@@ -6,8 +6,8 @@ use std::assert_matches;
 
 use nebula_credential::{
     Component, CredentialAdmissionError, CredentialContext, CredentialRegistry, RegisterError,
-    credentials::ApiKeyCredential, error::CredentialError, resolve::StaticResolveResult,
-    scheme::SecretToken,
+    SecretString, credentials::ApiKeyCredential, error::CredentialError,
+    resolve::StaticResolveResult, scheme::SecretToken,
 };
 use nebula_schema::{
     AuthoredValue, HasSchema, LoaderContext, LoaderResult, OptionSource, ResolvedValues, Schema,
@@ -15,6 +15,14 @@ use nebula_schema::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// An optional plain field beside a required secret one.
+#[derive(Deserialize, Schema)]
+struct ServerProperties {
+    server: Option<String>,
+    #[property(input(secret, required))]
+    api_key: SecretString,
+}
 
 fn prepare<P: HasSchema>(wire: Value) -> Result<ResolvedValues, ValidationReport> {
     let schema = schema_of::<P>()?;
@@ -47,7 +55,7 @@ fn metadata_schema_is_schema_of_properties() {
 
 #[test]
 fn properties_pipeline_accepts_well_formed_json() {
-    let resolved = prepare::<<ApiKeyCredential as Component>::Config>(json!({
+    let resolved = prepare::<ServerProperties>(json!({
         "server": "https://api.example.com", "api_key": "sk-test-12345",
     }))
     .unwrap();
@@ -61,15 +69,14 @@ fn properties_pipeline_accepts_well_formed_json() {
         panic!("API key must already be protected before provider resolution");
     };
     assert_eq!(secret.expose(), "sk-test-12345");
-    let typed: <ApiKeyCredential as Component>::Config =
-        resolved.into_typed_exposing_secrets().unwrap();
+    let typed: ServerProperties = resolved.into_typed_exposing_secrets().unwrap();
     assert_eq!(typed.server.as_deref(), Some("https://api.example.com"));
     assert_eq!(typed.api_key.expose_secret(), "sk-test-12345");
 }
 
 #[test]
 fn properties_pipeline_rejects_missing_required_api_key() {
-    let report = prepare::<<ApiKeyCredential as Component>::Config>(json!({
+    let report = prepare::<ServerProperties>(json!({
         "server": "https://api.example.com"
     }))
     .unwrap_err();
@@ -82,9 +89,9 @@ fn expressions_in_properties_fail_schema_and_serde() {
         "server": "https://api.example.com",
         "api_key": {"$expr": "{{ $execution.id }}"},
     });
-    let report = prepare::<<ApiKeyCredential as Component>::Config>(raw.clone()).unwrap_err();
+    let report = prepare::<ServerProperties>(raw.clone()).unwrap_err();
     assert_issue(&report, "type_mismatch", "/api_key");
-    assert!(serde_json::from_value::<<ApiKeyCredential as Component>::Config>(raw).is_err());
+    assert!(serde_json::from_value::<ServerProperties>(raw).is_err());
     assert!(!format!("{report:?} {report}").contains("$execution.id"));
 }
 
@@ -93,9 +100,9 @@ fn expressions_in_optional_property_field_also_fail_schema_and_serde() {
     let raw = json!({
         "server": {"$expr": "{{ $workflow.base_url }}"}, "api_key": "sk-real-secret",
     });
-    let report = prepare::<<ApiKeyCredential as Component>::Config>(raw.clone()).unwrap_err();
+    let report = prepare::<ServerProperties>(raw.clone()).unwrap_err();
     assert_issue(&report, "type_mismatch", "/server");
-    assert!(serde_json::from_value::<<ApiKeyCredential as Component>::Config>(raw).is_err());
+    assert!(serde_json::from_value::<ServerProperties>(raw).is_err());
     assert!(!format!("{report:?} {report}").contains("sk-real-secret"));
 }
 
@@ -112,7 +119,7 @@ fn template_looking_property_strings_remain_literal_secret_data() {
 
 #[test]
 fn explicit_authored_programs_cannot_complete_the_data_only_pipeline() {
-    let schema = schema_of::<<ApiKeyCredential as Component>::Config>().unwrap();
+    let schema = schema_of::<ServerProperties>().unwrap();
     let input = AuthoredValue::from_template_json(json!({
         "server": {"$expr": "{{ $input.url }}"}, "api_key": "private-token",
     }))

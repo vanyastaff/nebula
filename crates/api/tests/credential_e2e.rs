@@ -149,7 +149,7 @@ fn create_body() -> serde_json::Value {
         "credential_key": "api_key",
         "name": "Phase4 Key",
         "description": "e2e credential",
-        "data": { "api_key": SECRET_TOKEN, "server": "https://api.example.com" },
+        "data": { "api_key": SECRET_TOKEN },
         "tags": { "env": "test" }
     })
 }
@@ -788,8 +788,11 @@ async fn credential_lifecycle_and_acquisition_answer_through_the_facade() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "known type has a form");
     let served: serde_json::Value = serde_json::from_str(&body_string(resp).await).unwrap();
+    let fields = served["form"]["root"]["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 1, "the form asks for the key alone");
+    assert_eq!(fields[0]["key"], "api_key");
     assert_eq!(
-        served["form"]["root"]["fields"][1]["input"]["type"], "secret",
+        fields[0]["input"]["type"], "secret",
         "the API key is entered as a secret"
     );
 
