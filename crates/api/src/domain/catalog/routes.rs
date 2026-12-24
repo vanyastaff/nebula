@@ -12,6 +12,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(handler::get_action))
         .routes(routes!(handler::get_action_form))
         .routes(routes!(handler::get_action_credential_slots))
+        .routes(routes!(handler::get_action_resource_slots))
         .routes(routes!(handler::list_plugins))
         .routes(routes!(handler::get_plugin))
         .routes(routes!(handler::list_resource_types))

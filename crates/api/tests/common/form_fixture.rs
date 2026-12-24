@@ -94,6 +94,9 @@ struct Message {
     extras: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
+/// Keeps messages. Only its key matters here.
+struct Archive;
+
 struct SendMessage;
 
 impl Action for SendMessage {
@@ -108,18 +111,33 @@ impl Action for SendMessage {
     fn dependencies() -> &'static nebula_core::Dependencies {
         static DEPENDENCIES: OnceLock<nebula_core::Dependencies> = OnceLock::new();
         DEPENDENCIES.get_or_init(|| {
-            nebula_core::Dependencies::new().slot_field(nebula_core::SlotField {
-                slot_key: "account",
-                default_id: "account",
-                kind: nebula_core::SlotKind::Credential {
-                    type_id: std::any::TypeId::of::<ApiKeyCredential>(),
-                    type_name: std::any::type_name::<ApiKeyCredential>(),
-                    key: nebula_credential::key_of::<ApiKeyCredential>(),
+            let archive = |slot_key, required, purpose| nebula_core::SlotField {
+                slot_key,
+                default_id: slot_key,
+                kind: nebula_core::SlotKind::Resource {
+                    type_id: std::any::TypeId::of::<Archive>(),
+                    type_name: std::any::type_name::<Archive>(),
+                    key: nebula_core::resource_key!("chat.archive"),
                 },
-                required: true,
+                required,
                 lazy: false,
-                purpose: Some("The account that posts"),
-            })
+                purpose,
+            };
+            nebula_core::Dependencies::new()
+                .slot_field(nebula_core::SlotField {
+                    slot_key: "account",
+                    default_id: "account",
+                    kind: nebula_core::SlotKind::Credential {
+                        type_id: std::any::TypeId::of::<ApiKeyCredential>(),
+                        type_name: std::any::type_name::<ApiKeyCredential>(),
+                        key: nebula_credential::key_of::<ApiKeyCredential>(),
+                    },
+                    required: true,
+                    lazy: false,
+                    purpose: Some("The account that posts"),
+                })
+                .slot_field(archive("archive", true, Some("Where the message is kept")))
+                .slot_field(archive("copy", false, None))
         })
     }
 }

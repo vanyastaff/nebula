@@ -1483,6 +1483,19 @@ fn the_retry_safety_table_holds() {
     }
 }
 
+/// An error names the slot of the row it comes from. The runtime of another
+/// row, whose session it passes through, does not put its own there.
+#[test]
+fn a_slot_is_named_beside_its_own_row() {
+    let (inner, outer) = (resource_key!("inner"), resource_key!("outer"));
+    let error = OperationError::rejected("refused").settled(SentState::Sent, Effect::Read, &inner);
+    let passed = error.in_slot(&outer, Some("target"));
+    assert_eq!(passed.slot(), None, "{passed}");
+    assert_eq!(passed.to_string(), "[inner] refused (permanent; sent)");
+    let named = passed.in_slot(&inner, Some("source"));
+    assert_eq!(named.slot(), Some("source"), "{named}");
+}
+
 #[test]
 fn a_resource_error_converts_by_kind_only() {
     let error = Error::transient("upstream said: token=hunter2")

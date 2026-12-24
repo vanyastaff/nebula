@@ -511,6 +511,7 @@ impl OperationError {
     pub fn sent(&self) -> SentState;
     pub fn effect(&self) -> Effect;
     pub fn resource_key(&self) -> Option<&ResourceKey>;
+    pub fn slot(&self) -> Option<&'static str>;
     pub fn detail(&self) -> &'static str;
     pub fn is_retryable(&self) -> bool;
     pub fn retry_after(&self) -> Option<Duration>;
@@ -569,7 +570,9 @@ pub struct ResourceHandle<R: Provider> {
     /* private fields */
 }
 impl<R: Provider> ResourceHandle<R> {
+    pub fn for_slot(self, slot: &'static str) -> Self;
     pub fn resource_key(&self) -> &ResourceKey;
+    pub fn slot(&self) -> Option<&'static str>;
 }
 impl<R: Provider + PinSlots> ResourceHandle<R> {
     pub fn submit<O: Operation<R>>(&self, operation: O) -> Submission<O::Output>;

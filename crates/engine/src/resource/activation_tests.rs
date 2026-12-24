@@ -25,7 +25,7 @@ use super::*;
 // ── Test resources ─────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, serde::Deserialize, nebula_schema::Schema)]
-struct LabelConfig {
+pub(crate) struct LabelConfig {
     #[serde(default = "String::new")]
     #[property(input(default = ""))]
     label: String,
@@ -53,7 +53,7 @@ impl ResourceConfig for LabelConfig {
 }
 
 #[derive(Clone)]
-struct Plain;
+pub(crate) struct Plain;
 
 impl nebula_resource::Component for Plain {
     type Kind = nebula_resource::kind::Resource;

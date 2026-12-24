@@ -460,6 +460,11 @@ mod resource_handle_fields {
         assert_eq!(action.db.submit(Read).await.expect("db unit"), 7);
         let cache = action.cache.expect("bound cache row");
         assert_eq!(cache.submit(Read).await.expect("cache unit"), 9);
+        // Named by the slot of the action, also when the node picks the row.
+        assert_eq!(
+            (action.db.slot(), cache.slot()),
+            (Some("db"), Some("cache"))
+        );
     }
 
     #[tokio::test]
@@ -482,13 +487,9 @@ mod resource_handle_fields {
             .await
             .expect("provider keys resolve without concrete selectors");
         assert_eq!(action.db.resource_key(), &nebula_resource::key_of::<Db>());
-        assert_eq!(
-            action
-                .cache
-                .expect("the optional provider row exists")
-                .resource_key(),
-            &nebula_resource::key_of::<Cache>()
-        );
+        let cache = action.cache.expect("the optional provider row exists");
+        assert_eq!(cache.resource_key(), &nebula_resource::key_of::<Cache>());
+        assert_eq!(cache.slot(), Some("cache"));
     }
 
     #[tokio::test]
@@ -547,6 +548,155 @@ mod resource_handle_fields {
             matches!(optional_error, ActionError::Retryable { .. }),
             "{optional_error}"
         );
+    }
+
+    /// An account that opens with the balance it is configured with.
+    #[derive(Clone)]
+    struct Account(u64);
+
+    impl Component for Account {
+        type Kind = kind::Resource;
+        type Config = Config;
+
+        const KEY: &'static str = "derive.row.account";
+
+        fn metadata() -> Metadata {
+            Metadata::new(nebula_resource::metadata_name!("derive.row.account"), "")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for Account {
+        type Instance = u64;
+        type Topology = Resident<Self>;
+
+        async fn create(
+            &self,
+            _: &Config,
+            _: &ResourceContext,
+        ) -> Result<u64, nebula_resource::Error> {
+            Ok(self.0)
+        }
+    }
+
+    nebula_resource::no_credential_slots!(Account);
+
+    impl ResidentProvider for Account {}
+
+    /// Three slots of one kind.
+    #[derive(Action)]
+    #[action(
+        key = "test.transfer",
+        name = "Transfer",
+        description = "takes from one account and gives to another",
+        input = serde_json::Value,
+        output = serde_json::Value,
+        read_only
+    )]
+    struct Transfer {
+        #[resource]
+        source: ResourceHandle<Account>,
+        #[resource]
+        target: ResourceHandle<Account>,
+        #[resource]
+        fee: Option<ResourceHandle<Account>>,
+    }
+
+    impl StatelessAction for Transfer {
+        async fn execute(
+            &self,
+            _: serde_json::Value,
+            _: &(impl ActionContext + ?Sized),
+        ) -> Result<ActionResult<serde_json::Value>, ActionError> {
+            let balances = serde_json::json!([
+                self.source.submit(Read).await?,
+                self.target.submit(Read).await?,
+                self.fee.is_some(),
+            ]);
+            Ok(ActionResult::success(balances))
+        }
+    }
+
+    /// The provider refuses.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Refused;
+
+    impl Operation<Account> for Refused {
+        type Output = ();
+        const KEY: &'static str = "account.refused";
+        const EFFECT: Effect = Effect::Read;
+
+        async fn run(self, cx: &mut OperationCx<'_, Account>) -> Result<(), OperationError> {
+            cx.call(Cost::FREE, async |_, ()| {
+                Err(OperationError::rejected("the account is closed"))
+            })
+            .await
+        }
+    }
+
+    /// A node holds several resources of one kind, each in the slot it is bound
+    /// to; the slot nothing is bound to stays empty. What fails says where.
+    #[tokio::test]
+    async fn two_slots_of_one_kind_hold_two_resources() {
+        let manager = Arc::new(Manager::new());
+        let mut harness = TestContextBuilder::new().with_resource_manager(Arc::clone(&manager));
+        for (slot, balance) in [("source", 40), ("target", 2)] {
+            let row = SlotIdentity::from_row_bindings(Some(slot), std::iter::empty());
+            manager
+                .register(RegistrationSpec {
+                    resource: Account(balance),
+                    config: Config,
+                    scope: ScopeLevel::Global,
+                    slot_identity: row.clone(),
+                    topology: Resident::new(ResidentConfig::default()),
+                    recovery_gate: None,
+                    rate_limit: None,
+                })
+                .expect("register");
+            harness = harness.with_resource_slot(slot, row);
+        }
+        let context = harness.build();
+        let node = NodeDefinition::new(node_key!("transfer"), "Transfer", "test", "test.transfer")
+            .expect("valid node");
+
+        let action = Transfer::from_workflow_node(&node, &context)
+            .await
+            .expect("both accounts resolve");
+        let result = action
+            .execute(serde_json::Value::Null, &context)
+            .await
+            .expect("both accounts answer");
+        let balances = result.into_primary_output().expect("an output");
+        assert_eq!(
+            balances.as_value(),
+            Some(&serde_json::json!([40, 2, false]))
+        );
+
+        assert_eq!(action.target.slot(), Some("target"));
+        let refused = action.target.submit(Refused).await.expect_err("refused");
+        assert_eq!(refused.slot(), Some("target"));
+        assert_eq!(
+            refused.to_string(),
+            "[derive.row.account, slot `target`] the account is closed (permanent; sent)"
+        );
+    }
+
+    /// A slot that is bound to a resource which does not exist fails the node,
+    /// also when the action can do without one.
+    #[tokio::test]
+    async fn a_bound_slot_without_its_row_is_an_error() {
+        let manager = Arc::new(Manager::new());
+        register(&manager, Db);
+        register(&manager, Cache);
+        let row = SlotIdentity::from_row_bindings(Some("gone"), std::iter::empty());
+        let context = TestContextBuilder::new()
+            .with_resource_manager(manager)
+            .with_resource_slot("cache", row)
+            .build();
+        let Err(error) = RowAction::from_workflow_node(&node(), &context).await else {
+            panic!("a bound resource is not absent");
+        };
+        assert!(matches!(error, ActionError::Fatal { .. }), "{error}");
     }
 }
 

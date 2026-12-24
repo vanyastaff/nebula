@@ -1,29 +1,130 @@
-//! What the stored resources one execution binds resolve to, per node.
+//! What the stored resources one execution binds resolve to, per node and slot.
 //!
-//! An execution's binding manifest names exact stored rows, while an action asks
-//! for a resource by its kind. [`NodeResourceRows`] is the translation: for each
-//! node and kind, the registry row that serves it, or why none does. A refused
-//! kind is recorded, never left out: left out, the node's lookup would fall
-//! through to whatever other row of that kind its scope holds.
+//! An execution's binding manifest names exact stored rows, one per resource slot
+//! of a node, and an action asks for a slot. [`NodeResourceRows`] is the
+//! translation: for each slot, the registry row that serves it, or why none
+//! does. A refused slot is recorded, never left out: left out, the node's lookup
+//! would fall through to whatever other row of that kind its scope holds.
+//!
+//! An action may also ask by kind. That works while the node binds one row of
+//! the kind, see [`SlotRows::of_kind`].
 
-use std::{borrow::Cow, collections::HashMap, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
-use nebula_core::{CoreError, NodeKey, ResourceKey};
+use nebula_core::{CoreError, NodeKey, ResourceId, ResourceKey};
 use nebula_error::{Classify, ErrorCode};
 use nebula_resource::SlotIdentity;
 
 use super::StoredResourceActivationError;
 
 /// Stored-resource rows a durable execution binds, per node.
-pub(crate) type NodeResourceRows = HashMap<NodeKey, HashMap<ResourceKey, BoundRow>>;
+pub(crate) type NodeResourceRows = HashMap<NodeKey, Arc<SlotRows>>;
 
-/// What one resource kind resolves to for one node.
+/// What the resource slots of one node resolve to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SlotRows(BTreeMap<String, SlotRow>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SlotRow {
+    kind: ResourceKey,
+    resource_id: ResourceId,
+    row: BoundRow,
+}
+
+impl SlotRows {
+    /// Records that `slot` binds the stored resource `resource_id` of `kind`,
+    /// which resolved to `row`.
+    pub(crate) fn bind(
+        &mut self,
+        slot: &str,
+        kind: ResourceKey,
+        resource_id: ResourceId,
+        row: BoundRow,
+    ) {
+        self.0.insert(
+            slot.to_owned(),
+            SlotRow {
+                kind,
+                resource_id,
+                row,
+            },
+        );
+    }
+
+    /// The row of `slot`; `None` when the node binds nothing to it.
+    ///
+    /// `kind` is what the action declares the slot to be.
+    pub(crate) fn of_slot(
+        &self,
+        slot: &str,
+        kind: &ResourceKey,
+    ) -> Option<Result<&SlotIdentity, RowRefusal>> {
+        let bound = self.0.get(slot)?;
+        Some(if bound.kind == *kind {
+            bound.row.served().map_err(|refusal| refusal.in_slot(slot))
+        } else {
+            Err(RowRefusal::other_kind().in_slot(slot))
+        })
+    }
+
+    /// The row a lookup by `kind` means; `None` when the node binds none.
+    ///
+    /// A row that several slots bind is still one row. Two different rows are
+    /// refused, not guessed between.
+    pub(crate) fn of_kind(&self, kind: &ResourceKey) -> Option<Result<&SlotIdentity, RowRefusal>> {
+        let mut bound = self.0.values().filter(|bound| bound.kind == *kind);
+        let first = bound.next()?;
+        Some(
+            if bound.all(|other| other.resource_id == first.resource_id) {
+                first.row.served().map_err(Clone::clone)
+            } else {
+                Err(RowRefusal::several_rows())
+            },
+        )
+    }
+
+    /// Whether activating the refused rows again may give the node one.
+    pub(crate) fn may_recover(&self) -> bool {
+        self.0
+            .values()
+            .any(|bound| matches!(&bound.row, BoundRow::Refused(refusal) if refusal.is_retryable()))
+    }
+
+    /// The refusal whose own text `detail` is, of a lookup for `kind`.
+    ///
+    /// A [`CoreError`] says nothing about who wrote its detail. One that comes
+    /// back equal to what the engine handed out quotes nothing foreign.
+    pub(crate) fn refusal_that_wrote(&self, kind: &str, detail: &str) -> Option<RowRefusal> {
+        let kind = ResourceKey::new(kind).ok()?;
+        self.0
+            .keys()
+            .filter_map(|slot| self.of_slot(slot, &kind)?.err())
+            .chain(self.of_kind(&kind).and_then(Result::err))
+            .find(|refusal| refusal.detail == detail)
+    }
+}
+
+/// What one resource slot resolves to for one node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BoundRow {
     /// The registry row that serves it.
     Registered(SlotIdentity),
     /// No row serves it; the action that asks is told why.
     Refused(RowRefusal),
+}
+
+impl BoundRow {
+    fn served(&self) -> Result<&SlotIdentity, &RowRefusal> {
+        match self {
+            Self::Registered(identity) => Ok(identity),
+            Self::Refused(refusal) => Err(refusal),
+        }
+    }
 }
 
 /// Why a node cannot get a stored resource it binds.
@@ -59,14 +160,32 @@ impl RowRefusal {
         }
     }
 
-    /// The node binds several rows of one kind, and a lookup by kind cannot say
+    /// The node binds several rows of the kind, and a lookup by kind cannot say
     /// which one it means.
     pub(crate) const fn several_rows() -> Self {
         Self::fixed(
             "ENGINE:RESOURCE_ROWS_AMBIGUOUS",
-            "the node binds several stored resources of this kind, and an action asks for a \
-             resource by its kind",
+            "the node binds several stored resources of this kind, and only a slot says which \
+             one is meant",
         )
+    }
+
+    /// The slot holds a resource of another kind than the action asks for: its
+    /// factory names another provider than its declaration.
+    const fn other_kind() -> Self {
+        Self::fixed(
+            "ENGINE:RESOURCE_SLOT_KIND",
+            "a stored resource of another kind is bound to it",
+        )
+    }
+
+    /// The refusal as a lookup by `slot` reports it: a node may have two slots
+    /// of one kind.
+    fn in_slot(&self, slot: &str) -> Self {
+        Self {
+            detail: format!("slot `{slot}`: {}", self.detail).into(),
+            ..self.clone()
+        }
     }
 
     /// This engine cannot activate stored rows at all.
@@ -93,14 +212,6 @@ impl RowRefusal {
     /// The code of the reason.
     pub(crate) fn code(&self) -> &ErrorCode {
         &self.code
-    }
-
-    /// Whether `detail` is this refusal's own text.
-    ///
-    /// A [`CoreError`] says nothing about who wrote its detail. One that comes
-    /// back equal to what the engine handed out quotes nothing foreign.
-    pub(crate) fn wrote(&self, detail: &str) -> bool {
-        self.detail == detail
     }
 
     /// The refusal as an action sees it when it asks for `key`.

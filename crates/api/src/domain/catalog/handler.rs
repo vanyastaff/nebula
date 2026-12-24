@@ -19,7 +19,8 @@ use crate::{
         ActionDetailResponse, ActionSummary, ComponentFormResponse, CredentialSlotInfo,
         CredentialSlotsResponse, FormFieldsRequest, FormFieldsResponse, FormOption,
         FormOptionsRequest, FormOptionsResponse, ListActionsResponse, ListPluginsResponse,
-        ListResourceTypesResponse, PluginDetailResponse, PluginSummary, ResourceTypeSummary,
+        ListResourceTypesResponse, PluginDetailResponse, PluginSummary, ResourceSlotInfo,
+        ResourceSlotsResponse, ResourceTypeSummary,
     },
     error::{ApiError, ApiResult, ProblemDetails, ValidationFieldError},
     extractors::ApiJson,
@@ -369,6 +370,50 @@ pub async fn get_action_credential_slots(
         slots: credential_slots(factory.dependencies()),
         at_most_one: false,
     }))
+}
+
+/// Get the resource slots of an action.
+///
+/// A form offers the resources of each slot's type. The chosen ones go into the
+/// `slot_bindings` of the workflow node, by the name of the slot.
+///
+/// # Errors
+///
+/// - [`ApiError::ServiceUnavailable`] if no action registry is configured.
+/// - [`ApiError::NotFound`] if the action key is not registered.
+#[utoipa::path(
+    get,
+    path = "/actions/{key}/resource-slots",
+    tag = "catalog",
+    security(("bearer" = []), ("api_key" = [])),
+    params(
+        ("key" = String, Path, description = "Action key (e.g. `http.request`)."),
+    ),
+    responses(
+        (status = 200, description = "Resources that a node with the action can be given.", body = ResourceSlotsResponse),
+        (status = 400, description = "Invalid action key format.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to the catalog.", body = ProblemDetails),
+        (status = 404, description = "Action key is not registered.", body = ProblemDetails),
+        (status = 503, description = "Action registry is not configured on this instance.", body = ProblemDetails),
+    ),
+)]
+pub async fn get_action_resource_slots(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> ApiResult<Json<ResourceSlotsResponse>> {
+    let (_, factory) = registered_action(&state, &key)?;
+    let slots = factory
+        .dependencies()
+        .resource_slots()
+        .map(|(slot, kind)| ResourceSlotInfo {
+            name: slot.slot_key.to_owned(),
+            kind: kind.as_str().to_owned(),
+            required: slot.required,
+            purpose: slot.purpose.map(str::to_owned),
+        })
+        .collect();
+    Ok(Json(ResourceSlotsResponse { slots }))
 }
 
 /// Load options for a field of an action's input form.

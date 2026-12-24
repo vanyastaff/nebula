@@ -12,7 +12,7 @@ use nebula_core::{
 use nebula_credential::{
     Credential, CredentialGuard, CredentialGuardMetadata, ErasedCredentialGuard, key_of,
 };
-use nebula_resource::{AcquireOptions, ErrorKind, Manager, ResourceContext, SlotIdentity};
+use nebula_resource::{AcquireOptions, Manager, ResourceContext, SlotIdentity};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -56,10 +56,14 @@ pub type TestTriggerContext = crate::context::TriggerRuntimeContext;
 /// action needs on a manager and pass it to
 /// [`with_resource_manager`](Self::with_resource_manager). The built context
 /// then resolves `#[resource]` fields (and
-/// [`resource_handle_by_id`](crate::ActionContextExt::resource_handle_by_id))
-/// by key, under the unbound slot identity, bound to the context's
+/// [`resource_handle_by_slot`](crate::ActionContextExt::resource_handle_by_slot))
+/// to the row registered under [`SlotIdentity::Unbound`], bound to the context's
 /// cancellation token. Without a manager every lookup fails closed and an
 /// optional slot reads as absent.
+///
+/// An action with two resources of one kind needs a row for each. Register them
+/// under identities of their own and say which slot gets which with
+/// [`with_resource_slot`](Self::with_resource_slot).
 ///
 /// The test handles carry library effect semantics: every unit runs, with
 /// no effect journal. The engine is stricter — it journals the `Idempotent`
@@ -68,6 +72,7 @@ pub type TestTriggerContext = crate::context::TriggerRuntimeContext;
 pub struct TestContextBuilder {
     credentials: HashMap<String, GuardFactory>,
     resource_manager: Option<Arc<Manager>>,
+    resource_slots: HashMap<String, SlotIdentity>,
     input: Option<serde_json::Value>,
     support_inputs: HashMap<nebula_core::PortKey, Vec<serde_json::Value>>,
     logs: Arc<SpyLogger>,
@@ -79,6 +84,7 @@ impl TestContextBuilder {
         Self {
             credentials: HashMap::new(),
             resource_manager: None,
+            resource_slots: HashMap::new(),
             input: None,
             support_inputs: HashMap::new(),
             logs: Arc::new(SpyLogger::new()),
@@ -115,6 +121,15 @@ impl TestContextBuilder {
     #[must_use]
     pub fn with_resource_manager(mut self, manager: Arc<Manager>) -> Self {
         self.resource_manager = Some(manager);
+        self
+    }
+
+    /// Binds the slot `slot` to the row registered under `row` on the manager
+    /// (see the [type docs](Self#resources)). A row that is not registered is an
+    /// error, for an optional slot too.
+    #[must_use]
+    pub fn with_resource_slot(mut self, slot: impl Into<String>, row: SlotIdentity) -> Self {
+        self.resource_slots.insert(slot.into(), row);
         self
     }
 
@@ -163,6 +178,7 @@ impl TestContextBuilder {
         )
         .with_resources(Arc::new(TestResourceAccessor {
             manager: self.resource_manager,
+            slots: self.resource_slots,
             cancel,
         }))
         .with_credentials(Arc::new(TestCredentialAccessor {
@@ -195,6 +211,7 @@ impl TestContextBuilder {
             crate::context::TriggerRuntimeContext::new(base, WorkflowId::new(), node_key!("test"))
                 .with_resources(Arc::new(TestResourceAccessor {
                     manager: self.resource_manager,
+                    slots: self.resource_slots,
                     cancel,
                 }))
                 .with_credentials(Arc::new(TestCredentialAccessor {
@@ -334,21 +351,32 @@ impl CredentialAccessor for TestCredentialAccessor {
 /// [`TestContextBuilder#resources`]).
 struct TestResourceAccessor {
     manager: Option<Arc<Manager>>,
+    slots: HashMap<String, SlotIdentity>,
     cancel: CancellationToken,
 }
 
 impl TestResourceAccessor {
     fn handle(
         &self,
-        manager: &Manager,
         key: &ResourceKey,
-    ) -> Result<Box<dyn Any + Send + Sync>, nebula_resource::Error> {
-        manager.handle_any(
-            key,
-            &ResourceContext::minimal(Scope::default(), self.cancel.clone()),
-            &AcquireOptions::default(),
-            &SlotIdentity::Unbound,
-        )
+        row: &SlotIdentity,
+    ) -> Result<Box<dyn Any + Send + Sync>, CoreError> {
+        let Some(manager) = &self.manager else {
+            return Err(CoreError::resource_unavailable(
+                key.as_str(),
+                "the test context has no resource manager; use TestContextBuilder::with_resource_manager",
+                false,
+                None,
+            ));
+        };
+        manager
+            .handle_any(
+                key,
+                &ResourceContext::minimal(Scope::default(), self.cancel.clone()),
+                &AcquireOptions::default(),
+                row,
+            )
+            .map_err(|error| error.to_core_error())
     }
 }
 
@@ -367,29 +395,42 @@ impl ResourceAccessor for TestResourceAccessor {
         &self,
         key: &ResourceKey,
     ) -> Result<Box<dyn Any + Send + Sync>, CoreError> {
-        let Some(manager) = &self.manager else {
-            return Err(CoreError::resource_unavailable(
-                key.as_str(),
-                "the test context has no resource manager; use TestContextBuilder::with_resource_manager",
-                false,
-                None,
-            ));
-        };
-        self.handle(manager, key)
-            .map_err(|error| error.to_core_error())
+        self.handle(key, &SlotIdentity::Unbound)
     }
 
     fn try_resource_handle_any(
         &self,
         key: &ResourceKey,
     ) -> Result<Option<Box<dyn Any + Send + Sync>>, CoreError> {
-        let Some(manager) = &self.manager else {
+        if self.manager.is_none() {
             return Ok(None);
-        };
-        match self.handle(manager, key) {
+        }
+        match self.resource_handle_any(key) {
             Ok(handle) => Ok(Some(handle)),
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound) => Ok(None),
-            Err(error) => Err(error.to_core_error()),
+            Err(CoreError::ResourceNotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn resource_slot_any(
+        &self,
+        slot: &str,
+        key: &ResourceKey,
+    ) -> Result<Box<dyn Any + Send + Sync>, CoreError> {
+        match self.slots.get(slot) {
+            Some(row) => self.handle(key, row),
+            None => self.resource_handle_any(key),
+        }
+    }
+
+    fn try_resource_slot_any(
+        &self,
+        slot: &str,
+        key: &ResourceKey,
+    ) -> Result<Option<Box<dyn Any + Send + Sync>>, CoreError> {
+        match self.slots.get(slot) {
+            Some(row) => self.handle(key, row).map(Some),
+            None => self.try_resource_handle_any(key),
         }
     }
 }

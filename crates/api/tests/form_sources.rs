@@ -305,3 +305,33 @@ async fn an_action_names_the_credentials_it_takes() {
         })
     );
 }
+
+/// Two slots may take resources of one type, so a client has to know the slots by
+/// name to say which resource goes where.
+#[tokio::test]
+async fn an_action_names_the_resources_it_takes() {
+    let state = with_form_action(build_me_state());
+    let app = build_app(state, &ApiConfig::for_test());
+    let path = "/api/v1/actions/chat.send/resource-slots";
+    let response = app
+        .oneshot(auth_get(path, &create_test_jwt()))
+        .await
+        .expect("app must respond");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let taken: Value = serde_json::from_str(&body_string(response).await).expect("JSON body");
+    assert_eq!(
+        taken,
+        json!({
+            "slots": [
+                {
+                    "name": "archive",
+                    "kind": "chat.archive",
+                    "required": true,
+                    "purpose": "Where the message is kept",
+                },
+                {"name": "copy", "kind": "chat.archive", "required": false},
+            ],
+        })
+    );
+}

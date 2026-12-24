@@ -17,14 +17,14 @@ use nebula_resource::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::resource::RowRefusal;
+use crate::resource::{RowRefusal, SlotRows};
 
 /// Engine-side implementation of [`ResourceAccessor`].
 ///
 /// Wraps an [`Arc<nebula_resource::Manager>`] and resolves rows using the
-/// execution scope and optional per-key slot identities recorded at
-/// activation. `resource_handle_any` hands out the row's per-unit checkout
-/// facade, by default through
+/// execution scope, the stored rows the node's slots bind and optional per-key
+/// slot identities recorded at activation. It hands out a row's per-unit
+/// checkout facade, by default through
 /// [`Manager::handle_any_read_only`](nebula_resource::Manager::handle_any_read_only):
 /// its units are cancelled with the node's cancellation token until their
 /// first grant and bounded by the execution deadline
@@ -40,14 +40,22 @@ pub struct EngineResourceAccessor {
     scope: Scope,
     cancel: CancellationToken,
     slot_identities: Arc<HashMap<ResourceKey, SlotIdentity>>,
-    /// Kinds the node binds a stored row of but cannot get, and why. Asked
-    /// first: no other row of such a kind may stand in.
-    refused: Arc<HashMap<ResourceKey, RowRefusal>>,
+    /// The stored rows the node's slots bind. Asked first: no other row may
+    /// stand in for one of them, also when it cannot be had.
+    rows: Arc<SlotRows>,
     /// The execution deadline bounding every managed row unit; `None` when
     /// the execution has no wall-clock budget.
     deadline: Option<std::time::Instant>,
     /// What the handed-out handles may do with effects.
     effects: HandleEffects,
+}
+
+/// The registry row a lookup means.
+struct Row {
+    identity: SlotIdentity,
+    /// The node binds it: that it is gone is then an error, also for an action
+    /// that can do without it.
+    bound: bool,
 }
 
 /// The effect authority of an engine accessor's resource handles.
@@ -69,7 +77,7 @@ impl EngineResourceAccessor {
             scope,
             cancel,
             slot_identities: Arc::new(HashMap::new()),
-            refused: Arc::new(HashMap::new()),
+            rows: Arc::default(),
             deadline: None,
             effects: HandleEffects::ReadOnly(None),
         }
@@ -123,27 +131,49 @@ impl EngineResourceAccessor {
         self
     }
 
-    /// Refuses the kinds in `refused` with their reason, whatever rows the
-    /// manager has.
+    /// Serves the node's slots from the stored `rows` they bind, whatever other
+    /// rows the manager has.
     #[must_use]
-    pub(crate) fn with_refused_rows(mut self, refused: HashMap<ResourceKey, RowRefusal>) -> Self {
-        self.refused = Arc::new(refused);
+    pub(crate) fn with_node_rows(mut self, rows: Arc<SlotRows>) -> Self {
+        self.rows = rows;
         self
     }
 
-    /// Fails with the reason when the node cannot get the row it binds.
-    fn check_refused(&self, key: &ResourceKey) -> Result<(), CoreError> {
-        match self.refused.get(key) {
-            Some(refusal) => Err(refusal.to_core_error(key)),
-            None => Ok(()),
+    /// The row a lookup by the kind `key` means.
+    fn row_of_kind(&self, key: &ResourceKey) -> Result<Row, CoreError> {
+        self.bound_or_host(self.rows.of_kind(key), key)
+    }
+
+    /// The row of the node's `slot`, which `key` says the kind of. A slot the
+    /// node binds nothing to is left to the host's own rows; a row bound to
+    /// another slot of the node never answers for it.
+    fn row_of_slot(&self, slot: &str, key: &ResourceKey) -> Result<Row, CoreError> {
+        self.bound_or_host(self.rows.of_slot(slot, key), key)
+    }
+
+    fn bound_or_host(
+        &self,
+        bound: Option<Result<&SlotIdentity, RowRefusal>>,
+        key: &ResourceKey,
+    ) -> Result<Row, CoreError> {
+        match bound {
+            Some(Ok(identity)) => Ok(Row {
+                identity: identity.clone(),
+                bound: true,
+            }),
+            Some(Err(refusal)) => Err(refusal.to_core_error(key)),
+            None => Ok(Row {
+                identity: self.host_row(key),
+                bound: false,
+            }),
         }
     }
 
-    /// The resolved structural slot identity recorded for `key` at
-    /// activation, or [`SlotIdentity::Unbound`] when the key resolved no
-    /// credential slots (the historical single-row-per-`(key, scope)`
-    /// behaviour).
-    fn slot_identity_for(&self, key: &ResourceKey) -> SlotIdentity {
+    /// The row of `key` the host registered: the resolved structural slot
+    /// identity recorded for it at activation, or [`SlotIdentity::Unbound`] when
+    /// the key resolved no credential slots (the historical
+    /// single-row-per-`(key, scope)` behaviour).
+    fn host_row(&self, key: &ResourceKey) -> SlotIdentity {
         self.slot_identities
             .get(key)
             .cloned()
@@ -154,35 +184,45 @@ impl EngineResourceAccessor {
         ResourceContext::minimal(self.scope.clone(), self.cancel.clone())
     }
 
-    fn map_err(_key: &ResourceKey, err: nebula_resource::Error) -> CoreError {
-        err.to_core_error()
-    }
-
-    /// The resource handle of `key` under the accessor's effect authority.
+    /// The resource handle of `row` under the accessor's effect authority.
     fn handle(
         &self,
         key: &ResourceKey,
+        row: &Row,
     ) -> Result<Box<dyn Any + Send + Sync>, nebula_resource::Error> {
         let options = match self.deadline {
             Some(deadline) => AcquireOptions::default().with_deadline(deadline),
             None => AcquireOptions::default(),
         };
         let ctx = self.resource_ctx();
-        let identity = self.slot_identity_for(key);
+        let identity = &row.identity;
         match &self.effects {
             HandleEffects::Journaled(journal) => self.manager.handle_any_journaled(
                 key,
                 &ctx,
                 &options,
-                &identity,
+                identity,
                 Arc::clone(journal),
             ),
             HandleEffects::ReadOnly(Some(detail)) => self
                 .manager
-                .handle_any_read_only_because(key, &ctx, &options, &identity, detail),
+                .handle_any_read_only_because(key, &ctx, &options, identity, detail),
             HandleEffects::ReadOnly(None) => self
                 .manager
-                .handle_any_read_only(key, &ctx, &options, &identity),
+                .handle_any_read_only(key, &ctx, &options, identity),
+        }
+    }
+
+    /// [`handle`](Self::handle), or `None` when the host has no such row.
+    fn try_handle(
+        &self,
+        key: &ResourceKey,
+        row: &Row,
+    ) -> Result<Option<Box<dyn Any + Send + Sync>>, CoreError> {
+        match self.handle(key, row) {
+            Ok(handle) => Ok(Some(handle)),
+            Err(error) if !row.bound && matches!(error.kind(), ErrorKind::NotFound) => Ok(None),
+            Err(error) => Err(error.to_core_error()),
         }
     }
 }
@@ -202,32 +242,42 @@ impl fmt::Debug for EngineResourceAccessor {
 
 impl ResourceAccessor for EngineResourceAccessor {
     fn has(&self, key: &ResourceKey) -> bool {
-        !self.refused.contains_key(key)
-            && self.manager.has_registered_for_scope_identity(
-                key,
-                &self.scope,
-                &self.slot_identity_for(key),
-            )
+        self.row_of_kind(key).is_ok_and(|row| {
+            self.manager
+                .has_registered_for_scope_identity(key, &self.scope, &row.identity)
+        })
     }
 
     fn resource_handle_any(
         &self,
         key: &ResourceKey,
     ) -> Result<Box<dyn Any + Send + Sync>, CoreError> {
-        self.check_refused(key)?;
-        self.handle(key).map_err(|e| Self::map_err(key, e))
+        self.handle(key, &self.row_of_kind(key)?)
+            .map_err(|error| error.to_core_error())
     }
 
     fn try_resource_handle_any(
         &self,
         key: &ResourceKey,
     ) -> Result<Option<Box<dyn Any + Send + Sync>>, CoreError> {
-        self.check_refused(key)?;
-        match self.handle(key) {
-            Ok(row) => Ok(Some(row)),
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound) => Ok(None),
-            Err(error) => Err(Self::map_err(key, error)),
-        }
+        self.try_handle(key, &self.row_of_kind(key)?)
+    }
+
+    fn resource_slot_any(
+        &self,
+        slot: &str,
+        key: &ResourceKey,
+    ) -> Result<Box<dyn Any + Send + Sync>, CoreError> {
+        self.handle(key, &self.row_of_slot(slot, key)?)
+            .map_err(|error| error.to_core_error())
+    }
+
+    fn try_resource_slot_any(
+        &self,
+        slot: &str,
+        key: &ResourceKey,
+    ) -> Result<Option<Box<dyn Any + Send + Sync>>, CoreError> {
+        self.try_handle(key, &self.row_of_slot(slot, key)?)
     }
 }
 
@@ -261,6 +311,7 @@ mod tests {
         },
     };
 
+    use nebula_core::ResourceId;
     use nebula_resource::{
         Manager, RegistrationSpec, Resident, ResidentConfig, ResourceContext, ScopeLevel,
         SlotIdentity,
@@ -270,6 +321,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::resource::BoundRow;
 
     #[derive(Debug, Clone)]
     struct AccError(String);
@@ -395,26 +447,34 @@ mod tests {
     #[tokio::test]
     async fn a_refused_kind_is_never_absent_nor_served_by_another_row() {
         let manager = Arc::new(Manager::new());
-        manager
-            .register(RegistrationSpec {
-                resource: AccResource,
-                config: AccConfig,
-                scope: ScopeLevel::Global,
-                slot_identity: SlotIdentity::Unbound,
-                topology: Resident::<AccResource>::new(ResidentConfig::default()),
-                recovery_gate: None,
-                rate_limit: None,
-            })
-            .expect("register");
+        register_acc(&manager, SlotIdentity::Unbound, None);
         let key = nebula_resource::key_of::<AccResource>();
         assert!(make_accessor(Arc::clone(&manager)).has(&key));
 
-        let refused = HashMap::from([(key.clone(), RowRefusal::several_rows())]);
-        let accessor = make_accessor(manager).with_refused_rows(refused);
+        let mut two = SlotRows::default();
+        for slot in ["source", "target"] {
+            let row = BoundRow::Refused(RowRefusal::no_activator());
+            two.bind(slot, key.clone(), ResourceId::new(), row);
+        }
+        let accessor = make_accessor(manager).with_node_rows(Arc::new(two));
         assert!(!accessor.has(&key));
-        for error in [
-            accessor.resource_handle_any(&key).err(),
-            accessor.try_resource_handle_any(&key).err(),
+        for (error, why) in [
+            (
+                accessor.resource_handle_any(&key).err(),
+                "several stored resources",
+            ),
+            (
+                accessor.try_resource_handle_any(&key).err(),
+                "several stored resources",
+            ),
+            (
+                accessor.resource_slot_any("source", &key).err(),
+                "slot `source`: this engine is not configured",
+            ),
+            (
+                accessor.try_resource_slot_any("target", &key).err(),
+                "slot `target`: this engine is not configured",
+            ),
         ] {
             let Some(CoreError::ResourceUnavailable {
                 detail, retryable, ..
@@ -422,8 +482,110 @@ mod tests {
             else {
                 panic!("expected the refusal, got {error:?}");
             };
-            assert!(detail.contains("several stored resources"), "{detail}");
+            assert!(detail.contains(why), "{detail}");
             assert!(!retryable);
+        }
+    }
+
+    /// The identity of a stored row, as its activation registers it.
+    fn stored(row: ResourceId) -> SlotIdentity {
+        SlotIdentity::from_row_bindings(Some(&row.to_string()), std::iter::empty())
+    }
+
+    /// Two slots of one node bind two rows of one kind, and each gets its own.
+    /// A slot nothing is bound to gets neither, but the host's own row if there
+    /// is one.
+    #[tokio::test]
+    async fn each_slot_is_served_by_the_row_it_binds() {
+        let manager = Arc::new(Manager::new());
+        let key = nebula_resource::key_of::<AccResource>();
+        let rows = [ResourceId::new(), ResourceId::new()];
+        let mut bound = SlotRows::default();
+        for (slot, row) in ["source", "target"].into_iter().zip(rows) {
+            register_acc(&manager, stored(row), None);
+            bound.bind(slot, key.clone(), row, BoundRow::Registered(stored(row)));
+        }
+        let accessor = make_accessor(Arc::clone(&manager)).with_node_rows(Arc::new(bound));
+
+        let row_of = |slot| {
+            *accessor
+                .resource_slot_any(slot, &key)
+                .expect("the slot is bound")
+                .downcast::<ResourceHandle<AccResource>>()
+                .expect("a handle")
+        };
+        // Each row has an instance of its own.
+        row_of("target").submit(Count).await.expect("counted");
+        assert_eq!(row_of("target").submit(Read).await.expect("read"), 43);
+        assert_eq!(row_of("source").submit(Read).await.expect("read"), 42);
+
+        assert!(
+            accessor
+                .try_resource_slot_any("cache", &key)
+                .expect("nothing failed")
+                .is_none(),
+            "a row of another slot does not stand in"
+        );
+        assert!(accessor.resource_slot_any("cache", &key).is_err());
+        register_acc(&manager, SlotIdentity::Unbound, None);
+        assert!(accessor.resource_slot_any("cache", &key).is_ok());
+    }
+
+    /// One row in two slots of a node is still the one a lookup by kind means.
+    #[tokio::test]
+    async fn a_row_in_two_slots_answers_for_its_kind() {
+        let manager = Arc::new(Manager::new());
+        let key = nebula_resource::key_of::<AccResource>();
+        let row = ResourceId::new();
+        register_acc(&manager, stored(row), None);
+        let mut bound = SlotRows::default();
+        for slot in ["source", "target"] {
+            bound.bind(slot, key.clone(), row, BoundRow::Registered(stored(row)));
+        }
+        let accessor = make_accessor(manager).with_node_rows(Arc::new(bound));
+        assert!(accessor.has(&key));
+        assert!(accessor.resource_handle_any(&key).is_ok());
+    }
+
+    /// The factory asks for another provider than the slot declares: refused,
+    /// not served by a host's row of that provider.
+    #[tokio::test]
+    async fn a_slot_bound_to_another_kind_is_refused() {
+        let manager = Arc::new(Manager::new());
+        register_acc(&manager, SlotIdentity::Unbound, None);
+        let row = ResourceId::new();
+        let mut bound = SlotRows::default();
+        let other = ResourceKey::new("test.other").expect("key");
+        bound.bind("db", other, row, BoundRow::Registered(stored(row)));
+        let accessor = make_accessor(manager).with_node_rows(Arc::new(bound));
+
+        let key = nebula_resource::key_of::<AccResource>();
+        let error = accessor
+            .try_resource_slot_any("db", &key)
+            .expect_err("another kind is bound");
+        assert!(error.to_string().contains("slot `db`"), "{error}");
+        assert!(error.to_string().contains("another kind"), "{error}");
+    }
+
+    /// A row the node binds and that is gone is an error, also for an action
+    /// that can do without a resource: it was configured.
+    #[tokio::test]
+    async fn a_bound_row_that_is_gone_is_not_absent() {
+        let row = ResourceId::new();
+        let key = nebula_resource::key_of::<AccResource>();
+        let mut bound = SlotRows::default();
+        bound.bind("db", key.clone(), row, BoundRow::Registered(stored(row)));
+        let accessor = make_accessor(Arc::new(Manager::new())).with_node_rows(Arc::new(bound));
+
+        assert!(!accessor.has(&key));
+        for gone in [
+            accessor.try_resource_slot_any("db", &key).err(),
+            accessor.try_resource_handle_any(&key).err(),
+        ] {
+            assert!(
+                matches!(gone, Some(CoreError::ResourceNotFound { .. })),
+                "{gone:?}"
+            );
         }
     }
 
@@ -528,6 +690,23 @@ mod tests {
         async fn run(self, cx: &mut OperationCx<'_, AccResource>) -> Result<u64, OperationError> {
             cx.call(Cost::ONE, async |value, ()| {
                 Ok(value.load(Ordering::Relaxed))
+            })
+            .await
+        }
+    }
+
+    /// Counts the instance's value up, in a unit a read-only handle takes.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Count;
+
+    impl Operation<AccResource> for Count {
+        type Output = u64;
+        const KEY: &'static str = "acc.count";
+        const EFFECT: Effect = Effect::Read;
+
+        async fn run(self, cx: &mut OperationCx<'_, AccResource>) -> Result<u64, OperationError> {
+            cx.call(Cost::ONE, async |value, ()| {
+                Ok(value.fetch_add(1, Ordering::Relaxed))
             })
             .await
         }

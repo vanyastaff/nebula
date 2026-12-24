@@ -65,7 +65,7 @@ use crate::{
     error::EngineError,
     event::{ExecutionEvent, NodeFailedDetails},
     resolver::ParamResolver,
-    resource::{BoundRow, NodeResourceRows, ResourceActivatorRegistry, RowRefusal},
+    resource::{BoundRow, NodeResourceRows, ResourceActivatorRegistry, RowRefusal, SlotRows},
     result::ExecutionResult,
     runtime::ActionRuntime,
 };
@@ -1214,13 +1214,11 @@ impl WorkflowEngine {
     }
 
     /// Activate every stored resource `manifest` binds and remember, per
-    /// node, which registry row each of its resource kinds resolves to.
+    /// node, which registry row each of its resource slots resolves to.
     ///
     /// A row that fails to activate does not fail the turn: the node that asks
-    /// for it gets the reason, and other rows and other nodes proceed. A node
-    /// that binds two different rows of one kind cannot be served by a lookup
-    /// by kind, so that kind is refused for the node rather than silently
-    /// picking one row.
+    /// for it gets the reason, and other rows, other slots and other nodes
+    /// proceed.
     async fn activate_bound_resources(
         &self,
         execution_id: ExecutionId,
@@ -1256,13 +1254,7 @@ impl WorkflowEngine {
         };
         let refused: HashSet<&NodeKey> = nodes
             .iter()
-            .filter(|node| {
-                rows.get(*node).is_some_and(|kinds| {
-                    kinds.values().any(
-                        |row| matches!(row, BoundRow::Refused(refusal) if refusal.is_retryable()),
-                    )
-                })
-            })
+            .filter(|node| rows.get(*node).is_some_and(|slots| slots.may_recover()))
             .collect();
         let manifest = self
             .credential_bindings_by_execution
@@ -1287,7 +1279,7 @@ impl WorkflowEngine {
     }
 
     /// Activates the stored rows `manifest` binds to the nodes `wanted`
-    /// selects, and says what each of their resource kinds resolves to.
+    /// selects, and says what each of their resource slots resolves to.
     async fn resolve_bound_rows(
         &self,
         execution_id: ExecutionId,
@@ -1306,14 +1298,28 @@ impl WorkflowEngine {
                         resource_id,
                         contract,
                     },
-                ) if wanted(node) => Some((node.clone(), *resource_id, contract.key().clone())),
+                ) if wanted(node) => Some((node, entry.slot_key(), *resource_id, contract.key())),
                 _ => None,
             })
             .collect();
-        let mut rows = NodeResourceRows::new();
         if bound.is_empty() {
-            return rows;
+            return NodeResourceRows::new();
         }
+        let resolved = |row_of: &dyn Fn(nebula_core::ResourceId) -> BoundRow| {
+            let mut nodes: HashMap<&NodeKey, SlotRows> = HashMap::new();
+            for (node, slot, resource_id, kind) in &bound {
+                nodes.entry(*node).or_default().bind(
+                    slot,
+                    (*kind).clone(),
+                    *resource_id,
+                    row_of(*resource_id),
+                );
+            }
+            nodes
+                .into_iter()
+                .map(|(node, slots)| (node.clone(), Arc::new(slots)))
+                .collect()
+        };
         let (Some(activator), Some(manager)) = (&self.stored_resources, &self.resource_manager)
         else {
             tracing::warn!(
@@ -1322,12 +1328,7 @@ impl WorkflowEngine {
                 bound_resources = bound.len(),
                 "execution binds stored resources but no activator/manager is configured"
             );
-            for (node, _, key) in bound {
-                rows.entry(node)
-                    .or_default()
-                    .insert(key, BoundRow::Refused(RowRefusal::no_activator()));
-            }
-            return rows;
+            return resolved(&|_| BoundRow::Refused(RowRefusal::no_activator()));
         };
         let context = crate::resource::ActivationContext {
             registrars: &self.resource_registrars,
@@ -1339,7 +1340,7 @@ impl WorkflowEngine {
         };
         let mut distinct: Vec<(nebula_core::ResourceId, ResourceKey)> = bound
             .iter()
-            .map(|(_, resource_id, key)| (*resource_id, key.clone()))
+            .map(|(_, _, resource_id, key)| (*resource_id, (*key).clone()))
             .collect();
         distinct.sort_unstable_by_key(|(resource_id, _)| *resource_id);
         distinct.dedup_by(|left, right| left.0 == right.0);
@@ -1382,32 +1383,14 @@ impl WorkflowEngine {
             activated.insert(resource_id, row);
         }
 
-        let mut kinds: HashMap<(NodeKey, ResourceKey), HashSet<nebula_core::ResourceId>> =
-            HashMap::new();
-        for (node, resource_id, key) in bound {
-            kinds.entry((node, key)).or_default().insert(resource_id);
-        }
-        for ((node, key), resource_ids) in kinds {
-            let mut resource_ids = resource_ids.into_iter();
-            let row = if let (Some(resource_id), None) = (resource_ids.next(), resource_ids.next())
-            {
-                activated.get(&resource_id).cloned()
-            } else {
-                tracing::warn!(
-                    target: "nebula_engine::resource_activation",
-                    %execution_id,
-                    node = %node,
-                    resource_key = %key,
-                    "node binds several stored resources of one kind; lookup by kind refused"
-                );
-                Some(BoundRow::Refused(RowRefusal::several_rows()))
-            };
-            // Every distinct row was activated above, so `None` cannot happen;
-            // it would refuse, never fall through to another row of the kind.
-            let row = row.unwrap_or(BoundRow::Refused(RowRefusal::no_activator()));
-            rows.entry(node).or_default().insert(key, row);
-        }
-        rows
+        // Every distinct row was activated above, so none is missing here; one
+        // that were would be refused, never served by another row of the kind.
+        resolved(&|resource_id| {
+            activated
+                .get(&resource_id)
+                .cloned()
+                .unwrap_or(BoundRow::Refused(RowRefusal::no_activator()))
+        })
     }
 
     /// Current status of every stored resource row this engine has
@@ -4316,10 +4299,7 @@ fn durable_error_envelope(error: &EngineError) -> ErrorEnvelope {
 
 /// [`durable_error_envelope`] for a node whose stored resources resolved to
 /// `rows`.
-fn durable_error_envelope_for(
-    error: &EngineError,
-    rows: Option<&HashMap<ResourceKey, BoundRow>>,
-) -> ErrorEnvelope {
+fn durable_error_envelope_for(error: &EngineError, rows: Option<&SlotRows>) -> ErrorEnvelope {
     // `source_codes` names what a credential slot or a resource failed the action with, and
     // nothing else. `EngineError::Action` and
     // `EngineError::Execution` do delegate `Classify::code` straight to their

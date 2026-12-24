@@ -63,6 +63,47 @@ pub trait ResourceAccessor: Send + Sync {
     ) -> Result<Option<Box<dyn std::any::Any + Send + Sync>>, crate::CoreError> {
         Ok(None)
     }
+
+    /// The managed row facade of the resource bound to the caller's `slot`,
+    /// whose provider is `key`.
+    ///
+    /// A node may bind two resources of one kind, so only the slot says which
+    /// one is meant. An implementation that knows the caller's bindings answers
+    /// by them; one that knows rows by kind only keeps the default, which asks
+    /// for `key`. A wrapper has to forward this method: left out, a lookup by
+    /// kind answers instead.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the implementation's lookup refuses.
+    fn resource_slot_any(
+        &self,
+        slot: &str,
+        key: &crate::ResourceKey,
+    ) -> Result<Box<dyn std::any::Any + Send + Sync>, crate::CoreError> {
+        let _ = slot;
+        self.resource_handle_any(key)
+    }
+
+    /// Tries to resolve the managed row facade of the resource bound to the
+    /// caller's `slot`, whose provider is `key`.
+    ///
+    /// `Ok(None)` means that the slot has no resource. A resource bound to
+    /// another slot of the caller is never the answer. Everything else is as in
+    /// [`try_resource_handle_any`](Self::try_resource_handle_any), which is
+    /// what the default asks.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the implementation's lookup refuses.
+    fn try_resource_slot_any(
+        &self,
+        slot: &str,
+        key: &crate::ResourceKey,
+    ) -> Result<Option<Box<dyn std::any::Any + Send + Sync>>, crate::CoreError> {
+        let _ = slot;
+        self.try_resource_handle_any(key)
+    }
 }
 
 /// Dyn-safe credential accessor. Impl in nebula-engine.

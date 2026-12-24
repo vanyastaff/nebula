@@ -163,9 +163,9 @@ Dev: `nebula-credential-macros`, `nebula-expression`, `trybuild`, `insta`, `rste
   Per-slot rotation FAN-OUT теперь во владении `nebula-resource` (`credential_fanout/`, ex-engine) — action только
   потребляет уже-резолвленный/уже-ротированный guard, не участвует в fan-out-механике.
 - **Bind-population seam (M12.4).** `FromWorkflowNode::from_workflow_node` — **то самое место**, где slot-bindings
-  резолвятся: derive читает `node.resource_binding(slot)` / `node.credential_binding(slot)` (fallback на
-  provider contract key для resource-слота), зовёт `ctx.resource_handle_by_id::<R>` / `ctx.credential_by_slot::<C>`,
-  собирает `Self`. Это consumer-конец producer-gap'а bind-population — `slot_bindings` отделены от `parameters`,
+  резолвятся: derive зовёт `ctx.resource_handle_by_slot::<R>(slot)` / `ctx.credential_by_slot::<C>(slot)` и собирает `Self`;
+  поэтому узел может держать два ресурса одного вида. Без durable-хранилища привязок слотов нет, и узел сам называет
+  ресурс ключом его типа (`node.resource_binding(slot)` и `ctx.resource_handle_by_id::<R>`). Это consumer-конец producer-gap'а bind-population — `slot_bindings` отделены от `parameters`,
   привязка к конкретному `CredentialId`/resource-id идёт через ADR-0042 hybrid-механизм (default=slot key,
   override через `node.slot_bindings`). Values-only persistence: схема приходит из зарегистрированных типов
   (`HasSchema` → `nebula-metadata` → API catalog), не из inline-значений.

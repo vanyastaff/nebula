@@ -735,6 +735,19 @@ impl LayeredResourceAccessor {
     pub fn global_only(global: Arc<dyn ResourceAccessor>) -> Self {
         Self::new(Arc::new(EmptyScopedResourceMap), global)
     }
+
+    /// A key a branch scope holds is served by that scope's payload, which
+    /// is no managed row: fail closed rather than bypass the closest scope
+    /// for a global row.
+    fn check_unscoped(&self, key: &ResourceKey) -> Result<(), CoreError> {
+        if self.scoped.has_in_ancestors(key) {
+            return Err(CoreError::scope_violation(
+                format!("managed row of {key}"),
+                "a branch-scoped resource payload, which serves no managed rows",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for LayeredResourceAccessor {
@@ -751,16 +764,8 @@ impl ResourceAccessor for LayeredResourceAccessor {
         self.scoped.has_in_ancestors(key) || self.global.has(key)
     }
 
-    /// A key a branch scope holds is served by that scope's payload, which
-    /// is no managed row: fail closed rather than bypass the closest scope
-    /// for a global row. Otherwise forwards to the global accessor.
     fn resource_handle_any(&self, key: &ResourceKey) -> Result<ScopedLookup, CoreError> {
-        if self.scoped.has_in_ancestors(key) {
-            return Err(CoreError::scope_violation(
-                format!("managed row of {key}"),
-                "a branch-scoped resource payload, which serves no managed rows",
-            ));
-        }
+        self.check_unscoped(key)?;
         self.global.resource_handle_any(key)
     }
 
@@ -768,13 +773,22 @@ impl ResourceAccessor for LayeredResourceAccessor {
         &self,
         key: &ResourceKey,
     ) -> Result<Option<ScopedLookup>, CoreError> {
-        if self.scoped.has_in_ancestors(key) {
-            return Err(CoreError::scope_violation(
-                format!("managed row of {key}"),
-                "a branch-scoped resource payload, which serves no managed rows",
-            ));
-        }
+        self.check_unscoped(key)?;
         self.global.try_resource_handle_any(key)
+    }
+
+    fn resource_slot_any(&self, slot: &str, key: &ResourceKey) -> Result<ScopedLookup, CoreError> {
+        self.check_unscoped(key)?;
+        self.global.resource_slot_any(slot, key)
+    }
+
+    fn try_resource_slot_any(
+        &self,
+        slot: &str,
+        key: &ResourceKey,
+    ) -> Result<Option<ScopedLookup>, CoreError> {
+        self.check_unscoped(key)?;
+        self.global.try_resource_slot_any(slot, key)
     }
 }
 

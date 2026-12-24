@@ -6917,11 +6917,11 @@ fn resource_binding(
     .unwrap()
 }
 
-/// The manifest names exact stored rows per node. Each bound row is
-/// activated and resolves, for its node only, to that row's registry
-/// identity; a row that fails to activate and a node that binds two rows of
-/// one kind are refused with their reason instead of failing the turn or
-/// guessing.
+/// The manifest names exact stored rows per slot of a node. Each bound row is
+/// activated and resolves, for its slot only, to that row's registry identity,
+/// also when another slot of the node binds a row of the same kind. A row that
+/// fails to activate is refused with its reason instead of failing the turn, and
+/// so is a lookup by a kind the node binds two rows of, instead of guessing.
 #[tokio::test]
 async fn bound_stored_resources_resolve_per_node_and_fail_closed() {
     let store = Arc::new(nebula_storage::inmem::InMemoryResourceStore::new());
@@ -6961,32 +6961,47 @@ async fn bound_stored_resources_resolve_per_node_and_fail_closed() {
         .map(|rows| Arc::clone(rows.value()))
         .expect("rows recorded for the execution");
     let plain = ResourceKey::new("activation.plain").unwrap();
+    let row = |resource_id: nebula_core::ResourceId| {
+        nebula_resource::SlotIdentity::from_row_bindings(
+            Some(&resource_id.to_string()),
+            std::iter::empty(),
+        )
+    };
+    assert_eq!(rows[&reader].of_kind(&plain), Some(Ok(&row(first))));
+    assert_eq!(rows[&reader].of_slot("db", &plain), Some(Ok(&row(first))));
     assert_eq!(
-        rows.get(&reader).and_then(|keys| keys.get(&plain)),
-        Some(&BoundRow::Registered(
-            nebula_resource::SlotIdentity::from_row_bindings(
-                Some(&first.to_string()),
-                std::iter::empty(),
-            )
-        )),
+        rows[&copier].of_slot("source", &plain),
+        Some(Ok(&row(first)))
     );
-    // Refused kinds are recorded, never left out: left out, the node would
-    // fall back to any unbound row of the kind.
     assert_eq!(
-        rows.get(&copier).and_then(|keys| keys.get(&plain)),
-        Some(&BoundRow::Refused(RowRefusal::several_rows())),
+        rows[&copier].of_slot("target", &plain),
+        Some(Ok(&row(second))),
+        "each slot gets the row it binds"
+    );
+    // Refused slots and kinds are recorded, never left out: left out, the node
+    // would fall back to any unbound row of the kind.
+    assert_eq!(
+        rows[&copier].of_kind(&plain),
+        Some(Err(RowRefusal::several_rows())),
         "two rows of one kind on one node must not resolve by key"
     );
     let unknown = ResourceKey::new("activation.unknown").unwrap();
-    let Some(BoundRow::Refused(refusal)) = rows.get(&orphan).and_then(|keys| keys.get(&unknown))
-    else {
+    let why = "resource kind `activation.unknown` is not in the resource allowlist";
+    let Some(Err(refusal)) = rows[&orphan].of_kind(&unknown) else {
         panic!("a row that failed to activate resolves no row of its kind");
     };
     assert_eq!(
         refusal.to_core_error(&unknown).to_string(),
-        "resource unavailable: activation.unknown: resource kind `activation.unknown` is not in \
-         the resource allowlist",
+        format!("resource unavailable: activation.unknown: {why}"),
         "the action is told why, not that nothing is registered"
+    );
+    let Some(Err(refusal)) = rows[&orphan].of_slot("db", &unknown) else {
+        panic!("a row that failed to activate serves no slot");
+    };
+    assert_eq!(
+        refusal.to_core_error(&unknown).to_string(),
+        format!("resource unavailable: activation.unknown: slot `db`: {why}"),
+        "of two resources of one kind the action is told which one failed"
     );
     assert!(!refusal.is_retryable(), "asking again changes nothing");
 
@@ -7096,10 +7111,10 @@ async fn a_retry_activates_a_refused_row_again() {
         engine
             .resource_rows_by_execution
             .get(&execution_id)
-            .and_then(|rows| rows.get(node)?.get(&plain).cloned())
+            .and_then(|rows| Some(rows.get(node)?.of_kind(&plain)?.cloned()))
             .expect("the kind is always answered")
     };
-    let BoundRow::Refused(refusal) = resolved(&reader) else {
+    let Err(refusal) = resolved(&reader) else {
         panic!("the store was down");
     };
     assert!(refusal.is_retryable());
@@ -7114,9 +7129,9 @@ async fn a_retry_activates_a_refused_row_again() {
     engine
         .reactivate_refused_rows(execution_id, &scope, &nodes, &cancel)
         .await;
-    assert!(matches!(resolved(&reader), BoundRow::Registered(_)));
+    assert!(resolved(&reader).is_ok());
     assert!(
-        matches!(resolved(&writer), BoundRow::Refused(refusal) if refusal.is_retryable()),
+        matches!(resolved(&writer), Err(refusal) if refusal.is_retryable()),
         "only the node being retried is looked at"
     );
 
@@ -7125,7 +7140,7 @@ async fn a_retry_activates_a_refused_row_again() {
     engine
         .reactivate_refused_rows(execution_id, &scope, &nodes, &cancel)
         .await;
-    assert!(matches!(resolved(&writer), BoundRow::Refused(refusal) if !refusal.is_retryable()));
+    assert!(matches!(resolved(&writer), Err(refusal) if !refusal.is_retryable()));
     let reads = store.reads.load(Ordering::SeqCst);
     engine
         .reactivate_refused_rows(execution_id, &scope, &[reader, writer], &cancel)
@@ -7322,6 +7337,159 @@ async fn a_node_learns_why_and_its_retry_gets_the_resource() {
     assert!(
         shown.contains("activation.plain: resource storage read failed")
             && !shown.contains("db.internal"),
+        "{shown}"
+    );
+}
+
+/// Counts the value of a stored row up and says what it was.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CountUp;
+
+impl nebula_resource::call::Operation<crate::resource::activation::tests::Plain> for CountUp {
+    type Output = u64;
+    const KEY: &'static str = "plain.count_up";
+    const EFFECT: nebula_resource::call::Effect = nebula_resource::call::Effect::Read;
+
+    async fn run(
+        self,
+        cx: &mut nebula_resource::call::OperationCx<'_, crate::resource::activation::tests::Plain>,
+    ) -> Result<u64, nebula_resource::call::OperationError> {
+        cx.call(nebula_resource::call::Cost::ONE, async |value, ()| {
+            Ok(value.fetch_add(1, Ordering::Relaxed))
+        })
+        .await
+    }
+}
+
+/// Copies between two stored resources of one kind.
+#[derive(nebula_action::Action)]
+#[action(
+    key = "copy_stored",
+    name = "Copy",
+    description = "copies between two stored rows",
+    input = serde_json::Value,
+    output = serde_json::Value,
+    read_only
+)]
+struct CopyStored {
+    #[resource]
+    source: nebula_resource::call::ResourceHandle<crate::resource::activation::tests::Plain>,
+    #[resource]
+    target: nebula_resource::call::ResourceHandle<crate::resource::activation::tests::Plain>,
+    #[resource]
+    log: Option<nebula_resource::call::ResourceHandle<crate::resource::activation::tests::Plain>>,
+}
+
+impl StatelessAction for CopyStored {
+    async fn execute(
+        &self,
+        _input: Self::Input,
+        _ctx: &(impl nebula_action::ActionContext + ?Sized),
+    ) -> Result<ActionResult<Self::Output>, ActionError> {
+        Ok(ActionResult::success(serde_json::json!({
+            "source": self.source.submit(CountUp).await?,
+            "target": [
+                self.target.submit(CountUp).await?,
+                self.target.submit(CountUp).await?,
+            ],
+            "source_again": self.source.submit(CountUp).await?,
+            "log": self.log.is_some(),
+        })))
+    }
+}
+
+/// A node that binds two stored resources of one kind gets both, each in its
+/// slot, and nothing in a slot it leaves empty. When one of them cannot be had,
+/// the node's record says which.
+#[tokio::test]
+async fn a_node_holds_two_stored_resources_of_one_kind() {
+    let inner = Arc::new(nebula_storage::inmem::InMemoryResourceStore::new());
+    let scope = Scope::new(
+        nebula_core::WorkspaceId::new().to_string(),
+        nebula_core::OrgId::new().to_string(),
+    );
+    let first = store_plain_row(&inner, &scope, "activation.plain").await;
+    let second = store_plain_row(&inner, &scope, "activation.plain").await;
+    let bind = node_key!("bind");
+    let copy = node_key!("copy");
+    let run = async |target: nebula_core::ResourceId| {
+        let shared = SharedProbe::default();
+        let registry = Arc::new(ActionRegistry::new());
+        registry
+            .register_stateless_instance(BindStoredHandler(Arc::clone(&shared)))
+            .expect("valid test catalog definition");
+        registry
+            .register_stateless_factory::<CopyStored>()
+            .expect("valid test catalog definition");
+        let store = Arc::new(OutageResourceStore {
+            inner: Arc::clone(&inner),
+            down: std::sync::atomic::AtomicBool::new(false),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let (engine, _) = make_engine(registry);
+        let engine = engine
+            .with_resource_manager(Arc::new(nebula_resource::Manager::new()))
+            .with_resource_registrars(crate::resource::activation::tests::registrars())
+            .with_stored_resources(crate::resource::StoredResourceActivator::new(
+                Arc::clone(&store) as Arc<dyn nebula_storage_port::store::ResourceStore>,
+            ));
+        let manifest = nebula_execution::ExecutionBindingManifestV2::new([
+            resource_binding(&copy, "source", first, "activation.plain"),
+            resource_binding(&copy, "target", target, "activation.plain"),
+        ])
+        .unwrap();
+        let probe = shared.get_or_init(|| RetryProbe {
+            engine,
+            store,
+            scope: scope.clone(),
+            manifest,
+            kind: ResourceKey::new("activation.plain").unwrap(),
+            refusals: std::sync::Mutex::default(),
+        });
+        let workflow = make_workflow(
+            vec![
+                NodeDefinition::new(bind.clone(), "bind", "core", "bind_stored").unwrap(),
+                NodeDefinition::new(copy.clone(), "copy", "core", "copy_stored").unwrap(),
+            ],
+            vec![Connection::new(bind.clone(), copy.clone())],
+        );
+        probe
+            .engine
+            .execute_workflow_with_acquire_scope(
+                &scope,
+                &workflow,
+                serde_json::json!({}),
+                ExecutionBudget::default(),
+                Some(resource_acquire_scope_for(&scope)),
+            )
+            .await
+            .expect("the workflow runs")
+    };
+
+    let result = run(second).await;
+    assert!(result.is_success(), "{result:?}");
+    assert_eq!(
+        result.node_output(&copy).expect("an output"),
+        &serde_json::json!({
+            "source": 1,
+            "target": [1, 2],
+            "source_again": 2,
+            "log": false,
+        }),
+        "each row counts for itself"
+    );
+
+    let result = run(first).await;
+    assert!(result.is_success(), "one row in both slots: {result:?}");
+    assert_eq!(
+        result.node_output(&copy).expect("an output")["target"],
+        serde_json::json!([2, 3])
+    );
+
+    let result = run(nebula_core::ResourceId::new()).await;
+    let shown = result.node_errors.get(&copy).expect("the node failed");
+    assert!(
+        shown.contains("activation.plain: slot `target`: "),
         "{shown}"
     );
 }
@@ -7667,8 +7835,8 @@ async fn unwired_activation_refuses_stored_bindings() {
         .expect("rows recorded even without an activator");
     let plain = ResourceKey::new("activation.plain").unwrap();
     assert_eq!(
-        rows.get(&reader).and_then(|keys| keys.get(&plain)),
-        Some(&BoundRow::Refused(RowRefusal::no_activator()))
+        rows[&reader].of_kind(&plain),
+        Some(Err(RowRefusal::no_activator()))
     );
 }
 
