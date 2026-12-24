@@ -1308,6 +1308,7 @@ pub trait Topology<R: Provider>: Send + Sync + 'static {
 exported as nebula_sdk::integration::resource::PoolProvider
 exported as nebula_sdk::prelude::PoolProvider
 pub trait PoolProvider: Provider {
+    fn pool_defaults() -> config::Config { .. }
     fn is_broken(&self, _instance: &Self::Instance) -> BrokenCheck { .. }
     fn recycle(&self, _instance: &Self::Instance, _metrics: &InstanceMetrics) -> impl Future<Output = Result<RecycleDecision, crate::Error>> + Send { .. }
     fn prepare(&self, _instance: &Self::Instance, _ctx: &ResourceContext) -> impl Future<Output = Result<(), crate::Error>> + Send { .. }

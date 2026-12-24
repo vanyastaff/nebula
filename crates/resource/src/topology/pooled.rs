@@ -91,6 +91,18 @@ impl InstanceMetrics {
 /// monomorphically inside [`Pooled<R>`](crate::topology::Pooled), never through
 /// a trait object — do not attempt `Box<dyn PoolProvider<…>>`.
 pub trait PoolProvider: Provider {
+    /// The pool of a row whose operator set nothing, and the base of what an
+    /// operator did set
+    /// ([`PoolSettings`](crate::topology::settings::PoolSettings)).
+    ///
+    /// Override it when the kind knows better than [`config::Config`]'s own
+    /// defaults: a server that drops idle connections wants
+    /// [`test_on_checkout`](config::Config::test_on_checkout).
+    #[must_use]
+    fn pool_defaults() -> config::Config {
+        config::Config::default()
+    }
+
     /// Sync O(1) broken check. Called in the `Drop` path — NO async, NO I/O.
     ///
     /// The default implementation reports all instances as healthy.
@@ -123,6 +135,11 @@ pub trait PoolProvider: Provider {
             Ok(if keep {
                 RecycleDecision::Keep
             } else {
+                tracing::debug!(
+                    resource.key = Self::KEY,
+                    "the default `PoolProvider::recycle` discards an instance that logged in; \
+                     override it to reset the instance and return Keep"
+                );
                 RecycleDecision::Drop
             })
         }

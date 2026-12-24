@@ -50,7 +50,7 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(feature = "runtime-repair-red")]
 use nebula_deployment::worker::build_core_flavor_runtime_for_runtime_repair_red;
-use nebula_deployment::{AddressPolicy, worker::build_core_flavor_runtime};
+use nebula_deployment::{AddressPolicy, ResourceAddresses, worker::build_core_flavor_runtime};
 
 #[derive(Debug)]
 struct UnavailableCredentialResolver {
@@ -866,7 +866,10 @@ async fn send_request(
         stores.revision_inputs(),
         stores
             .resource_fanout_inputs()
-            .with_http_addresses(addresses),
+            .with_resource_addresses(ResourceAddresses {
+                http: addresses,
+                ..ResourceAddresses::default()
+            }),
     )
     .expect("worker composes");
     let runtime = builder

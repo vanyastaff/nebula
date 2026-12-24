@@ -140,7 +140,7 @@ pub enum WarmupSetting {
 }
 
 /// Operator settings for a [`Pooled`] topology. Absent fields keep the
-/// [`PoolConfig`] defaults.
+/// defaults of the kind ([`PoolProvider::pool_defaults`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -211,7 +211,16 @@ impl PoolSettings {
     /// a `warmup_interval_ms` that does not match the warmup mode. Size
     /// invariants are checked by [`Pooled::try_new`].
     pub fn into_config(self) -> Result<PoolConfig, Error> {
-        let mut config = PoolConfig::default();
+        self.into_config_over(PoolConfig::default())
+    }
+
+    /// Resolves the settings against `config`, the defaults of one kind
+    /// ([`PoolProvider::pool_defaults`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`into_config`](Self::into_config).
+    pub fn into_config_over(self, mut config: PoolConfig) -> Result<PoolConfig, Error> {
         if let Some(min_size) = self.min_size {
             config.min_size = min_size;
         }
@@ -366,7 +375,10 @@ where
     type Settings = PoolSettings;
 
     fn from_settings(settings: Option<PoolSettings>, fingerprint: u64) -> Result<Self, Error> {
-        Self::try_new(settings.unwrap_or_default().into_config()?, fingerprint)
+        let config = settings
+            .unwrap_or_default()
+            .into_config_over(R::pool_defaults())?;
+        Self::try_new(config, fingerprint)
     }
 }
 

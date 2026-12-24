@@ -473,7 +473,7 @@ pub(crate) async fn run() -> Result<(), WorkerRunError> {
             bundles,
             credential_resolver,
         },
-        resource_fanout.with_http_addresses(config.http_addresses),
+        resource_fanout.with_resource_addresses(config.resource_addresses),
     )?;
 
     let polling = config.control_polling;
@@ -786,7 +786,7 @@ mod tests {
             db_path: "nebula-worker-MUST-NOT-BE-OPENED.db".to_owned(),
             db_max_connections: nebula_worker_bin::config::DEFAULT_DB_MAX_CONNECTIONS,
             control_polling: nebula_worker_bin::config::ControlPollingConfig::default(),
-            http_addresses: nebula_deployment::AddressPolicy::PublicOnly,
+            resource_addresses: nebula_deployment::ResourceAddresses::default(),
             processor_id: [0u8; 16],
         };
 
@@ -810,7 +810,7 @@ mod tests {
             db_path: database_path.to_string_lossy().into_owned(),
             db_max_connections: nebula_worker_bin::config::DEFAULT_DB_MAX_CONNECTIONS,
             control_polling: nebula_worker_bin::config::ControlPollingConfig::default(),
-            http_addresses: nebula_deployment::AddressPolicy::PublicOnly,
+            resource_addresses: nebula_deployment::ResourceAddresses::default(),
             processor_id: [0x24; 16],
         };
         let metrics = nebula_metrics::MetricsRegistry::new();

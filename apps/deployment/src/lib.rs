@@ -8,11 +8,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-mod http_network;
+mod private_network;
 mod release;
 pub mod worker;
 
-pub use http_network::{
-    AddressPolicy, HTTP_PRIVATE_NETWORK_ENV, InvalidHttpPrivateNetwork, http_addresses,
+pub use private_network::{
+    AddressPolicy, HTTP_PRIVATE_NETWORK_ENV, InvalidPrivateNetwork, POSTGRES_PRIVATE_NETWORK_ENV,
+    ResourceAddresses,
 };
 pub use release::{CoreRelease, CoreReleaseError};

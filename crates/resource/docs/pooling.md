@@ -68,6 +68,9 @@ maintenance tick.
 | `maintenance_interval` | `30 s` | Background sweep interval for idle/lifetime eviction. |
 | `max_concurrent_creates` | `3` | Caps concurrent `Provider::create` calls during cold-start / warmup. |
 
+A kind sets its own starting point with `PoolProvider::pool_defaults`; a field
+that an operator leaves out of the row's `topology` keeps what the kind says.
+
 `PoolConfig::default()` is a sensible starting point; tune `min_size` /
 `max_size` / `max_lifetime` against your backend's connection budget and TTL.
 `Pooled::try_new` (the registration-path constructor) rejects
