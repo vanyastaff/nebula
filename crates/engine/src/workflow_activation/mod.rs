@@ -3,7 +3,10 @@
 use std::{fmt, sync::Arc};
 
 use nebula_core::{WorkflowId, WorkflowVersionId, accessor::Clock};
-use nebula_plugin::{FrozenPluginRegistry, PlanCompilationError};
+use nebula_error::{ActivationDiagnostic, ActivationDiagnostics};
+use nebula_plugin::{
+    ExecutablePlanRevision, FrozenPluginRegistry, PlanBindingRequirement, PlanCompilationError,
+};
 use nebula_storage_port::{
     PlanFlavorRevisionIds, Scope, StorageError,
     dto::{WorkflowActivation, WorkflowVersionRecord},
@@ -11,7 +14,10 @@ use nebula_storage_port::{
 };
 use nebula_workflow::WorkflowDefinition;
 
-use crate::PlanFlavorRevisionInstaller;
+use crate::{
+    BindingResolutionError, ExecutionBindingResolver, PlanFlavorRevisionInstaller, UnfilledSlots,
+    binding_resolver::fill_slots,
+};
 
 /// Immutable receipt of an acknowledged or exactly reconciled publication.
 #[derive(Clone)]
@@ -86,6 +92,44 @@ impl fmt::Debug for IndeterminateWorkflowPublication {
     }
 }
 
+/// Everything that has to be repaired before a definition can run: what the
+/// compiler refuses, slots that hold nothing they can run with, or both.
+#[derive(Debug, thiserror::Error)]
+#[error("workflow definition cannot run")]
+pub struct WorkflowFaults {
+    #[source]
+    compilation: Option<PlanCompilationError>,
+    slots: Option<UnfilledSlots>,
+}
+
+impl WorkflowFaults {
+    /// What the compiler refuses.
+    #[must_use]
+    pub const fn compilation(&self) -> Option<&PlanCompilationError> {
+        self.compilation.as_ref()
+    }
+
+    /// The slots that hold nothing they can run with.
+    #[must_use]
+    pub const fn slots(&self) -> Option<&UnfilledSlots> {
+        self.slots.as_ref()
+    }
+}
+
+impl ActivationDiagnostics for WorkflowFaults {
+    fn activation_diagnostics(&self) -> Vec<ActivationDiagnostic> {
+        let refused = self
+            .compilation
+            .iter()
+            .flat_map(PlanCompilationError::diagnostics);
+        let unfilled = self
+            .slots
+            .iter()
+            .flat_map(ActivationDiagnostics::activation_diagnostics);
+        nebula_error::canonical_diagnostics(refused.cloned().chain(unfilled).collect())
+    }
+}
+
 /// Redacted activation failures; storage driver text is never retained.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -99,9 +143,12 @@ pub enum WorkflowActivationError {
     /// The definition identity, serialization, or version progression is invalid.
     #[error("invalid workflow definition")]
     InvalidDefinition,
-    /// Compilation rejected the definition; typed diagnostics remain available.
-    #[error("workflow compilation failed")]
-    Compilation(#[source] PlanCompilationError),
+    /// The definition cannot run as it is; the faults name every place to repair.
+    #[error("workflow definition cannot run")]
+    Refused(#[source] WorkflowFaults),
+    /// What the slots of the definition hold could not be found out.
+    #[error("workflow slots could not be checked")]
+    BindingResolution(#[source] BindingResolutionError),
     /// The compiled graph requests semantics the recorded runtime cannot preserve.
     #[error("workflow contains unsupported recorded runtime semantics")]
     UnsupportedRecordedSemantics,
@@ -127,6 +174,7 @@ pub struct WorkflowActivationService {
     versions: Arc<dyn WorkflowVersionStore>,
     registry: Arc<FrozenPluginRegistry>,
     installer: PlanFlavorRevisionInstaller,
+    binding_resolver: Option<Arc<dyn ExecutionBindingResolver>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -145,8 +193,18 @@ impl WorkflowActivationService {
             versions,
             registry,
             installer,
+            binding_resolver: None,
             clock,
         }
+    }
+
+    /// Look at the slots of a definition through the resolver that its starts
+    /// use. Without one the service does not know what the slots hold, and
+    /// reports nothing about them.
+    #[must_use]
+    pub fn with_binding_resolver(mut self, resolver: Arc<dyn ExecutionBindingResolver>) -> Self {
+        self.binding_resolver = Some(resolver);
+        self
     }
 
     /// Routing context derived from the exact snapshot used for compilation.
@@ -155,18 +213,72 @@ impl WorkflowActivationService {
         nebula_plugin::WorkerFlavorContext::from_registry(&self.registry)
     }
 
-    /// Validate a definition against the same frozen compiler snapshot used
-    /// by activation, without installing or publishing the resulting plan.
+    /// Make the checks of an activation, without installing or publishing the
+    /// resulting plan: the same frozen compiler snapshot, the same slots.
     ///
     /// # Errors
-    /// Returns the compiler's payload-free activation diagnostics.
-    pub fn validate_definition(
+    /// [`WorkflowActivationError::Refused`] with payload-free diagnostics when the
+    /// definition cannot run, [`WorkflowActivationError::BindingResolution`] when
+    /// what its slots hold could not be found out.
+    pub async fn validate_definition(
         &self,
+        scope: &Scope,
         definition: &WorkflowDefinition,
-    ) -> Result<(), PlanCompilationError> {
-        self.registry
-            .compile_graph_v1(WorkflowVersionId::new(), definition)
+    ) -> Result<(), WorkflowActivationError> {
+        self.compile(scope, WorkflowVersionId::new(), definition)
+            .await
             .map(drop)
+    }
+
+    /// Compile a definition and check what its slots hold.
+    ///
+    /// Both are looked at even when the first one fails, so whoever repairs the
+    /// definition sees every place at once.
+    async fn compile(
+        &self,
+        scope: &Scope,
+        workflow_revision: WorkflowVersionId,
+        definition: &WorkflowDefinition,
+    ) -> Result<ExecutablePlanRevision, WorkflowActivationError> {
+        let compiled = self
+            .registry
+            .compile_graph_v1(workflow_revision, definition);
+        let slots = self
+            .unfilled_slots(
+                scope,
+                match &compiled {
+                    Ok(plan) => plan.bindings(),
+                    Err(error) => error.bindings(),
+                },
+            )
+            .await;
+        match (compiled, slots) {
+            (Ok(plan), Ok(None)) => Ok(plan),
+            (Ok(_), Err(error)) => Err(WorkflowActivationError::BindingResolution(error)),
+            // What the compiler refuses is worth telling without the slots too.
+            (compiled, slots) => Err(WorkflowActivationError::Refused(WorkflowFaults {
+                compilation: compiled.err(),
+                slots: slots.ok().flatten(),
+            })),
+        }
+    }
+
+    async fn unfilled_slots(
+        &self,
+        scope: &Scope,
+        requirements: &[PlanBindingRequirement],
+    ) -> Result<Option<UnfilledSlots>, BindingResolutionError> {
+        let Some(resolver) = &self.binding_resolver else {
+            return Ok(None);
+        };
+        if requirements.is_empty() {
+            return Ok(None);
+        }
+        match fill_slots(resolver.as_ref(), scope, requirements).await {
+            Ok(_) => Ok(None),
+            Err(BindingResolutionError::Unfilled(slots)) => Ok(Some(slots)),
+            Err(error) => Err(error),
+        }
     }
 
     /// Refuse a workflow document, also an unfinished one, that writes a secret
@@ -216,7 +328,13 @@ impl WorkflowActivationService {
                     WorkflowActivationError::InvalidDefinition => {
                         "WORKFLOW_ACTIVATION:INVALID_DEFINITION"
                     },
-                    WorkflowActivationError::Compilation(_) => "WORKFLOW_ACTIVATION:COMPILATION",
+                    WorkflowActivationError::Refused(faults) if faults.compilation.is_none() => {
+                        "WORKFLOW_ACTIVATION:UNFILLED_SLOTS"
+                    },
+                    WorkflowActivationError::Refused(_) => "WORKFLOW_ACTIVATION:COMPILATION",
+                    WorkflowActivationError::BindingResolution(_) => {
+                        "WORKFLOW_ACTIVATION:BINDING_RESOLUTION"
+                    },
                     WorkflowActivationError::UnsupportedRecordedSemantics => {
                         "WORKFLOW_ACTIVATION:UNSUPPORTED_RECORDED_SEMANTICS"
                     },
@@ -264,10 +382,7 @@ impl WorkflowActivationService {
         let number = u32::try_from(next).map_err(|_| WorkflowActivationError::InvalidDefinition)?;
         definition.updated_at = self.clock.now();
         let workflow_revision = WorkflowVersionId::new();
-        let plan = self
-            .registry
-            .compile_graph_v1(workflow_revision, &definition)
-            .map_err(WorkflowActivationError::Compilation)?;
+        let plan = self.compile(scope, workflow_revision, &definition).await?;
         let graph = plan
             .execution_graph()
             .map_err(|_| WorkflowActivationError::UnsupportedRecordedSemantics)?;

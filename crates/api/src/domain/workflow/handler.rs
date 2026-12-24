@@ -7,6 +7,7 @@ use axum::{
 };
 use chrono::Utc;
 use nebula_core::{TenantContext, WorkflowId};
+use nebula_engine::WorkflowActivationError;
 use nebula_storage_port::dto::WorkflowVersionRecord;
 use nebula_workflow::WorkflowDefinition;
 use serde_json::Value;
@@ -27,7 +28,7 @@ use crate::{
     },
     error::{
         ApiError, ApiResult, ProblemDetails, ValidationFieldError,
-        problem::validation_error_from_diagnostic,
+        problem::validation_error_from_diagnostic, workflow_field_errors,
     },
     extractors::{ApiJson, ApiQuery},
     state::AppState,
@@ -624,7 +625,7 @@ pub async fn delete_workflow(
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
         (status = 404, description = "Workflow does not exist.", body = ProblemDetails),
         (status = 409, description = "Concurrent modification detected.", body = ProblemDetails),
-        (status = 422, description = "Workflow definition cannot be compiled for the selected worker release.", body = ProblemDetails),
+        (status = 422, description = "The workflow definition cannot be compiled for the selected worker release, or a slot of a node needs a resource or a credential. `errors` names every place to repair.", body = ProblemDetails),
         (status = 500, description = "Workflow repository unavailable.", body = ProblemDetails),
         (status = 503, description = "Activation is unavailable or publication outcome is indeterminate. An indeterminate outcome identifies the original attempt for reconciliation.", body = ProblemDetails),
     ),
@@ -825,7 +826,7 @@ pub async fn discard_workflow_draft(
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
         (status = 404, description = "Workflow does not exist.", body = ProblemDetails),
         (status = 409, description = "Start key mismatch or exact revision admission conflict; nothing was written.", body = ProblemDetails),
-        (status = 422, description = "The workflow is not activated, its recorded runtime requirements cannot be admitted, or it was activated on another build and does not carry over to this one. In the last case `errors` names the places to check before activating it again.", body = ProblemDetails),
+        (status = 422, description = "The workflow is not activated, a slot of a node needs a resource or a credential, its recorded runtime requirements cannot be admitted, or it was activated on another build and does not carry over to this one. `errors` names the slots to fill, or the places to check before activating the workflow again.", body = ProblemDetails),
         (status = 500, description = "Stored workflow or receipt identities are inconsistent.", body = ProblemDetails),
         (status = 503, description = "Start admission is unavailable, its outcome is indeterminate, or an accepted execution's receipt cannot be read. Reconcile any returned original execution identity before submitting another start.", body = ProblemDetails),
     ),
@@ -848,15 +849,19 @@ pub async fn execute_workflow(
 /// Validate workflow
 /// POST /api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}/validate
 ///
-/// Loads the stored workflow, deserializes it as a
-/// [`nebula_workflow::WorkflowDefinition`], and runs structural validation
-/// (DAG cycle check, node references, schema version, etc.).
+/// Makes the checks of an activation on the stored workflow and changes nothing:
+/// the structure (cycles, node references, schema version), the fields of every
+/// node, and what the slots of the nodes hold in this workspace right now.
 ///
-/// Always returns **200 OK**. The response body indicates the outcome:
-/// - `{valid: true, errors: []}` — definition is structurally valid.
-/// - `{valid: false, errors: [{…}]}` — definition has validation errors, each
-///   with the place it is about: `path` is `/nodes/{key}/parameters/…` for a
-///   field of a node's form, `rule` the rule of the form that its value broke.
+/// Returns **200 OK** when the checks ran. The body indicates the outcome:
+/// - `{valid: true, errors: []}`: the workflow can be activated.
+/// - `{valid: false, errors: [{…}]}`: every place to repair. `path` is
+///   `/nodes/{key}/parameters/…` for a field of a node's form, and `rule` the rule
+///   of the form that its value broke. `path` is
+///   `/nodes/{key}/slot_bindings/{slot}` for a slot, and `rule` one of `required`
+///   (nothing is chosen), `not_found` (what is chosen does not exist),
+///   `ambiguous` (nothing is chosen, and several have the name of the slot) and
+///   `incompatible` (what is chosen has another type).
 ///
 /// A 422 is only returned when the stored JSON cannot be parsed at all (i.e.
 /// the blob is not a `WorkflowDefinition`), which is treated as a validation
@@ -872,13 +877,14 @@ pub async fn execute_workflow(
         ("wf" = String, Path, description = "Workflow identifier (`wf_<ULID>`)."),
     ),
     responses(
-        (status = 200, description = "Validation ran; body indicates valid/invalid with error list.", body = WorkflowValidateResponse),
+        (status = 200, description = "The checks of an activation ran; the body names every place to repair, also each slot that needs a resource or a credential.", body = WorkflowValidateResponse),
         (status = 400, description = "Invalid workflow identifier.", body = ProblemDetails),
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
         (status = 404, description = "Workflow does not exist.", body = ProblemDetails),
         (status = 422, description = "Stored definition cannot be parsed as a workflow.", body = ProblemDetails),
         (status = 500, description = "Workflow repository unavailable.", body = ProblemDetails),
+        (status = 503, description = "What the slots of the workflow hold could not be found out.", body = ProblemDetails),
     ),
 )]
 pub async fn validate_workflow_handler(
@@ -903,13 +909,10 @@ pub async fn validate_workflow_handler(
     let service = state.workflow_activation.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("Workflow activation is not configured".into())
     })?;
-    let errors = match service.validate_definition(&workflow_def) {
+    let errors = match service.validate_definition(&scope, &workflow_def).await {
         Ok(()) => Vec::new(),
-        Err(error) => error
-            .diagnostics()
-            .iter()
-            .map(validation_error_from_diagnostic)
-            .collect(),
+        Err(WorkflowActivationError::Refused(faults)) => workflow_field_errors(&faults),
+        Err(error) => return Err(error.into()),
     };
     Ok(Json(WorkflowValidateResponse {
         valid: errors.is_empty(),

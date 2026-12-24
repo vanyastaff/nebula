@@ -109,7 +109,9 @@ to `WorkflowRepo::create`. Seam: `crates/api/src/domain/workflow/handler.rs` —
 - **[L2-§13 step 2]** Workflow activation (`POST /api/v1/workflows/:id/activate`)
 delegates to `WorkflowActivationService`, compiles against the frozen plugin registry,
 installs exact plan/flavor revisions, and publishes the immutable version by CAS.
-Invalid definitions return structured RFC 9457 diagnostics. A save over an activated
+Invalid definitions return structured RFC 9457 diagnostics, and so does a workflow with
+a slot that holds nothing it can run with: `errors` names each node and slot. Neither
+`/validate` nor activation stops at the first one. A save over an activated
 workflow is a draft: `has_draft` is `true`, starts go on using the activated version
 (`GET .../workflows/:id/active`), and an activation publishes what was saved last.
 `DELETE .../workflows/:id/draft` goes back to the activated version, and
@@ -122,6 +124,8 @@ persists the execution, exact contract bundle, and Start command, then returns
 202 with its checked persisted receipt. Both routes share the `Idempotency-Key`
 namespace; replay returns the original execution even after workflow republishing.
 Unknown commit outcomes retain the original execution identity in a 503 response.
+What a slot holds can be deleted after the activation: then the answer is 422
+`workflow-start-rejected`, and `errors` names the slots.
 A workflow that another build activated starts too, unless a component it uses changed:
 then the answer is 422 `workflow-incompatible-build`, and `errors` names the places to
 check before activating it again. The reads of workflows say this in advance: `state` is

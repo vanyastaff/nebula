@@ -509,8 +509,11 @@ async fn activate_delay_workflow(
     .activate(scope, workflow_id, 0, definition)
     .await
     .unwrap_or_else(|error| match &error {
-        nebula_engine::WorkflowActivationError::Compilation(compilation) => {
-            panic!("activation refused: {:?}", compilation.diagnostics())
+        nebula_engine::WorkflowActivationError::Refused(faults) => {
+            let refused = faults
+                .compilation()
+                .map(nebula_plugin::PlanCompilationError::diagnostics);
+            panic!("activation refused: {refused:?}")
         },
         _ => panic!("activation refused: {error:?}"),
     });

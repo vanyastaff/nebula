@@ -97,7 +97,8 @@ pub mod workflow_activation;
 // every downstream caller can migrate `use crate::runtime::X` → `use
 // nebula_engine::X` without path adjustments deeper than the crate name.
 pub use binding_resolver::{
-    BindingResolutionError, BindingResolutionFuture, ExecutionBindingResolver,
+    BindingResolutionError, BindingResolutionFuture, ExecutionBindingResolver, SlotFault,
+    UnfilledSlot, UnfilledSlots,
 };
 pub use command_service::{CommandReceipt, ExecutionCommandError, ExecutionCommandService, Signal};
 pub use control_consumer::{
@@ -179,5 +180,5 @@ pub use start_materialization::{
 pub use store_seam::{ExecutionStores, WorkflowStores};
 pub use workflow_activation::{
     IndeterminateWorkflowPublication, WorkflowActivationError, WorkflowActivationReceipt,
-    WorkflowActivationService,
+    WorkflowActivationService, WorkflowFaults,
 };

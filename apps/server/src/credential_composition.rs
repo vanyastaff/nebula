@@ -142,6 +142,7 @@ pub(crate) fn resolve_first_party_keyring() -> Result<CredentialKeyring, Credent
 
 #[cfg(test)]
 pub(crate) async fn compose_memory_service(
+    types: Arc<CredentialRegistry>,
     key_provider: Arc<dyn KeyProvider>,
 ) -> Result<Arc<CredentialService>, CredentialCompositionError> {
     // The isolated database holds no tenants: the fixture store provisions
@@ -157,7 +158,7 @@ pub(crate) async fn compose_memory_service(
         nebula_storage::credential::InMemoryPendingStore::new(),
     ));
     let runtime = compose_runtime(CredentialRuntimeParts {
-        types: linked_credential_types(),
+        types,
         store,
         refresh_ports,
         pending,

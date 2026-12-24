@@ -438,8 +438,11 @@ impl Fixture {
         .activate(&scope, definition.id, 1, definition.clone())
         .await
         .unwrap_or_else(|error| match error {
-            nebula_engine::WorkflowActivationError::Compilation(error) => {
-                panic!("fixture compilation failed: {:?}", error.diagnostics());
+            nebula_engine::WorkflowActivationError::Refused(faults) => {
+                let refused = faults
+                    .compilation()
+                    .map(nebula_plugin::PlanCompilationError::diagnostics);
+                panic!("fixture compilation failed: {refused:?}");
             },
             error => panic!("fixture activation failed: {error}"),
         });

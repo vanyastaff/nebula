@@ -11,6 +11,22 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **A workflow with an empty slot is not activated.** A node could leave a slot
+  without the resource or the credential it needs, or name a deleted one. Such a
+  workflow passed `/validate` and was activated, and only its start failed, with a
+  text that named no slot. Now all three answer with the node, the slot and the
+  reason, for every slot at once
+  ([contract](crates/schema/docs/FORM_SCHEMA.md#showing-the-servers-errors)).
+
+  | Before | After |
+  |---|---|
+  | `POST .../workflows/{wf}/validate` says `valid: true` | `valid: false`, with an entry such as `/nodes/send/slot_bindings/account`, rule `required` |
+  | `POST .../workflows/{wf}/activate` answers `200` | `422` with the same entries; choose a resource or a credential in the slot first |
+  | A start answers `422` without `errors` | the same `422` with `errors` |
+  | `nebula_engine::BindingResolutionError::{NotFound, Ambiguous, Incompatible}` | `Unfilled(UnfilledSlots)`: every slot with its `SlotFault` |
+  | `WorkflowActivationService::validate_definition(&definition)` | `validate_definition(&scope, &definition).await`, which returns a `WorkflowActivationError` |
+  | `WorkflowActivationError::Compilation(error)` | `Refused(faults)`; `faults.compilation()` is the error of the compiler |
+
 - **A save does not turn a workflow off any more.** `PUT .../workflows/{wf}` of an
   activated workflow saves a draft beside the activated version, which starts go
   on using. Whoever saved a workflow to stop it calls
@@ -870,6 +886,15 @@ changes are expected between minor releases — call them out here.
   migration 0016 indexes terminal executions by `finished_at`.
 
 ### Fixed
+
+- **The name of a slot finds only what the slot takes.** A slot that the workflow
+  leaves alone gets the resource or the credential with its name. One of another
+  type with that name stopped the start, also for an optional slot. It is ignored
+  now.
+
+- **An event is not lost while the database does not answer.** A start that could
+  not look up the resources and credentials of its workflow counted as refused for
+  good. The event is tried again now.
 
 - **A workflow does not store a secret as plain text.** Activation refused a text in
   a secret field of a node or a trigger, but a draft with one was saved, and stayed

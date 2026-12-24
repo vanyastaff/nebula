@@ -722,10 +722,12 @@ async fn workflow_activation_timestamp_and_diagnostics_are_preserved_without_deb
         .await
         .unwrap_err();
     assert!(!format!("{error:?}: {error}").contains("secret-definition-canary"));
-    let WorkflowActivationError::Compilation(diagnostics) = error else {
+    let WorkflowActivationError::Refused(faults) = error else {
         panic!("expected compiler diagnostics")
     };
-    assert!(!diagnostics.diagnostics().is_empty());
+    assert!(faults.slots().is_none());
+    let refused = faults.compilation().expect("the compiler refuses it");
+    assert!(!refused.diagnostics().is_empty());
     assert_eq!(
         fixture
             .versions

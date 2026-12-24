@@ -1,10 +1,13 @@
 //! Production resolution of authority-free executable-plan bindings.
 
-use std::{fmt, sync::Arc};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use nebula_core::{CredentialId, ResourceId};
 use nebula_credential::{Capabilities, CredentialHead, CredentialService, CredentialServiceError};
-use nebula_engine::{BindingResolutionError, BindingResolutionFuture, ExecutionBindingResolver};
+use nebula_engine::{
+    BindingResolutionError, BindingResolutionFuture, ExecutionBindingResolver, SlotFault,
+    UnfilledSlot, UnfilledSlots,
+};
 use nebula_execution::{
     BindingContractVersion, CredentialBindingContractV2, CredentialCapability,
     ExecutionBindingEntryV2, ExecutionBindingManifestV2, ExecutionBindingSiteV2,
@@ -39,40 +42,61 @@ impl ServerExecutionBindingResolver {
     #[tracing::instrument(
         name = "execution_bindings.resolve",
         skip_all,
-        fields(binding_count = requirements.len(), outcome = tracing::field::Empty)
+        fields(
+            binding_count = requirements.len(),
+            unfilled_count = tracing::field::Empty,
+            outcome = tracing::field::Empty,
+        )
     )]
     async fn resolve_all(
         &self,
         scope: &Scope,
         requirements: &[PlanBindingRequirement],
     ) -> Result<ExecutionBindingManifestV2, BindingResolutionError> {
-        let mut entries = Vec::with_capacity(requirements.len());
-        for requirement in requirements {
-            match self.resolve_one(scope, requirement).await {
-                Ok(entry) => entries.push(entry),
-                Err(BindingResolutionError::NotFound)
-                    if may_stay_unbound(
-                        requirement.required(),
-                        requirement.selector_provenance(),
-                    ) => {},
-                Err(error) => {
-                    tracing::Span::current().record("outcome", "rejected");
-                    return Err(error);
-                },
-            }
-        }
-
-        let manifest = ExecutionBindingManifestV2::new(entries)
-            .map_err(|_| BindingResolutionError::InvalidManifest)?;
-        tracing::Span::current().record("outcome", "resolved");
-        Ok(manifest)
+        let result = self.fill(scope, requirements).await;
+        let span = tracing::Span::current();
+        match &result {
+            Ok(_) => span.record("outcome", "resolved"),
+            Err(BindingResolutionError::Unfilled(slots)) => {
+                span.record("unfilled_count", slots.as_slice().len());
+                span.record("outcome", "unfilled")
+            },
+            Err(BindingResolutionError::Unavailable) => span.record("outcome", "unavailable"),
+            Err(_) => span.record("outcome", "rejected"),
+        };
+        result
     }
 
-    async fn resolve_one(
+    async fn fill(
         &self,
         scope: &Scope,
+        requirements: &[PlanBindingRequirement],
+    ) -> Result<ExecutionBindingManifestV2, BindingResolutionError> {
+        let mut shelves = Shelves::default();
+        let mut entries = Vec::with_capacity(requirements.len());
+        let mut unfilled = Vec::new();
+        for requirement in requirements {
+            match self.fill_one(&mut shelves, scope, requirement).await? {
+                Ok(entry) => entries.push(entry),
+                Err(fault) if may_stay_unbound(requirement.required(), fault) => {},
+                Err(fault) => unfilled.push(UnfilledSlot::new(requirement.clone(), fault)),
+            }
+        }
+        match UnfilledSlots::new(unfilled) {
+            Some(unfilled) => Err(BindingResolutionError::Unfilled(unfilled)),
+            None => ExecutionBindingManifestV2::new(entries)
+                .map_err(|_| BindingResolutionError::InvalidManifest),
+        }
+    }
+
+    async fn fill_one(
+        &self,
+        shelves: &mut Shelves,
+        scope: &Scope,
         requirement: &PlanBindingRequirement,
-    ) -> Result<ExecutionBindingEntryV2, BindingResolutionError> {
+    ) -> Result<Result<ExecutionBindingEntryV2, SlotFault>, BindingResolutionError> {
+        let selector = requirement.selector();
+        let provenance = requirement.selector_provenance();
         let target = match requirement.contract() {
             PlanBindingContract::Credential {
                 key,
@@ -80,64 +104,70 @@ impl ServerExecutionBindingResolver {
                 required_capabilities,
                 ..
             } => {
-                let selected = self
-                    .select_credential(
-                        scope,
-                        requirement.selector(),
-                        requirement.selector_provenance(),
+                let found = shelves
+                    .credentials
+                    .find(
+                        key.as_str(),
+                        selector,
+                        choice(
+                            provenance,
+                            PlanBindingSelectorProvenance::CredentialIdOverride,
+                        )?,
+                        self.all_credentials(scope),
+                        self.credential(scope, selector),
                     )
                     .await?;
-                let registered = self
-                    .registry
-                    .resolve_credential(key)
-                    .ok_or(BindingResolutionError::Incompatible)?;
-                let registered_metadata = registered
-                    .definition()
-                    .map_err(|_| BindingResolutionError::Incompatible)?;
-                if selected.credential_key != key.as_str()
-                    || registered_metadata.base().version() != version
-                    || !registered.capabilities().contains(*required_capabilities)
-                {
-                    return Err(BindingResolutionError::Incompatible);
+                let id = match found {
+                    Ok(id) => id,
+                    Err(fault) => return Ok(Err(fault)),
+                };
+                let fits = self.registry.resolve_credential(key).is_some_and(|it| {
+                    it.definition()
+                        .is_ok_and(|definition| definition.base().version() == version)
+                        && it.capabilities().contains(*required_capabilities)
+                });
+                if !fits {
+                    return Ok(Err(SlotFault::Incompatible));
                 }
-
-                let credential_id = CredentialId::parse(&selected.id)
-                    .map_err(|_| BindingResolutionError::InvalidManifest)?;
-                let contract_version = BindingContractVersion::parse(&version.to_string())
-                    .map_err(|_| BindingResolutionError::InvalidManifest)?;
                 ExecutionBindingTargetV2::Credential {
-                    credential_id,
+                    credential_id: CredentialId::parse(&id)
+                        .map_err(|_| BindingResolutionError::InvalidManifest)?,
                     contract: CredentialBindingContractV2::new(
                         key.clone(),
-                        contract_version,
+                        BindingContractVersion::parse(&version.to_string())
+                            .map_err(|_| BindingResolutionError::InvalidManifest)?,
                         credential_capabilities(*required_capabilities),
                     ),
                 }
             },
             PlanBindingContract::Resource { key, version, .. } => {
-                let selected = self
-                    .select_resource(
-                        scope,
-                        requirement.selector(),
-                        requirement.selector_provenance(),
+                let found = shelves
+                    .resources
+                    .find(
+                        key.as_str(),
+                        selector,
+                        choice(
+                            provenance,
+                            PlanBindingSelectorProvenance::ResourceIdOverride,
+                        )?,
+                        self.all_resources(scope),
+                        self.resource(scope, selector),
                     )
                     .await?;
-                let registered = self
-                    .registry
-                    .resolve_resource(key)
-                    .ok_or(BindingResolutionError::Incompatible)?;
-                let registered_metadata = registered
-                    .definition()
-                    .map_err(|_| BindingResolutionError::Incompatible)?;
-                if selected.kind != key.as_str() || registered_metadata.base().version() != version
-                {
-                    return Err(BindingResolutionError::Incompatible);
+                let id = match found {
+                    Ok(id) => id,
+                    Err(fault) => return Ok(Err(fault)),
+                };
+                let fits = self.registry.resolve_resource(key).is_some_and(|it| {
+                    it.definition()
+                        .is_ok_and(|definition| definition.base().version() == version)
+                });
+                if !fits {
+                    return Ok(Err(SlotFault::Incompatible));
                 }
-
-                let resource_id = ResourceId::parse(&selected.id)
-                    .map_err(|_| BindingResolutionError::InvalidManifest)?;
                 ExecutionBindingTargetV2::Resource {
-                    resource_id,
+                    resource_id: ResourceId::parse(&id)
+                        .map_err(|_| BindingResolutionError::InvalidManifest)?,
                     contract: ResourceBindingContractV2::new(
                         key.clone(),
                         BindingContractVersion::parse(&version.to_string())
@@ -153,79 +183,171 @@ impl ServerExecutionBindingResolver {
             requirement.slot_key(),
             target,
         )
+        .map(Ok)
         .map_err(|_| BindingResolutionError::InvalidManifest)
     }
 
-    async fn select_credential(
+    async fn all_credentials(
         &self,
         scope: &Scope,
-        selector: &str,
-        provenance: PlanBindingSelectorProvenance,
-    ) -> Result<CredentialHead, BindingResolutionError> {
-        let credential_scope = nebula_credential::TenantScope::from_scope(scope);
-        match provenance {
-            PlanBindingSelectorProvenance::DefaultName => {
-                let heads = self
-                    .credentials
-                    .list(&credential_scope)
-                    .await
-                    .map_err(map_credential_error)?;
-                select_unique(heads, |head| {
-                    credential_name_matches(head.display.display_name.as_deref(), selector)
-                })
-            },
-            PlanBindingSelectorProvenance::CredentialIdOverride => {
-                let credential_id =
-                    CredentialId::parse(selector).map_err(|_| BindingResolutionError::NotFound)?;
-                self.credentials
-                    .get(&credential_scope, &credential_id.to_string())
-                    .await
-                    .map_err(map_credential_error)
-            },
-            PlanBindingSelectorProvenance::Legacy
-            | PlanBindingSelectorProvenance::ResourceIdOverride => {
-                Err(BindingResolutionError::InvalidManifest)
-            },
-            _ => Err(BindingResolutionError::InvalidManifest),
+    ) -> Result<Vec<Candidate>, BindingResolutionError> {
+        let owner = nebula_credential::TenantScope::from_scope(scope);
+        match self.credentials.list(&owner).await {
+            Ok(heads) => Ok(heads.into_iter().map(Candidate::from).collect()),
+            Err(_) => Err(BindingResolutionError::Unavailable),
         }
     }
 
-    async fn select_resource(
+    async fn credential(
         &self,
         scope: &Scope,
+        id: &str,
+    ) -> Result<Option<Candidate>, BindingResolutionError> {
+        let owner = nebula_credential::TenantScope::from_scope(scope);
+        match self.credentials.get(&owner, id).await {
+            Ok(head) => Ok(Some(head.into())),
+            Err(
+                CredentialServiceError::NotFound { .. }
+                | CredentialServiceError::ScopeViolation { .. },
+            ) => Ok(None),
+            Err(_) => Err(BindingResolutionError::Unavailable),
+        }
+    }
+
+    async fn all_resources(&self, scope: &Scope) -> Result<Vec<Candidate>, BindingResolutionError> {
+        match self.resources.list(scope).await {
+            Ok(rows) => Ok(rows
+                .into_iter()
+                .filter(|row| resource_is_visible(row, scope))
+                .map(Candidate::from)
+                .collect()),
+            Err(_) => Err(BindingResolutionError::Unavailable),
+        }
+    }
+
+    async fn resource(
+        &self,
+        scope: &Scope,
+        id: &str,
+    ) -> Result<Option<Candidate>, BindingResolutionError> {
+        let Ok(id) = ResourceId::parse(id) else {
+            return Ok(None);
+        };
+        match self.resources.get(scope, &id.to_string()).await {
+            Ok(row) => Ok(row
+                .filter(|row| resource_is_visible(row, scope))
+                .map(Candidate::from)),
+            Err(StorageError::NotFound { .. } | StorageError::ScopeViolation { .. }) => Ok(None),
+            Err(_) => Err(BindingResolutionError::Unavailable),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Shelves {
+    credentials: Shelf,
+    resources: Shelf,
+}
+
+/// The credentials of a workspace, or its resources, as far as one call has read
+/// them. The nodes of a workflow often share a connection, and it is read once for
+/// all of them.
+#[derive(Default)]
+struct Shelf {
+    all: Option<Vec<Candidate>>,
+    by_id: HashMap<String, Option<Candidate>>,
+}
+
+/// A credential or a resource that a slot may take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Candidate {
+    id: String,
+    kind: String,
+    names: Vec<String>,
+}
+
+impl Shelf {
+    /// The id of what a slot for `kind` holds. `all` and `one` are the reads this
+    /// may need: everything there is, and what `selector` identifies.
+    async fn find(
+        &mut self,
+        kind: &str,
         selector: &str,
-        provenance: PlanBindingSelectorProvenance,
-    ) -> Result<ResourceRow, BindingResolutionError> {
-        match provenance {
-            PlanBindingSelectorProvenance::DefaultName => {
-                let rows = self
-                    .resources
-                    .list(scope)
-                    .await
-                    .map_err(map_resource_error)?;
-                select_unique(
-                    rows.into_iter()
-                        .filter(|row| resource_is_visible(row, scope)),
-                    |row| resource_name_matches(row, selector),
-                )
+        choice: Choice,
+        all: impl Future<Output = Result<Vec<Candidate>, BindingResolutionError>>,
+        one: impl Future<Output = Result<Option<Candidate>, BindingResolutionError>>,
+    ) -> Result<Result<String, SlotFault>, BindingResolutionError> {
+        match choice {
+            Choice::Name => {
+                let all = match &mut self.all {
+                    Some(all) => all,
+                    unread => unread.insert(all.await?),
+                };
+                Ok(pick_by_name(all, kind, selector))
             },
-            PlanBindingSelectorProvenance::ResourceIdOverride => {
-                let resource_id =
-                    ResourceId::parse(selector).map_err(|_| BindingResolutionError::NotFound)?;
-                let selected = self
-                    .resources
-                    .get(scope, &resource_id.to_string())
-                    .await
-                    .map_err(map_resource_error)?;
-                selected
-                    .filter(|row| resource_is_visible(row, scope))
-                    .ok_or(BindingResolutionError::NotFound)
+            Choice::Id => {
+                if !self.by_id.contains_key(selector) {
+                    self.by_id.insert(selector.to_owned(), one.await?);
+                }
+                Ok(match self.by_id.get(selector) {
+                    Some(Some(it)) if it.kind == kind => Ok(it.id.clone()),
+                    Some(Some(_)) => Err(SlotFault::Incompatible),
+                    _ => Err(SlotFault::NotFound),
+                })
             },
-            PlanBindingSelectorProvenance::Legacy
-            | PlanBindingSelectorProvenance::CredentialIdOverride => {
-                Err(BindingResolutionError::InvalidManifest)
-            },
-            _ => Err(BindingResolutionError::InvalidManifest),
+        }
+    }
+}
+
+/// How a workflow says what a slot holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    /// It says nothing, so the name of the slot counts.
+    Name,
+    /// It names an id.
+    Id,
+}
+
+fn choice(
+    provenance: PlanBindingSelectorProvenance,
+    by_id: PlanBindingSelectorProvenance,
+) -> Result<Choice, BindingResolutionError> {
+    match provenance {
+        PlanBindingSelectorProvenance::DefaultName => Ok(Choice::Name),
+        named if named == by_id => Ok(Choice::Id),
+        _ => Err(BindingResolutionError::InvalidManifest),
+    }
+}
+
+/// The one candidate that a slot left alone takes. A name says nothing about the
+/// kind, so what has the name and another kind is not meant.
+fn pick_by_name(all: &[Candidate], kind: &str, name: &str) -> Result<String, SlotFault> {
+    let mut named = all
+        .iter()
+        .filter(|it| it.kind == kind && it.names.iter().any(|own| own == name));
+    match (named.next(), named.next()) {
+        (Some(it), None) => Ok(it.id.clone()),
+        (None, _) => Err(SlotFault::Empty),
+        (Some(_), Some(_)) => Err(SlotFault::Ambiguous),
+    }
+}
+
+impl From<CredentialHead> for Candidate {
+    fn from(head: CredentialHead) -> Self {
+        Self {
+            id: head.id,
+            kind: head.credential_key,
+            names: head.display.display_name.into_iter().collect(),
+        }
+    }
+}
+
+impl From<ResourceRow> for Candidate {
+    fn from(row: ResourceRow) -> Self {
+        Self {
+            id: row.id,
+            kind: row.kind,
+            names: vec![row.display_name, row.slug],
         }
     }
 }
@@ -272,120 +394,14 @@ fn credential_capabilities(
 /// Only an optional slot the workflow left alone does. A slot whose node names a
 /// credential or a resource was filled by its author: if that one is gone, an
 /// empty slot would let the action run unauthenticated.
-const fn may_stay_unbound(required: bool, provenance: PlanBindingSelectorProvenance) -> bool {
-    !required && matches!(provenance, PlanBindingSelectorProvenance::DefaultName)
-}
-
-fn select_unique<T>(
-    values: impl IntoIterator<Item = T>,
-    mut matches: impl FnMut(&T) -> bool,
-) -> Result<T, BindingResolutionError> {
-    let mut matches = values.into_iter().filter(|value| matches(value));
-    let selected = matches.next().ok_or(BindingResolutionError::NotFound)?;
-    if matches.next().is_some() {
-        return Err(BindingResolutionError::Ambiguous);
-    }
-    Ok(selected)
+const fn may_stay_unbound(required: bool, fault: SlotFault) -> bool {
+    !required && matches!(fault, SlotFault::Empty)
 }
 
 fn resource_is_visible(row: &ResourceRow, scope: &Scope) -> bool {
     row.workspace_id == scope.workspace_id && row.deleted_at.is_none()
 }
 
-fn resource_name_matches(row: &ResourceRow, selector: &str) -> bool {
-    row.display_name == selector || row.slug == selector
-}
-
-fn credential_name_matches(display_name: Option<&str>, selector: &str) -> bool {
-    display_name == Some(selector)
-}
-
-fn map_credential_error(error: CredentialServiceError) -> BindingResolutionError {
-    match error {
-        CredentialServiceError::NotFound { .. } | CredentialServiceError::ScopeViolation { .. } => {
-            BindingResolutionError::NotFound
-        },
-        _ => BindingResolutionError::Unavailable,
-    }
-}
-
-fn map_resource_error(error: StorageError) -> BindingResolutionError {
-    match error {
-        StorageError::NotFound { .. } | StorageError::ScopeViolation { .. } => {
-            BindingResolutionError::NotFound
-        },
-        _ => BindingResolutionError::Unavailable,
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-
-    #[test]
-    fn only_an_optional_slot_left_alone_may_stay_empty() {
-        use PlanBindingSelectorProvenance as From;
-
-        assert!(may_stay_unbound(false, From::DefaultName));
-        assert!(!may_stay_unbound(true, From::DefaultName));
-        for chosen in [From::CredentialIdOverride, From::ResourceIdOverride] {
-            assert!(!may_stay_unbound(false, chosen), "{chosen:?}");
-            assert!(!may_stay_unbound(true, chosen), "{chosen:?}");
-        }
-    }
-
-    #[test]
-    fn unique_selection_distinguishes_missing_and_ambiguous_names() {
-        assert_eq!(
-            select_unique(["other", "target"], |value| *value == "target"),
-            Ok("target")
-        );
-        assert_eq!(
-            select_unique(["target", "target"], |value| *value == "target"),
-            Err(BindingResolutionError::Ambiguous)
-        );
-        assert_eq!(
-            select_unique(["other"], |value| *value == "target"),
-            Err(BindingResolutionError::NotFound)
-        );
-    }
-
-    #[test]
-    fn resource_default_name_matches_exact_display_name_or_slug() {
-        let row = ResourceRow {
-            id: ResourceId::new().to_string(),
-            workspace_id: "ws_test".to_owned(),
-            slug: "primary-http".to_owned(),
-            display_name: "Primary HTTP".to_owned(),
-            kind: "core.http".to_owned(),
-            config: serde_json::json!({}),
-            credential_bindings: BTreeMap::new(),
-            topology: None,
-            resilience_override: None,
-            created_at: "2026-01-01T00:00:00Z".to_owned(),
-            created_by: "system".to_owned(),
-            version: 0,
-            deleted_at: None,
-        };
-
-        assert!(resource_name_matches(&row, "Primary HTTP"));
-        assert!(resource_name_matches(&row, "primary-http"));
-        assert!(!resource_name_matches(&row, "primary http"));
-        assert!(!resource_name_matches(&row, "Primary"));
-    }
-
-    #[test]
-    fn credential_default_name_comparison_is_exact() {
-        assert!(credential_name_matches(
-            Some("Production API"),
-            "Production API"
-        ));
-        assert!(!credential_name_matches(
-            Some("Production API"),
-            "production api"
-        ));
-        assert!(!credential_name_matches(None, "Production API"));
-    }
-}
+#[path = "execution_binding_resolver_tests.rs"]
+mod tests;

@@ -464,6 +464,27 @@ impl PortHandles {
         )
     }
 
+    /// `state` with the workflows of a build of the test's own, on the stores of
+    /// this harness.
+    pub(crate) fn with_build(
+        &self,
+        state: AppState,
+        registry: Arc<nebula_plugin::FrozenPluginRegistry>,
+        resolver: Arc<dyn nebula_engine::ExecutionBindingResolver>,
+    ) -> AppState {
+        let (activation, start) = exact_runtime::services_of(
+            registry,
+            &self.workflow_store,
+            Arc::new(self.workflow_versions.clone()),
+            &self.exec_store,
+        );
+        state
+            .with_workflow_activation(Arc::new(
+                activation.with_binding_resolver(Arc::clone(&resolver)),
+            ))
+            .with_workflow_start(Arc::new(start.with_binding_resolver(resolver)))
+    }
+
     pub(crate) fn replace_activated_definition(&self, definition: serde_json::Value) {
         self.workflow_versions
             .replace_activated_definition(definition);
