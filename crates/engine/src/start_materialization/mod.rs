@@ -6,6 +6,7 @@ use nebula_core::{
     ExecutionContractBundleId, ExecutionId, OrgId, W3cTraceContext, WorkflowId, WorkspaceId,
     accessor::Clock,
 };
+use nebula_error::ActivationDiagnostic;
 use nebula_execution::{
     ExecutionBindingManifestV2, ExecutionContractBundle, ExecutionContractBundleV2,
     ExecutionRevisions, ExecutionState, context::ExecutionBudget,
@@ -33,7 +34,7 @@ use crate::{
 mod carry_over;
 
 pub use carry_over::BuildIncompatibility;
-use carry_over::CarriedPlans;
+use carry_over::Remembered;
 
 /// Whether this request created an execution or recovered an existing acceptance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,7 +244,10 @@ pub struct WorkflowStartService {
     clock: Arc<dyn Clock>,
     budget: ExecutionBudget,
     binding_resolver: Option<Arc<dyn ExecutionBindingResolver>>,
-    carried_plans: CarriedPlans,
+    /// The plans of this build for versions that another build activated.
+    carried_plans: Remembered<PlanFlavorRevisionIds>,
+    /// What keeps an activated version from starting on this build.
+    checked_versions: Remembered<Arc<[ActivationDiagnostic]>>,
 }
 
 impl WorkflowStartService {
@@ -285,7 +289,8 @@ impl WorkflowStartService {
             clock,
             budget,
             binding_resolver: None,
-            carried_plans: CarriedPlans::default(),
+            carried_plans: Remembered::default(),
+            checked_versions: Remembered::default(),
         })
     }
 

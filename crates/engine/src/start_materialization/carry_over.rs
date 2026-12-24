@@ -8,7 +8,7 @@
 //! and after a rollback, and every build is compared with what a person
 //! activated and not with the build before it.
 
-use std::{collections::HashMap, fmt};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use nebula_core::WorkflowVersionId;
 use nebula_error::{ActivationDiagnostic, ActivationDiagnostics};
@@ -21,10 +21,10 @@ use parking_lot::Mutex;
 use serde_json::Value;
 
 use super::{WorkflowStartError, WorkflowStartService};
-use crate::{LoadedPlanFlavorRevision, PlanFlavorRevisionBridgeError};
+use crate::{LoadedPlanFlavorRevision, PlanFlavorRevisionBridgeError, PlanFlavorRevisionInstaller};
 
-/// How many workflow versions a service remembers the plan of this build for.
-/// A forgotten one is compiled again, which gives the same plan.
+/// How many workflow versions a service remembers something about. A forgotten
+/// one is compiled again, with the same result.
 const MAX_REMEMBERED: usize = 10_000;
 
 /// How many places a log line about an incompatible workflow names.
@@ -91,21 +91,27 @@ impl ActivationDiagnostics for BuildIncompatibility {
     }
 }
 
-/// The plans of this build for versions that another build activated.
-#[derive(Default)]
-pub(super) struct CarriedPlans(Mutex<HashMap<WorkflowVersionId, PlanFlavorRevisionIds>>);
+/// What a service found out about workflow versions. A version never changes,
+/// and neither does the build while the service runs.
+pub(super) struct Remembered<T>(Mutex<HashMap<WorkflowVersionId, T>>);
 
-impl CarriedPlans {
-    fn get(&self, version: WorkflowVersionId) -> Option<PlanFlavorRevisionIds> {
-        self.0.lock().get(&version).copied()
+impl<T> Default for Remembered<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T: Clone> Remembered<T> {
+    fn get(&self, version: WorkflowVersionId) -> Option<T> {
+        self.0.lock().get(&version).cloned()
     }
 
-    fn remember(&self, version: WorkflowVersionId, plan: PlanFlavorRevisionIds) {
-        let mut plans = self.0.lock();
-        if plans.len() >= MAX_REMEMBERED {
-            plans.clear();
+    fn remember(&self, version: WorkflowVersionId, value: T) {
+        let mut versions = self.0.lock();
+        if versions.len() >= MAX_REMEMBERED {
+            versions.clear();
         }
-        plans.insert(version, plan);
+        versions.insert(version, value);
     }
 
     fn forget(&self, version: WorkflowVersionId) {
@@ -114,6 +120,51 @@ impl CarriedPlans {
 }
 
 impl WorkflowStartService {
+    /// What somebody has to look at before an activated version starts on this
+    /// build. Nothing if it fits.
+    ///
+    /// This compiles a version of another build and compares it, as a start
+    /// does, but stores nothing. The answer is remembered.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the answer is not known, such as a catalog that is away.
+    pub async fn check_activated(
+        &self,
+        activation: WorkflowActivation,
+        definition: &Value,
+    ) -> Result<Arc<[ActivationDiagnostic]>, WorkflowStartError> {
+        let version = activation.workflow_version_id();
+        if let Some(checked) = self.checked_versions.get(version) {
+            return Ok(checked);
+        }
+        let loaded = self
+            .loader
+            .load_exact(activation.revisions(), self.registry.clone())
+            .await;
+        let result = match loaded {
+            Ok(_) => Ok(()),
+            Err(error) if error.is_from_another_build() => self
+                .successor(activation, definition.clone())
+                .await
+                .and_then(|plan| {
+                    PlanFlavorRevisionInstaller::record(&self.registry, &plan)
+                        .and_then(|record| Ok(record.check_limits()?))
+                        .map_err(install_failure)
+                }),
+            Err(error) => Err(unavailable(error)),
+        };
+        let places: Arc<[_]> = match result {
+            Ok(()) => Arc::default(),
+            Err(WorkflowStartError::IncompatibleBuild(reason)) => {
+                nebula_error::canonical_diagnostics(reason.activation_diagnostics()).into()
+            },
+            Err(error) => return Err(error),
+        };
+        self.checked_versions.remember(version, places.clone());
+        Ok(places)
+    }
+
     /// The plan of an activated version on this build.
     pub(super) async fn plan_on_this_build(
         &self,
@@ -200,15 +251,7 @@ impl WorkflowStartService {
         self.installer
             .install(&self.registry, &plan)
             .await
-            .map_err(|error| {
-                if error.is_over_record_limits() {
-                    incompatible(BuildIncompatibility::TooLarge(Box::new(error)))
-                } else if error.is_withdrawn() {
-                    WorkflowStartError::RevisionNotAdmitted(StartRevisionRejection::PairNotAdmitted)
-                } else {
-                    unavailable(error)
-                }
-            })?;
+            .map_err(install_failure)?;
         Ok(PlanFlavorRevisionIds::new(
             plan.id(),
             plan.worker_flavor_revision_id(),
@@ -249,14 +292,22 @@ fn incompatible(reason: BuildIncompatibility) -> WorkflowStartError {
     WorkflowStartError::IncompatibleBuild(Box::new(reason))
 }
 
+fn install_failure(error: PlanFlavorRevisionBridgeError) -> WorkflowStartError {
+    if error.is_over_record_limits() {
+        incompatible(BuildIncompatibility::TooLarge(Box::new(error)))
+    } else if error.is_withdrawn() {
+        WorkflowStartError::RevisionNotAdmitted(StartRevisionRejection::PairNotAdmitted)
+    } else {
+        unavailable(error)
+    }
+}
+
 fn unavailable(error: PlanFlavorRevisionBridgeError) -> WorkflowStartError {
     WorkflowStartError::RevisionUnavailable(Box::new(error))
 }
 
-impl fmt::Debug for CarriedPlans {
+impl<T> fmt::Debug for Remembered<T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CarriedPlans")
-            .finish_non_exhaustive()
+        formatter.debug_struct("Remembered").finish_non_exhaustive()
     }
 }

@@ -11,6 +11,15 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **A workflow says whether it fits the build.** The Rust type
+  `nebula_api_contract::v1::workflow::WorkflowResponse` has two new fields. Code
+  that builds it adds them; code that reads the JSON needs no change. What they
+  mean is under Added.
+
+  | Before | After |
+  |---|---|
+  | `WorkflowResponse { .., created_at, updated_at }` | also `state: Option<WorkflowState>` and `errors: Vec<ValidationFieldError>`; `None` and an empty list if there is nothing to say |
+
 - **Checking a workflow names the field and the rule.** `POST
   .../workflows/{wf}/validate` returned texts such as `CODE at /nodes/a/…`. Its
   `errors` are now the entries that a refused activation has, so a form shows
@@ -503,6 +512,21 @@ changes are expected between minor releases — call them out here.
     `ActionContextExt::resource_handle_by_slot` and
     `TestContextBuilder::with_resource_slot`. An action that has one slot of a
     kind stays as it is.
+
+- **The list of workflows shows which ones need a new activation.** After an upgrade of the
+  server nobody could see which workflows needed a new activation until one of
+  them was started. `GET /orgs/{org}/workspaces/{ws}/workflows` and the read of
+  one workflow now answer with a `state`:
+  - `inactive`: the saved version is not activated. Every save makes it so.
+  - `active`: it is activated and fits this build.
+  - `needs_activation`: another build activated it, and something that it uses
+    has changed. `errors` names the places to check, in the shape that a refused
+    start has. The list gives the first three of them, the workflow itself all.
+
+  The check stores nothing and starts nothing. It does not look at the resources
+  and credentials of the workflow: a start is still refused if one is gone.
+  `state` is absent if the server cannot tell. The desktop client shows the state
+  under the name.
 
 - **A resource stops calling a service that does not answer.** While a service
   was down, every node that needed it called it, waited for a timeout, and tried

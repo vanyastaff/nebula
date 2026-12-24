@@ -94,7 +94,8 @@ configuration, and process lifecycle.
   (`ExecutablePlanRevision::check_successor_of`) and installs it. The activation keeps
   naming the first plan, so every build is compared with what a person activated and both
   builds of an upgrade start the workflow. `WorkflowStartError::IncompatibleBuild` carries
-  what somebody has to look at before activating it again.
+  what somebody has to look at before activating it again, and `check_activated` gives the
+  same answer for a list of workflows without a start and without a write.
 - `FormSources` — loads the options of selects and the fields of dynamic records in
   action and resource forms through the loaders their factories declare, with a time
   limit per load and a limit per workspace. `with_credentials` lets it open the

@@ -298,6 +298,15 @@ impl PlanFlavorRevisionInstaller {
         registry: &FrozenPluginRegistry,
         plan: &ExecutablePlanRevision,
     ) -> Result<RevisionInsertOutcome, PlanFlavorRevisionBridgeError> {
+        let record = Self::record(registry, plan)?;
+        self.catalog.insert(&record).await.map_err(Into::into)
+    }
+
+    /// The record that [`install`](Self::install) stores, or why there is none.
+    pub(crate) fn record(
+        registry: &FrozenPluginRegistry,
+        plan: &ExecutablePlanRevision,
+    ) -> Result<PlanFlavorRevisionRecord, PlanFlavorRevisionBridgeError> {
         plan.validate_against(registry)?;
 
         let flavor_record = RecordedWorkerFlavorRevisionV1::from(registry.revision());
@@ -311,13 +320,11 @@ impl PlanFlavorRevisionInstaller {
         let plan_record = RecordedExecutablePlanRevisionV1::from(plan);
         let plan_bytes = serde_json::to_vec(&plan_record)
             .map_err(|_| PlanFlavorRevisionBridgeError::PlanRecordEncode)?;
-        let record = PlanFlavorRevisionRecord::graph_v1_json(
+        Ok(PlanFlavorRevisionRecord::graph_v1_json(
             plan.id(),
             RevisionRecordBytes::try_from_vec(plan_bytes)?,
             flavor,
-        );
-
-        self.catalog.insert(&record).await.map_err(Into::into)
+        ))
     }
 }
 

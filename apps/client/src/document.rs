@@ -2,6 +2,7 @@
 
 use nebula_api_contract::v1::workflow::{
     UpdateWorkflowDocumentRequest, UpdateWorkflowRequest, WorkflowDocumentResponse,
+    WorkflowResponse,
 };
 use serde_json::{Value, json};
 
@@ -57,6 +58,13 @@ fn parameter_mut<'a>(
         .pointer_mut("/parameters/data")
         .and_then(|data| data.get_mut(parameter))
         .ok_or(EditError::MissingParameter)
+}
+
+/// Show in the list what the server has just said about one of its workflows.
+pub(crate) fn refresh_listed(listed: &mut [WorkflowResponse], workflow: &WorkflowResponse) {
+    if let Some(entry) = listed.iter_mut().find(|entry| entry.id == workflow.id) {
+        entry.clone_from(workflow);
+    }
 }
 
 /// The kind of source that fills a parameter, or a place inside it, when the node
@@ -218,6 +226,21 @@ pub(crate) mod tests {
             draft.definition["nodes"][0]["parameters"]["data"]["message"],
             8
         );
+    }
+    #[test]
+    fn a_published_workflow_is_no_longer_listed_as_one_to_publish() {
+        use nebula_api_contract::v1::workflow::WorkflowState;
+        let mut published = snapshot(2, 7).workflow;
+        published.state = Some(WorkflowState::Active);
+        let mut other = published.clone();
+        other.id = "wf_other".into();
+        let mut listed = [other, published.clone()];
+        for entry in &mut listed {
+            entry.state = Some(WorkflowState::NeedsActivation);
+        }
+        refresh_listed(&mut listed, &published);
+        assert_eq!(listed[0].state, Some(WorkflowState::NeedsActivation));
+        assert_eq!(listed[1].state, Some(WorkflowState::Active));
     }
     #[test]
     fn a_source_inside_a_parameter_makes_all_of_it_computed() {

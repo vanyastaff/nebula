@@ -269,26 +269,6 @@ pub(crate) fn validate_bounded_recorded_form(
         .map(|_ignored| ())
 }
 
-/// Reject a whole pair whose bytes violate their recorded form.
-///
-/// # Errors
-///
-/// Returns a payload-redacted corruption or resource-budget error naming the
-/// first invalid record in the pair.
-pub(crate) fn validate_pair_recorded_form(
-    record: &PlanFlavorRevisionRecord,
-) -> Result<(), RevisionCatalogError> {
-    let ids = record.ids();
-    validate_bounded_recorded_form(
-        record.plan_record_bytes(),
-        PlanFlavorRevisionTarget::ExecutablePlan(ids.plan()),
-    )?;
-    validate_bounded_recorded_form(
-        record.worker_flavor().record_bytes(),
-        PlanFlavorRevisionTarget::WorkerFlavor(ids.worker_flavor()),
-    )
-}
-
 /// Return the `…Unavailable` variant that matches `target`'s kind.
 pub(crate) fn unavailable_for(target: PlanFlavorRevisionTarget) -> RevisionCatalogError {
     match target {

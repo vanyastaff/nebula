@@ -34,7 +34,6 @@ use crate::revision_catalog::{
     StoredWorkerFlavor, WORKER_FLAVOR_V1_JSON, compose_pair, decode_executable_plan_row,
     decode_worker_flavor_row, delete_label, deleted_for, drain_label, draining_for,
     flavor_records_match, insert_label, load_label, plan_content_matches, unavailable_for,
-    validate_pair_recorded_form,
 };
 
 /// SQLite-backed exact executable-plan and worker-flavor catalog.
@@ -288,7 +287,7 @@ async fn insert_locked(
     tx: &mut Transaction<'_, Sqlite>,
     record: &PlanFlavorRevisionRecord,
 ) -> Result<RevisionInsertOutcome, RevisionCatalogError> {
-    validate_pair_recorded_form(record)?;
+    record.check_limits()?;
 
     let ids = record.ids();
     let plan_target = PlanFlavorRevisionTarget::ExecutablePlan(ids.plan());

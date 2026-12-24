@@ -8,7 +8,7 @@ use nebula_plugin::WorkerFlavorContext;
 use nebula_storage::InMemoryPlanFlavorCatalog;
 use nebula_storage_port::{
     PlanFlavorCatalog, PlanFlavorCatalogWriter, PlanFlavorRevisionRecord, PlanFlavorRevisionTarget,
-    RevisionCatalogError, RevisionInsertOutcome, RevisionRecordBytes,
+    RevisionCatalogError, RevisionInsertOutcome, RevisionRecordBytes, dto::WorkflowVersionRecord,
 };
 use parking_lot::Mutex;
 
@@ -105,6 +105,24 @@ async fn queued(fixture: &Fixture) -> usize {
         .await
         .unwrap()
         .len()
+}
+
+/// Where somebody has to look before the activated version starts, if anywhere.
+async fn check(
+    fixture: &Fixture,
+    service: &WorkflowStartService,
+) -> Result<Vec<String>, WorkflowStartError> {
+    let version = published(fixture).await;
+    let places = service
+        .check_activated(version.activation.unwrap(), &version.definition)
+        .await?;
+    Ok(places.iter().map(|it| it.path().to_owned()).collect())
+}
+
+async fn published(fixture: &Fixture) -> WorkflowVersionRecord {
+    let id = fixture.definition.id.to_string();
+    let version = fixture.versions.get_published(&fixture.scope, &id).await;
+    version.unwrap().unwrap()
 }
 
 /// Codes and places of an error that asks somebody to look at the workflow.
@@ -469,6 +487,53 @@ async fn a_carried_workflow_binds_its_resources() {
     assert_eq!(
         receipt.bundle().worker_flavor_revision_id(),
         WorkerFlavorContext::from_registry(&new).revision_id()
+    );
+}
+
+#[tokio::test]
+async fn a_check_says_what_a_start_would_and_stores_nothing() {
+    let fixture = Fixture::new().await;
+    let catalog = Arc::new(SharedCatalog::of(&fixture));
+    let on_old = service(&fixture, &fixture.registry, &catalog);
+    let on_new = service(&fixture, &build(0x58, "1.3.0"), &catalog);
+    let on_major = service(&fixture, &build(0x59, "2.0.0"), &catalog);
+    let run = ["/nodes/run/action_key"];
+    assert_eq!(check(&fixture, &on_old).await.unwrap(), [""; 0]);
+    assert_eq!(check(&fixture, &on_new).await.unwrap(), [""; 0]);
+    assert_eq!(check(&fixture, &on_major).await.unwrap(), run);
+    assert_eq!(catalog.inserts.load(Ordering::Relaxed), 0);
+    assert_eq!(queued(&fixture).await, 0);
+
+    // The version and the build stay what they are, so once is enough.
+    let activation = published(&fixture).await.activation.unwrap();
+    *catalog.lost.lock() = Some(activation.revisions().plan());
+    assert_eq!(check(&fixture, &on_new).await.unwrap(), [""; 0]);
+    assert_eq!(check(&fixture, &on_major).await.unwrap(), run);
+    let started_later = service(&fixture, &build(0x58, "1.3.0"), &catalog);
+    std::assert_matches!(
+        check(&fixture, &started_later).await,
+        Err(WorkflowStartError::RevisionUnavailable(_)),
+        "a catalog that has lost the plan is no reason to activate again"
+    );
+    *catalog.lost.lock() = None;
+    assert_eq!(check(&fixture, &started_later).await.unwrap(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_check_finds_a_workflow_that_a_start_cannot_save() {
+    let fixture = Fixture::new().await;
+    let catalog = Arc::new(SharedCatalog::of(&fixture));
+    // Less than a record may have, but more than one string in it may.
+    RUN_HELP_BYTES.set(RevisionRecordBytes::MAX_JSON_STRING_BYTES + 1);
+    let on_new = service(&fixture, &build(0x58, "1.0.0"), &catalog);
+    assert_eq!(check(&fixture, &on_new).await.unwrap(), ["/workflow"]);
+    let error = start(&fixture, &on_new).await.unwrap_err();
+    assert_eq!(
+        places(&error),
+        [(
+            "WORKFLOW_START:PLAN_TOO_LARGE".to_owned(),
+            "/workflow".to_owned()
+        )]
     );
 }
 
