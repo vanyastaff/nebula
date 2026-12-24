@@ -20,7 +20,7 @@ use nebula_storage_port::{
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::{WorkflowStartError, WorkflowStartService};
+use crate::{BindingResolutionError, WorkflowStartError, WorkflowStartService};
 
 const WORKFLOW_TRIGGER_CONSUMER_KIND: &str = "workflow-trigger";
 const WORKFLOW_TRIGGER_CODEC_MAGIC: &[u8; 4] = b"NWTC";
@@ -759,6 +759,7 @@ fn classify_workflow_start_error(error: &WorkflowStartError) -> WorkflowStartFai
         WorkflowStartError::IncompatibleBuild(_) => WorkflowStartFailureClass::AnotherBuild,
         WorkflowStartError::ReceiptUnavailable { .. }
         | WorkflowStartError::MaterializationIndeterminate(_)
+        | WorkflowStartError::BindingResolution(BindingResolutionError::Unavailable)
         | WorkflowStartError::BackendUnavailable => WorkflowStartFailureClass::Retry,
         WorkflowStartError::InvalidScope
         | WorkflowStartError::InvalidInput
@@ -1142,6 +1143,7 @@ mod tests {
             WorkflowStartError::ReceiptUnavailable {
                 execution_id: nebula_core::ExecutionId::new(),
             },
+            WorkflowStartError::BindingResolution(BindingResolutionError::Unavailable),
             WorkflowStartError::BackendUnavailable,
         ] {
             assert_eq!(
@@ -1172,6 +1174,7 @@ mod tests {
             WorkflowStartError::MissingWorkflow,
             WorkflowStartError::WorkflowNotActivated,
             WorkflowStartError::UnsupportedBindings,
+            WorkflowStartError::BindingResolution(BindingResolutionError::InvalidManifest),
             WorkflowStartError::UnsupportedRecordedSemantics,
             WorkflowStartError::MaterializationRejected,
         ] {

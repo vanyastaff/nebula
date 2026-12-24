@@ -19,8 +19,8 @@ use nebula_credential::{
 };
 use nebula_metadata::PluginManifest;
 use nebula_plugin::{
-    ExecutablePlanRevision, ExecutionProgress, PlanSuccessionError, Plugin, PluginRegistry,
-    ResolvedPlugin, RuntimeContractVersion,
+    ExecutablePlanRevision, ExecutionProgress, PlanBindingRequirement, PlanCompilationError,
+    PlanSuccessionError, Plugin, PluginRegistry, ResolvedPlugin, RuntimeContractVersion,
 };
 use nebula_resource::{
     Component, KindActivator, Metadata, Provider, Resident, ResidentConfig, ResidentProvider,
@@ -449,6 +449,14 @@ fn workflow() -> WorkflowDefinition {
 
 /// The plan of the same workflow version on `build`.
 fn plan(build: Build) -> ExecutablePlanRevision {
+    compile(build, &workflow())
+        .unwrap_or_else(|error| panic!("workflow compiles: {:?}", error.diagnostics()))
+}
+
+fn compile(
+    build: Build,
+    workflow: &WorkflowDefinition,
+) -> Result<ExecutablePlanRevision, PlanCompilationError> {
     let digest = build.digest;
     BUILD.set(build);
     let manifest = PluginManifest::builder("mail", "Mail").build();
@@ -464,8 +472,7 @@ fn plan(build: Build) -> ExecutablePlanRevision {
             RuntimeContractVersion::current(),
         )
         .expect("registry freezes")
-        .compile_graph_v1(WorkflowVersionId::from_bytes([0x33; 16]), &workflow())
-        .unwrap_or_else(|error| panic!("workflow compiles: {:?}", error.diagnostics()))
+        .compile_graph_v1(WorkflowVersionId::from_bytes([0x33; 16]), workflow)
 }
 
 /// The places that somebody has to look at, with what they find there.
@@ -984,4 +991,58 @@ fn a_filled_slot_does_not_get_lost_on_the_way() {
             "<no-such-slot>",
         )]
     );
+}
+
+fn addresses(slots: &[PlanBindingRequirement]) -> Vec<String> {
+    slots.iter().map(PlanBindingRequirement::pointer).collect()
+}
+
+/// Somebody who repairs a workflow can be told about its slots too, whatever else
+/// is wrong with it.
+#[test]
+fn a_refused_workflow_still_tells_which_slots_it_has() {
+    let in_order = [
+        "/nodes/first/slot_bindings/archive",
+        "/nodes/first/slot_bindings/login",
+        "/nodes/first/slot_bindings/mailbox",
+        "/nodes/second/slot_bindings/archive",
+        "/nodes/second/slot_bindings/login",
+        "/nodes/second/slot_bindings/mailbox",
+        "/trigger_bindings/new_mail/bindings/inbox",
+    ];
+    assert_eq!(
+        addresses(plan(Build::default()).bindings()),
+        in_order,
+        "a plan and a refusal use the same addresses"
+    );
+
+    // An empty expression in `first`, and a slot in `second` that takes something
+    // else than what the node names.
+    let mut broken = workflow();
+    broken.nodes[0] = broken.nodes[0].clone().with_expression("to", " ");
+    broken.nodes[1] = broken.nodes[1]
+        .clone()
+        .with_credential_binding("mailbox", "Team login");
+    broken.trigger_bindings[0].config = serde_json::json!({ "no_such_setting": 1 });
+    let error = compile(Build::default(), &broken).expect_err("the workflow is refused");
+    let refused: Vec<_> = error
+        .diagnostics()
+        .iter()
+        .map(nebula_error::ActivationDiagnostic::path)
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            "/nodes/first/parameters/to",
+            "/trigger_bindings/new_mail/config/no_such_setting",
+            "/nodes/second/slot_bindings/mailbox",
+        ]
+    );
+    let mut told = addresses(error.bindings());
+    told.sort();
+    let told_apart = in_order
+        .into_iter()
+        .filter(|place| *place != "/nodes/second/slot_bindings/mailbox")
+        .collect::<Vec<_>>();
+    assert_eq!(told, told_apart, "one place is not reported twice");
 }

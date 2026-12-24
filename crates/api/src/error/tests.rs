@@ -99,29 +99,40 @@ fn accepted_receipt_failure_retains_identity_without_a_retry_hint() {
 
 #[test]
 fn binding_resolution_failures_are_secret_free_and_backend_outage_is_retryable() {
-    use nebula_engine::{BindingResolutionError, WorkflowStartError};
+    use nebula_engine::{BindingResolutionError, WorkflowActivationError, WorkflowStartError};
 
-    for source in [
-        BindingResolutionError::NotFound,
-        BindingResolutionError::Ambiguous,
-        BindingResolutionError::Incompatible,
+    let error = ApiError::from(&WorkflowStartError::BindingResolution(
         BindingResolutionError::InvalidManifest,
+    ));
+    let (status, problem) = error.to_problem_details();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let encoded = serde_json::to_string(&problem).expect("problem details serialize");
+    assert!(!encoded.contains("credential"));
+    assert!(!encoded.contains("resource"));
+    assert!(!encoded.contains("selector"));
+    assert!(problem.errors.is_none(), "there is no place to repair");
+
+    for unavailable in [
+        ApiError::from(&WorkflowStartError::BindingResolution(
+            BindingResolutionError::Unavailable,
+        )),
+        ApiError::from(WorkflowActivationError::BindingResolution(
+            BindingResolutionError::Unavailable,
+        )),
     ] {
-        let error = ApiError::from(&WorkflowStartError::BindingResolution(source));
-        let (status, problem) = error.to_problem_details();
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        let encoded = serde_json::to_string(&problem).expect("problem details serialize");
-        assert!(!encoded.contains("credential"));
-        assert!(!encoded.contains("resource"));
-        assert!(!encoded.contains("selector"));
+        assert_eq!(
+            unavailable.to_problem_details().0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
-    let unavailable = ApiError::from(&WorkflowStartError::BindingResolution(
-        BindingResolutionError::Unavailable,
+    // Nobody can repair the workflow because a resolver answers nonsense.
+    let inconsistent = ApiError::from(WorkflowActivationError::BindingResolution(
+        BindingResolutionError::InvalidManifest,
     ));
     assert_eq!(
-        unavailable.to_problem_details().0,
-        StatusCode::SERVICE_UNAVAILABLE
+        inconsistent.to_problem_details().0,
+        StatusCode::INTERNAL_SERVER_ERROR
     );
 }
 

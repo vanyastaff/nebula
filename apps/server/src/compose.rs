@@ -930,13 +930,13 @@ pub(crate) fn default_state(
         nebula_api::transport::webhook::TriggerStoreSpecLookup::new(Arc::clone(&trigger_store)),
     );
 
-    let activation = Arc::new(nebula_engine::WorkflowActivationService::new(
+    let mut activation = nebula_engine::WorkflowActivationService::new(
         Arc::clone(&workflow_store),
         Arc::clone(&workflow_version_store),
         Arc::clone(&registry),
         nebula_engine::PlanFlavorRevisionInstaller::new(Arc::clone(&revision_installer)),
         Arc::new(nebula_core::accessor::SystemClock),
-    ));
+    );
     // The API only asks what is in the way of an execution. A worker moves it.
     let carry_over = Arc::new(nebula_engine::ExecutionCarryOverService::new(
         nebula_engine::ExecutionRecords {
@@ -964,9 +964,12 @@ pub(crate) fn default_state(
         Arc::new(nebula_core::accessor::SystemClock),
         Default::default(),
     )?;
+    // One resolver for both, so that an activation refuses what its start would.
     if let Some(resolver) = binding_resolver {
+        activation = activation.with_binding_resolver(Arc::clone(&resolver));
         start = start.with_binding_resolver(resolver);
     }
+    let activation = Arc::new(activation);
     let start = Arc::new(start);
     let mut state = AppState::new(
         workflow_store,

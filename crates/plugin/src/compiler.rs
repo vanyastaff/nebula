@@ -833,7 +833,7 @@ impl<'a> GraphCompiler<'a> {
         self.validate_resource_cycles();
 
         if let Some(error) = std::mem::take(&mut self.diagnostics).into_error() {
-            return Err(error);
+            return Err(error.with_bindings(&self.bindings));
         }
 
         let Some(error_strategy) = record_error_strategy(self.workflow.config.error_strategy)
@@ -1013,9 +1013,9 @@ impl<'a> GraphCompiler<'a> {
             if !self.accepts_pin(site, node.interface_version.as_ref(), &action.version) {
                 continue;
             }
-            if let Err(faults) =
-                validate_node_parameters(&node.parameters, &action, PlanEpoch::CURRENT)
-            {
+            let parameters =
+                validate_node_parameters(&node.parameters, &action, PlanEpoch::CURRENT);
+            if let Err(faults) = &parameters {
                 self.diagnostics.push_faults(
                     DiagnosticCode::InvalidParameterContract,
                     &JsonPointer::root("nodes")
@@ -1023,9 +1023,8 @@ impl<'a> GraphCompiler<'a> {
                         .child("parameters"),
                     DiagnosticValue::ValidParameterContract,
                     Remediation::AlignParameterContract,
-                    &faults,
+                    faults,
                 );
-                continue;
             }
             let Some(dependencies) = self.action_dependencies.get(full_key.as_str()).cloned()
             else {
@@ -1036,7 +1035,11 @@ impl<'a> GraphCompiler<'a> {
                 );
                 continue;
             };
+            // A node with a wrong field still tells what is wrong with its slots.
             self.compile_bindings_for_node(node, &dependencies);
+            if parameters.is_err() {
+                continue;
+            }
             self.nodes.insert(
                 node.id.to_string(),
                 RecordedNodeV1 {
@@ -1086,9 +1089,9 @@ impl<'a> GraphCompiler<'a> {
                 continue;
             }
             let configuration = trigger.config.clone();
-            if let Err(faults) =
-                validate_trigger_configuration(&configuration, &action, PlanEpoch::CURRENT)
-            {
+            let settings =
+                validate_trigger_configuration(&configuration, &action, PlanEpoch::CURRENT);
+            if let Err(faults) = &settings {
                 self.diagnostics.push_faults(
                     DiagnosticCode::InvalidTriggerConfiguration,
                     &JsonPointer::root("trigger_bindings")
@@ -1096,9 +1099,8 @@ impl<'a> GraphCompiler<'a> {
                         .child("config"),
                     DiagnosticValue::ValidTriggerConfiguration,
                     Remediation::AlignTriggerConfiguration,
-                    &faults,
+                    faults,
                 );
-                continue;
             }
             let Some(dependencies) = self.action_dependencies.get(full_key.as_str()).cloned()
             else {
@@ -1110,6 +1112,9 @@ impl<'a> GraphCompiler<'a> {
                 continue;
             };
             self.compile_bindings_for_trigger(trigger, &dependencies);
+            if settings.is_err() {
+                continue;
+            }
             self.triggers.insert(
                 trigger.id.to_string(),
                 RecordedTriggerV1 {

@@ -6,7 +6,7 @@ use nebula_core::{
     ExecutionContractBundleId, ExecutionId, OrgId, W3cTraceContext, WorkflowId, WorkspaceId,
     accessor::Clock,
 };
-use nebula_error::ActivationDiagnostic;
+use nebula_error::{ActivationDiagnostic, ActivationDiagnostics};
 use nebula_execution::{
     ExecutionBindingManifestV2, ExecutionContractBundle, ExecutionContractBundleV2,
     ExecutionRevisions, ExecutionState, context::ExecutionBudget,
@@ -27,8 +27,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    CheckedExecutionContract, ExecutionBindingResolver, PlanFlavorRevisionBridgeError,
-    PlanFlavorRevisionInstaller, PlanFlavorRevisionLoader, WorkflowStores,
+    BindingResolutionError, CheckedExecutionContract, ExecutionBindingResolver,
+    PlanFlavorRevisionBridgeError, PlanFlavorRevisionInstaller, PlanFlavorRevisionLoader,
+    WorkflowStores, binding_resolver::fill_slots,
 };
 
 mod carry_over;
@@ -38,6 +39,9 @@ pub use carry_over::BuildIncompatibility;
 use carry_over::Remembered;
 pub(crate) use carry_over::compile_on_this_build;
 pub use node_upgrade::NodeUpgradeFailure;
+
+/// How many places a log line about a workflow that does not start names.
+const MAX_LOGGED_PLACES: usize = 10;
 
 /// Whether this request created an execution or recovered an existing acceptance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +133,7 @@ pub enum WorkflowStartError {
     UnsupportedBindings,
     /// Authenticated binding selection failed or returned an invalid closure.
     #[error("workflow binding resolution failed")]
-    BindingResolution(#[source] crate::BindingResolutionError),
+    BindingResolution(#[source] BindingResolutionError),
     /// The runtime does not execute some recorded graph semantics yet.
     #[error("recorded workflow semantics are unsupported")]
     UnsupportedRecordedSemantics,
@@ -545,9 +549,9 @@ impl WorkflowStartService {
                 .binding_resolver
                 .as_ref()
                 .ok_or(WorkflowStartError::UnsupportedBindings)?;
-            let manifest = resolver
-                .resolve(scope, plan.bindings())
+            let manifest = fill_slots(resolver.as_ref(), scope, plan.bindings())
                 .await
+                .inspect_err(|error| report_unfilled_slots(workflow_id, error))
                 .map_err(WorkflowStartError::BindingResolution)?;
             Some(manifest)
         };
@@ -691,6 +695,28 @@ impl WorkflowStartService {
             disposition,
         })
     }
+}
+
+/// Nobody reads the answer to a start that an event asked for, so the slots to
+/// repair go to the log too.
+fn report_unfilled_slots(workflow_id: WorkflowId, error: &BindingResolutionError) {
+    if let BindingResolutionError::Unfilled(slots) = error {
+        let places = slots.activation_diagnostics();
+        tracing::warn!(
+            %workflow_id,
+            place_count = places.len(),
+            places = ?logged_places(&places),
+            "workflow does not start: slots hold nothing they can run with"
+        );
+    }
+}
+
+fn logged_places(places: &[ActivationDiagnostic]) -> Vec<String> {
+    places
+        .iter()
+        .take(MAX_LOGGED_PLACES)
+        .map(ToString::to_string)
+        .collect()
 }
 
 /// The contract of an execution in `scope` that runs `plan`. A plan that binds
