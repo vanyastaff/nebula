@@ -27,6 +27,8 @@ pub(crate) mod head;
 mod hosts;
 pub(crate) mod observer;
 pub(crate) mod ops;
+/// The open part of what a credential was made from.
+pub(crate) mod properties;
 #[cfg(test)]
 mod refresh_tests;
 mod scheduled_refresh;
@@ -46,3 +48,4 @@ pub use facade::{
 pub use head::CredentialHead;
 pub use hosts::CredentialHosts;
 pub use observer::{CredentialObserver, EventMetricObserver, NoopObserver};
+pub use properties::CredentialProperties;

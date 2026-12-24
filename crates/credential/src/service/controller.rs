@@ -29,6 +29,7 @@ use crate::{
 };
 
 use super::hosts::{CredentialHosts, HostsChange};
+use super::properties::CredentialProperties;
 use super::{Acquisition, CredentialHead, CredentialService, ManagementRefreshReport};
 
 /// Typed authenticated actor presenting a credential command.
@@ -110,6 +111,8 @@ pub enum CredentialOperation {
     ContinueResolve,
     /// Resolve a poisoned refresh claim with an operator outcome decision.
     Reconcile,
+    /// Read the open properties a credential was made from, to edit them.
+    GetProperties,
     /// Read the hosts a credential may be sent to.
     GetHosts,
     /// Take hosts away from those a credential may be sent to.
@@ -139,6 +142,7 @@ impl CredentialOperation {
             | Self::Resolve
             | Self::Reauthorize
             | Self::ContinueResolve
+            | Self::GetProperties
             | Self::LimitHosts => Permission::CredentialWrite,
             Self::Delete | Self::Revoke => Permission::CredentialDelete,
             Self::Reconcile => Permission::CredentialReconcile,
@@ -312,6 +316,14 @@ pub enum CredentialCommand {
         /// `Debug`.
         evidence: String,
     },
+    /// Read the properties a credential was made from, without its secrets.
+    ///
+    /// They are what [`Update`](Self::Update) and
+    /// [`Reauthorize`](Self::Reauthorize) take, so it needs the same right.
+    GetProperties {
+        /// Credential identifier.
+        credential_id: CredentialId,
+    },
     /// Read the hosts a credential may be sent to.
     GetHosts {
         /// Credential identifier.
@@ -356,6 +368,7 @@ impl CredentialCommand {
             Self::Reauthorize { .. } => CredentialOperation::Reauthorize,
             Self::ContinueResolve { .. } => CredentialOperation::ContinueResolve,
             Self::Reconcile { .. } => CredentialOperation::Reconcile,
+            Self::GetProperties { .. } => CredentialOperation::GetProperties,
             Self::GetHosts { .. } => CredentialOperation::GetHosts,
             Self::LimitHosts { .. } => CredentialOperation::LimitHosts,
             Self::SetHosts { .. } => CredentialOperation::SetHosts,
@@ -393,6 +406,8 @@ pub enum CredentialCommandResult {
     /// Reconciliation result: the decision now on record for the credential,
     /// and whether this call recorded it.
     Reconciled(RefreshAdjudication),
+    /// The open properties a credential was made from.
+    Properties(CredentialProperties),
     /// The hosts a credential may be sent to, as read or as they are now.
     Hosts(CredentialHosts),
 }
@@ -416,6 +431,10 @@ impl fmt::Debug for CredentialCommandResult {
             Self::Reconciled(adjudication) => formatter
                 .debug_tuple("Reconciled")
                 .field(adjudication)
+                .finish(),
+            Self::Properties(properties) => formatter
+                .debug_tuple("Properties")
+                .field(properties)
                 .finish(),
             Self::Hosts(hosts) => formatter.debug_tuple("Hosts").field(hosts).finish(),
         }
@@ -631,6 +650,13 @@ impl CredentialController {
                 self.reconcile(&scope, &credential_id, incident, decision, &evidence)
                     .await?,
             ),
+            CredentialCommand::GetProperties { credential_id } => {
+                CredentialCommandResult::Properties(
+                    self.service
+                        .properties(&scope, &credential_id.to_string())
+                        .await?,
+                )
+            },
             CredentialCommand::GetHosts { credential_id } => CredentialCommandResult::Hosts(
                 self.service
                     .hosts(&scope, &credential_id.to_string())

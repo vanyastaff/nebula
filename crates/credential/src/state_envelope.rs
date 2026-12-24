@@ -71,10 +71,23 @@
 //! credential anywhere and drop the list at the next renewal. So a row with a
 //! list has a marked `schema_fingerprint`, which such a build refuses.
 //!
+//! # The properties
+//!
+//! Another optional sibling of `body`, `properties`, is the open part of what the
+//! credential was made from
+//! ([`OpenProperties`](crate::service::properties::OpenProperties)), for the form
+//! that edits it. No use of the credential depends on it, so it has no mark: a
+//! build that does not know the key drops it at the next renewal, and the form of
+//! that credential then starts empty. For the same reason properties that cannot
+//! be read, or that would make the payload too large to be read again, are left
+//! out and refuse nothing.
+//!
+//! # What a writer passes
+//!
 //! A state that was just encoded is an
 //! [`EncodedState`](crate::state_envelope::EncodedState), and its bytes come out
-//! only with a list named for it, so no writer of a row can forget the list of
-//! the row it replaces.
+//! only with the [`Extras`](crate::state_envelope::Extras) named for it, so no
+//! writer of a row can forget the list and the properties of the row it replaces.
 //!
 //! ## Ambiguity edge
 //!
@@ -101,6 +114,7 @@ use serde_json::{json, value::RawValue};
 use zeroize::Zeroizing;
 
 use crate::contract::{AllowedHosts, CredentialState, StateWireFingerprint};
+use crate::service::properties::OpenProperties;
 
 /// Upper bound on the decrypted plaintext this module will even look at,
 /// checked before any parse or materialization. Generous against every real
@@ -136,6 +150,9 @@ struct StateEnvelope<'a> {
     /// build cannot read does not make the whole payload look like a legacy one.
     #[serde(borrow, default)]
     hosts: Option<&'a RawValue>,
+    /// The open part of what the credential was made from, raw like `hosts`.
+    #[serde(borrow, default)]
+    properties: Option<&'a RawValue>,
 }
 
 /// Fail-closed envelope check failures.
@@ -358,7 +375,41 @@ pub(crate) fn same_state(left: &[u8], right: &[u8]) -> bool {
     body(left) == body(right)
 }
 
-/// A state ready to be stored, not yet bound to a list of hosts.
+/// What a stored payload says beside the state.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Extras {
+    /// The hosts the credential may be sent to, or `None` for any host.
+    pub(crate) hosts: Option<AllowedHosts>,
+    /// What the credential was made from, or `None` if that is not known.
+    pub(crate) properties: Option<OpenProperties>,
+}
+
+impl Extras {
+    /// Read what the stored payload says beside the state. A row from before the
+    /// envelope says nothing.
+    ///
+    /// Like [`allowed_hosts`], it does not check the state.
+    pub(crate) fn read(plaintext: &[u8]) -> Result<Self, StateEnvelopeError> {
+        let Ok(envelope) = serde_json::from_slice::<StateEnvelope<'_>>(plaintext) else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            hosts: envelope.hosts.map(read_hosts).transpose()?,
+            properties: envelope.properties.and_then(read_properties),
+        })
+    }
+}
+
+fn read_properties(stored: &RawValue) -> Option<OpenProperties> {
+    let read = serde_json::from_str(stored.get());
+    if read.is_err() {
+        // The text of the error can quote what was submitted.
+        tracing::warn!("the stored properties of a credential cannot be read");
+    }
+    read.ok()
+}
+
+/// A state ready to be stored, not yet bound to what the row says beside it.
 #[derive(Clone)]
 pub(crate) struct EncodedState {
     version: u32,
@@ -368,19 +419,35 @@ pub(crate) struct EncodedState {
 }
 
 impl EncodedState {
-    /// The payload to store for a credential that may be sent to `hosts`, or
-    /// anywhere for `None`.
+    /// The payload to store with `extras` beside the state.
     ///
-    /// Whoever writes over a row passes the list of that row, unless changing
-    /// the list is what the write is for.
-    pub(crate) fn limited_to(&self, hosts: Option<&AllowedHosts>) -> Zeroizing<Vec<u8>> {
-        let (fingerprint, tail) = match hosts {
-            Some(hosts) => (
-                self.fingerprint ^ LIMITED_MARK,
-                format!(",\"hosts\":{}}}", hosts.to_json()),
-            ),
-            None => (self.fingerprint, "}".to_owned()),
-        };
+    /// Whoever writes over a row passes the extras of that row, except for what
+    /// the write is there to change.
+    pub(crate) fn payload(&self, extras: &Extras) -> Zeroizing<Vec<u8>> {
+        let hosts = extras.hosts.as_ref();
+        let payload = self.join(hosts, extras.properties.as_ref());
+        if extras.properties.is_none() || payload.len() <= MAX_STATE_PLAINTEXT_BYTES {
+            return payload;
+        }
+        tracing::warn!("the properties of a credential are too large to be stored with it");
+        self.join(hosts, None)
+    }
+
+    fn join(
+        &self,
+        hosts: Option<&AllowedHosts>,
+        properties: Option<&OpenProperties>,
+    ) -> Zeroizing<Vec<u8>> {
+        let mut fingerprint = self.fingerprint;
+        let mut tail = String::new();
+        if let Some(hosts) = hosts {
+            fingerprint ^= LIMITED_MARK;
+            tail += &format!(",\"hosts\":{}", hosts.to_json());
+        }
+        if let Some(properties) = properties {
+            tail += &format!(",\"properties\":{}", json!(properties));
+        }
+        tail.push('}');
         let head = format!(
             "{{\"interface_version\":{},\"schema_fingerprint\":{},\"kind_tag\":{},\"body\":",
             self.version,
@@ -540,23 +607,30 @@ mod tests {
         AllowedHosts::parse(entries).expect("the fixture lists hosts")
     }
 
+    fn limited(state: &EncodedState, hosts: Option<&AllowedHosts>) -> Zeroizing<Vec<u8>> {
+        state.payload(&Extras {
+            hosts: hosts.cloned(),
+            properties: None,
+        })
+    }
+
     #[test]
     fn a_state_comes_back_with_the_list_it_was_stored_with() {
         let state = token("secret");
         let list = hosts(&["api.example.com", "[::1]"]);
         for hosts in [None, Some(&list)] {
-            let payload = state.limited_to(hosts);
+            let payload = limited(&state, hosts);
             assert_eq!(allowed_hosts(&payload), Ok(hosts.cloned()));
             let read = read_token(&payload).expect("the row is readable");
             assert_eq!(read.token().expose_secret(), "secret");
         }
         assert!(same_state(
-            &state.limited_to(None),
-            &state.limited_to(Some(&list))
+            &limited(&state, None),
+            &limited(&state, Some(&list))
         ));
         assert!(!same_state(
-            &state.limited_to(None),
-            &token("other").limited_to(None)
+            &limited(&state, None),
+            &limited(&token("other"), None)
         ));
     }
 
@@ -574,14 +648,14 @@ mod tests {
                 .expect("a fingerprint")
         };
         let state = token("secret");
-        let open = state.limited_to(None);
+        let open = limited(&state, None);
         assert_eq!(
             std::str::from_utf8(&open).expect("text"),
             r#"{"interface_version":1,"schema_fingerprint":[87,140,218,102,164,152,227,136],"kind_tag":"secret_token","body":{"token":"secret"}}"#
         );
         assert_eq!(fingerprint(&open), Token::SCHEMA_FINGERPRINT);
 
-        let limited = state.limited_to(Some(&hosts(&["api.example.com"])));
+        let limited = limited(&state, Some(&hosts(&["api.example.com"])));
         assert_eq!(
             fingerprint(&limited),
             Token::SCHEMA_FINGERPRINT ^ 0x686f_7374_735f_7631,
@@ -595,8 +669,8 @@ mod tests {
     fn a_mark_and_a_list_only_count_together() {
         let state = token("secret");
         let text = |payload: &[u8]| String::from_utf8(payload.to_vec()).expect("JSON");
-        let open = text(&state.limited_to(None));
-        let limited = text(&state.limited_to(Some(&hosts(&["api.example.com"]))));
+        let open = text(&limited(&state, None));
+        let limited = text(&limited(&state, Some(&hosts(&["api.example.com"]))));
         for broken in [
             limited.replace("\"hosts\"", "\"later\""),
             limited.replace("[\"api.example.com\"]", "[]"),
@@ -618,14 +692,62 @@ mod tests {
         assert_eq!(allowed_hosts(legacy), Ok(None));
 
         let list = hosts(&["api.example.com"]);
-        let payload = rewrap_state_payload::<Token>(legacy, Token::KIND, Token::VERSION)
-            .expect("the legacy row is readable")
-            .limited_to(Some(&list));
+        let state = rewrap_state_payload::<Token>(legacy, Token::KIND, Token::VERSION)
+            .expect("the legacy row is readable");
+        let payload = limited(&state, Some(&list));
 
         assert_eq!(allowed_hosts(&payload), Ok(Some(list)));
         assert!(same_state(legacy, &payload), "not one byte of it changed");
         let read = read_token(&payload).expect("the row is readable");
         assert_eq!(read.token().expose_secret(), "secret");
+    }
+
+    /// Properties are for a form only. So they never stand in the way of the
+    /// state, and a build from before them reads the row like any other.
+    #[test]
+    fn properties_stay_beside_the_state_and_never_in_its_way() {
+        let properties = |data: Value| {
+            serde_json::from_value::<OpenProperties>(json!({
+                "data": data,
+                "secrets": ["/client/secret"],
+            }))
+            .expect("the fixture is what is stored")
+        };
+        let state = token("secret");
+        let extras = Extras {
+            hosts: Some(hosts(&["api.example.com"])),
+            properties: Some(properties(json!({"client": {"id": "app"}}))),
+        };
+        let payload = state.payload(&extras);
+        assert!(Extras::read(&payload) == Ok(extras.clone()));
+        assert_eq!(allowed_hosts(&payload), Ok(extras.hosts.clone()));
+        let read = read_token(&payload).expect("the row is readable");
+        assert_eq!(read.token().expose_secret(), "secret");
+
+        let too_large = Extras {
+            properties: Some(properties(json!("a".repeat(MAX_STATE_PLAINTEXT_BYTES)))),
+            ..extras.clone()
+        };
+        let payload = state.payload(&too_large);
+        assert!(read_token(&payload).is_ok(), "the state is what matters");
+        assert!(
+            Extras::read(&payload)
+                == Ok(Extras {
+                    properties: None,
+                    ..extras
+                })
+        );
+
+        let text = String::from_utf8(limited(&state, None).to_vec()).expect("JSON");
+        for unreadable in [
+            r#"{"data":1}"#,
+            r#"{"data":1,"secrets":["no pointer"]}"#,
+            "7",
+        ] {
+            let payload = text.replacen('{', &format!("{{\"properties\":{unreadable},"), 1);
+            assert!(read_token(payload.as_bytes()).is_ok(), "{unreadable}");
+            assert!(Extras::read(payload.as_bytes()) == Ok(Extras::default()));
+        }
     }
 
     /// The plaintext size bound fires before any parse: an oversized stored

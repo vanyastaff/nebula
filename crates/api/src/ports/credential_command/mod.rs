@@ -11,7 +11,8 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU64};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use nebula_credential::{
-    AccountName, AllowedHosts, CredentialValidationIssue, CredentialValidationReport,
+    AccountName, AllowedHosts, CredentialProperties, CredentialValidationIssue,
+    CredentialValidationReport,
 };
 use nebula_storage_port::{
     Scope,
@@ -102,6 +103,11 @@ pub enum CredentialGatewayCommand {
         /// not sensitivity.
         evidence: String,
     },
+    /// Read the properties a credential was made from, without its secrets.
+    GetProperties {
+        /// Credential identifier.
+        credential_id: String,
+    },
     /// Read the hosts a credential may be sent to.
     GetHosts {
         /// Credential identifier.
@@ -144,6 +150,7 @@ impl CredentialGatewayCommand {
             Self::Reauthorize { .. } => "reauthorize",
             Self::ContinueResolve(_) => "continue_resolve",
             Self::Reconcile { .. } => "reconcile",
+            Self::GetProperties { .. } => "get_properties",
             Self::GetHosts { .. } => "get_hosts",
             Self::LimitHosts { .. } => "limit_hosts",
             Self::SetHosts { .. } => "set_hosts",
@@ -345,6 +352,8 @@ pub enum CredentialGatewayResult {
         /// that lost an acknowledgement can confirm what is on record.
         evidence_digest: [u8; 32],
     },
+    /// The open properties a credential was made from.
+    Properties(CredentialProperties),
     /// The hosts a credential may be sent to.
     Hosts {
         /// The list, or `None` for any host.
@@ -373,6 +382,10 @@ impl fmt::Debug for CredentialGatewayResult {
             Self::Acquisition(acquisition) => formatter
                 .debug_tuple("Acquisition")
                 .field(acquisition)
+                .finish(),
+            Self::Properties(properties) => formatter
+                .debug_tuple("Properties")
+                .field(properties)
                 .finish(),
             Self::Hosts { hosts, version } => formatter
                 .debug_struct("Hosts")

@@ -282,6 +282,65 @@ async fn credential_crud_round_trips_and_never_echoes_secret() {
     );
 }
 
+/// An update replaces all of `data`, so its form starts with what was submitted.
+/// The secret is named and not returned.
+#[tokio::test]
+async fn a_credential_is_edited_from_what_it_was_made_from() {
+    let (state, _q) = create_state_with_queue().await;
+    let app = app::build_app(state, &ApiConfig::for_test());
+    let token = create_test_jwt();
+    let send = async |request: Request<Body>| {
+        let response = app.clone().oneshot(request).await.expect("answers");
+        let status = response.status();
+        let body = body_string(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.contains(SECRET_TOKEN), "{body}");
+        serde_json::from_str::<serde_json::Value>(&body).expect("JSON")
+    };
+    let created = send(auth_json(
+        "POST",
+        &ws_path("/credentials"),
+        &token,
+        &serde_json::json!({
+            "credential_key": "basic_auth",
+            "name": "Mail",
+            "data": { "username": "ada", "password": SECRET_TOKEN },
+        }),
+    ))
+    .await;
+    let path = ws_path(&format!(
+        "/credentials/{}",
+        created["id"].as_str().expect("id")
+    ));
+
+    for (change, username, version) in [
+        (None, "ada", 1),
+        // A new name leaves the rest alone.
+        (Some(serde_json::json!({ "name": "Post" })), "ada", 2),
+        (
+            Some(serde_json::json!({
+                "data": { "username": "grace", "password": SECRET_TOKEN },
+                "version": 2,
+            })),
+            "grace",
+            3,
+        ),
+    ] {
+        if let Some(change) = change {
+            send(auth_json("PUT", &path, &token, &change)).await;
+        }
+        assert_eq!(
+            send(auth_get_csrf(&format!("{path}/data"), &token)).await,
+            serde_json::json!({
+                "credential_key": "basic_auth",
+                "data": { "username": username },
+                "withheld": [{ "path": "/password", "reason": "secret" }],
+                "version": version,
+            })
+        );
+    }
+}
+
 // ── Abuse: cross-workspace / IDOR isolation ───────────────────────────────────
 
 #[tokio::test]

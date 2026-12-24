@@ -18,6 +18,7 @@ use crate::{
     DynPendingStateStore, InteractionRequest, Metadata, NoPendingState, PendingStoreError,
     ResolveResult, SecretString, SecretToken, StaticResolveResult, UserInput,
     error::{ProviderErrorContext, ProviderErrorKind, SecretFreeMessage},
+    state_envelope::Extras,
 };
 
 /// `credential` as the only type of a registry, which is how a service runs it.
@@ -189,7 +190,7 @@ async fn registered_ops_pass_the_once_normalized_secret_to_the_provider() {
     let decoded: SecretToken = {
         // The resolve path produces the envelope-wrapped payload; decode
         // through the choke point with the row axes it reports.
-        let payload = state.data.limited_to(None);
+        let payload = state.data.payload(&Extras::default());
         let body =
             decode_state_payload::<SecretToken>(&payload, &state.state_kind, state.state_version)
                 .unwrap();
@@ -512,7 +513,7 @@ async fn post_provider_begin_pending_write_failure_is_outcome_unknown() {
 #[test]
 fn preparation_preserves_template_like_secret_strings_as_data() {
     let schema = NormalizedProperties::schema().unwrap();
-    let properties =
+    let (properties, _) =
         prepare_properties::<NormalizedCredential>(&schema, json!({"token": "{{ 1 / 0 }}"}))
             .unwrap();
     assert_eq!(properties.token.expose_secret(), "{{ 1 / 0 }}");
@@ -565,7 +566,7 @@ fn a_refused_property_is_named_only_as_far_as_the_form_goes() {
 
 #[test]
 fn property_preparation_decodes_secret_into_the_typed_owner() {
-    let properties = prepare_properties::<NormalizedCredential>(
+    let (properties, _) = prepare_properties::<NormalizedCredential>(
         &NormalizedProperties::schema().unwrap(),
         json!({"token": "SECRET_CANARY"}),
     )

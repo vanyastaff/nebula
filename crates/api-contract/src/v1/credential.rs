@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::{IntoParams, ToSchema};
 
+use super::resource::WithheldConfigValue;
+
 #[cfg(feature = "openapi")]
 fn write_only_object_schema() -> utoipa::openapi::schema::Object {
     utoipa::openapi::schema::ObjectBuilder::new()
@@ -118,6 +120,40 @@ impl fmt::Debug for UpdateCredentialRequest {
             .field("description_present", &self.description.is_some())
             .field("data_present", &self.data.is_some())
             .field("tags_present", &self.tags.is_some())
+            .field("version", &self.version)
+            .finish()
+    }
+}
+
+/// What a stored credential was made from, to edit it: the part of
+/// [`UpdateCredentialRequest::data`] that is no secret.
+///
+/// Only a caller who may change the credential gets it. `Debug` does not print
+/// the data.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CredentialDataResponse {
+    /// Credential type key, whose form edits `data`.
+    pub credential_key: String,
+    /// The submitted settings without what is `withheld`, or `null` if the
+    /// server does not know them: it saved the credential before it kept them,
+    /// or the type has no form. A setting that is absent was never set.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
+    pub data: Option<serde_json::Value>,
+    /// Values that are left out of `data`. A `PUT` of `data` as it stands here
+    /// drops them from the credential, so a secret has to be entered again.
+    pub withheld: Vec<WithheldConfigValue>,
+    /// Version of the credential, for [`UpdateCredentialRequest::version`].
+    pub version: u64,
+}
+
+impl fmt::Debug for CredentialDataResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CredentialDataResponse")
+            .field("credential_key", &self.credential_key)
+            .field("data_present", &self.data.is_some())
+            .field("withheld", &self.withheld)
             .field("version", &self.version)
             .finish()
     }

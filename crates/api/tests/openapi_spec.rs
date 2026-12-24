@@ -987,6 +987,12 @@ async fn selected_operations_publish_expected_permissions() {
             "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
             "credentials:read",
         ),
+        // Only the form that edits a credential needs what it was made from.
+        (
+            "get",
+            "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/data",
+            "credentials:write",
+        ),
         (
             "put",
             "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
@@ -1183,6 +1189,7 @@ async fn drift_smoke_known_paths_are_present() {
         "/api/v1/orgs/{org}/workspaces/{ws}/workflows",
         "/api/v1/orgs/{org}/workspaces/{ws}/executions",
         "/api/v1/orgs/{org}/workspaces/{ws}/credentials",
+        "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/data",
         "/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
         "/api/v1/orgs/{org}/workspaces/{ws}/resources",
         // The single-resource config path: GET (read) / PUT

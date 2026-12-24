@@ -250,26 +250,28 @@ impl fmt::Debug for ResourceConfigResponse {
     }
 }
 
-/// A value of a stored config that the server does not return.
+/// A value of a stored config or credential that the server does not return.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct WithheldConfigValue {
-    /// JSON Pointer to the value's place in `config`, for example `/proxy/token`
+    /// JSON Pointer to the value's place in `config`, or in the `data` of a
+    /// credential, for example `/proxy/token`
     #[cfg_attr(feature = "openapi", schema(example = "/proxy/token"))]
     pub path: String,
     /// Why the value is not returned
     pub reason: WithheldConfigReason,
 }
 
-/// Why a value of a stored config is not returned.
+/// Why a value of a stored config or credential is not returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WithheldConfigReason {
-    /// The kind has made the field a secret since the config was stored. The
-    /// value belongs in a credential.
+    /// The field is a secret. In a credential it has to be entered again. In a
+    /// resource the kind has made the field a secret since the config was
+    /// stored, and the value belongs in a credential.
     Secret,
-    /// The kind no longer has a field for the value. It may have moved to a
+    /// The kind or type no longer has a field for the value. It may have moved to a
     /// credential slot, so the value may be a secret.
     Undeclared,
 }

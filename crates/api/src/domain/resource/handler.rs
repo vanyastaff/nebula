@@ -34,9 +34,7 @@ use axum::{
     http::StatusCode,
 };
 use nebula_core::{Principal, ResourceId, TenantContext};
-use nebula_engine::{
-    RegistrarError, ResourceRuntimeFailure, ResourceRuntimeStatus, WithheldReason,
-};
+use nebula_engine::{RegistrarError, ResourceRuntimeFailure, ResourceRuntimeStatus};
 use nebula_storage_port::{Scope, dto::ResourceRow, store::ResourceStore};
 
 use crate::{
@@ -45,8 +43,7 @@ use crate::{
             CreateResourceRequest, CreateResourceResponse, ListResourcesResponse,
             ResourceConfigResponse, ResourceFailure, ResourceFailureReason,
             ResourceFailuresResponse, ResourcePhase, ResourceStatusDto, ResourceSummary,
-            UpdateResourceRequest, UpdateResourceResponse, WithheldConfigReason,
-            WithheldConfigValue,
+            UpdateResourceRequest, UpdateResourceResponse, withheld_values,
         },
         shared::PaginationParams,
     },
@@ -376,17 +373,7 @@ pub async fn get_resource_config(
         display_name: row.display_name,
         kind: row.kind,
         config: disclosed.data,
-        withheld: disclosed
-            .withheld
-            .into_iter()
-            .map(|withheld| WithheldConfigValue {
-                path: withheld.path.to_string(),
-                reason: match withheld.reason {
-                    WithheldReason::Secret => WithheldConfigReason::Secret,
-                    WithheldReason::Undeclared => WithheldConfigReason::Undeclared,
-                },
-            })
-            .collect(),
+        withheld: withheld_values(disclosed.withheld),
         credential_bindings: row.credential_bindings,
         topology: row.topology,
         resilience_override: row.resilience_override,

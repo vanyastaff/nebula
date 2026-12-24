@@ -31,6 +31,7 @@ use crate::runtime::{
     AccountRequest, AcquisitionTransport, AcquisitionTransportError, OAuthResponse,
     RefreshTransport, RefreshTransportError, TokenPostRequest,
 };
+use crate::state_envelope::Extras;
 use crate::{
     AllowedHosts, AnyCredential, AuthStyle, Capabilities, Component, Credential, CredentialEvent,
     CredentialId, CredentialObserver, CredentialRegistry, CredentialService,
@@ -704,30 +705,49 @@ pub(super) fn usable_oauth2_row() -> StoredCredential {
 
 /// An expired OAuth2 credential that may be sent to `hosts` only.
 pub(super) fn limited_oauth2_row(hosts: &AllowedHosts) -> StoredCredential {
+    oauth2_row_beside(&Extras {
+        hosts: Some(hosts.clone()),
+        properties: None,
+    })
+}
+
+/// An expired OAuth2 credential with `extras` beside its state.
+pub(super) fn oauth2_row_beside(extras: &Extras) -> StoredCredential {
     let row = oauth2_row();
     let row = row.as_live().expect("the fixture is live");
     stored_row(
         row.credential_key(),
         row.state_kind(),
         row.state_version(),
-        limited_payload(row, hosts).to_vec(),
+        rewrapped_payload(row, extras).to_vec(),
         row.expires_at(),
         false,
     )
 }
 
-/// The state of `row` with another list of hosts.
+/// The state of `row` with a list of hosts and the properties it has.
 pub(super) fn limited_payload(
     row: &StoredLiveCredential,
     hosts: &AllowedHosts,
 ) -> Zeroizing<Vec<u8>> {
+    let extras = Extras::read(row.data()).expect("the fixture is readable");
+    rewrapped_payload(
+        row,
+        &Extras {
+            hosts: Some(hosts.clone()),
+            ..extras
+        },
+    )
+}
+
+fn rewrapped_payload(row: &StoredLiveCredential, extras: &Extras) -> Zeroizing<Vec<u8>> {
     crate::state_envelope::rewrap_state_payload::<OAuth2State>(
         row.data(),
         row.state_kind(),
         row.state_version(),
     )
     .expect("the fixture is readable")
-    .limited_to(Some(hosts))
+    .payload(extras)
 }
 
 /// An OAuth2 credential whose user must authorize it again.

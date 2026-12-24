@@ -129,7 +129,8 @@ pub use form_sources::{ChosenCredentials, FormSourceError, FormSources};
 // What `FormSources` and `ResourceActivatorRegistry` take and return, for callers
 // without a schema dependency.
 pub use nebula_schema::{
-    DisclosedData, FormField, LoaderResult, SelectOption, SourceRequest, WithheldReason,
+    DisclosedData, FormField, LoaderResult, SelectOption, SourceRequest, WithheldData,
+    WithheldReason,
 };
 pub use nebula_storage_port::dto::ResumeTarget;
 pub use plugin_wiring::PluginWiringError;

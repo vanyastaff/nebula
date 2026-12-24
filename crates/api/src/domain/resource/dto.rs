@@ -1,6 +1,21 @@
 //! Server compatibility imports and transport-to-domain mappings.
 
 pub use nebula_api_contract::v1::resource::*;
+use nebula_engine::{WithheldData, WithheldReason};
+
+/// What a stored document lacks, as the API names it.
+pub(crate) fn withheld_values(withheld: Vec<WithheldData>) -> Vec<WithheldConfigValue> {
+    withheld
+        .into_iter()
+        .map(|withheld| WithheldConfigValue {
+            path: withheld.path.to_string(),
+            reason: match withheld.reason {
+                WithheldReason::Secret => WithheldConfigReason::Secret,
+                WithheldReason::Undeclared => WithheldConfigReason::Undeclared,
+            },
+        })
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {

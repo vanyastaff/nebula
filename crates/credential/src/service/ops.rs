@@ -19,7 +19,7 @@ use nebula_schema::{ValidSchema, ValidationError, ValidationReport};
 use crate::contract::registry::RegisteredCredential;
 use crate::pending_store::PendingStateStore;
 use crate::resolve::{InteractionRequest, RefreshPolicy, TestResult, UserInput};
-use crate::runtime::executor::{execute_begin_with_intent, execute_continue_with_expectation};
+use crate::runtime::executor::{execute_begin_as, execute_continue_with_expectation};
 use crate::runtime::{ResolveResponse, dispatch_revoke, dispatch_test, execute_resolve};
 use crate::state_envelope::{
     EncodedState, StateEnvelopeError, decode_state_payload, encode_state_payload,
@@ -32,8 +32,11 @@ use crate::{
     contract::{RefreshReauthPhase, RefreshReportKind},
 };
 
-use super::acquisition_intent::{AcquisitionExpectation, AcquisitionIntent, AcquisitionPending};
+use super::acquisition_intent::{
+    AcquisitionExpectation, AcquisitionIntent, AcquisitionPending, StartedAcquisition,
+};
 use super::error::{CredentialServiceError, CredentialValidationIssue, CredentialValidationReport};
+use super::properties::OpenProperties;
 
 #[cfg(test)]
 #[path = "ops_tests.rs"]
@@ -88,7 +91,7 @@ impl<C: Credential> CredentialOperations<C> {
         self.table.interactive = Some(InteractiveOperations {
             begin: begin::<C>,
             resume: resume::<C>,
-            pending_intent: pending_intent::<C>,
+            started: started::<C>,
         });
         self
     }
@@ -164,18 +167,18 @@ type ResumeFn = for<'a> fn(
     AcquisitionExpectation,
 ) -> OperationFuture<'a, Result<AcquireOutcome, CredentialServiceError>>;
 
-type PendingIntentFn =
+type StartedFn =
     for<'a> fn(
         &'a PendingToken,
         &'a CredentialContext,
         &'a ErasedPendingStore,
-    ) -> OperationFuture<'a, Result<AcquisitionIntent, CredentialServiceError>>;
+    ) -> OperationFuture<'a, Result<StartedAcquisition, CredentialServiceError>>;
 
 /// The erased guard never leaves this crate as it is: every caller seals it in
 /// an opaque [`ErasedCredentialGuard`](crate::ErasedCredentialGuard).
 type ProjectFn = fn(StoredState<'_>) -> Result<Box<dyn Any + Send + Sync>, CredentialServiceError>;
 
-/// The stored state as it is, ready for another list of hosts.
+/// The stored state as it is, ready to be stored with other extras.
 type RewrapFn = fn(StoredState<'_>) -> Result<EncodedState, CredentialServiceError>;
 
 type StoredStateFn<T> =
@@ -226,7 +229,8 @@ impl ErasedOperations {
 pub(crate) struct InteractiveOperations {
     begin: BeginFn,
     pub(crate) resume: ResumeFn,
-    pub(crate) pending_intent: PendingIntentFn,
+    /// Reads what the acquisition behind a token was started for.
+    pub(crate) started: StartedFn,
 }
 
 /// How to renew material, with the facts of the type that admission checks and
@@ -324,6 +328,8 @@ pub(crate) struct ResolvedState {
     pub(crate) expires_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Whose account it is, if the provider said so.
     pub(crate) account: Option<AccountName>,
+    /// The open part of what it was made from, for its edit form.
+    pub(crate) properties: Option<OpenProperties>,
     /// Evidence governing whether a failed durable write may be replayed.
     pub(crate) completion_evidence: AcquisitionCompletionEvidence,
 }
@@ -435,12 +441,13 @@ fn resolve<'a, C: Credential>(
     ctx: &'a CredentialContext,
 ) -> OperationFuture<'a, Result<AcquireOutcome, CredentialServiceError>> {
     Box::pin(async move {
-        let properties = prepare_properties::<C>(schema, props)?;
+        let (properties, open) = prepare_properties::<C>(schema, props)?;
         let response = execute_resolve::<C>(&properties, ctx)
             .await
             .map_err(executor_error_to_service_error)?;
         map_resolve_response::<C>(
             response,
+            open,
             AcquisitionCompletionEvidence::ProviderBoundaryUnproven,
         )
     })
@@ -454,12 +461,17 @@ fn begin<'a, C: Interactive>(
     intent: AcquisitionIntent,
 ) -> OperationFuture<'a, Result<AcquireOutcome, CredentialServiceError>> {
     Box::pin(async move {
-        let properties = prepare_properties::<C>(schema, props)?;
-        let response = execute_begin_with_intent::<C, _>(&properties, ctx, pending, intent)
+        let (properties, open) = prepare_properties::<C>(schema, props)?;
+        let started = StartedAcquisition {
+            intent,
+            properties: open.clone(),
+        };
+        let response = execute_begin_as::<C, _>(&properties, ctx, pending, started)
             .await
             .map_err(executor_error_to_service_error)?;
         map_resolve_response::<C>(
             response,
+            open,
             AcquisitionCompletionEvidence::ProviderBoundaryUnproven,
         )
     })
@@ -479,16 +491,18 @@ fn resume<'a, C: Interactive>(
                 .map_err(executor_error_to_service_error)?;
         map_resolve_response::<C>(
             response,
+            // The caller has them from `started`.
+            None,
             AcquisitionCompletionEvidence::InteractiveContinuationComplete,
         )
     })
 }
 
-fn pending_intent<'a, C: Interactive>(
+fn started<'a, C: Interactive>(
     token: &'a PendingToken,
     ctx: &'a CredentialContext,
     pending: &'a ErasedPendingStore,
-) -> OperationFuture<'a, Result<AcquisitionIntent, CredentialServiceError>> {
+) -> OperationFuture<'a, Result<StartedAcquisition, CredentialServiceError>> {
     Box::pin(async move {
         let session = ctx
             .session_id()
@@ -501,7 +515,7 @@ fn pending_intent<'a, C: Interactive>(
             .map_err(|error| {
                 executor_error_to_service_error(crate::runtime::ExecutorError::PendingStore(error))
             })?;
-        Ok(stored.service_intent(C::KEY))
+        Ok(stored.started(C::KEY))
     })
 }
 
@@ -637,20 +651,23 @@ fn revoke<'a, C: Revocable>(
 
 // ── Decoding and classification ────────────────────────────────────
 
+/// The typed properties, with their open part for the edit form.
 #[tracing::instrument(name = "credential.properties.prepare", skip_all)]
 fn prepare_properties<C>(
     schema: &ValidSchema,
     props: serde_json::Value,
-) -> Result<C::Config, CredentialServiceError>
+) -> Result<(C::Config, Option<OpenProperties>), CredentialServiceError>
 where
     C: Credential,
 {
     let refused = |error| property_errors(schema, std::iter::once(&error));
     let report = |report: ValidationReport| property_errors(schema, report.errors());
+    let open = OpenProperties::of(schema, &props);
     let values = schema.values_from_wire(props).map_err(refused)?;
     let prepared = schema.validate(values).map_err(report)?;
     let resolved = prepared.resolve_data().map_err(report)?;
-    resolved.into_typed_exposing_secrets().map_err(refused)
+    let properties = resolved.into_typed_exposing_secrets().map_err(refused)?;
+    Ok((properties, open))
 }
 
 fn property_errors<'e>(
@@ -673,6 +690,7 @@ fn property_errors<'e>(
 /// all three surface `Pending`/`Retry` identically.
 fn map_resolve_response<C>(
     response: ResolveResponse<C::State>,
+    properties: Option<OpenProperties>,
     evidence: AcquisitionCompletionEvidence,
 ) -> Result<AcquireOutcome, CredentialServiceError>
 where
@@ -680,7 +698,7 @@ where
 {
     match response {
         ResolveResponse::Complete { state, account } => {
-            serialize_state(&state, account, evidence).map(AcquireOutcome::Complete)
+            serialize_state(&state, account, properties, evidence).map(AcquireOutcome::Complete)
         },
         ResolveResponse::Pending { token, interaction } => {
             Ok(AcquireOutcome::Pending { token, interaction })
@@ -726,6 +744,7 @@ fn map_state_envelope_error_internal(error: StateEnvelopeError) -> CredentialSer
 fn serialize_state<S: CredentialState + StateWireFingerprint>(
     state: &S,
     account: Option<AccountName>,
+    properties: Option<OpenProperties>,
     completion_evidence: AcquisitionCompletionEvidence,
 ) -> Result<ResolvedState, CredentialServiceError> {
     // Bytes cross directly into the owned encryption boundary. A provider's
@@ -746,6 +765,7 @@ fn serialize_state<S: CredentialState + StateWireFingerprint>(
         state_version: S::VERSION,
         expires_at: state.expires_at(),
         account,
+        properties,
         completion_evidence,
     })
 }

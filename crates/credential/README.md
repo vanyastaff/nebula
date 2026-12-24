@@ -181,6 +181,22 @@ identity and display metadata. Stale intent is rejected before provider work whe
 observable and checked again atomically at replacement. Callers never supply aggregate
 fences; the continuation's credential key is only a bound dispatch hint.
 
+### What a credential was made from
+
+A type turns the submitted properties into its state, and a login leaves only tokens of them. So the
+properties are kept beside the state in the encrypted payload, without the secrets, for the form that
+edits the credential.
+
+- `CredentialCommand::GetProperties` reads them (`CredentialProperties`) and needs
+  `Permission::CredentialWrite`, like the update they are for. They go through the schema that the type
+  has now, so a field that has become a secret is not shown.
+- `withheld` names the places of the secrets that were submitted. An update takes the whole properties,
+  so each secret has to be submitted again.
+- An update and a new login bring new properties. A refresh and a change of the hosts keep those of the
+  row.
+- `data` is `None` for a credential from before this, for a type whose `Config` describes no fields
+  (`serde_json::Value`), and for properties too large to be stored with the state.
+
 ### Hosts a credential may be sent to
 
 Whoever may edit a workspace can point a resource at a host of their own and bind any credential of

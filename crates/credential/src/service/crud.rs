@@ -22,6 +22,7 @@ use super::facade::CredentialService;
 use super::head::CredentialHead;
 use super::ops::AcquisitionCompletionEvidence;
 use crate::TenantScope;
+use crate::state_envelope::Extras;
 
 impl CredentialService {
     /// Create a credential: validate `props` against the type's schema,
@@ -111,8 +112,14 @@ impl CredentialService {
         );
         let create = CredentialCreate::new(
             credential_key.to_owned(),
-            // A new credential has no list of hosts until it is given one.
-            resolved.data.limited_to(None).into(),
+            resolved
+                .data
+                .payload(&Extras {
+                    // A new credential has no list of hosts until it is given one.
+                    hosts: None,
+                    properties: resolved.properties,
+                })
+                .into(),
             resolved.state_kind,
             resolved.state_version,
             display.display_name.clone(),
@@ -301,7 +308,10 @@ impl CredentialService {
             // existing stamp and bumps only `updated_at`, so it cannot postpone
             // the re-validation floor.
             Some(resolved) => {
-                let hosts = Self::stored_hosts(&existing)?;
+                let extras = Extras {
+                    hosts: Self::stored_extras(&existing)?.hosts,
+                    properties: resolved.properties,
+                };
                 metadata.insert(
                     LAST_VALIDATED_AT_METADATA_KEY.to_owned(),
                     Value::String(now.to_rfc3339()),
@@ -310,7 +320,7 @@ impl CredentialService {
                 (
                     crate::CredentialMaterialTransition::advance(crate::MaterialUpdate::Replace(
                         crate::CredentialMaterial::new(
-                            resolved.data.limited_to(hosts.as_ref()).into(),
+                            resolved.data.payload(&extras).into(),
                             resolved.state_kind,
                             resolved.state_version,
                             resolved.expires_at,
