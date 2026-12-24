@@ -64,12 +64,20 @@ What an answer means:
 | Answer | Result |
 |---|---|
 | `2xx`, `3xx` | The node succeeds. Redirects are not followed |
-| `4xx` that a repeat would not change | The node fails, or succeeds with `accept_rejections` |
+| `401` | The credential is renewed and the node may be repeated, see below. The node succeeds with `accept_rejections` |
+| Any other `4xx` that a repeat would not change | The node fails, or succeeds with `accept_rejections` |
 | `408`, `425`, `429`, `5xx`, no answer | The request is repeated where that is safe, then the node fails |
 
 The record of a failed node says which it was, such as `404 Not Found` or
 `could not connect`. It never quotes the answer; for that, set
 `accept_rejections`.
+
+A `401` says that the provider no longer takes the token. If the credential can
+be renewed, such as one of OAuth2 with a refresh token, Nebula renews it at once
+instead of at its expiry, and a node with a retry policy runs again after 40
+seconds, a `POST` too, because a refused request did nothing. A key that nobody
+can renew fails the node. With `accept_rejections` the `401` is an answer like
+any other and nothing is renewed.
 
 A request that may have reached the provider is repeated only if that is safe:
 `GET`, `HEAD`, `OPTIONS`, `PUT` and `DELETE`, or a `POST` or `PATCH` with an

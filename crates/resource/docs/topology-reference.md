@@ -202,8 +202,10 @@ topology-owned entry. See
   never in the framework idle store, so the store revoke-fence cannot reach it;
   Resident handles its own revoke via `dispatch_credential_hook`
   (`handles_own_revoke() == true`).
-- **Token caching inside `Instance`.** OAuth-style integrations cache a token in
-  the handle. Reactive: detect 401 and refresh inline. Proactive: keep the
+- **Token caching inside `Instance`.** Some integrations trade their credential
+  for a token of their own and cache it in the handle. Reactive: detect a 401
+  and trade again inline. A token that came from a `#[credential]` slot is not
+  theirs to renew: return `OperationError::credential_refused`. Proactive: keep the
   expiry in the instance, answer `false` from `is_alive_sync` shortly before it,
   and set `recreate_on_failure: true`; the next acquire builds a successor.
 - **A backend failure is shared.** When `create` fails with a transient or

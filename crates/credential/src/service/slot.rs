@@ -8,13 +8,14 @@ use std::{future::Future, pin::Pin};
 
 use tokio_util::sync::CancellationToken;
 
+use crate::runtime::projection::refusal::RefusedMaterial;
 use crate::runtime::projection::slot::{
     CredentialSlotResolveError, CredentialSlotResolver, ErasedCredentialGuard,
     SlotResolutionRequest, resolve_slot_with,
 };
 use crate::runtime::projection::{
     CredentialAvailabilityObservation, CredentialAvailabilityObserver, CredentialObserveError,
-    observe_availability_with,
+    CredentialRefusalOutcome, observe_availability_with, report_refusal_with,
 };
 use crate::{
     Capabilities, Credential, CredentialGuard, CredentialId, CredentialKey,
@@ -264,6 +265,33 @@ impl CredentialAvailabilityObserver for CredentialService {
             scope,
             credential_id,
             expected_key,
+            cancel,
+        ))
+    }
+
+    fn report_refusal<'a>(
+        &'a self,
+        scope: &'a TenantScope,
+        credential_id: CredentialId,
+        expected_key: CredentialKey,
+        material_epoch: u64,
+        cancel: CancellationToken,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<CredentialRefusalOutcome, CredentialObserveError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(report_refusal_with(
+            self.store.as_ref(),
+            self.registry.as_ref(),
+            RefusedMaterial {
+                scope,
+                credential_id,
+                expected_key,
+                material_epoch,
+            },
             cancel,
         ))
     }

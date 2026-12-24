@@ -1615,7 +1615,8 @@ impl CredentialPersistence for PgCredentialPersistence {
             };
 
         // Material columns are written only for `Advance { Replace }`; every
-        // other transition leaves them byte-identical (`$18 = false`).
+        // other transition leaves them byte-identical (`$18 = false`), but for
+        // the expiry that `Expire` brings forward (`$22 = true`).
         let material = replacement.material_transition().material();
         let updated: Result<Option<CredentialCommitRow>, sqlx::Error> = sqlx::query_as(
             "UPDATE credentials
@@ -1627,7 +1628,13 @@ impl CredentialPersistence for PgCredentialPersistence {
                  material_epoch = $8,
                  admission_epoch = $19,
                  updated_at = clock_timestamp(),
-                 expires_at = CASE WHEN $18::BOOLEAN THEN $9::TIMESTAMPTZ ELSE expires_at END,
+                 expires_at = CASE
+                     WHEN $18::BOOLEAN THEN $9::TIMESTAMPTZ
+                     -- LEAST ignores a NULL: material without an expiry gets one.
+                     -- The statement began before `updated_at` is taken.
+                     WHEN $22::BOOLEAN THEN LEAST(expires_at, statement_timestamp())
+                     ELSE expires_at
+                 END,
                  reauth_required = $10,
                  metadata = $11::jsonb,
                  refresh_retry_mode = CASE $12::SMALLINT
@@ -1697,6 +1704,7 @@ impl CredentialPersistence for PgCredentialPersistence {
         .bind(next_admission_epoch.get())
         .bind(&scope.workspace_id)
         .bind(retry_transition.unknown_attempts)
+        .bind(replacement.material_transition().expires_material())
         .fetch_optional(&mut *transaction)
         .await;
 

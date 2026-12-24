@@ -14,6 +14,7 @@ mod fixtures;
 mod oauth;
 mod projection;
 mod races;
+mod refusal;
 mod retry_gate;
 mod revoke;
 mod store;

@@ -287,6 +287,118 @@ where
     Ok(())
 }
 
+/// Material the provider refused: it is due for a refresh at once, whatever its
+/// expiry was, and nothing else about it changes.
+async fn refused_material_oracle<B>(store: &B, owner: &CredentialOwner) -> TestResult<()>
+where
+    B: CredentialPersistenceConformance + ?Sized,
+{
+    let horizon = CredentialRefreshHorizon::new(Duration::from_mins(10))?;
+    let page = CredentialRefreshPageSize::new(100)?;
+    let expired_at = chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("a valid time");
+    for (marker, expires_at, stays) in [
+        ("no-expiry", None, false),
+        (
+            "far",
+            Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+            false,
+        ),
+        ("expired", Some(expired_at), true),
+    ] {
+        let key = selector(owner, CredentialId::new());
+        let created = store
+            .create(
+                &key,
+                create_expiring(None, b"refused", marker, expires_at, false),
+            )
+            .await?;
+        let paused = store
+            .replace(
+                &key,
+                CredentialReplacement::new(
+                    created.version(),
+                    None,
+                    false,
+                    metadata(None, marker),
+                    CredentialMaterialTransition::preserve(unconfirmed(Duration::from_hours(1), 2)),
+                ),
+            )
+            .await?;
+        let before = store.get(&key).await?;
+        let before = before.as_live().expect("the refused fixture is live");
+        let refuse = |version, epoch| {
+            CredentialReplacement::new(
+                version,
+                None,
+                false,
+                metadata(None, marker),
+                CredentialMaterialTransition::Expire,
+            )
+            .with_fence(CredentialReplacementFence::new(
+                epoch,
+                "provider.api-token".to_owned(),
+            ))
+        };
+        assert!(
+            matches!(
+                store
+                    .replace(
+                        &key,
+                        refuse(paused.version(), before.material_epoch().next()?)
+                    )
+                    .await,
+                Err(CredentialPersistenceError::VersionConflict { .. })
+            ),
+            "{marker}: other material was refused, not this one"
+        );
+        store
+            .replace(&key, refuse(paused.version(), before.material_epoch()))
+            .await?;
+
+        let after = store.get(&key).await?;
+        let after = after.as_live().expect("a refused credential stays live");
+        assert_eq!(after.data().as_ref(), b"refused", "{marker}");
+        assert_eq!(after.state_version(), before.state_version(), "{marker}");
+        assert_eq!(after.material_epoch(), before.material_epoch(), "{marker}");
+        assert_eq!(
+            after.refresh_retry_gate(),
+            before.refresh_retry_gate(),
+            "{marker}"
+        );
+        assert!(!after.reauth_required(), "{marker}");
+        let expiry = after.expires_at().expect("refused material has an expiry");
+        assert!(
+            expiry <= after.updated_at(),
+            "{marker}: {expiry} is after the write"
+        );
+        if stays {
+            assert_eq!(expiry, expired_at, "an expiry that has passed is kept");
+        } else {
+            assert!(expiry >= created.created_at(), "{marker}: {expiry}");
+        }
+
+        let is_due = async || -> TestResult<bool> {
+            let due = store.scan_due(None, horizon, page).await?;
+            Ok(due.iter().any(|row| row.selector() == &key))
+        };
+        assert!(!is_due().await?, "{marker}: a pause in force still holds");
+        store
+            .replace(
+                &key,
+                CredentialReplacement::new(
+                    after.version(),
+                    None,
+                    false,
+                    metadata(None, marker),
+                    CredentialMaterialTransition::preserve(RefreshRetryTransition::Clear),
+                ),
+            )
+            .await?;
+        assert!(is_due().await?, "{marker}");
+    }
+    Ok(())
+}
+
 async fn run_semantic_oracle<B>(store: &B) -> TestResult<()>
 where
     B: CredentialPersistenceConformance + ?Sized,
@@ -442,6 +554,7 @@ where
     );
     unconfirmed_refresh_oracle(store, &owner_a).await?;
     passed_pause_oracle(store, &paused_key).await?;
+    refused_material_oracle(store, &schedule_owner).await?;
 
     let credential_id = CredentialId::new();
     let key = selector(&owner_a, credential_id);

@@ -20,7 +20,7 @@ use std::{
 };
 
 use nebula_core::Scope;
-use nebula_credential::CredentialAvailability;
+use nebula_credential::{CredentialAvailability, CredentialRefusalOutcome};
 use nebula_metrics::MetricsRegistry;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -2381,6 +2381,12 @@ async fn the_last_call_is_recorded_from_its_classification() {
             SentState::Sent,
         ),
         (
+            // The owner of the credential keeps it: a rejection like any other.
+            OperationError::credential_refused("401 Unauthorized"),
+            Step::Settle("permanent"),
+            SentState::Sent,
+        ),
+        (
             OperationError::throttled(None),
             Step::Explain(Crossing::NotCrossed),
             SentState::Sent,
@@ -2416,6 +2422,42 @@ async fn the_last_call_is_recorded_from_its_classification() {
             "{reply:?}"
         );
         assert_eq!(error.sent(), sent, "{reply:?}");
+    }
+}
+
+/// The provider applied nothing and the next unit runs on other material: a
+/// recorded rejection would answer it for good.
+#[tokio::test(start_paused = true)]
+async fn a_call_refused_for_a_credential_that_is_being_renewed_is_recorded_as_not_crossed() {
+    let refused = || Err(OperationError::credential_refused("401 Unauthorized"));
+    let not_crossed = [Step::Grant, Step::Explain(Crossing::NotCrossed)];
+    let unsent = [(occurrence(0), "credential_unavailable@refused".to_owned())];
+
+    for effect in ["write", "recorded read"] {
+        let fixture = Fixture::new(None);
+        fixture
+            .observer
+            .on_refusal(Some(Ok(CredentialRefusalOutcome::Refreshing)));
+        let calls = Arc::new(Calls::default());
+        let error = match effect {
+            "write" => fixture
+                .owned()
+                .submit(Called::<false>::new(&calls, vec![refused()]))
+                .await
+                .map(drop),
+            _ => fixture
+                .owned()
+                .submit(Ask::new(
+                    &calls,
+                    vec![Err(OperationError::credential_refused("401 Unauthorized"))],
+                ))
+                .await
+                .map(drop),
+        }
+        .expect_err("refused");
+        assert_eq!(fixture.owner.log()[1..], not_crossed, "{effect}");
+        assert_eq!(fixture.owner.unsent(), unsent, "{effect}");
+        assert!(error.is_retryable(), "{effect}: {error}");
     }
 }
 
@@ -2994,6 +3036,9 @@ fn an_unsent_failure_round_trips_its_kind_and_payload_through_its_code() {
         },
         ErrorKind::CredentialUnavailable {
             reason: CredentialUnavailableReason::CheckUnavailable,
+        },
+        ErrorKind::CredentialUnavailable {
+            reason: CredentialUnavailableReason::Refused,
         },
         ErrorKind::OutcomeUnknown,
     ];

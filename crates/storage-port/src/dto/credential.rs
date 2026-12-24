@@ -439,7 +439,8 @@ pub enum MaterialUpdate {
 /// It also decides which material columns a replacement writes, and there
 /// is one invariant every adapter and decorator honours: **`Preserve`
 /// carries no bytes and leaves the stored material byte-identical**. Only
-/// `Advance { material: MaterialUpdate::Replace(..) }` writes material.
+/// `Advance { material: MaterialUpdate::Replace(..) }` writes material, and
+/// [`Self::Expire`] brings nothing but its expiry forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredentialMaterialTransition {
     /// Preserve refresh authority and the stored material while applying a
@@ -448,6 +449,12 @@ pub enum CredentialMaterialTransition {
         /// Structural retry-gate transition for the unchanged material epoch.
         refresh_retry: RefreshRetryTransition,
     },
+    /// The provider no longer takes the stored material: it expires now, by the
+    /// clock of the store, unless it has expired already. The new expiry is
+    /// never after the `updated_at` of the same write. The bytes, the epoch and
+    /// the retry gate stay, so a scheduled refresh is due as for any material
+    /// that reached its expiry, and a pause in force still holds.
+    Expire,
     /// Advance refresh authority and unconditionally clear the prior epoch's gate.
     Advance {
         /// Whether new material is installed with the advance.
@@ -531,13 +538,19 @@ impl CredentialMaterialTransition {
     pub const fn refresh_retry_transition(&self) -> Option<&RefreshRetryTransition> {
         match self {
             Self::Preserve { refresh_retry } => Some(refresh_retry),
-            Self::Advance { .. } => None,
+            Self::Expire | Self::Advance { .. } => None,
         }
+    }
+
+    /// Whether the stored material expires now.
+    #[must_use]
+    pub const fn expires_material(&self) -> bool {
+        matches!(self, Self::Expire)
     }
 
     /// Borrow the material this replacement installs, when it installs any.
     ///
-    /// `None` means the stored material columns are left byte-identical.
+    /// `None` means the stored state columns are left byte-identical.
     #[must_use]
     pub const fn material(&self) -> Option<&CredentialMaterial> {
         match self {
@@ -545,6 +558,7 @@ impl CredentialMaterialTransition {
                 material: MaterialUpdate::Replace(material),
             } => Some(material),
             Self::Preserve { .. }
+            | Self::Expire
             | Self::Advance {
                 material: MaterialUpdate::Unchanged,
             } => None,

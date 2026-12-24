@@ -21,9 +21,13 @@
 
 use std::{future::Future, pin::Pin};
 
-use nebula_storage_port::store::{CredentialOperationKind, CredentialOperationStatus};
+use nebula_storage_port::CredentialSelector;
+use nebula_storage_port::store::{
+    CredentialOperationKind, CredentialOperationStatus, StoredCredentialOperationalHead,
+};
 use tokio_util::sync::CancellationToken;
 
+use super::refusal::CredentialRefusalOutcome;
 use crate::runtime::availability::{CredentialUseAvailability, CredentialUseDenial, classify_use};
 use crate::{CredentialId, CredentialKey, CredentialPersistenceError, TenantScope};
 
@@ -144,11 +148,12 @@ pub enum CredentialObserveError {
     Cancelled,
 }
 
-/// Object-safe, secret-free availability read of an owner-qualified
-/// credential. Exactly one operational-head read; no material load, no
-/// decryption, no projection.
+/// What a consumer of an owner-qualified credential learns about it without its
+/// secret, and what it reports back. Object-safe.
 pub trait CredentialAvailabilityObserver: Send + Sync {
     /// Observe whether `credential_id` may be used now, and at which material.
+    /// Exactly one operational-head read; no material load, no decryption, no
+    /// projection.
     fn observe_availability<'a>(
         &'a self,
         scope: &'a TenantScope,
@@ -162,6 +167,42 @@ pub trait CredentialAvailabilityObserver: Send + Sync {
                 + 'a,
         >,
     >;
+
+    /// Report that the service of `credential_id` refused the material handed
+    /// out at `material_epoch`, such as with an HTTP `401`, and learn whether
+    /// other material is there or on its way.
+    ///
+    /// The material may have been revoked at the service, or may live shorter
+    /// than the service said. A refreshable credential is then due for its
+    /// scheduled refresh at once instead of at its expiry; see
+    /// [`CredentialRefusalOutcome`]. The report never calls the provider and
+    /// never changes the material itself. It does not say that the caller may
+    /// repeat its call: that depends on what the service did with it.
+    ///
+    /// The default is for an observer that cannot tell the store: it reports
+    /// [`Kept`](CredentialRefusalOutcome::Kept).
+    ///
+    /// # Errors
+    ///
+    /// Why the credential could not be read or marked; the refusal then has no
+    /// consequence.
+    fn report_refusal<'a>(
+        &'a self,
+        scope: &'a TenantScope,
+        credential_id: CredentialId,
+        expected_key: CredentialKey,
+        material_epoch: u64,
+        cancel: CancellationToken,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<CredentialRefusalOutcome, CredentialObserveError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        let _ = (scope, credential_id, expected_key, material_epoch, cancel);
+        Box::pin(std::future::ready(Ok(CredentialRefusalOutcome::Kept)))
+    }
 }
 
 /// Shared implementation behind every observer: the owner-qualified head
@@ -175,21 +216,10 @@ pub(crate) async fn observe_availability_with(
 ) -> Result<CredentialAvailabilityObservation, CredentialObserveError> {
     let selector = scope.selector(credential_id);
     let operational_head = cancel
-        .run_until_cancelled(store.get_operational_head(&selector))
+        .run_until_cancelled(read_head(store, &selector, &expected_key))
         .await
-        .ok_or(CredentialObserveError::Cancelled)?
-        .map_err(|error| match error {
-            CredentialPersistenceError::NotFound => CredentialObserveError::Absent,
-            CredentialPersistenceError::Unavailable
-            | CredentialPersistenceError::OutcomeUnknown => CredentialObserveError::Unavailable,
-            _ => CredentialObserveError::InvalidState,
-        })?;
+        .ok_or(CredentialObserveError::Cancelled)??;
     let head = operational_head.head();
-    let actual_key = CredentialKey::new(head.credential_key())
-        .map_err(|_| CredentialObserveError::InvalidState)?;
-    if actual_key != expected_key {
-        return Err(CredentialObserveError::WrongCredentialKey);
-    }
     let status = operational_head.status();
     let admission_epoch = match status {
         CredentialOperationStatus::Open {
@@ -221,6 +251,34 @@ pub(crate) async fn observe_availability_with(
         admission_epoch,
         availability,
     })
+}
+
+/// The operational head of `selector`, if its contract is `expected_key`.
+pub(super) async fn read_head(
+    store: &dyn crate::CredentialPersistence,
+    selector: &CredentialSelector,
+    expected_key: &CredentialKey,
+) -> Result<StoredCredentialOperationalHead, CredentialObserveError> {
+    let operational_head = store
+        .get_operational_head(selector)
+        .await
+        .map_err(observe_error)?;
+    let actual_key = CredentialKey::new(operational_head.head().credential_key())
+        .map_err(|_| CredentialObserveError::InvalidState)?;
+    if actual_key != *expected_key {
+        return Err(CredentialObserveError::WrongCredentialKey);
+    }
+    Ok(operational_head)
+}
+
+pub(super) fn observe_error(error: CredentialPersistenceError) -> CredentialObserveError {
+    match error {
+        CredentialPersistenceError::NotFound => CredentialObserveError::Absent,
+        CredentialPersistenceError::Unavailable | CredentialPersistenceError::OutcomeUnknown => {
+            CredentialObserveError::Unavailable
+        },
+        _ => CredentialObserveError::InvalidState,
+    }
 }
 
 #[cfg(test)]

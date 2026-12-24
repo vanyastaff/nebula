@@ -894,7 +894,8 @@ pub const NEBULA_RESOURCE_CREDENTIAL_ADMISSION_READ_DURATION_SECONDS: &str =
 ///
 /// Labeled by `reason` (see [`credential_admission_denied_reason`]); one
 /// increment per refused acquire or create, whatever the number of
-/// slots that denied.
+/// slots that denied. A unit whose provider refused the credential itself
+/// counts here too, when new material is on its way.
 pub const NEBULA_RESOURCE_CREDENTIAL_ADMISSION_DENIED_TOTAL: &str =
     "nebula_resource_credential_admission_denied_total";
 
@@ -920,7 +921,7 @@ pub mod credential_admission_read_outcome {
 }
 
 /// Reason labels for [`NEBULA_RESOURCE_CREDENTIAL_ADMISSION_DENIED_TOTAL`],
-/// one per `CredentialUnavailableReason`. Closed set of six values.
+/// one per `CredentialUnavailableReason`. Closed set of seven values.
 pub mod credential_admission_denied_reason {
     /// Interactive reauthentication is required.
     pub const REAUTH_REQUIRED: &str = "reauth_required";
@@ -934,6 +935,8 @@ pub mod credential_admission_denied_reason {
     pub const CHECK_UNAVAILABLE: &str = "check_unavailable";
     /// The credential is gone.
     pub const ABSENT: &str = "absent";
+    /// The provider refused the credential, and it is being renewed.
+    pub const REFUSED: &str = "refused";
 }
 
 /// Counter: provider attempts decided by the resource managed call facade.

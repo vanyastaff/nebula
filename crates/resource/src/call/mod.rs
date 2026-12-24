@@ -50,6 +50,7 @@
 //! | [`unreachable`](OperationError::unreachable) | `NotSent` | nothing | not crossed | yes |
 //! | [`interrupted`](OperationError::interrupted) | `MaybeSent` | nothing | ambiguous | only a replay-safe effect |
 //! | [`rejected`](OperationError::rejected) / [`rejected_as`](OperationError::rejected_as) | `Sent` | pass | rejected | no |
+//! | [`credential_refused`](OperationError::credential_refused) | `Sent` | pass | not crossed when the credential is being renewed, else rejected | no |
 //! | unclassified ([`OperationError::new`], `?`) | `MaybeSent` | nothing | ambiguous | only replay-safe with a retryable kind |
 //!
 //! An attempt dropped unfinished counts as `MaybeSent`. The unit folds its
@@ -58,8 +59,8 @@
 //! - no attempt granted → `NotSent`, whatever the attempts reported (the
 //!   runtime proves nothing was sent);
 //! - otherwise the worst attempt, `MaybeSent > Sent > NotSent`, where a
-//!   throttled attempt only counts when it was the last (the provider
-//!   applied nothing);
+//!   throttled or rejected attempt only counts when it was the last (the
+//!   provider applied nothing);
 //! - the deadline or a panic after a grant → `MaybeSent`.
 //!
 //! A failed unit's [`OperationError`] carries that state and the operation's
@@ -80,6 +81,8 @@
 //! | local quota slot past the deadline | `Exhausted` | `NotSent` |
 //! | limit store down, row gate full until the deadline, phase not accepting | `Backpressure` | `NotSent` |
 //! | provider throttled ([`OperationError::throttled`]) | `Exhausted` | `Sent` |
+//! | provider refused a credential that is being renewed ([`OperationError::credential_refused`]) | `CredentialUnavailable { Refused }` | `Sent` |
+//! | provider refused a credential that was already replaced | `CredentialUnavailable { Rebinding }` | `Sent` |
 //! | retry-unsafe effect with an unknown outcome | `OutcomeUnknown` (as `Error`) | `Sent` / `MaybeSent` |
 //!
 //! Author errors bridge in through the usual route: a

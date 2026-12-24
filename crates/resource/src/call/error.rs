@@ -8,7 +8,7 @@ use nebula_error::{Classify, ErrorCategory, ErrorCode, RetryHint};
 
 use super::cost::{Effect, SentState};
 use crate::{
-    error::{Error, ErrorKind},
+    error::{CredentialUnavailableReason, Error, ErrorKind},
     rate_limit::DEFAULT_MAX_PENALTY,
 };
 
@@ -30,6 +30,7 @@ use crate::{
 /// | no | any | any | no | its kind |
 /// | yes | `NotSent` | any | yes | its kind |
 /// | yes | `Sent` | any, kind `Exhausted` | yes (the provider refused; nothing applied) | its kind |
+/// | yes | `Sent` | any, a refused credential that is being renewed | yes (nothing applied) | its kind |
 /// | yes | `Sent` / `MaybeSent` | `Read` / `Idempotent` | yes | its kind |
 /// | yes | `Sent` / `MaybeSent` | `Write` | no | [`ErrorKind::OutcomeUnknown`] |
 ///
@@ -50,6 +51,7 @@ use crate::{
 /// | [`unreachable`](Self::unreachable) / [`unreachable_as`](Self::unreachable_as) | `NotSent` | nothing | not crossed | yes (`unreachable_as`: a retryable kind only) |
 /// | [`interrupted`](Self::interrupted) | `MaybeSent` | nothing | ambiguous | only a replay-safe effect |
 /// | [`rejected`](Self::rejected) / [`rejected_as`](Self::rejected_as) | `Sent` | pass | rejected | no |
+/// | [`credential_refused`](Self::credential_refused) | `Sent` | pass | not crossed when the credential is being renewed, else rejected | no |
 /// | unclassified ([`new`](Self::new), `?` on an [`Error`]) | `MaybeSent` | nothing | ambiguous | only a replay-safe effect with a retryable kind |
 ///
 /// Neither `unreachable` nor `interrupted` tells the rate limit anything,
@@ -86,6 +88,8 @@ pub(crate) enum Signal {
     Interrupted,
     /// Sent and definitively refused.
     Rejected,
+    /// Sent, and refused for the credential it carried.
+    CredentialRefused,
 }
 
 impl OperationError {
@@ -177,8 +181,30 @@ impl OperationError {
         Self::classified(ErrorKind::Permanent, detail, Signal::Rejected)
     }
 
+    /// The provider refused the credential the call carried (an HTTP
+    /// `401`), and so applied nothing. Kind [`ErrorKind::Permanent`], sent
+    /// state `Sent`, never retried inside a call: a unit keeps the credentials
+    /// it pinned.
+    ///
+    /// [`Attempt::finish`](super::Attempt::finish) reports the refusal to the
+    /// owner of the row's credentials. When new material is on its way, or is
+    /// there already, the unit settles as [`ErrorKind::CredentialUnavailable`]
+    /// with [`Refused`](CredentialUnavailableReason::Refused) or
+    /// [`Rebinding`](CredentialUnavailableReason::Rebinding) instead, which is
+    /// retryable for any effect: the next unit runs on that material. A
+    /// credential that cannot be renewed (an API key) leaves the rejection as
+    /// it is.
+    ///
+    /// Only for an answer about the credential itself. One about its rights (an
+    /// HTTP `403`) is [`rejected`](Self::rejected): new material has the same
+    /// rights.
+    #[must_use]
+    pub fn credential_refused(detail: &'static str) -> Self {
+        Self::classified(ErrorKind::Permanent, detail, Signal::CredentialRefused)
+    }
+
     /// As [`rejected`](Self::rejected), with a non-retryable `kind` that
-    /// says more ([`ErrorKind::NotFound`], a refused credential). A kind
+    /// says more ([`ErrorKind::NotFound`]). A kind
     /// that invites a retry is recorded [`ErrorKind::Permanent`]: a
     /// definitive refusal is never retried.
     #[must_use]
@@ -199,7 +225,9 @@ impl OperationError {
     /// The sent state of the attempt that returned this error.
     pub(crate) fn attempt_sent(&self) -> SentState {
         match self.signal {
-            Signal::Throttled { .. } | Signal::Rejected => SentState::Sent,
+            Signal::Throttled { .. } | Signal::Rejected | Signal::CredentialRefused => {
+                SentState::Sent
+            },
             Signal::Unreachable => SentState::NotSent,
             Signal::Interrupted | Signal::Unclassified => SentState::MaybeSent,
         }
@@ -213,9 +241,16 @@ impl OperationError {
             Signal::Throttled { .. } => true,
             Signal::Unreachable => self.kind.is_default_retryable(),
             Signal::Interrupted => effect.is_replay_safe(),
-            Signal::Rejected => false,
+            Signal::Rejected | Signal::CredentialRefused => false,
             Signal::Unclassified => effect.is_replay_safe() && self.kind.is_default_retryable(),
         }
+    }
+
+    /// The refusal of a credential that gets new material: unavailable for
+    /// `reason` until the next unit, no longer a rejection of the call.
+    pub(crate) fn awaiting_material(mut self, reason: CredentialUnavailableReason) -> Self {
+        self.kind = ErrorKind::CredentialUnavailable { reason };
+        self
     }
 
     /// Marks the error as an execution owner's refusal of a step.
@@ -276,7 +311,9 @@ impl OperationError {
         match self.sent {
             SentState::NotSent => true,
             SentState::Sent => {
-                matches!(self.kind, ErrorKind::Exhausted { .. }) || self.effect.is_replay_safe()
+                matches!(self.kind, ErrorKind::Exhausted { .. })
+                    || self.signal == Signal::CredentialRefused
+                    || self.effect.is_replay_safe()
             },
             SentState::MaybeSent => self.effect.is_replay_safe(),
         }

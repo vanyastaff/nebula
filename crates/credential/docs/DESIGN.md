@@ -327,8 +327,22 @@ and, as an owned handle a long-lived consumer keeps, `into_availability_observer
 refresh join (`REFRESH_JOIN_*`, `REFRESH_BUSY_RETRY_AFTER`) is public so the resource manager's
 per-acquire read joins a refresh in flight for the same time as slot projection.
 
+The observer also takes the opposite message. `report_refusal` says that a service refused the
+material of one epoch; the runtime answers `Refreshing`, `Replaced` or `Kept`
+(`src/runtime/projection/refusal.rs`). `Refreshing` is the one case that writes: the row's expiry
+moves to now (`CredentialMaterialTransition::Expire`, compared against the version and the epoch,
+which stays the same), and the refresh itself is still the server's. So a worker needs no transport,
+no client secret and no claim, many reports about one epoch are one write, and a crash after the
+write loses nothing: the scheduler reads the expiry from the row. The choices behind `Kept`:
+
+- Material younger than five minutes stays. A service that refuses a fresh token refuses it for
+  another reason, such as a scope or an address, and would otherwise have it refreshed in a loop.
+- A report never sets `reauth_required`. A service's `401` is not a decision of the token's issuer;
+  the refresh that follows gets that decision, if there is one.
+
 `CredentialProjectionRuntime::from_secure_parts` is the worker composition surface for that
-boundary. It accepts only an already-secured `CredentialPersistence` and a `CredentialRegistry`.
+boundary. It accepts only an already-secured `CredentialPersistence` and a `CredentialRegistry`,
+reads and projects, and writes nothing but the expiry of a refused credential.
 It deliberately cannot own or construct refresh coordination, reclaim tasks, pending acquisition
 state, or management command authority; those remain in the server management runtime.
 

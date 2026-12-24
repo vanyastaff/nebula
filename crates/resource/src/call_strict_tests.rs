@@ -9,7 +9,7 @@ use std::{num::NonZeroU32, sync::Arc, time::Duration};
 use nebula_core::ScopeLevel;
 use nebula_credential::{
     CredentialAvailability, CredentialAvailabilityObservation, CredentialAvailabilityObserver,
-    CredentialBlock, CredentialObserveError,
+    CredentialBlock, CredentialObserveError, CredentialRefusalOutcome,
 };
 use tokio::{sync::Notify, time::Instant};
 
@@ -24,8 +24,9 @@ use crate::{
         CredentialReads,
         strict_fixtures::{
             CREDENTIAL_READ_TIMEOUT, OwnedEpochs, PinnedEpochs, ScriptedObserver, StrictPooled,
-            StrictResident, UnboundRow, bind, config, context, credential_id, owned_epochs,
-            pool_config, register, resident, row, seen, strict_manager, tenant,
+            StrictResident, StrictTwoSlot, UnboundRow, bind, cache_credential_id, config, context,
+            credential_id, owned_epochs, pool_config, register, resident, row, seen,
+            strict_manager, tenant,
         },
     },
     rate_limit::{Rate, RowLimit},
@@ -683,6 +684,332 @@ async fn a_write_whose_later_attempt_rebinds_has_an_unknown_outcome() {
         }
     }
     assert_eq!(unknown, 1);
+}
+
+// ── a credential the provider refused ────────────────────────────────────
+
+const REFUSED: CredentialUnavailableReason = CredentialUnavailableReason::Refused;
+
+/// One attempt per answer, whatever the one before it said; ends with the last.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Answers<const WRITE: bool> {
+    #[serde(skip)]
+    script: Vec<Result<(), OperationError>>,
+}
+
+impl<const WRITE: bool> Answers<WRITE> {
+    fn unauthorized() -> Self {
+        Self::of([Err(unauthorized())])
+    }
+
+    fn of(script: impl IntoIterator<Item = Result<(), OperationError>>) -> Self {
+        Self {
+            script: script.into_iter().collect(),
+        }
+    }
+}
+
+impl<R: Provider + PinSlots, const WRITE: bool> Operation<R> for Answers<WRITE> {
+    type Output = ();
+    const KEY: &'static str = "test.answers";
+    const EFFECT: Effect = if WRITE { Effect::Write } else { Effect::Read };
+
+    fn max_attempts(&self) -> NonZeroU32 {
+        NonZeroU32::new(u32::try_from(self.script.len()).expect("few")).expect("an answer")
+    }
+
+    async fn run(self, cx: &mut OperationCx<'_, R>) -> Result<(), OperationError> {
+        let mut last = Ok(());
+        for answer in self.script {
+            cx.attempt(Cost::FREE).await?.finish(&answer).await;
+            last = answer;
+        }
+        last
+    }
+}
+
+fn unauthorized() -> OperationError {
+    OperationError::credential_refused("401 Unauthorized")
+}
+
+/// Asserts that `error` is still the provider's rejection of the call.
+fn assert_rejected(error: &OperationError, case: &str) {
+    assert_eq!(*error.kind(), ErrorKind::Permanent, "{case}");
+    assert_eq!(error.sent(), SentState::Sent, "{case}");
+    assert_eq!(error.detail(), "401 Unauthorized", "{case}");
+    assert!(!error.is_retryable(), "{case}");
+    assert_eq!(
+        *Error::from(error.clone()).kind(),
+        ErrorKind::Permanent,
+        "{case}: the outcome is known"
+    );
+}
+
+/// Asserts that another unit may repeat the call once other material is there.
+fn assert_awaits_material(
+    error: &OperationError,
+    expected: CredentialUnavailableReason,
+    case: &str,
+) {
+    assert_eq!(reason(error), Some(expected), "{case}");
+    assert_eq!(error.sent(), SentState::Sent, "{case}");
+    assert_eq!(error.detail(), "401 Unauthorized", "{case}");
+    assert!(error.is_retryable(), "{case}");
+    assert_eq!(error.retry_after(), Some(expected.retry_after()), "{case}");
+    assert!(
+        matches!(
+            Error::from(error.clone()).kind(),
+            ErrorKind::CredentialUnavailable { .. }
+        ),
+        "{case}: the provider applied nothing"
+    );
+}
+
+#[tokio::test]
+async fn what_the_owner_makes_of_a_refused_credential_decides_how_the_unit_ends() {
+    for (answer, expected) in [
+        (Ok(CredentialRefusalOutcome::Refreshing), Some(REFUSED)),
+        (Ok(CredentialRefusalOutcome::Replaced), Some(REBINDING)),
+        (Ok(CredentialRefusalOutcome::Kept), None),
+        (Err(CredentialObserveError::Unavailable), None),
+    ] {
+        let observer = ScriptedObserver::answering(available(1, 1));
+        observer.on_refusal(Some(answer));
+        let (manager, _resource) = setup(&observer);
+        let managed = facade::<StrictResident>(&manager);
+
+        let read = managed.submit(Answers::<false>::unauthorized()).await;
+        let write = managed.submit(Answers::<true>::unauthorized()).await;
+        for (effect, ended) in [("read", read), ("write", write)] {
+            let case = format!("{effect}, {answer:?}");
+            let error = ended.expect_err("refused");
+            match expected {
+                Some(reason) => assert_awaits_material(&error, reason, &case),
+                None => assert_rejected(&error, &case),
+            }
+        }
+        assert_eq!(
+            observer.refused(),
+            [(credential_id(), 1), (credential_id(), 1)],
+            "{answer:?}: each refusal names the material it is about"
+        );
+        assert_eq!(
+            suspended_for::<StrictResident>(&manager),
+            None,
+            "{answer:?}: one answer does not take the row out of service"
+        );
+        let denied = reads(&manager)
+            .metrics()
+            .map(|metrics| [metrics.denied(REFUSED), metrics.denied(REBINDING)]);
+        let counted = |reason| 2 * u64::from(expected == Some(reason));
+        assert_eq!(denied, Some([counted(REFUSED), counted(REBINDING)]));
+    }
+}
+
+#[tokio::test]
+async fn only_a_refused_credential_is_reported() {
+    let observer = ScriptedObserver::answering(available(1, 1));
+    observer.on_refusal(Some(Ok(CredentialRefusalOutcome::Refreshing)));
+    let (manager, _resource) = setup(&observer);
+    let managed = facade::<StrictResident>(&manager);
+
+    for answer in [
+        Ok(()),
+        Err(OperationError::rejected("403 Forbidden")),
+        Err(OperationError::throttled(None)),
+        Err(OperationError::interrupted("lost")),
+        Err(OperationError::unreachable("no route")),
+    ] {
+        let _ended = managed.submit(Answers::<false>::of([answer])).await;
+    }
+    assert_eq!(observer.refused(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_owner_that_does_not_answer_leaves_the_rejection() {
+    let observer = ScriptedObserver::answering(available(1, 1));
+    observer.on_refusal(None);
+    let (manager, _resource) = setup(&observer);
+    let managed = facade::<StrictResident>(&manager);
+
+    let started = Instant::now();
+    let error = managed
+        .submit(Answers::<true>::unauthorized())
+        .await
+        .expect_err("refused");
+    assert_rejected(&error, "no answer in time");
+    assert_eq!(started.elapsed(), CREDENTIAL_READ_TIMEOUT);
+
+    // Not even the unit's own deadline makes the outcome unknown: the provider
+    // answered before it.
+    let half = CREDENTIAL_READ_TIMEOUT / 2;
+    let error = managed
+        .submit(Answers::<true>::unauthorized())
+        .with_deadline(in_one(half))
+        .await
+        .expect_err("refused");
+    assert_rejected(&error, "the unit's deadline came first");
+    assert_eq!(started.elapsed(), CREDENTIAL_READ_TIMEOUT + half);
+}
+
+/// A rotation while the call is out: what the provider refused is no longer
+/// what the row holds.
+#[tokio::test]
+async fn a_credential_that_was_replaced_meanwhile_is_not_reported() {
+    /// Rebinds the row, then says that the provider refused the call.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct RotatedUnder {
+        #[serde(skip, default = "StrictResident::new")]
+        row: StrictResident,
+    }
+
+    impl Operation<StrictResident> for RotatedUnder {
+        type Output = ();
+        const KEY: &'static str = "test.rotated_under";
+        const EFFECT: Effect = Effect::Write;
+
+        async fn run(self, cx: &mut OperationCx<'_, StrictResident>) -> Result<(), OperationError> {
+            let attempt = cx.attempt(Cost::FREE).await?;
+            bind(&self.row.db, credential_id(), 2, 2);
+            let answer = Err(unauthorized());
+            attempt.finish(&answer).await;
+            answer
+        }
+    }
+
+    let observer = ScriptedObserver::answering(available(1, 1));
+    let (manager, resource) = setup(&observer);
+    let error = facade::<StrictResident>(&manager)
+        .submit(RotatedUnder { row: resource })
+        .await
+        .expect_err("refused");
+    assert_awaits_material(&error, REBINDING, "replaced meanwhile");
+    assert_eq!(observer.refused(), []);
+}
+
+#[tokio::test]
+async fn a_write_that_was_applied_before_the_refusal_is_not_repeated() {
+    let observer = ScriptedObserver::answering(available(1, 1));
+    observer.on_refusal(Some(Ok(CredentialRefusalOutcome::Refreshing)));
+    let (manager, _resource) = setup(&observer);
+    let managed = facade::<StrictResident>(&manager);
+    let lost = || Err(OperationError::interrupted("lost"));
+    let unsent = || Err(OperationError::unreachable("no route"));
+    let rejected = || Err(OperationError::rejected("409 Conflict"));
+
+    for before in [Ok(()), lost()] {
+        let case = format!("{before:?}");
+        let error = managed
+            .submit(Answers::<true>::of([before.clone(), Err(unauthorized())]))
+            .await
+            .expect_err("refused");
+        assert_eq!(*error.kind(), ErrorKind::Permanent, "{case}");
+        assert!(!error.is_retryable(), "{case}");
+
+        let error = managed
+            .submit(Answers::<false>::of([before, Err(unauthorized())]))
+            .await
+            .expect_err("refused");
+        assert_eq!(reason(&error), Some(REFUSED), "{case}, a read");
+        assert!(error.is_retryable(), "{case}, a read");
+    }
+    for before in [unsent(), rejected()] {
+        let case = format!("{before:?}");
+        let error = managed
+            .submit(Answers::<true>::of([before, Err(unauthorized())]))
+            .await
+            .expect_err("refused");
+        assert_awaits_material(&error, REFUSED, &case);
+    }
+
+    // An attempt after the refused one has the last word.
+    let error = managed
+        .submit(Answers::<true>::of([Err(unauthorized()), rejected()]))
+        .await
+        .expect_err("rejected");
+    assert_eq!(error.detail(), "409 Conflict");
+    assert!(!error.is_retryable());
+}
+
+#[tokio::test]
+async fn every_bound_credential_is_reported_once() {
+    let two_slots = |cache| {
+        let observer = ScriptedObserver::answering(available(1, 1));
+        let manager = strict_manager(erased(&observer), &Arc::default());
+        let resource = register(
+            &manager,
+            StrictTwoSlot::new(),
+            Resident::new(ResidentConfig::default()),
+        )
+        .expect("register");
+        bind(&resource.db, credential_id(), 1, 1);
+        bind(&resource.cache, cache, 1, 1);
+        (manager, observer)
+    };
+
+    let (manager, observer) = two_slots(credential_id());
+    let error = facade::<StrictTwoSlot>(&manager)
+        .submit(Answers::<false>::unauthorized())
+        .await
+        .expect_err("refused");
+    assert_rejected(&error, "kept");
+    assert_eq!(observer.refused(), [(credential_id(), 1)], "one in both");
+
+    // One that can be renewed is enough, and the longer wait wins.
+    let (manager, observer) = two_slots(cache_credential_id());
+    let managed = facade::<StrictTwoSlot>(&manager);
+    for (db, cache, expected) in [
+        (
+            CredentialRefusalOutcome::Kept,
+            CredentialRefusalOutcome::Refreshing,
+            REFUSED,
+        ),
+        (
+            CredentialRefusalOutcome::Replaced,
+            CredentialRefusalOutcome::Refreshing,
+            REFUSED,
+        ),
+        (
+            CredentialRefusalOutcome::Replaced,
+            CredentialRefusalOutcome::Kept,
+            REBINDING,
+        ),
+    ] {
+        observer.on_refusal_of(credential_id(), Some(Ok(db)));
+        observer.on_refusal_of(cache_credential_id(), Some(Ok(cache)));
+        let error = managed
+            .submit(Answers::<false>::unauthorized())
+            .await
+            .expect_err("refused");
+        assert_awaits_material(&error, expected, &format!("{db:?}, {cache:?}"));
+    }
+    assert_eq!(
+        observer.refused()[..2],
+        [(credential_id(), 1), (cache_credential_id(), 1)]
+    );
+}
+
+#[tokio::test]
+async fn a_row_without_observed_credentials_keeps_the_rejection() {
+    let manager = Manager::new();
+    let resource = resident(&manager);
+    bind(&resource.db, credential_id(), 1, 1);
+    let error = facade::<StrictResident>(&manager)
+        .submit(Answers::<true>::unauthorized())
+        .await
+        .expect_err("refused");
+    assert_rejected(&error, "an interim manager");
+
+    let observer = ScriptedObserver::answering(available(1, 1));
+    observer.on_refusal(Some(Ok(CredentialRefusalOutcome::Refreshing)));
+    let manager = strict_manager(erased(&observer), &Arc::default());
+    let _unbound = resident(&manager);
+    let error = facade::<StrictResident>(&manager)
+        .submit(Answers::<true>::unauthorized())
+        .await
+        .expect_err("refused");
+    assert_rejected(&error, "an unbound slot");
+    assert_eq!(observer.refused(), []);
 }
 
 // ── coalescing, shutdown, pooled rows ────────────────────────────────────

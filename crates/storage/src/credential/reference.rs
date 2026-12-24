@@ -551,6 +551,10 @@ impl CredentialPersistence for ReferenceCredentialPersistence {
                     now,
                 )?,
             ),
+            CredentialMaterialTransition::Expire => (
+                current.material_epoch(),
+                current.refresh_retry_gate().cloned(),
+            ),
             CredentialMaterialTransition::Advance { .. } => {
                 (current.material_epoch().next()?, None)
             },
@@ -568,7 +572,11 @@ impl CredentialPersistence for ReferenceCredentialPersistence {
                     current.data().clone(),
                     current.state_kind().to_owned(),
                     current.state_version(),
-                    current.expires_at(),
+                    if replacement.material_transition().expires_material() {
+                        Some(current.expires_at().map_or(now, |expiry| expiry.min(now)))
+                    } else {
+                        current.expires_at()
+                    },
                 ),
             };
         let live = StoredLiveCredential::new(

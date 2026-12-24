@@ -408,6 +408,10 @@ impl ScriptedStore {
                 current.material_epoch(),
                 retry_gate_after(refresh_retry, current.refresh_retry_gate(), updated_at)?,
             ),
+            CredentialMaterialTransition::Expire => (
+                current.material_epoch(),
+                current.refresh_retry_gate().cloned(),
+            ),
         };
         let (data, state_kind, state_version, expires_at) = match transition.material() {
             Some(material) => (
@@ -420,7 +424,15 @@ impl ScriptedStore {
                 current.data().clone(),
                 current.state_kind().to_owned(),
                 current.state_version(),
-                current.expires_at(),
+                if transition.expires_material() {
+                    Some(
+                        current
+                            .expires_at()
+                            .map_or(updated_at, |at| at.min(updated_at)),
+                    )
+                } else {
+                    current.expires_at()
+                },
             ),
         };
         *row = StoredLiveCredential::new(

@@ -302,7 +302,7 @@ part: the `Idempotency-Key` header carries the key the unit derives from it
 (the journal's, or a local base64url SHA-256 of resource, operation, version
 and part), not the part itself. Every exchange classifies its answer once
 (connect failure `unreachable`, lost connection or `5xx` `interrupted`, `429`
-`throttled`, other `4xx` `rejected`); a `Request` runs through `cx.call`, so
+`throttled`, `401` `credential_refused`, other `4xx` `rejected`); a `Request` runs through `cx.call`, so
 it is re-attempted only as that classification allows and a `Write` that may
 have been sent never is. `send` runs one exchange on an attempt a custom
 operation holds and finishes it, and `open_stream` returns a `ResponseStream` for a chunked body. No URL, header
@@ -310,8 +310,7 @@ value or transport error reaches `Debug`, errors or logs. The SDK-only fixture
 compiles a GitHub-style resource against it (`resource_http`) and proves the
 raw client is private (`http_no_raw_client`); `tests/resource_http.rs` drives
 it against a raw TCP server through a real `Manager`. Out of scope: following
-next-page URLs, query-parameter keys, mTLS, streaming request bodies and a
-`401` / `403` credential signal. The ready resource for any API is `http.api` of
+next-page URLs, query-parameter keys, mTLS and streaming request bodies. The ready resource for any API is `http.api` of
 `nebula-plugin-http`, written on this adapter.
 
 **Resource handle and sessions:** the same persona re-exports

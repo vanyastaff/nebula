@@ -502,6 +502,39 @@ deadline between an attempt's admission and its egress; one read per
 credential lane per attempt (no batched multi-slot reads); refunds; and an
 engine that does not yet act on the refusals' backoff hints.
 
+### A credential the provider refuses
+
+Every read above asks the credential store, and the store can be wrong: a
+provider revokes a token, or ends it early, without telling anyone. The first
+to learn it is the call. An operation that recognizes the refusal in the
+answer returns `OperationError::credential_refused(detail)`; the SDK's HTTP
+client does so for a `401`, not for a `403`.
+
+`Attempt::finish` then reports it, for each bound credential of the row, at
+the material epoch the unit pinned
+(`CredentialAvailabilityObserver::report_refusal`, 2 s at most and within the
+unit's deadline). A provider does not say which credential it meant, so all are
+reported. The answers decide how the unit settles:
+
+| Answer | Meaning | The unit ends with |
+|---|---|---|
+| any `Refreshing` | a refresh of the credential is due or in flight | `CredentialUnavailable { Refused }`, retry after 40 s |
+| else any `Replaced`, or the pin is superseded | newer material exists | `CredentialUnavailable { Rebinding }`, retry after 1 s |
+| `Kept`, an error, a timeout, no observer | nothing new will come | the rejection itself, `Permanent` |
+
+- **No swap mid-unit.** The unit never sees the new material; another unit
+  does. `call` does not take another attempt after a refusal.
+- **Repeating a write is safe.** A provider that refuses the credential did
+  nothing, so the unit settles like one that was not applied, in its journal
+  too. A unit that must not be repeated and whose earlier attempt may have been
+  applied keeps the rejection.
+- **The row stays open.** One answer is no reason to suspend: another call may
+  need less, and the store has the last word. Until the refresh, further calls
+  are refused by the provider in the same way, without another write to the
+  store.
+- An answer that the operation takes as a result (`accept_rejections` of
+  `http.request`) reports nothing.
+
 ### Sessions and connection-bound pools
 
 A `ResourceHandle` (`Manager::handle`) holds no lease: each attempt books

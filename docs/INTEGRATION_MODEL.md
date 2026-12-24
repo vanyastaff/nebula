@@ -458,11 +458,19 @@ Long-lived managed object: connection pool, SDK client, file handle. Resource li
 
 **Management and execution boundaries:** external management callers submit `CredentialCommand`
 through `CredentialController`; `CredentialService` management methods are crate-private.
-Execution workers use the read-only `CredentialProjectionRuntime`, sharing slot projection with
+Execution workers use `CredentialProjectionRuntime`, sharing slot projection with
 the service without acquiring refresh/lease authority. A provider is contacted for a refresh from
 one place only, `CredentialService`, on a management command or from its scheduler. Neither
-this visibility boundary nor slot projection provides global operation-ledger enforcement or
-automatic execution-time refresh.
+this visibility boundary nor slot projection provides global operation-ledger enforcement.
+
+**A credential that a service refuses:** a service can stop taking a token long before its expiry.
+A resource call says so with `OperationError::credential_refused` (the SDK's HTTP client does for a
+`401`), and the worker marks the credential as expired now. The server's scheduler refreshes it at
+its next look, up to 30 seconds later. The call itself ends as `CredentialUnavailable { Refused }`,
+which an action's retry policy repeats after 40 seconds; the material of a running unit is never
+swapped. Nothing is marked, and the call fails like any other rejection, when a refresh cannot
+help: the type or this credential has none, the user has to log in again, or the material is less
+than five minutes old.
 
 **Rotation/refresh failure contract:** an integration receives projected auth material, never claim
 tokens or storage mutation authority. Refresh/revoke is single-flight in-process and across

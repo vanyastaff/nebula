@@ -34,7 +34,8 @@ use std::{
 
 use nebula_credential::{
     CredentialAvailability, CredentialAvailabilityObservation, CredentialAvailabilityObserver,
-    CredentialId, CredentialKey, CredentialObserveError, TenantScope,
+    CredentialGuardMetadata, CredentialId, CredentialKey, CredentialObserveError,
+    CredentialRefusalOutcome, TenantScope,
 };
 use nebula_metrics::{
     Counter, Histogram, LabelSet, MetricsRegistry, MetricsResult,
@@ -125,7 +126,7 @@ pub(crate) struct CredentialAdmissionMetrics {
     cancelled: Counter,
     joined: Counter,
     read_seconds: Histogram,
-    denied: [Counter; 6],
+    denied: [Counter; 7],
 }
 
 impl CredentialAdmissionMetrics {
@@ -167,6 +168,7 @@ impl CredentialAdmissionMetrics {
                 denied(CredentialUnavailableReason::Rebinding)?,
                 denied(CredentialUnavailableReason::CheckUnavailable)?,
                 denied(CredentialUnavailableReason::Absent)?,
+                denied(CredentialUnavailableReason::Refused)?,
             ],
         })
     }
@@ -199,6 +201,7 @@ impl CredentialAdmissionMetrics {
             CredentialUnavailableReason::Rebinding => 3,
             CredentialUnavailableReason::CheckUnavailable => 4,
             CredentialUnavailableReason::Absent => 5,
+            CredentialUnavailableReason::Refused => 6,
         };
         self.denied[index].inc();
     }
@@ -230,6 +233,7 @@ impl CredentialAdmissionMetrics {
             CredentialUnavailableReason::Rebinding,
             CredentialUnavailableReason::CheckUnavailable,
             CredentialUnavailableReason::Absent,
+            CredentialUnavailableReason::Refused,
         ];
         reasons
             .iter()
@@ -255,6 +259,7 @@ fn denied_reason_label(reason: CredentialUnavailableReason) -> &'static str {
             credential_admission_denied_reason::CHECK_UNAVAILABLE
         },
         CredentialUnavailableReason::Absent => credential_admission_denied_reason::ABSENT,
+        CredentialUnavailableReason::Refused => credential_admission_denied_reason::REFUSED,
     }
 }
 
@@ -461,6 +466,36 @@ impl CredentialReads {
             lead.publish(seq, published);
         }
         answered
+    }
+
+    /// Reports that a provider refused `material`, and answers what its owner
+    /// makes of that. `None` when the owner did not say in time: the refusal
+    /// then stands as the provider's answer to the call.
+    ///
+    /// Not coalesced: the first report of a refused material makes the later
+    /// ones a plain read.
+    pub(crate) async fn report_refusal(
+        &self,
+        material: &CredentialGuardMetadata,
+    ) -> Option<CredentialRefusalOutcome> {
+        let report = self.observer.report_refusal(
+            material.scope()?,
+            material.credential_id(),
+            material.credential_key().clone(),
+            material.material_epoch(),
+            self.link.cancel().clone(),
+        );
+        let answer = match tokio::time::timeout(CREDENTIAL_READ_TIMEOUT, report).await {
+            Ok(Ok(outcome)) => return Some(outcome),
+            Ok(Err(error)) => ReadFailure::from(error),
+            Err(_) => ReadFailure::TimedOut,
+        };
+        tracing::warn!(
+            credential.key = %material.credential_key(),
+            failure = ?answer,
+            "a refused credential could not be reported to its owner"
+        );
+        None
     }
 
     /// Number of live lanes (tests).

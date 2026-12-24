@@ -91,6 +91,7 @@ pub enum CredentialUnavailableReason {
     Rebinding,
     CheckUnavailable,
     Absent,
+    Refused,
 }
 impl CredentialUnavailableReason {
     pub fn retry_after(self) -> Duration;
@@ -502,6 +503,7 @@ impl OperationError {
     pub fn unreachable_as(kind: ErrorKind, detail: &'static str) -> Self;
     pub fn interrupted(detail: &'static str) -> Self;
     pub fn rejected(detail: &'static str) -> Self;
+    pub fn credential_refused(detail: &'static str) -> Self;
     pub fn rejected_as(kind: ErrorKind, detail: &'static str) -> Self;
     pub fn kind(&self) -> &ErrorKind;
     pub fn sent(&self) -> SentState;

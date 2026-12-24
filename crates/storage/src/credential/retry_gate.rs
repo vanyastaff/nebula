@@ -91,6 +91,9 @@ pub(crate) fn encode_material_transition(
         CredentialMaterialTransition::Preserve { refresh_retry } => {
             encode_transition(refresh_retry)
         },
+        CredentialMaterialTransition::Expire => {
+            encode_transition(&RefreshRetryTransition::Preserve)
+        },
         CredentialMaterialTransition::Advance { .. } => Ok(EncodedTransition {
             code: TRANSITION_CLEAR,
             ..EncodedTransition::default()

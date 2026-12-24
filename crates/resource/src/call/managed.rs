@@ -34,12 +34,12 @@ use super::{
     pin::PinSlots,
     row::{CheckoutFit, RowShared},
     session::{SessionBinding, SessionProvider},
-    strict::UnitPin,
+    strict::{UnitPin, report_refused_credentials},
     work::UnitWork,
 };
 use crate::{
     dedup::SlotIdentity,
-    error::{Error, ErrorKind},
+    error::{CredentialUnavailableReason, Error, ErrorKind},
     events::ResourceEvent,
     guard::{LeaseClosing, ResourceGuard},
     metrics::{ResourceOpsMetrics, SessionOutcome},
@@ -445,10 +445,10 @@ pub(super) struct UnitShared {
     deadline_shrunk: tokio::sync::Notify,
     /// Attempts granted so far.
     granted: AtomicU32,
-    /// Worst settled [`SentState`] rank across granted attempts, a
-    /// throttled attempt's aside: the provider applied nothing.
+    /// Worst settled [`SentState`] rank across granted attempts, those aside
+    /// that the provider throttled or rejected: it applied nothing.
     worst: AtomicU8,
-    /// The latest settled attempt's [`SentState`] rank, throttled or not;
+    /// The latest settled attempt's [`SentState`] rank, applied or not;
     /// `NotSent` once an execution owner refused an attempt after it.
     last: AtomicU8,
     /// The unit's owned effect, for an `Idempotent` or `Write` unit on a
@@ -457,11 +457,14 @@ pub(super) struct UnitShared {
     /// The local idempotency key of a plain unit that declared a
     /// developer key part.
     local_key: Option<IdempotencyKey>,
-    /// The throttle of a finished attempt while it is reported to the rate
-    /// limit: a unit deadline that cuts the report off settles the unit
-    /// with it, not as ended abnormally. Cleared by the report's end and by
-    /// the next grant.
+    /// The provider's refusal of a finished attempt while it is reported to
+    /// the rate limit and to the owner of the credentials: a unit deadline
+    /// that cuts the report off settles the unit with it, not as ended
+    /// abnormally. Cleared by the report's end and by the next grant.
     reporting: Mutex<Option<OperationError>>,
+    /// The latest attempt's credential was refused and gets new material: why
+    /// it is unavailable until then. Cleared by the next grant.
+    awaiting_material: Mutex<Option<CredentialUnavailableReason>>,
 }
 
 impl UnitShared {
@@ -489,6 +492,7 @@ impl UnitShared {
             effect: None,
             local_key: None,
             reporting: Mutex::new(None),
+            awaiting_material: Mutex::new(None),
         }
     }
 
@@ -610,6 +614,7 @@ impl UnitShared {
         {
             Ok(_) | Err(GRANTED) => {
                 self.set_reporting(None);
+                self.set_awaiting_material(None);
                 self.granted.fetch_add(1, Ordering::AcqRel);
                 Ok(())
             },
@@ -632,7 +637,7 @@ impl UnitShared {
     /// pending call settles with it.
     fn record(&self, sent: SentState, note: CallNote) {
         self.last.store(sent.rank(), Ordering::Release);
-        if note != CallNote::Throttled {
+        if !matches!(note, CallNote::NotApplied | CallNote::Rejected(_)) {
             self.worst.fetch_max(sent.rank(), Ordering::AcqRel);
         }
         if let Some(effect) = &self.effect {
@@ -646,21 +651,55 @@ impl UnitShared {
 
     /// An execution owner refused the attempt after the latest settled one:
     /// its refusal, not that attempt, is now the unit's last word, so a
-    /// throttle it followed no longer counts — the provider applied nothing.
+    /// refusal of the provider it followed no longer counts — nothing was
+    /// applied.
     /// An attempt that may have crossed still counts through `worst`.
     fn owner_refused_next(&self) {
         self.last
             .store(SentState::NotSent.rank(), Ordering::Release);
     }
 
-    fn set_reporting(&self, throttle: Option<OperationError>) {
+    fn set_reporting(&self, refusal: Option<OperationError>) {
         *self
             .reporting
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = throttle;
+            .unwrap_or_else(PoisonError::into_inner) = refusal;
     }
 
-    /// The throttle of a finished attempt whose report the unit deadline
+    fn set_awaiting_material(&self, reason: Option<CredentialUnavailableReason>) {
+        *self
+            .awaiting_material
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = reason;
+    }
+
+    /// The `error` the unit ends with. The refusal of a credential that gets
+    /// new material becomes [`ErrorKind::CredentialUnavailable`], and its call
+    /// one that was not applied: another unit may make it again. It stays a
+    /// rejection when an earlier attempt of a unit that must not be repeated
+    /// may have been applied.
+    fn ends_with(&self, error: OperationError, effect: Effect) -> OperationError {
+        if error.signal() != Signal::CredentialRefused {
+            return error;
+        }
+        let applied_before = self.worst.load(Ordering::Acquire) != SentState::NotSent.rank();
+        if applied_before && !effect.is_replay_safe() {
+            return error;
+        }
+        let reason = *self
+            .awaiting_material
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(reason) = reason else {
+            return error;
+        };
+        if let Some(owned) = &self.effect {
+            owned.record(SentState::Sent, CallNote::NotApplied);
+        }
+        error.awaiting_material(reason)
+    }
+
+    /// The refusal of a finished attempt whose report the unit deadline
     /// cut off, if that is where the unit was.
     fn take_reporting(&self) -> Option<OperationError> {
         self.reporting
@@ -671,8 +710,8 @@ impl UnitShared {
 
     /// The unit's sent state: `NotSent` when no attempt was granted, however
     /// the author settled; otherwise the worst settled attempt — a throttled
-    /// attempt only counts when it was the last and no execution owner
-    /// refused an attempt after it, as the provider applied nothing —
+    /// or rejected attempt only counts when it was the last and no execution
+    /// owner refused an attempt after it, as the provider applied nothing —
     /// raised to `MaybeSent` when the unit ended abnormally (deadline,
     /// panic).
     fn fold(&self, abnormal: bool) -> SentState {
@@ -921,10 +960,10 @@ where
     };
     let (result, abnormal) = match outcome {
         Ok(Some(result)) => (result, false),
-        // The deadline cut off the report of a finished throttle: the
-        // provider applied nothing, and the unit settles as the throttle.
+        // The deadline cut off the report of an attempt the provider refused:
+        // it applied nothing, and the unit settles as that refusal.
         Ok(None) => match shared.take_reporting() {
-            Some(throttle) => (Err(throttle), false),
+            Some(refusal) => (Err(refusal), false),
             None => (
                 Err(OperationError::new(
                     ErrorKind::Transient,
@@ -942,6 +981,7 @@ where
             (Err(OperationError::new(kind, "operation panicked")), true)
         },
     };
+    let result = result.map_err(|error| shared.ends_with(error, effect));
     let result = match (shared.effect(), codec) {
         (Some(owned), Some(codec)) => owned.finish(result, abnormal, codec).await,
         _ => result,
@@ -1067,7 +1107,7 @@ impl<R: Provider + PinSlots> OperationCx<'_, R> {
         Ok(Attempt {
             checkout: Box::new(checkout),
             managed: &host.managed,
-            pinned: pin.pinned(),
+            pin,
             shared,
             cost,
             granted: tokio::time::Instant::now(),
@@ -1226,7 +1266,7 @@ impl<R: Provider + PinSlots> OperationCx<'_, R> {
         Ok(Attempt {
             checkout: Box::new(checkout),
             managed: &host.managed,
-            pinned: pin.pinned(),
+            pin,
             shared,
             cost,
             granted: tokio::time::Instant::now(),
@@ -1335,7 +1375,7 @@ pub struct Attempt<'a, R: Provider + PinSlots> {
     /// The instance the attempt checked out for itself.
     checkout: Box<Checkout<R>>,
     managed: &'a Arc<ManagedResource<R>>,
-    pinned: &'a R::Pinned,
+    pin: &'a UnitPin<R::Pinned>,
     shared: &'a UnitShared,
     cost: Cost,
     /// When the call may have started: what it says about the rate limit is
@@ -1415,7 +1455,7 @@ impl<R: Provider + PinSlots> Attempt<'_, R> {
     /// every attempt of the unit.
     #[must_use]
     pub fn credentials(&self) -> &R::Pinned {
-        self.pinned
+        self.pin.pinned()
     }
 
     /// The unit's provider idempotency key, as
@@ -1447,12 +1487,16 @@ impl<R: Provider + PinSlots> Attempt<'_, R> {
     ///   [`throttled_key`](OperationError::throttled_key) one only the
     ///   attempt's [`Cost::keyed`] key; neither counts as a call that may
     ///   have been applied;
+    /// - a [`credential_refused`](OperationError::credential_refused) call was
+    ///   `Sent`, passes and was not applied either. On a row that reads its
+    ///   credentials per attempt, the refusal is reported to their owner, who
+    ///   renews what can be renewed;
     /// - an [`unreachable`](OperationError::unreachable) call was `NotSent`,
     ///   an [`interrupted`](OperationError::interrupted) or unclassified one
     ///   `MaybeSent`; neither tells the rate limit anything.
     ///
-    /// Telling the rate limit is bounded and never fails the unit. An
-    /// attempt dropped unfinished counts as `MaybeSent`.
+    /// Both reports are bounded and never fail the unit. An attempt dropped
+    /// unfinished counts as `MaybeSent`.
     pub async fn finish<T>(self, result: &Result<T, OperationError>) {
         let mut attempt = self;
         let (sent, note, verdict) = match result {
@@ -1470,9 +1514,9 @@ impl<R: Provider + PinSlots> Attempt<'_, R> {
                         } else {
                             Verdict::Throttled { retry_after }
                         };
-                        (sent, CallNote::Throttled, Some(verdict))
+                        (sent, CallNote::NotApplied, Some(verdict))
                     },
-                    Signal::Rejected => (
+                    Signal::Rejected | Signal::CredentialRefused => (
                         sent,
                         CallNote::Rejected(ErrorKindCode::of(error.kind())),
                         Some(Verdict::Pass),
@@ -1483,22 +1527,27 @@ impl<R: Provider + PinSlots> Attempt<'_, R> {
                 }
             },
         };
-        // Recorded before the verdict's bounded wait: the attempt is over
-        // even when its future is dropped mid-report, and a throttle whose
-        // report the unit deadline cuts off still settles the unit as one.
+        // Recorded before the reports' bounded waits: the attempt is over even
+        // when its future is dropped mid-report, and a refusal whose report the
+        // unit deadline cuts off still settles the unit as one.
+        let credential_refused = result
+            .as_ref()
+            .is_err_and(|error| error.signal() == Signal::CredentialRefused);
         attempt.shared.record(sent, note);
         attempt.settled = true;
         if let Some(verdict) = verdict {
-            let throttle = result
-                .as_ref()
-                .err()
-                .filter(|_| note == CallNote::Throttled);
-            attempt.shared.set_reporting(throttle.cloned());
+            attempt.shared.set_reporting(result.as_ref().err().cloned());
             attempt
                 .managed
                 .rate_limiter
                 .report(verdict, attempt.cost.key(), attempt.granted)
                 .await;
+            if credential_refused {
+                // Boxed: a rare answer must not grow the future of every unit.
+                let reason =
+                    Box::pin(report_refused_credentials(attempt.managed, attempt.pin)).await;
+                attempt.shared.set_awaiting_material(reason);
+            }
             attempt.shared.set_reporting(None);
         }
     }
@@ -1539,7 +1588,7 @@ where
     pub(super) fn session_parts(
         &mut self,
     ) -> Option<(&'a R, &mut R::Instance, &'a R::Pinned, LeaseClosing)> {
-        let (managed, pinned) = (self.managed, self.pinned);
+        let (managed, pinned) = (self.managed, self.pin.pinned());
         let checkout = &mut *self.checkout;
         let closing = checkout.guard.closing();
         let instance = checkout.guard.pooled_instance_mut()?;

@@ -1,4 +1,5 @@
-//! Read/project-only credential runtime for execution workers.
+//! The credential runtime of execution workers: it reads and projects
+//! credentials, and tells the store when a service refused one.
 
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
 
@@ -8,6 +9,7 @@ use crate::{Capabilities, CredentialId, CredentialKey, CredentialPersistence, Cr
 
 use crate::TenantScope;
 pub(crate) mod availability;
+pub(crate) mod refusal;
 pub(crate) mod slot;
 
 pub(crate) use availability::observe_availability_with;
@@ -15,16 +17,23 @@ pub use availability::{
     CredentialAvailability, CredentialAvailabilityObservation, CredentialAvailabilityObserver,
     CredentialBlock, CredentialObserveError,
 };
+pub use refusal::CredentialRefusalOutcome;
+use refusal::RefusedMaterial;
+pub(crate) use refusal::report_refusal_with;
 pub use slot::{
     CredentialGuardMetadata, CredentialSlotResolveError, CredentialSlotResolver,
     ErasedCredentialGuard, ErasedCredentialGuardTypeError,
 };
 use slot::{SlotResolutionRequest, resolve_slot_with};
 
-/// Read/project-only credential runtime for execution composition roots.
+/// The credential runtime of execution composition roots.
 ///
-/// This runtime owns no refresh coordinator, reclaim sweep, pending acquisition store, observer, or management command authority. Its
-/// persistence input must already be the secure layered
+/// It reads and projects credentials. Its one write is the report of a
+/// [refused credential](CredentialAvailabilityObserver::report_refusal), which
+/// brings the expiry of the stored material forward and changes nothing else:
+/// the management runtime refreshes it. It owns no refresh coordinator, reclaim
+/// sweep, pending acquisition store, observer, or management command authority.
+/// Its persistence input must already be the secure layered
 /// `Audit(Encryption(raw))` store assembled by the composition root.
 pub struct CredentialProjectionRuntime {
     store: Arc<dyn CredentialPersistence>,
@@ -106,6 +115,33 @@ impl CredentialAvailabilityObserver for CredentialProjectionRuntime {
             scope,
             credential_id,
             expected_key,
+            cancel,
+        ))
+    }
+
+    fn report_refusal<'a>(
+        &'a self,
+        scope: &'a TenantScope,
+        credential_id: CredentialId,
+        expected_key: CredentialKey,
+        material_epoch: u64,
+        cancel: CancellationToken,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<CredentialRefusalOutcome, CredentialObserveError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(report_refusal_with(
+            self.store.as_ref(),
+            self.registry.as_ref(),
+            RefusedMaterial {
+                scope,
+                credential_id,
+                expected_key,
+                material_epoch,
+            },
             cancel,
         ))
     }
