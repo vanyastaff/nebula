@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also when one of them is a secret.
 - Schema construction reports `rule.always_filled` for a group that counts a
   field which is always required.
+- Schema construction reports `secret.predicate_on_value` also for a rule of a
+  field that compares a secret, as it did for conditions and root rules. Such a
+  rule never saw the secret.
 
 ### Added: Forms
 
