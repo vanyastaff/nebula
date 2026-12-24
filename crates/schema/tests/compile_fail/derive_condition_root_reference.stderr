@@ -1,4 +1,4 @@
-error: field conditions address the record's own fields; use field(name) instead of root("..")
+error: field conditions address the record's own fields; use field(name) instead of root(".."). A record around this one adds its condition with `within(..)`
  --> tests/compile_fail/derive_condition_root_reference.rs:6:39
   |
 6 |     #[property(input(required_when(eq(root("/mode"), "custom"))))]

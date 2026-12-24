@@ -38,7 +38,9 @@ struct Delivery {
 - Visibility never waives validation. A field that must be filled when shown
   declares both conditions.
 - `C` reads the record's own fields with `field(name)`; `name` is the Rust
-  field, and the document carries the wire key. `root("..")` is refused.
+  field, and the document carries the wire key. `root("..")` is refused;
+  a condition that reads the record around this one goes into its
+  [`within(..)`](#conditions-on-the-fields-of-a-nested-struct).
 - The condition follows the record. Embedded as `delivery`, the example reads
   `/delivery/preset`; as a union payload it reads the payload's `preset`.
 - The compared value has to be one that the field can hold: an option of a closed
@@ -48,6 +50,49 @@ struct Delivery {
   `/deliveries/*/preset`, where `*` is the row of the field, and an error names
   the row: `/deliveries/1/template`. In a schema built by hand such a path from
   a field outside the list fails construction with `rule.outside_row`.
+
+### Conditions on the fields of a nested struct
+
+A struct does not know the records that hold it. So the outer record says when a
+field inside depends on one of its own, as options often depend on the model:
+
+```rust
+#[derive(Schema)]
+struct ChatOptions {
+    temperature: Option<f64>,
+    reasoning_effort: Option<String>,
+}
+
+#[derive(Schema)]
+#[schema(condition(reasons, one_of(field(model), ["o3", "o4-mini"])))]
+struct Chat {
+    model: String,
+    #[property(within(
+        temperature(display(visible_when(not(condition(reasons))))),
+        reasoning_effort(
+            display(visible_when(condition(reasons))),
+            input(required_when(condition(reasons)))
+        )
+    ))]
+    options: ChatOptions,
+}
+```
+
+- `within(..)` names a field of the struct by its Rust name and takes only
+  `visible_when(C)` and `required_when(C)`. `C` reads the fields of the outer
+  record, by `field(name)` or a named condition.
+- The field keeps its own conditions, and both have to hold. One that is required
+  under a condition of its own needs `required_when(C)` here next to
+  `visible_when(C)`, or it would be required while it is hidden.
+- The field may hold the struct itself, or an `Option`, `Patch` or `Vec` of it. In
+  a list every row reads the same outer field.
+- A name that the struct does not have, and a field that is always required or
+  always hidden, are compile errors. So is a field of a struct flattened into it.
+- It reaches the fields of that struct, not those of a struct inside it.
+- The struct keeps one schema of its own; another record may use it with other
+  conditions, or with none.
+
+### Rules between fields
 
 What must hold between the fields of a record is a rule of the record:
 
@@ -88,6 +133,8 @@ struct Message {
   are not checked where an optional record is left out.
 - A violation has the path of the record, not of one of the fields, and the name
   of the rule as its code, such as `at_least_one` or `before`.
+
+### Choices, changes, shared fields and lists
 
 A choice from a fixed list is an enum whose variants carry nothing:
 
@@ -649,7 +696,9 @@ To change only the name, the description or the tags, leave `data` out of the
    `FormSchema::literal_only()`: both store literal data, so an expression typed
    there would be kept as text.
 8. Mask `secret` inputs. The document never contains a default or accepted
-   values for a field that is a secret or contains one.
+   values for a field that is a secret or contains one. One with
+   `widget: "multiline"`, such as a private key, needs an input that keeps line
+   breaks, the last one too: a password input drops them, and the key with them.
 9. Fall back to a JSON editor for an unknown `input.type` or `root.kind`, and
    treat a condition with an unknown `op` like one whose result is unknown.
 

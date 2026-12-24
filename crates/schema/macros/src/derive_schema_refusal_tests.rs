@@ -334,3 +334,83 @@ fn a_named_condition_is_checked_before_its_first_use() {
         );
     }
 }
+
+#[test]
+fn within_adds_only_conditions_to_named_fields() {
+    let options = quote!(Option<Options>);
+    for (within, ty, reason) in [
+        (quote!(), &options, "at least one field"),
+        (
+            quote!(limit(), limit(display(hidden))),
+            &options,
+            "takes `display(visible_when(..))`",
+        ),
+        (
+            quote!(limit(display(
+                label = "Limit",
+                visible_when(is_true(field(on)))
+            ))),
+            &options,
+            "where the field is declared",
+        ),
+        (
+            quote!(limit(input(secret, required_when(is_true(field(on)))))),
+            &options,
+            "where the field is declared",
+        ),
+        (
+            quote!(limit(
+                validate(non_empty),
+                input(required_when(is_true(field(on))))
+            )),
+            &options,
+            "where the field is declared",
+        ),
+        (
+            quote!(limit(within(deep(display(visible_when(is_true(field(
+                on
+            )))))))),
+            &options,
+            "where the field is declared",
+        ),
+        (
+            quote!(
+                limit(display(visible_when(is_true(field(on))))),
+                limit(input(required_when(is_true(field(on)))))
+            ),
+            &options,
+            "duplicate property setting `limit`",
+        ),
+        (
+            quote!(limit(display(visible_when(is_true(field(limit)))))),
+            &options,
+            "no inbound field with this name",
+        ),
+        (
+            quote!(limit(display(visible_when(is_true(field(on)))))),
+            &quote!(Option<String>),
+            "applies to a struct that derives `Schema`",
+        ),
+        (
+            quote!(limit(display(visible_when(is_true(field(on)))))),
+            &quote!(Vec<u32>),
+            "applies to a struct that derives `Schema`",
+        ),
+    ] {
+        let message = refusal(quote!(
+            struct Request {
+                on: bool,
+                #[property(within(#within))]
+                options: #ty,
+            }
+        ));
+        assert!(message.contains(reason), "{message}");
+    }
+    let message = refusal(quote!(
+        enum Union {
+            #[property(within(limit(display(visible_when(is_true(field(on)))))))]
+            Item(Record),
+        }
+    ));
+    assert!(message.contains("this enum variant"), "{message}");
+}

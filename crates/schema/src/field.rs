@@ -1639,6 +1639,36 @@ impl Property {
         )
     }
 
+    /// Add conditions to those that the property has. It is shown, and required,
+    /// only while both hold.
+    pub(crate) fn narrow(
+        &mut self,
+        visible: Option<Rule>,
+        required: Option<Rule>,
+    ) -> Result<(), nebula_validator::RuleBuildError> {
+        with_known_field!(
+            self,
+            |f| {
+                if let Some(rule) = visible {
+                    f.visible = match std::mem::take(&mut f.visible) {
+                        VisibilityMode::Always => VisibilityMode::When(rule),
+                        VisibilityMode::When(own) => VisibilityMode::When(Rule::all([own, rule])?),
+                        VisibilityMode::Never => VisibilityMode::Never,
+                    };
+                }
+                if let Some(rule) = required {
+                    f.required = match std::mem::take(&mut f.required) {
+                        RequiredMode::Never => RequiredMode::When(rule),
+                        RequiredMode::When(own) => RequiredMode::When(Rule::all([own, rule])?),
+                        RequiredMode::Always => RequiredMode::Always,
+                    };
+                }
+                Ok(())
+            },
+            Ok(())
+        )
+    }
+
     /// Let `frame` stand in the record in place of this property, which becomes the
     /// required value `key` inside it, labelled `label`.
     pub(crate) fn hand_place_to(&mut self, frame: &mut ModeField, key: FieldKey, label: &str) {

@@ -34,7 +34,7 @@ error: `message` comes last
 35 | #[schema(at_least_one(message = "Give one", email, phone))]
    |                                             ^^^^^
 
-error: field conditions address the record's own fields; use field(name) instead of root("..")
+error: field conditions address the record's own fields; use field(name) instead of root(".."). A record around this one adds its condition with `within(..)`
   --> tests/compile_fail/derive_record_rules.rs:42:18
    |
 42 | #[schema(rule(eq(root("/kind"), "a"), message = "Only a"))]

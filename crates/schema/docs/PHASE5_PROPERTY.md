@@ -197,6 +197,7 @@ Paths are Rust paths resolved by rustc, never strings evaluated as code.
 ```text
 property := #[property(section, ...)]
 section  := display(...) | input(...) | validate(...) | options(...)
+          | within(identifier(display(visible_when(C)), input(required_when(C))), ...)
 reference := field(identifier) | root("/absolute/json/pointer")
 ```
 

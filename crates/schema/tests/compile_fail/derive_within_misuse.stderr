@@ -1,0 +1,41 @@
+error[E0080]: evaluation panicked: the struct has no field `limits` of its own
+  --> tests/compile_fail/derive_within_misuse.rs:32:23
+   |
+32 |     #[property(within(limits(display(visible_when(eq(field(mode), "a"))))))]
+   |                       ^^^^^^ evaluation of `<Misspelled as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::__KEY` failed here
+
+error[E0080]: evaluation panicked: `always` is always required or always hidden, and a condition cannot change that; it needs a visible `Option<T>` or `Patch<T>`
+  --> tests/compile_fail/derive_within_misuse.rs:39:23
+   |
+39 |     #[property(within(always(display(visible_when(eq(field(mode), "a"))))))]
+   |                       ^^^^^^ evaluation of `<AlwaysThere as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::__KEY` failed here
+
+error[E0080]: evaluation panicked: `asked` is always required or always hidden, and a condition cannot change that; it needs a visible `Option<T>` or `Patch<T>`
+  --> tests/compile_fail/derive_within_misuse.rs:46:23
+   |
+46 |     #[property(within(asked(display(visible_when(eq(field(mode), "a"))))))]
+   |                       ^^^^^ evaluation of `<Required as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::__KEY` failed here
+
+error[E0080]: evaluation panicked: `internal` is always required or always hidden, and a condition cannot change that; it needs a visible `Option<T>` or `Patch<T>`
+  --> tests/compile_fail/derive_within_misuse.rs:53:23
+   |
+53 |     #[property(within(internal(display(visible_when(eq(field(mode), "a"))))))]
+   |                       ^^^^^^^^ evaluation of `<Hidden as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::__KEY` failed here
+
+error[E0080]: evaluation panicked: `sometimes` has a `required_when(..)` of its own and would be required while it is hidden; say `input(required_when(..))` here too
+  --> tests/compile_fail/derive_within_misuse.rs:60:23
+   |
+60 |     #[property(within(sometimes(display(visible_when(eq(field(mode), "a"))))))]
+   |                       ^^^^^^^^^ evaluation of `<HiddenAndRequired as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::__KEY` failed here
+
+error[E0080]: evaluation panicked: the struct has no field `note` of its own
+  --> tests/compile_fail/derive_within_misuse.rs:67:23
+   |
+67 |     #[property(within(note(display(visible_when(eq(field(mode), "a"))))))]
+   |                       ^^^^ evaluation of `<OfAnotherStruct as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::__KEY` failed here
+
+error[E0080]: evaluation panicked: `within(..)` needs a struct with named fields that derives `Schema`
+  --> tests/compile_fail/derive_within_misuse.rs:74:23
+   |
+74 |     #[property(within(low(display(visible_when(eq(field(mode), "a"))))))]
+   |                       ^^^ evaluation of `<NoStruct as nebula_schema::HasSchema>::schema::{closure#0}::{closure#0}::__KEY` failed here

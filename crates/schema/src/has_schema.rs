@@ -41,7 +41,8 @@ pub trait HasSchema {
     const CHOICES: Option<fn() -> Vec<SelectOption>> = None;
 
     /// The keys of a record that derives [`Schema`](derive@crate::Schema), which
-    /// `#[serde(flatten)]` compares with those around it.
+    /// `#[serde(flatten)]` compares with those around it and `within(..)` looks a
+    /// field up in.
     #[doc(hidden)]
     const KEYS: Option<RecordKeys> = None;
 
@@ -67,15 +68,62 @@ pub trait HasSchema {
 #[derive(Debug, Clone, Copy)]
 pub struct RecordKeys {
     own: &'static [(&'static str, bool)],
+    fields: &'static [RecordField],
     flattened: &'static [Self],
+}
+
+/// A field of a derived record, as the record around it can speak of it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct RecordField {
+    /// Its name in Rust.
+    pub name: &'static str,
+    /// Its key on the wire.
+    pub key: &'static str,
+    /// What the field itself says about when it has a value.
+    pub presence: Presence,
+}
+
+/// When a field of a derived record is there.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub enum Presence {
+    /// Always required, or always hidden.
+    Fixed,
+    /// It may be left out, unless the record around it asks for it.
+    Optional,
+    /// Its own record asks for it under a condition.
+    RequiredWhen,
 }
 
 impl RecordKeys {
     /// `own` are the keys of the record itself, each with whether it is only
-    /// reserved, and `flattened` those of the records flattened into it.
+    /// reserved, `fields` its fields, and `flattened` the keys of the records
+    /// flattened into it.
     #[must_use]
-    pub const fn new(own: &'static [(&'static str, bool)], flattened: &'static [Self]) -> Self {
-        Self { own, flattened }
+    pub const fn new(
+        own: &'static [(&'static str, bool)],
+        fields: &'static [RecordField],
+        flattened: &'static [Self],
+    ) -> Self {
+        Self {
+            own,
+            fields,
+            flattened,
+        }
+    }
+
+    /// The record's own field with this Rust name.
+    #[must_use]
+    pub const fn field(&self, name: &str) -> Option<RecordField> {
+        let mut index = 0;
+        while index < self.fields.len() {
+            if same_text(self.fields[index].name, name) {
+                return Some(self.fields[index]);
+            }
+            index += 1;
+        }
+        None
     }
 
     /// Whether `key` cannot be used next to this record. Two records may reserve

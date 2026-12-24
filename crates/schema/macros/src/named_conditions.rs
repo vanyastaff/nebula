@@ -298,7 +298,8 @@ impl Expansion<'_> {
             },
             ("root", _) => Err(syn::Error::new_spanned(
                 expression,
-                "field conditions address the record's own fields; use field(name) instead of root(\"..\")",
+                "field conditions address the record's own fields; use field(name) instead of \
+                 root(\"..\"). A record around this one adds its condition with `within(..)`",
             )),
             _ => Err(syn::Error::new_spanned(
                 expression,
