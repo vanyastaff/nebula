@@ -2933,6 +2933,26 @@ pub(crate) fn repeated_answer(
     })
 }
 
+/// The rows that repeat a name in a list that takes no expression.
+///
+/// Only a new plan is asked this, as with [`repeated_answer`]: a run refuses the
+/// list as well, and a recorded plan stays readable.
+pub(crate) fn repeated_rows(
+    parameters: &NodeParameters,
+    action: &RecordedActionV1,
+) -> Vec<ParameterFault> {
+    action
+        .input_schema
+        .schema
+        .repeated_rows(parameters.data())
+        .into_iter()
+        .map(|error| ParameterFault {
+            section: "nodes.parameters",
+            error,
+        })
+        .collect()
+}
+
 /// The list the parameters hold at `path`, empty when there is none. The items are
 /// what the action gets: a transformer of the schema may change a label. The place
 /// of a source is empty, so a label that is computed is not among them.

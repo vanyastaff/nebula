@@ -70,6 +70,10 @@ keeps only the id.
 - **How the node goes on.** Along the port of the choice, or along `no_answer` when
   the deadline passed. If nothing is connected to `no_answer`, the node fails with
   `RUNTIME:QUESTION_NOT_ANSWERED`.
+- **A form is part of the question.** The service checks an answer by the schema of
+  the form before it stores it, so the node completes with values that fit. The
+  output has every field of the form also after the deadline and after a choice that
+  leaves the form out.
 - **Who may answer** is decided in one place, `QuestionService`: the people whom the
   question names, whatever role they have; without names, whoever may run workflows;
   admins for others. A program never answers.

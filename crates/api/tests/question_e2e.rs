@@ -10,7 +10,7 @@ use std::{str::FromStr, sync::Arc, time::Duration};
 
 use axum::http::StatusCode;
 use common::{
-    AskedQuestion, PortHandles, TEST_ORG, TEST_WS, ask_question, build_me_state,
+    AskedQuestion, PortHandles, TEST_ORG, TEST_WS, ask_question, ask_question_with, build_me_state,
     create_state_with_port_handles,
     http_helpers::{auth_get, body_json, mutating},
     me_support::jwt_for,
@@ -167,9 +167,10 @@ async fn a_question_is_read_and_answered() {
         "text": "Pay?",
         "details": "Invoice 17\nACME",
         "choices": [
-            {"port": "yes", "label": "Pay", "needs_comment": false},
-            {"port": "no", "label": "Do not pay", "needs_comment": true},
+            {"port": "yes", "label": "Pay", "needs_comment": false, "skip_form": false},
+            {"port": "no", "label": "Do not pay", "needs_comment": true, "skip_form": false},
         ],
+        "has_form": false,
         "assignees": ["ann@example.com"],
         "status": "open",
         "asked_at": asked_at,
@@ -288,6 +289,70 @@ async fn an_answer_that_does_not_fit_names_the_field() {
     let (status, _) = server.answer(&ann.token, asked.id, unknown_field).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(server.handles.control_queue.snapshot().is_empty());
+}
+
+/// The form comes with the question and not with a list, and each value that does
+/// not fit is named by its place.
+#[tokio::test]
+async fn a_form_is_shown_and_checked() {
+    let server = Server::new().await;
+    let ann = server.member("ann@example.com", true, RUNNER).await;
+    let body = json!({
+        "text": "Pay?",
+        "choices": [
+            {"port": "yes", "label": "Pay"},
+            {"port": "no", "label": "Do not pay", "skip_form": true},
+        ],
+        "form": [
+            {"name": "cost_centre", "label": "Cost centre", "type": "text", "required": true},
+            {"name": "pay_on", "label": "Pay on", "type": "date"},
+        ],
+        "proposal": {"cost_centre": "4711"},
+    });
+    let asked = ask_question_with(
+        server.state.execution_store.as_ref(),
+        QuestionAudience::Anyone,
+        Duration::ZERO,
+        body,
+    )
+    .await;
+
+    let (_, page) = server.get(&ann.token, "/questions").await;
+    let listed = &page["items"][0];
+    assert_eq!(listed["has_form"], json!(true));
+    assert!(listed.get("form").is_none() && listed.get("proposal").is_none());
+
+    let path = format!("/questions/{}", asked.id);
+    let (status, question) = server.get(&ann.token, &path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(question["proposal"], json!({"cost_centre": "4711"}));
+    assert_eq!(question["choices"][1]["skip_form"], json!(true));
+    let fields = question["form"]["root"]["fields"].as_array().unwrap();
+    let keys: Vec<_> = fields.iter().map(|field| &field["key"]).collect();
+    assert_eq!(keys, ["cost_centre", "pay_on"], "{question}");
+
+    let wrong = json!({"choice": "yes", "values": {"pay_on": "soon", "a/b": 1}});
+    let (status, problem) = server.answer(&ann.token, asked.id, wrong).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let mut places: Vec<_> = problem["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| error["pointer"].as_str().unwrap())
+        .collect();
+    places.sort_unstable();
+    assert_eq!(
+        places,
+        ["/values/a~1b", "/values/cost_centre", "/values/pay_on"]
+    );
+
+    let right = json!({"choice": "yes", "values": {"cost_centre": "42"}});
+    let (status, question) = server.answer(&ann.token, asked.id, right).await;
+    assert_eq!(status, StatusCode::OK, "{question}");
+    assert_eq!(
+        question["answer"]["values"],
+        json!({"cost_centre": "42", "pay_on": null})
+    );
 }
 
 /// Who may answer depends on what the server knows of the caller: the role, the

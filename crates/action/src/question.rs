@@ -13,6 +13,7 @@
 //! | `data` | the `partial_output` of the wait, `null` without one |
 //! | `question_id` | the id of the question |
 //! | `choice` | the port of the choice, `null` after the deadline |
+//! | `values` | what the person filled in: every field of the form, `null` where nothing was given |
 //! | `comment` | what the person added, or `null` |
 //! | `answered_by` | `{id, email}` of the person, `null` after the deadline |
 //! | `answered_at` | when, `null` after the deadline |
@@ -24,7 +25,9 @@
 use std::{fmt, str::FromStr};
 
 use nebula_core::{PortKey, id::UserId};
+use nebula_schema::FormDesign;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// The port of a question that nobody answered in time.
 pub const NO_ANSWER_PORT: &str = "no_answer";
@@ -38,6 +41,8 @@ pub const MAX_QUESTION_CHOICES: usize = 10;
 pub const MAX_CHOICE_LABEL_CHARS: usize = 100;
 /// Most people a question may name.
 pub const MAX_QUESTION_ASSIGNEES: usize = 100;
+/// Largest question, encoded as JSON, in bytes.
+pub const MAX_QUESTION_BYTES: usize = 256 * 1024;
 /// Longest e-mail address that names a person, in bytes.
 const MAX_EMAIL_BYTES: usize = 254;
 
@@ -78,6 +83,12 @@ pub enum QuestionError {
     /// The question names an empty list of people, so nobody could answer it.
     #[error("the question names nobody who may answer")]
     NobodyNamed,
+    /// The question as a whole is over [`MAX_QUESTION_BYTES`].
+    #[error("the question takes more than {MAX_QUESTION_BYTES} bytes")]
+    TooLarge,
+    /// The fields of the form make no form.
+    #[error("the form of the question cannot be shown: {0}")]
+    InvalidForm(String),
     /// The question names more people than [`MAX_QUESTION_ASSIGNEES`].
     #[error("the question names more than {MAX_QUESTION_ASSIGNEES} people")]
     TooManyAssignees,
@@ -179,6 +190,10 @@ pub struct QuestionChoice {
     /// Whether the person has to say why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_comment: bool,
+    /// Whether the person leaves the form of the question out, as with a refusal
+    /// that needs no data.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_form: bool,
 }
 
 impl QuestionChoice {
@@ -189,6 +204,7 @@ impl QuestionChoice {
             port,
             label: label.into(),
             needs_comment: false,
+            skip_form: false,
         }
     }
 
@@ -196,6 +212,13 @@ impl QuestionChoice {
     #[must_use]
     pub fn with_comment(mut self) -> Self {
         self.needs_comment = true;
+        self
+    }
+
+    /// Take this choice without the form of the question.
+    #[must_use]
+    pub fn without_form(mut self) -> Self {
+        self.skip_form = true;
         self
     }
 }
@@ -221,12 +244,19 @@ pub struct Question {
     /// Who may answer. `None` is everybody who may run workflows here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignees: Option<Vec<Assignee>>,
+    /// What the person fills in. Empty if a choice is all there is to answer.
+    #[serde(default, skip_serializing_if = "FormDesign::is_empty")]
+    pub form: FormDesign,
+    /// What stands in the form when the person opens it.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub proposal: Map<String, Value>,
 }
 
 impl fmt::Debug for Question {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Question")
             .field("choices", &self.choices)
+            .field("fields", &self.form.fields().len())
             .field("named_people", &self.assignees.as_ref().map(Vec::len))
             .finish_non_exhaustive()
     }
@@ -241,6 +271,8 @@ impl Question {
             details: None,
             choices,
             assignees: None,
+            form: FormDesign::default(),
+            proposal: Map::new(),
         }
     }
 
@@ -248,6 +280,17 @@ impl Question {
     #[must_use]
     pub fn with_details(mut self, details: impl Into<String>) -> Self {
         self.details = Some(details.into());
+        self
+    }
+
+    /// Let the person fill in a form.
+    ///
+    /// `proposal` stands in it when the person opens it. A value that does not
+    /// fit its field is left out.
+    #[must_use]
+    pub fn with_form(mut self, form: FormDesign, proposal: &Value) -> Self {
+        self.proposal = form.proposal(proposal);
+        self.form = form;
         self
     }
 
@@ -315,6 +358,14 @@ impl Question {
                 return Err(QuestionError::InvalidLabel(port.clone()));
             }
         }
+        if let Err(report) = self.form.schema() {
+            let reasons: Vec<_> = report.errors().map(ToString::to_string).collect();
+            return Err(QuestionError::InvalidForm(reasons.join("; ")));
+        }
+        let size = serde_json::to_string(self).map_or(usize::MAX, |text| text.len());
+        if size > MAX_QUESTION_BYTES {
+            return Err(QuestionError::TooLarge);
+        }
         match self.assignees.as_deref() {
             Some([]) => Err(QuestionError::NobodyNamed),
             Some(people) if people.len() > MAX_QUESTION_ASSIGNEES => {
@@ -327,6 +378,8 @@ impl Question {
 
 #[cfg(test)]
 mod tests {
+    use nebula_schema::{DesignedField, DesignedKind};
+
     use super::*;
     use crate::port_key;
 
@@ -338,12 +391,24 @@ mod tests {
         Question::new("Pay?", vec![choice("yes"), choice("no")])
     }
 
+    fn text_field(name: &str) -> DesignedField {
+        DesignedField::new(name, "Label", DesignedKind::Text)
+    }
+
     #[test]
     fn a_plain_question_can_be_asked() {
         question().check().expect("two choices and a text");
         let full = question()
             .with_details("Invoice 17\n\t€ 1 200")
+            .with_form(
+                FormDesign::new([text_field("why").required()]),
+                &serde_json::json!({"why": "late", "other": 1}),
+            )
             .for_people([Assignee::user(UserId::new())]);
+        assert_eq!(
+            Value::from(full.proposal.clone()),
+            serde_json::json!({"why": "late"})
+        );
         full.check().expect("details may have several lines");
         let json = serde_json::to_value(&full).expect("a question is JSON");
         assert_eq!(
@@ -394,6 +459,24 @@ mod tests {
         assert_eq!(
             with(|q| q.choices[1].label = " ".into()),
             QuestionError::InvalidLabel(port_key!("no"))
+        );
+        assert_eq!(
+            with(|q| q.form = FormDesign::new([text_field("a"), text_field("a b")])),
+            QuestionError::InvalidForm(
+                FormDesign::new([text_field("a"), text_field("a b")])
+                    .schema()
+                    .expect_err("a bad name")
+                    .errors()
+                    .map(ToString::to_string)
+                    .collect()
+            )
+        );
+        assert_eq!(
+            with(|q| {
+                let value = "x".repeat(MAX_QUESTION_BYTES);
+                q.proposal.insert("a".to_owned(), value.into());
+            }),
+            QuestionError::TooLarge
         );
         assert_eq!(
             with(|q| q.assignees = Some(Vec::new())),

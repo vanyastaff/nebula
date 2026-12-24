@@ -7,7 +7,7 @@
 use nebula_action::{PortKey, Question};
 use nebula_storage_port::dto::QuestionRecord;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// What the record of a question keeps of it. Who may answer has columns of its
 /// own there.
@@ -51,6 +51,9 @@ pub enum AnswerVia {
 pub(crate) struct AnswerBody {
     /// The port of the choice.
     pub(crate) choice: PortKey,
+    /// What the person filled in, with every field of the form.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub(crate) values: Map<String, Value>,
     /// What the person added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) comment: Option<String>,

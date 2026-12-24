@@ -33,7 +33,7 @@ use crate::plan::{
     RecordedPlanProfileV1, RecordedPluginV1, RecordedRateLimitV1, RecordedResourceV1,
     RecordedRetryV1, RecordedSchemaV1, RecordedSemverV1, RecordedSlotV1, RecordedTriggerV1,
     RecordedVariableV1, RecordedWorkflowConfigV1, RecordedWorkflowVersionV1, draft_secrets,
-    has_main_port, repeated_answer, takes_flow_payload, validate_node_parameters,
+    has_main_port, repeated_answer, repeated_rows, takes_flow_payload, validate_node_parameters,
     validate_trigger_configuration,
 };
 use crate::resolved_plugin::{
@@ -1056,7 +1056,11 @@ impl<'a> GraphCompiler<'a> {
                 }),
                 enabled: true,
             };
-            if let Some(place) = repeated_answer(&recorded, &action) {
+            let repeated = match repeated_answer(&recorded, &action) {
+                Some(place) => vec![ParameterFault::repeated_answer(place)],
+                None => repeated_rows(&node.parameters, &action),
+            };
+            if !repeated.is_empty() {
                 self.diagnostics.push_faults(
                     DiagnosticCode::InvalidParameterContract,
                     &JsonPointer::root("nodes")
@@ -1064,7 +1068,7 @@ impl<'a> GraphCompiler<'a> {
                         .child("parameters"),
                     DiagnosticValue::ValidParameterContract,
                     Remediation::AlignParameterContract,
-                    &[ParameterFault::repeated_answer(place)],
+                    &repeated,
                 );
                 continue;
             }

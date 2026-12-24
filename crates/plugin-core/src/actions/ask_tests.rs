@@ -98,6 +98,52 @@ async fn it_puts_the_question_and_waits() {
 }
 
 #[tokio::test]
+async fn it_asks_with_a_form() {
+    let field = json!({"name": "cost_centre", "label": "Cost centre", "type": "text",
+                       "required": true});
+    let input = admit(authored(|input| {
+        input["fields"] = json!([field, {"name": "pay_on", "label": "Pay on", "type": "date"}]);
+        input["proposal"] = json!({"cost_centre": "4711", "pay_on": "soon", "other": 1});
+        input["choices"][1]["skip_form"] = json!(true);
+    }))
+    .expect("a form");
+    let ActionResult::Wait {
+        condition: WaitCondition::Question(question),
+        ..
+    } = run(input).await.expect("the question can be asked")
+    else {
+        panic!("the node must wait for a person");
+    };
+    assert_eq!(question.form.fields().len(), 2);
+    assert_eq!(
+        Value::from(question.proposal.clone()),
+        json!({"cost_centre": "4711"})
+    );
+    let skips: Vec<_> = question.choices.iter().map(|c| c.skip_form).collect();
+    assert_eq!(skips, [false, true]);
+
+    for (fields, place) in [
+        (json!([field, field]), "/fields"),
+        (
+            json!([{"name": "a b", "label": "A", "type": "text"}]),
+            "/fields/0/name",
+        ),
+        (
+            json!([{"name": "a", "label": "A", "type": "choice"}]),
+            "/fields/0/options",
+        ),
+        (
+            json!([{"name": "a", "label": "A", "type": "file"}]),
+            "/fields/0/type",
+        ),
+    ] {
+        let refused = admit(authored(|input| input["fields"] = fields.clone()));
+        let places = refused.expect_err("this makes no form");
+        assert!(places[0].starts_with(place), "{fields}: {places:?}");
+    }
+}
+
+#[tokio::test]
 async fn without_names_everybody_who_runs_workflows_may_answer() {
     let input = admit(json!({
         "question": "Go on?",
@@ -265,15 +311,16 @@ fn a_choice_is_a_port_of_its_own() {
 }
 
 #[test]
-fn choices_cannot_come_from_an_expression() {
+fn ports_and_the_form_cannot_come_from_an_expression() {
     let schema = AskInput::schema().expect("a valid catalog definition");
-    let choices = schema
-        .find_property(&field_key!("choices"))
-        .expect("the field is declared");
-    assert_eq!(
-        *choices.expression(),
-        nebula_schema::ExpressionMode::Forbidden
-    );
+    for key in [field_key!("choices"), field_key!("fields")] {
+        let property = schema.find_property(&key).expect("the field is declared");
+        assert_eq!(
+            *property.expression(),
+            nebula_schema::ExpressionMode::Forbidden,
+            "{key}"
+        );
+    }
 }
 
 #[test]

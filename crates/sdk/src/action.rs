@@ -21,7 +21,8 @@
 //! the answer without holding a place on a server. It is not called again: the
 //! node goes on along the port of the choice, or along [`NO_ANSWER_PORT`] when
 //! the time is over. [`ActionMetadata::as_gate`] keeps what stands behind it
-//! from running unless the answer leads there.
+//! from running unless the answer leads there. [`Question::with_form`] lets the
+//! person fill in the fields of a [`FormDesign`].
 //!
 //! ```rust
 //! use std::time::Duration;
@@ -50,3 +51,4 @@ pub use nebula_core::{ActionKey, Dependencies, PortKey, UserId, action_key, port
 pub use nebula_metadata::{
     DeprecationNotice, Icon, MetadataError, MetadataName, MetadataVersion, metadata_name,
 };
+pub use nebula_schema::{DesignedField, DesignedKind, DesignedOption, FormDesign};

@@ -4,6 +4,7 @@ use nebula_action::{
     ActionOutput, OutputPort, Question, QuestionChoice, QuestionError, result::WaitCondition,
 };
 use nebula_metrics::naming::{NEBULA_ENGINE_QUESTIONS_TOTAL, question_outcome};
+use nebula_schema::{DesignedField, DesignedKind, FormDesign};
 use nebula_storage_port::{
     dto::{
         AnswerOutcome, MicrosInstant, OpenQuestionQuery, QuestionAnswer, QuestionPage,
@@ -55,7 +56,16 @@ impl StatelessAction for Ask {
     ) -> Result<ActionResult<Self::Output>, ActionError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(ActionResult::Wait {
-            condition: WaitCondition::Question(Box::new(Question::new(TEXT, self.choices.clone()))),
+            condition: WaitCondition::Question(Box::new(
+                Question::new(TEXT, self.choices.clone()).with_form(
+                    FormDesign::new([DesignedField::new(
+                        "cost_centre",
+                        "Cost centre",
+                        DesignedKind::Text,
+                    )]),
+                    &json!(null),
+                ),
+            )),
             timeout: self.deadline,
             partial_output: Some(ActionOutput::Value(json!({"invoice": 17}))),
         })
@@ -352,6 +362,7 @@ impl Scenario {
         let id = self.question().await.id;
         let body = AnswerBody {
             choice,
+            values: serde_json::Map::from_iter([("cost_centre".to_owned(), json!("4711"))]),
             comment: comment.map(str::to_owned),
             email: Some("ann@example.com".to_owned()),
             via: AnswerVia::Session,
@@ -468,6 +479,7 @@ async fn the_answer_chooses_the_port() {
             "data": {"invoice": 17},
             "question_id": question.id.to_string(),
             "choice": "no",
+            "values": {"cost_centre": "4711"},
             "comment": "too much",
             "answered_by": {"id": "usr_ann", "email": "ann@example.com"},
             "answered_at": null,
@@ -501,6 +513,7 @@ async fn nobody_answers_in_time() {
             "data": {"invoice": 17},
             "question_id": question.id.to_string(),
             "choice": null,
+            "values": {"cost_centre": null},
             "comment": null,
             "answered_by": null,
             "answered_at": null,

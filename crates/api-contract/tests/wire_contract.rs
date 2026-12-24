@@ -105,12 +105,15 @@ fn a_node_says_what_it_waits_for() {
 fn a_question_round_trips_and_keeps_its_texts_out_of_debug() {
     let mut question = json!({
         "id":"qst_01", "execution_id":"exe_01", "workflow_id":"wf_01", "node_key":"ask",
-        "text":"Pay ACME?", "choices":[{"port":"yes", "label":"Pay", "needs_comment":false}],
+        "text":"Pay ACME?", "has_form":true,
+        "choices":[{"port":"yes", "label":"Pay", "needs_comment":false, "skip_form":false}],
         "status":"open", "asked_at":"2026-10-07T00:00:00.000000Z", "can_answer":true
     });
     round_trip::<Question>(question.clone());
     for (field, value) in [
         ("details", json!("Invoice 17")),
+        ("form", json!({"fields":[]})),
+        ("proposal", json!({"note":"secret guess"})),
         ("assignees", json!(["ann@example.com"])),
         ("status", json!("answered")),
         ("expires_at", json!("2026-10-08T00:00:00.000000Z")),
@@ -119,6 +122,7 @@ fn a_question_round_trips_and_keeps_its_texts_out_of_debug() {
             "answer",
             json!({
                 "choice":"yes", "comment":"private", "user_id":"usr_01",
+                "values":{"note":"secret note"},
                 "email":"ann@example.com", "via":"session"
             }),
         ),
@@ -126,7 +130,7 @@ fn a_question_round_trips_and_keeps_its_texts_out_of_debug() {
         question[field] = value;
     }
     round_trip::<Question>(question.clone());
-    let answer = json!({"choice":"yes", "comment":"private"});
+    let answer = json!({"choice":"yes", "comment":"private", "values":{"note":"secret note"}});
     round_trip::<AnswerQuestionRequest>(answer.clone());
     let shown = format!(
         "{:?} {:?} {:?}",
@@ -136,7 +140,7 @@ fn a_question_round_trips_and_keeps_its_texts_out_of_debug() {
             .answer,
         serde_json::from_value::<AnswerQuestionRequest>(answer).unwrap()
     );
-    for text in ["ACME", "Invoice", "private", "ann@example.com"] {
+    for text in ["ACME", "Invoice", "private", "secret", "ann@example.com"] {
         assert!(!shown.contains(text), "{shown}");
     }
 

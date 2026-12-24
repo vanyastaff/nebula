@@ -260,6 +260,8 @@ pub mod file;
 mod file_accept;
 /// Renderable form descriptions projected from admitted schemas.
 pub mod form;
+/// A form that the author of a workflow puts together, as data.
+pub mod form_design;
 /// Traits linking Rust types to schema definitions.
 pub mod has_schema;
 /// UI hints for string input rendering.
@@ -308,6 +310,7 @@ pub use compat::{
     Assignability, SchemaIncompat, UnknownReason, explain_assignable, explain_field_assignable,
     explain_root_field_assignable,
 };
+mod repeated_rows;
 mod source_request;
 pub use component_use::{ComponentRef, UseTarget};
 pub use directed::{DirectedSchema, Input, InputSchema, Output, OutputSchema, Polarity};
@@ -366,6 +369,7 @@ pub use form::{
 ///
 /// This is a schema-declaration address, not a runtime JSON value path.
 pub type PropertyRef = FieldPath;
+pub use form_design::{DesignedField, DesignedKind, DesignedOption, FormDesign};
 pub use has_schema::{HasSchema, HasSelectOptions, loaders_of, schema_of};
 pub use input_hint::InputHint;
 #[cfg(feature = "schemars")]

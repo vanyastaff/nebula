@@ -18,13 +18,15 @@ use nebula_storage_port::{
     Scope, StorageError,
     dto::{
         AnswerOutcome, MicrosInstant, OpenQuestionQuery, QuestionAnswer, QuestionAudience,
-        QuestionCursor, QuestionRecipient, QuestionRecord, QuestionStatus,
+        QuestionContentError, QuestionCursor, QuestionRecipient, QuestionRecord, QuestionStatus,
     },
     store::QuestionStore,
 };
 use nebula_tenancy::ScopedQuestionStore;
+use serde_json::{Map, Value};
 
 use crate::question::{self, AnswerBody, AnswerVia};
+use nebula_schema::FormDesign;
 
 /// Longest comment to an answer, in bytes.
 pub const MAX_ANSWER_COMMENT_BYTES: usize = 4 * 1024;
@@ -105,11 +107,13 @@ impl QuestionCaller {
 
 /// What a person answers.
 ///
-/// `Debug` does not show the comment.
+/// `Debug` shows neither the values nor the comment.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Answer {
     /// The port of the choice.
     pub choice: String,
+    /// What the person filled in, by the names of the fields.
+    pub values: Map<String, Value>,
     /// What the person adds.
     pub comment: Option<String>,
 }
@@ -124,11 +128,14 @@ impl fmt::Debug for Answer {
 
 /// An answer that was given.
 ///
-/// `Debug` shows neither the comment nor the address.
+/// `Debug` shows neither the values, nor the comment, nor the address.
 #[derive(Clone, PartialEq, Eq)]
 pub struct GivenAnswer {
     /// The port of the choice.
     pub choice: String,
+    /// What the person filled in: every field of the form, `null` where nothing
+    /// was given. Empty for a question without a form.
+    pub values: Map<String, Value>,
     /// What the person added.
     pub comment: Option<String>,
     /// The user id of the person.
@@ -199,6 +206,7 @@ impl QuestionView {
                 })?;
                 Some(GivenAnswer {
                     choice: String::from(body.choice),
+                    values: body.values,
                     comment: body.comment,
                     user_id: answer.answered_by.clone(),
                     email: body.email,
@@ -226,12 +234,39 @@ impl QuestionView {
         })
     }
 
+    /// Description of the form that the person fills in, `None` without one.
+    ///
+    /// Its fields take values alone: an answer is data, and an expression in it
+    /// would be kept as text.
+    #[must_use]
+    pub fn form(&self) -> Option<Value> {
+        let failed = |error: &dyn std::error::Error| {
+            tracing::error!(question_id = %self.id, %error, "a question has no form description");
+        };
+        if self.question.form.is_empty() {
+            return None;
+        }
+        let schema = self
+            .question
+            .form
+            .schema()
+            .inspect_err(|error| failed(error))
+            .ok()?;
+        let form = schema.form().inspect_err(|error| failed(error)).ok()?;
+        serde_json::to_value(form.literal_only())
+            .inspect_err(|error| failed(error))
+            .ok()
+    }
+
     /// Whether `person` has given exactly this answer already, as after a
     /// response that got lost.
     fn is_answered_by(&self, person: &Person, answer: &Answer) -> bool {
         self.answer.as_ref().is_some_and(|given| {
             let is_same_person = given.user_id == person.id;
-            is_same_person && given.choice == answer.choice && given.comment == answer.comment
+            is_same_person
+                && given.choice == answer.choice
+                && given.values == answer.values
+                && given.comment == answer.comment
         })
     }
 }
@@ -258,7 +293,7 @@ pub struct QuestionList {
 }
 
 /// What is wrong with an answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum InvalidAnswer {
     /// The question does not offer this choice.
@@ -273,6 +308,26 @@ pub enum InvalidAnswer {
     /// The comment holds a NUL character, which not every database can store.
     #[error("the comment holds a NUL character")]
     NulCharacter,
+    /// Values came with a choice that takes no form.
+    #[error("this choice takes no values")]
+    ValuesNotTaken,
+    /// The values do not fit the form.
+    #[error("the values do not fit the form of the question")]
+    InvalidValues(Vec<InvalidValue>),
+    /// The answer as a whole is larger than a question can keep.
+    #[error("the answer is too large")]
+    TooLarge,
+}
+
+/// What is wrong with one value of a form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidValue {
+    /// RFC 6901 pointer into the values.
+    pub path: String,
+    /// The rule of the schema that the value breaks.
+    pub code: String,
+    /// The rule in words.
+    pub message: String,
 }
 
 /// Why a question could not be read or answered.
@@ -457,24 +512,31 @@ impl QuestionService {
             _ => return Err(QuestionServiceError::NotAllowed),
         };
         let asked = QuestionView::new(&record, caller, now())?;
+        let checked = check(&asked.question, &answer);
         if asked.status != QuestionStatus::Open {
-            return Self::settled(asked, person, &answer);
+            // What does not fit was not taken before either.
+            return match checked {
+                Ok((_, values)) => Self::settled(asked, person, &Answer { values, ..answer }),
+                Err(_) => Err(QuestionServiceError::NotOpen(Box::new(asked))),
+            };
         }
 
-        let choice = check(&asked.question, &answer)?;
+        let (choice, values) = checked?;
+        let answer = Answer { values, ..answer };
         let body = AnswerBody {
             choice: choice.port.clone(),
+            values: answer.values.clone(),
             comment: answer.comment.clone(),
             email: person.email.clone().map(String::from),
             via: person.via,
         };
-        let stored = question::encode_answer(&body)
-            .ok()
-            .and_then(|value| {
-                let message = ulid::Ulid::generate().to_bytes();
-                QuestionAnswer::new(id, value, person.id.to_string(), message).ok()
-            })
-            .ok_or(QuestionServiceError::Unreadable)?
+        let value = question::encode_answer(&body).map_err(|_| QuestionServiceError::Unreadable)?;
+        let message = ulid::Ulid::generate().to_bytes();
+        let stored = QuestionAnswer::new(id, value, person.id.to_string(), message)
+            .map_err(|error| match error {
+                QuestionContentError::TooLarge { .. } => InvalidAnswer::TooLarge.into(),
+                _ => QuestionServiceError::Unreadable,
+            })?
             .with_traceparent(w3c.map(|context| context.traceparent().to_owned()));
         let view = |record: &QuestionRecord, status: Option<QuestionStatus>| {
             QuestionView::new(record, caller, now()).map(|view| QuestionView {
@@ -539,19 +601,46 @@ fn now() -> MicrosInstant {
     MicrosInstant::floor(chrono::Utc::now())
 }
 
-/// The choice of an answer that fits the question.
-fn check<'a>(question: &'a Question, answer: &Answer) -> Result<&'a QuestionChoice, InvalidAnswer> {
+/// The choice of an answer that fits the question, and its values as they are
+/// kept.
+fn check<'a>(
+    question: &'a Question,
+    answer: &Answer,
+) -> Result<(&'a QuestionChoice, Map<String, Value>), InvalidAnswer> {
     let choice = question
         .choice(&answer.choice)
         .ok_or(InvalidAnswer::UnknownChoice)?;
     match answer.comment.as_deref() {
-        None if choice.needs_comment => Err(InvalidAnswer::CommentMissing),
+        None if choice.needs_comment => return Err(InvalidAnswer::CommentMissing),
         Some(comment) if comment.len() > MAX_ANSWER_COMMENT_BYTES => {
-            Err(InvalidAnswer::CommentTooLong)
+            return Err(InvalidAnswer::CommentTooLong);
         },
-        Some(comment) if comment.contains('\0') => Err(InvalidAnswer::NulCharacter),
-        _ => Ok(choice),
+        Some(comment) if comment.contains('\0') => return Err(InvalidAnswer::NulCharacter),
+        _ => {},
     }
+    if choice.skip_form {
+        return if FormDesign::says_nothing(&answer.values) {
+            Ok((choice, question.form.blank()))
+        } else {
+            Err(InvalidAnswer::ValuesNotTaken)
+        };
+    }
+    let values = question
+        .form
+        .read(Value::Object(answer.values.clone()))
+        .map_err(|report| {
+            InvalidAnswer::InvalidValues(
+                report
+                    .errors()
+                    .map(|error| InvalidValue {
+                        path: error.path().to_string(),
+                        code: error.code().to_owned(),
+                        message: error.message().to_owned(),
+                    })
+                    .collect(),
+            )
+        })?;
+    Ok((choice, values))
 }
 
 #[cfg(test)]

@@ -32,6 +32,18 @@ pub struct Question {
     pub details: Option<String>,
     /// What can be answered, in the order to show it.
     pub choices: Vec<QuestionChoice>,
+    /// Whether the person fills in a form. A list says only this; read the
+    /// question itself for `form` and `proposal`.
+    #[serde(default)]
+    pub has_form: bool,
+    /// Description of the form, as the catalog describes the input of an action:
+    /// fields, labels, widgets, constraints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<serde_json::Value>,
+    /// What to put into the form before the person sees it, by the names of the
+    /// fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<serde_json::Value>,
     /// Who may answer: user ids and lowercase e-mail addresses. Absent if the
     /// question names nobody; then every person with the role `runner` or above
     /// may. Admins of the workspace may answer in either case.
@@ -78,6 +90,9 @@ pub struct QuestionChoice {
     pub label: String,
     /// Whether this choice takes a comment only, such as the reason of a refusal.
     pub needs_comment: bool,
+    /// Whether this choice leaves the form out: send no `values` with it.
+    #[serde(default)]
+    pub skip_form: bool,
 }
 
 /// What became of a question. More may follow.
@@ -101,12 +116,16 @@ pub enum QuestionStatus {
 
 /// The answer to a question.
 ///
-/// `Debug` shows neither the comment nor the address.
+/// `Debug` shows neither the values, nor the comment, nor the address.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct QuestionAnswer {
     /// The `port` of the choice.
     pub choice: String,
+    /// What the person filled in: an object with every field of the form, `null`
+    /// where nothing was given. Absent for a question without a form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<serde_json::Value>,
     /// What the person added. Plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
@@ -194,13 +213,18 @@ pub struct ListQuestionsResponse {
 
 /// The answer to give.
 ///
-/// `Debug` does not show the comment.
+/// `Debug` shows neither the values nor the comment.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct AnswerQuestionRequest {
     /// The `port` of one of the choices of the question.
     pub choice: String,
+    /// What the person filled in, by the names of the fields. A field left out,
+    /// `null` or an empty text counts as not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
+    pub values: Option<serde_json::Map<String, serde_json::Value>>,
     /// What the person adds, up to 4 KiB. A comment of spaces alone counts as
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -932,6 +932,24 @@ pub(crate) async fn ask_question(
     audience: nebula_storage_port::dto::QuestionAudience,
     age: std::time::Duration,
 ) -> AskedQuestion {
+    let body = serde_json::json!({
+        "text": "Pay?",
+        "details": "Invoice 17\nACME",
+        "choices": [
+            {"port": "yes", "label": "Pay"},
+            {"port": "no", "label": "Do not pay", "needs_comment": true},
+        ],
+    });
+    ask_question_with(store, audience, age, body).await
+}
+
+/// [`ask_question`] with a question of one's own.
+pub(crate) async fn ask_question_with(
+    store: &dyn nebula_storage_port::store::ExecutionStore,
+    audience: nebula_storage_port::dto::QuestionAudience,
+    age: std::time::Duration,
+    body: serde_json::Value,
+) -> AskedQuestion {
     use nebula_storage_port::{
         ExecutionListing, ExecutionListingStatus, MicrosInstant, TransitionBatch,
         TransitionOutcome, dto::NewQuestion,
@@ -962,14 +980,7 @@ pub(crate) async fn ask_question(
     let question = NewQuestion::new(
         asked.id,
         "ask",
-        serde_json::json!({
-            "text": "Pay?",
-            "details": "Invoice 17\nACME",
-            "choices": [
-                {"port": "yes", "label": "Pay"},
-                {"port": "no", "label": "Do not pay", "needs_comment": true},
-            ],
-        }),
+        body,
         audience,
         MicrosInstant::floor(asked_at),
         Some(MicrosInstant::floor(asked_at + HOUR)),

@@ -15,8 +15,12 @@
 //!   "details": "ACME, 1 200 EUR, due on Friday",
 //!   "choices": [
 //!     { "port": "approved", "label": "Approve" },
-//!     { "port": "declined", "label": "Decline", "needs_comment": true }
+//!     { "port": "declined", "label": "Decline", "needs_comment": true, "skip_form": true }
 //!   ],
+//!   "fields": [
+//!     { "name": "cost_centre", "label": "Cost centre", "type": "text", "required": true }
+//!   ],
+//!   "proposal": { "cost_centre": "4711" },
 //!   "assignees": ["ann@example.com"],
 //!   "open_for": { "amount": 2, "unit": "days" },
 //!   "data": { "invoice": 17 }
@@ -25,6 +29,10 @@
 //!
 //! - `choices` cannot hold expressions: they are the ports of the node, and a
 //!   workflow connects them before it runs.
+//! - `fields` is a form that the person fills in; `proposal` is an object with
+//!   what stands in it at first. A choice with `skip_form`, such as a refusal,
+//!   leaves the form out. The form is fixed when the workflow is written, and
+//!   the proposal can come from an expression: what does not fit is left out.
 //! - `assignees` names the people who may answer, by user id (`usr_…`) or by
 //!   e-mail address. Without it, everybody who may run workflows here can. An
 //!   expression that gives an empty list fails the node, so that a lookup that
@@ -35,7 +43,7 @@
 //!
 //! ## Output
 //!
-//! `{data, question_id, choice, comment, answered_by, answered_at}` on the port
+//! `{data, question_id, choice, values, comment, answered_by, answered_at}` on the port
 //! of the choice; see [`nebula_action::question`]. `data` is the input `data`.
 //!
 //! ## What stands behind the question
@@ -65,8 +73,8 @@ use nebula_action::{
     result::WaitCondition,
 };
 use nebula_schema::{
-    HasSchema, Predicate, Property, Rule, Schema, StringWidget, ValidSchema, ValidationReport,
-    ValuePath, field_key,
+    FormDesign, HasSchema, Predicate, Property, Rule, Schema, StringWidget, ValidSchema,
+    ValidationReport, ValuePath, field_key,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -132,6 +140,12 @@ pub struct AskInput {
     pub details: Option<String>,
     /// What the person can choose from; every choice is a port.
     pub choices: Vec<QuestionChoice>,
+    /// What the person fills in.
+    #[serde(default)]
+    pub fields: FormDesign,
+    /// What stands in the form at first, by the names of the fields.
+    #[serde(default)]
+    pub proposal: Option<Value>,
     /// Who may answer, by user id or e-mail address. `None` is everybody who
     /// may run workflows here.
     #[serde(default)]
@@ -193,6 +207,11 @@ fn build_ask_input_schema() -> Result<ValidSchema, ValidationReport> {
             Property::boolean(field_key!("needs_comment"))
                 .label("Ask why")
                 .description("The person cannot take this choice without a comment."),
+        )
+        .property(
+            Property::boolean(field_key!("skip_form"))
+                .label("Without the form")
+                .description("The person leaves the fields out with this choice."),
         );
 
     Schema::builder()
@@ -223,6 +242,19 @@ fn build_ask_input_schema() -> Result<ValidSchema, ValidationReport> {
                 ]))
                 .no_expression()
                 .required(),
+        )
+        .property(
+            FormDesign::property(field_key!("fields"))?
+                .label("Fields")
+                .description("What the person fills in. The workflow finds it in `values`."),
+        )
+        .property(
+            Property::json(field_key!("proposal"))
+                .label("Proposal")
+                .description(
+                    "What stands in the fields at first: an object with their names. A value \
+                     that does not fit its field is left out.",
+                ),
         )
         .property(
             Property::list(field_key!("assignees"))
@@ -325,6 +357,7 @@ impl nebula_action::action::Action for CoreAsk {
             OutputPort::flow(port_key!("no_answer")),
         ])
         .as_gate()
+        .with_version(nebula_action::MetadataVersion::new(1, 1, 0))
         .with_effect_contract(nebula_action::effect::ActionEffectContract::ReadOnly)
     }
 
@@ -355,6 +388,7 @@ impl StatelessAction for CoreAsk {
         let open_for = input.open_for.duration()?;
         let mut question = Question::new(input.question, input.choices);
         question.details = input.details;
+        question = question.with_form(input.fields, &input.proposal.unwrap_or(Value::Null));
         question.assignees = input.assignees.map(people).transpose()?;
         question
             .check()

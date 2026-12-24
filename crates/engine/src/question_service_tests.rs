@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use nebula_action::{PortKey, port_key};
+use nebula_schema::{DesignedField, DesignedKind, FormDesign};
 use nebula_storage::InMemoryExecutionStore;
 use nebula_storage_port::{
     ExecutionListing, ExecutionListingStatus, TransitionBatch, TransitionOutcome,
@@ -35,6 +36,7 @@ fn caller(person: Person, role: WorkspaceRole) -> QuestionCaller {
 fn answer(choice: &str, comment: Option<&str>) -> Answer {
     Answer {
         choice: choice.to_owned(),
+        values: Map::new(),
         comment: comment.map(str::to_owned),
     }
 }
@@ -49,6 +51,15 @@ struct Asked {
 
 impl Asked {
     async fn new(people: Option<Vec<Assignee>>, open_for: Duration) -> Self {
+        Self::with_form(people, open_for, FormDesign::default(), &Value::Null).await
+    }
+
+    async fn with_form(
+        people: Option<Vec<Assignee>>,
+        open_for: Duration,
+        form: FormDesign,
+        proposal: &Value,
+    ) -> Self {
         let store = InMemoryExecutionStore::new();
         let scope = Scope {
             org_id: "org_1".to_owned(),
@@ -59,9 +70,12 @@ impl Asked {
             "Pay?",
             vec![
                 QuestionChoice::new(port_key!("yes"), "Pay"),
-                QuestionChoice::new(port_key!("no"), "Do not pay").with_comment(),
+                QuestionChoice::new(port_key!("no"), "Do not pay")
+                    .with_comment()
+                    .without_form(),
             ],
-        );
+        )
+        .with_form(form, proposal);
         question.assignees = people;
         let audience = match &question.assignees {
             None => QuestionAudience::Anyone,
@@ -249,7 +263,7 @@ async fn an_answer_has_to_fit(
     let runner = caller(person(None), RUNNER);
     let error = run.answer(&runner, answer(choice, comment)).await;
     assert!(
-        matches!(error, Err(QuestionServiceError::Invalid(invalid)) if invalid == expected),
+        matches!(error, Err(QuestionServiceError::Invalid(ref invalid)) if *invalid == expected),
         "{error:?}"
     );
     // The question is still there for a better answer.
@@ -352,11 +366,130 @@ async fn debug_output_holds_no_text() {
     }
 }
 
+/// Asks for a cost centre and, if known, a day.
+async fn asked_with_a_form() -> Asked {
+    let form = FormDesign::new([
+        DesignedField::new("cost_centre", "Cost centre", DesignedKind::Text).required(),
+        DesignedField::new("pay_on", "Pay on", DesignedKind::Date),
+    ]);
+    let proposal = json!({"cost_centre": "4711", "pay_on": "soon"});
+    Asked::with_form(None, Duration::from_hours(1), form, &proposal).await
+}
+
+fn filled_in(choice: &str, comment: Option<&str>, values: Value) -> Answer {
+    let Value::Object(values) = values else {
+        panic!("values are an object");
+    };
+    Answer {
+        values,
+        ..answer(choice, comment)
+    }
+}
+
+#[tokio::test]
+async fn a_form_is_filled_in_and_checked() {
+    let asked = asked_with_a_form().await;
+    let ann = caller(person(None), RUNNER);
+    let seen = asked
+        .service
+        .get(&asked.scope, &ann, asked.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        Value::from(seen.question.proposal.clone()),
+        json!({"cost_centre": "4711"})
+    );
+    let form = seen.form().expect("a description").to_string();
+    assert!(
+        form.contains("Cost centre") && form.contains("pay_on"),
+        "{form}"
+    );
+
+    let refused = |values| {
+        let answer = filled_in("yes", None, values);
+        let (asked, ann) = (&asked, &ann);
+        async move {
+            match asked.answer(ann, answer).await {
+                Err(QuestionServiceError::Invalid(InvalidAnswer::InvalidValues(values))) => values
+                    .into_iter()
+                    .map(|value| (value.path, value.code))
+                    .collect::<Vec<_>>(),
+                other => panic!("the values do not fit: {other:?}"),
+            }
+        }
+    };
+    let one = |path: &str, code: &str| vec![(path.to_owned(), code.to_owned())];
+    assert_eq!(refused(json!({})).await, one("/cost_centre", "required"));
+    assert_eq!(
+        refused(json!({"cost_centre": "1", "other": 1})).await,
+        one("/other", "unknown_field")
+    );
+    assert_eq!(refused(json!({"pay_on": "soon"})).await.len(), 2);
+    assert_eq!(
+        refused(json!({"cost_centre": "a\0"})).await,
+        one("/cost_centre", "nul_character")
+    );
+    assert_eq!(asked.wakes().await, 0);
+
+    let good = || filled_in("yes", None, json!({"cost_centre": "42", "pay_on": ""}));
+    let view = asked.answer(&ann, good()).await.unwrap();
+    assert_eq!(
+        Value::from(view.answer.unwrap().values),
+        json!({"cost_centre": "42", "pay_on": null})
+    );
+    // The same again is the same answer, however the empty field is written.
+    let again = filled_in("yes", None, json!({"cost_centre": "42", "pay_on": null}));
+    asked.answer(&ann, again).await.unwrap();
+    for other in [json!({"cost_centre": "43"}), json!({})] {
+        assert!(matches!(
+            asked.answer(&ann, filled_in("yes", None, other)).await,
+            Err(QuestionServiceError::NotOpen(_))
+        ));
+    }
+    assert_eq!(asked.wakes().await, 1);
+}
+
+#[tokio::test]
+async fn a_refusal_needs_no_form() {
+    let asked = asked_with_a_form().await;
+    let ann = caller(person(None), RUNNER);
+    let with_values = filled_in("no", Some("too much"), json!({"cost_centre": "42"}));
+    assert!(matches!(
+        asked.answer(&ann, with_values).await,
+        Err(QuestionServiceError::Invalid(InvalidAnswer::ValuesNotTaken))
+    ));
+    let blank = json!({"cost_centre": null, "pay_on": null});
+    let untouched = filled_in("no", Some("too much"), blank.clone());
+    for same in [answer("no", Some("too much")), untouched] {
+        let view = asked.answer(&ann, same).await.unwrap();
+        assert_eq!(Value::from(view.answer.unwrap().values), blank);
+    }
+    assert_eq!(asked.wakes().await, 1);
+}
+
+/// The limit of a field is in characters, that of an answer in bytes.
+#[tokio::test]
+async fn an_answer_over_the_limit_is_refused() {
+    let form = FormDesign::new(
+        (0..20).map(|n| DesignedField::new(format!("f{n}"), "F", DesignedKind::LongText)),
+    );
+    let asked = Asked::with_form(None, Duration::from_hours(1), form, &Value::Null).await;
+    let values: Map<_, _> = (0..20)
+        .map(|n| (format!("f{n}"), Value::from("x".repeat(16_000))))
+        .collect();
+    let answer = filled_in("yes", None, values.into());
+    assert!(matches!(
+        asked.answer(&caller(person(None), RUNNER), answer).await,
+        Err(QuestionServiceError::Invalid(InvalidAnswer::TooLarge))
+    ));
+}
+
 /// The port of a choice is a key, so a stored answer always names one.
 #[test]
 fn a_stored_answer_reads_back() {
     let body = AnswerBody {
         choice: PortKey::new("yes").unwrap(),
+        values: Map::new(),
         comment: None,
         email: None,
         via: AnswerVia::Pat,
