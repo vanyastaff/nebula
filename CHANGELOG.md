@@ -666,6 +666,27 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **An active workflow keeps starting after an upgrade.** Until now no start
+  worked on a new build until somebody activated the workflow again: a run by
+  hand answered 500 "Stored workflow revisions are inconsistent", a webhook an
+  empty 500, and an event of a resource stopped the worker. An activation
+  belongs to the build that made it. Now the new build compiles the activated
+  version again and starts it. Both builds of a rolling upgrade start the
+  workflow, and so does the old one after a rollback. A person is asked only
+  where something changed for the workflow: a component is gone or no longer
+  takes what the workflow gives it, has another major version (before 1.0,
+  another minor one), or declares other effects, a new output, a changed
+  result, another slot or another way to sign in. Such a start answers 422
+  `workflow-incompatible-build` and names the places to check. It works after
+  the workflow is activated again, and where the workflow no longer fits, after
+  it is changed first. A rollback asks for the same when the older build cannot
+  read what the newer one saved. An event of a resource waits about a day for
+  the activation. Runs that were already waiting when the build
+  changed are not covered by this. In Rust, `WorkflowStartService::new` takes a
+  `PlanFlavorRevisionInstaller` after the loader, and
+  `CoreFlavorRevisionInputs` has a field `installer`; `nebula-plugin` adds
+  `ExecutablePlanRevision::check_successor_of`.
+
 - **The form of an API key no longer asks for a server URL.** The address was
   accepted and then lost: nothing stored or used it. Where a key is sent is set
   in the resource, such as the base URL of `http.api`. A request that still

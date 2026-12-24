@@ -107,11 +107,59 @@ impl PlanFlavorRevisionLoader {
         result
     }
 
+    /// Load a plan as it was recorded, on whatever build that was.
+    ///
+    /// The result says what a workflow was activated with. It is not checked
+    /// against the registry of this build, so nothing may run from it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed error when the catalog cannot load the exact pair, or
+    /// when one of its records is malformed, forged or does not match `ids`.
+    #[tracing::instrument(
+        skip(self),
+        fields(
+            executable_plan_revision_id = %ids.plan(),
+            worker_flavor_revision_id = %ids.worker_flavor(),
+            outcome = tracing::field::Empty,
+            error_code = tracing::field::Empty,
+        )
+    )]
+    pub async fn load_recorded(
+        &self,
+        ids: PlanFlavorRevisionIds,
+    ) -> Result<ExecutablePlanRevision, PlanFlavorRevisionBridgeError> {
+        let result = match self.load_stored(ids).await {
+            Ok((stored, _)) => recorded_plan(&stored, ids),
+            Err(error) => Err(error),
+        };
+        record_outcome(&result);
+        result
+    }
+
     async fn load_exact_inner(
         &self,
         ids: PlanFlavorRevisionIds,
         registry: Arc<FrozenPluginRegistry>,
     ) -> Result<LoadedPlanFlavorRevision, PlanFlavorRevisionBridgeError> {
+        let (stored, worker_flavor) = self.load_stored(ids).await?;
+        if &worker_flavor != registry.revision() {
+            return Err(PlanFlavorRevisionBridgeError::RegistryFlavorMismatch {
+                requested: ids.worker_flavor(),
+                registry: registry.revision().id(),
+            });
+        }
+        let plan = recorded_plan(&stored, ids)?;
+        plan.validate_against(&registry)?;
+
+        Ok(LoadedPlanFlavorRevision { plan, registry })
+    }
+
+    async fn load_stored(
+        &self,
+        ids: PlanFlavorRevisionIds,
+    ) -> Result<(PlanFlavorRevisionRecord, WorkerFlavorRevision), PlanFlavorRevisionBridgeError>
+    {
         let stored = self.catalog.load_exact(ids).await?;
 
         if stored.ids() != ids {
@@ -149,50 +197,49 @@ impl PlanFlavorRevisionLoader {
                 decoded: worker_flavor.id(),
             });
         }
-        if &worker_flavor != registry.revision() {
-            return Err(PlanFlavorRevisionBridgeError::RegistryFlavorMismatch {
-                requested: ids.worker_flavor(),
-                registry: registry.revision().id(),
-            });
-        }
-
-        // Each compiler epoch freezes its own record grammar: refuse an epoch
-        // this reader does not know before decoding the body in its grammar.
-        stored
-            .plan_record_bytes()
-            .deserialize_json::<RecordedPlanEpochV1>(PlanFlavorRevisionTarget::ExecutablePlan(
-                ids.plan(),
-            ))
-            .map_err(|source| {
-                record_decode_error(source, PlanFlavorRevisionBridgeError::PlanRecordDecode)
-            })?
-            .check()?;
-        let recorded_plan = stored
-            .plan_record_bytes()
-            .deserialize_json::<RecordedExecutablePlanRevisionV1>(
-                PlanFlavorRevisionTarget::ExecutablePlan(ids.plan()),
-            )
-            .map_err(|source| {
-                record_decode_error(source, PlanFlavorRevisionBridgeError::PlanRecordDecode)
-            })?;
-        let plan = ExecutablePlanRevision::try_from(recorded_plan)?;
-        if plan.id() != ids.plan() {
-            return Err(PlanFlavorRevisionBridgeError::PlanIdentityMismatch {
-                requested: ids.plan(),
-                decoded: plan.id(),
-            });
-        }
-        if plan.worker_flavor_revision_id() != ids.worker_flavor() {
-            return Err(PlanFlavorRevisionBridgeError::PlanFlavorMismatch {
-                plan: plan.id(),
-                requested: ids.worker_flavor(),
-                decoded: plan.worker_flavor_revision_id(),
-            });
-        }
-        plan.validate_against(&registry)?;
-
-        Ok(LoadedPlanFlavorRevision { plan, registry })
+        Ok((stored, worker_flavor))
     }
+}
+
+/// Decode the plan of a stored pair and check its integrity.
+fn recorded_plan(
+    stored: &PlanFlavorRevisionRecord,
+    ids: PlanFlavorRevisionIds,
+) -> Result<ExecutablePlanRevision, PlanFlavorRevisionBridgeError> {
+    // Each compiler epoch freezes its own record grammar: refuse an epoch
+    // this reader does not know before decoding the body in its grammar.
+    stored
+        .plan_record_bytes()
+        .deserialize_json::<RecordedPlanEpochV1>(PlanFlavorRevisionTarget::ExecutablePlan(
+            ids.plan(),
+        ))
+        .map_err(|source| {
+            record_decode_error(source, PlanFlavorRevisionBridgeError::PlanRecordDecode)
+        })?
+        .check()?;
+    let recorded_plan = stored
+        .plan_record_bytes()
+        .deserialize_json::<RecordedExecutablePlanRevisionV1>(
+            PlanFlavorRevisionTarget::ExecutablePlan(ids.plan()),
+        )
+        .map_err(|source| {
+            record_decode_error(source, PlanFlavorRevisionBridgeError::PlanRecordDecode)
+        })?;
+    let plan = ExecutablePlanRevision::try_from(recorded_plan)?;
+    if plan.id() != ids.plan() {
+        return Err(PlanFlavorRevisionBridgeError::PlanIdentityMismatch {
+            requested: ids.plan(),
+            decoded: plan.id(),
+        });
+    }
+    if plan.worker_flavor_revision_id() != ids.worker_flavor() {
+        return Err(PlanFlavorRevisionBridgeError::PlanFlavorMismatch {
+            plan: plan.id(),
+            requested: ids.worker_flavor(),
+            decoded: plan.worker_flavor_revision_id(),
+        });
+    }
+    Ok(plan)
 }
 
 impl fmt::Debug for PlanFlavorRevisionLoader {
@@ -407,6 +454,91 @@ impl From<PlanRegistryCompatibilityError> for PlanFlavorRevisionBridgeError {
 }
 
 impl PlanFlavorRevisionBridgeError {
+    /// Whether the pair is sound as far as this build can tell and belongs to
+    /// another one.
+    ///
+    /// The identity of a worker flavor covers the keys and versions of the
+    /// components and not their contracts. Two builds that were given one
+    /// artifact digest can share it, and then only the contracts or the format
+    /// of the plan tell them apart.
+    pub(crate) const fn is_from_another_build(&self) -> bool {
+        matches!(
+            self,
+            Self::RegistryFlavorMismatch { .. } | Self::RegistryCompatibility { .. }
+        ) || self.is_unreadable_format()
+    }
+
+    /// Whether the pair is recorded in a format that this build does not run.
+    const fn is_unreadable_format(&self) -> bool {
+        matches!(
+            self,
+            Self::PlanIntegrity {
+                source: ExecutablePlanIntegrityError::UnsupportedFormat
+                    | ExecutablePlanIntegrityError::UnsupportedSchemaPolicy
+            } | Self::FlavorIntegrity {
+                source: WorkerFlavorIntegrityError::UnsupportedRecordVersion { .. }
+                    | WorkerFlavorIntegrityError::UnsupportedCanonicalHashVersion { .. }
+            } | Self::Catalog {
+                source: RevisionCatalogError::UnsupportedRecordFormat { .. }
+            }
+        )
+    }
+
+    /// Whether this build cannot read the plan because a later one wrote it.
+    ///
+    /// Ask only about a plan that is known to be from another build. A later
+    /// build may write a kind of field or a rule that this one does not know
+    /// into a record of the same format, and to this build such a record looks
+    /// damaged. A record with a forged or mixed-up identity is a fault on every
+    /// build.
+    pub(crate) const fn is_unknown_to_this_build(&self) -> bool {
+        self.is_unreadable_format()
+            || matches!(
+                self,
+                Self::PlanRecordDecode
+                    | Self::PlanIntegrity {
+                        source: ExecutablePlanIntegrityError::NonCanonical { .. }
+                            | ExecutablePlanIntegrityError::UnknownCredentialCapability
+                    }
+            )
+    }
+
+    /// Whether the plan does not fit into the catalog.
+    pub(crate) const fn is_over_record_limits(&self) -> bool {
+        matches!(
+            self,
+            Self::Catalog {
+                source: RevisionCatalogError::RecordTooLarge { .. }
+                    | RevisionCatalogError::RecordNestingTooDeep { .. }
+                    | RevisionCatalogError::RecordStringTooLarge { .. }
+                    | RevisionCatalogError::RecordStringBudgetExceeded { .. }
+                    | RevisionCatalogError::RecordCollectionBudgetExceeded { .. }
+            }
+        )
+    }
+
+    /// Whether the catalog no longer accepts work with the pair.
+    pub(crate) const fn is_withdrawn(&self) -> bool {
+        matches!(
+            self,
+            Self::Catalog {
+                source: RevisionCatalogError::Draining { .. }
+                    | RevisionCatalogError::Deleted { .. }
+            }
+        )
+    }
+
+    /// Whether the catalog does not have the pair.
+    pub(crate) const fn is_absent(&self) -> bool {
+        matches!(
+            self,
+            Self::Catalog {
+                source: RevisionCatalogError::PlanUnavailable { .. }
+                    | RevisionCatalogError::WorkerFlavorUnavailable { .. }
+            }
+        )
+    }
+
     pub(crate) const fn is_transient_catalog_failure(&self) -> bool {
         matches!(
             self,

@@ -506,6 +506,9 @@ impl TestStores {
                 nebula_engine::PlanFlavorRevisionLoader::new(Arc::new(
                     nebula_storage::InMemoryPlanFlavorCatalog::new(&self.execution),
                 )),
+                nebula_engine::PlanFlavorRevisionInstaller::new(Arc::new(
+                    nebula_storage::InMemoryPlanFlavorCatalog::new(&self.execution),
+                )),
                 Arc::new(frozen_fixture(plugins, Arc::new(AtomicU32::new(0)))),
                 Arc::new(nebula_core::accessor::SystemClock),
                 nebula_execution::ExecutionBudget::default(),
@@ -780,6 +783,9 @@ async fn control_start_waits_for_worker_with_retained_exact_flavor() {
             &stores.execution,
         )),
         nebula_engine::PlanFlavorRevisionLoader::new(Arc::new(
+            stores.execution.plan_flavor_catalog(),
+        )),
+        nebula_engine::PlanFlavorRevisionInstaller::new(Arc::new(
             stores.execution.plan_flavor_catalog(),
         )),
         registry,

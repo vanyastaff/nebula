@@ -12,7 +12,7 @@ use nebula_execution::{
 };
 use nebula_plugin::FrozenPluginRegistry;
 use nebula_storage_port::{
-    Scope,
+    PlanFlavorRevisionIds, Scope,
     dto::{
         ContractBundleRecord, ControlCommand, ControlMsg, MaterializedStart, NewExecution,
         StartKey, TriggerStartKey,
@@ -27,8 +27,13 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     CheckedExecutionContract, ExecutionBindingResolver, PlanFlavorRevisionBridgeError,
-    PlanFlavorRevisionLoader, WorkflowStores,
+    PlanFlavorRevisionInstaller, PlanFlavorRevisionLoader, WorkflowStores,
 };
+
+mod carry_over;
+
+pub use carry_over::BuildIncompatibility;
+use carry_over::CarriedPlans;
 
 /// Whether this request created an execution or recovered an existing acceptance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +109,10 @@ pub enum WorkflowStartError {
     /// The stored activation and exact checked plan identities disagree.
     #[error("stored workflow activation is inconsistent")]
     InvalidActivation,
+    /// Another build activated the workflow, and somebody has to look at it
+    /// before it runs on this one.
+    #[error("workflow does not carry over to this build")]
+    IncompatibleBuild(#[source] Box<BuildIncompatibility>),
     /// Exact catalog loading or integrity validation failed before materialization.
     #[error("exact workflow revisions are unavailable")]
     RevisionUnavailable(#[source] Box<PlanFlavorRevisionBridgeError>),
@@ -229,22 +238,33 @@ pub struct WorkflowStartService {
     executions: Arc<dyn ExecutionStore>,
     starts: Arc<dyn StartAcceptanceStore>,
     loader: PlanFlavorRevisionLoader,
+    installer: PlanFlavorRevisionInstaller,
     registry: Arc<FrozenPluginRegistry>,
     clock: Arc<dyn Clock>,
     budget: ExecutionBudget,
     binding_resolver: Option<Arc<dyn ExecutionBindingResolver>>,
+    carried_plans: CarriedPlans,
 }
 
 impl WorkflowStartService {
     /// Compose the same backend's ports and the deployment's frozen registry.
     ///
+    /// The installer stores the plan of this build for a workflow that another
+    /// build activated. Such a workflow starts without a new activation, unless
+    /// [`BuildIncompatibility`] says what somebody has to look at first.
+    ///
     /// # Errors
     /// Rejects an execution budget that cannot be scheduled by this runtime.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument is a port or an input of the deployment that the service cannot work without"
+    )]
     pub fn new(
         workflows: WorkflowStores,
         executions: Arc<dyn ExecutionStore>,
         starts: Arc<dyn StartAcceptanceStore>,
         loader: PlanFlavorRevisionLoader,
+        installer: PlanFlavorRevisionInstaller,
         registry: Arc<FrozenPluginRegistry>,
         clock: Arc<dyn Clock>,
         budget: ExecutionBudget,
@@ -260,10 +280,12 @@ impl WorkflowStartService {
             executions,
             starts,
             loader,
+            installer,
             registry,
             clock,
             budget,
             binding_resolver: None,
+            carried_plans: CarriedPlans::default(),
         })
     }
 
@@ -492,11 +514,10 @@ impl WorkflowStartService {
             return Err(WorkflowStartError::InvalidActivation);
         }
         let loaded = self
-            .loader
-            .load_exact(activation.revisions(), self.registry.clone())
-            .await
-            .map_err(|error| WorkflowStartError::RevisionUnavailable(Box::new(error)))?;
+            .plan_on_this_build(activation, version.definition)
+            .await?;
         let plan = loaded.plan();
+        let exact = PlanFlavorRevisionIds::new(plan.id(), plan.worker_flavor_revision_id());
         if plan.workflow_id() != workflow_id
             || plan.workflow_version_id() != activation.workflow_version_id()
         {
@@ -523,7 +544,7 @@ impl WorkflowStartService {
                 [],
             );
             ContractBundleRecord::v1_json(
-                StartContractIdentity::new(bundle.bundle_id(), activation.revisions()),
+                StartContractIdentity::new(bundle.bundle_id(), exact),
                 serde_json::to_vec(&bundle).map_err(|_| WorkflowStartError::InvalidInput)?,
             )
         } else {
@@ -547,7 +568,7 @@ impl WorkflowStartService {
                 manifest,
             );
             ContractBundleRecord::v2_json(
-                StartContractIdentity::new(bundle.bundle_id(), activation.revisions()),
+                StartContractIdentity::new(bundle.bundle_id(), exact),
                 serde_json::to_vec(&bundle).map_err(|_| WorkflowStartError::InvalidInput)?,
             )
         }
@@ -745,6 +766,7 @@ impl WorkflowStartError {
             Self::MissingWorkflow => "WORKFLOW_START:MISSING_WORKFLOW",
             Self::WorkflowNotActivated => "WORKFLOW_START:NOT_ACTIVATED",
             Self::InvalidActivation => "WORKFLOW_START:INVALID_ACTIVATION",
+            Self::IncompatibleBuild(_) => "WORKFLOW_START:INCOMPATIBLE_BUILD",
             Self::RevisionUnavailable(_) => "WORKFLOW_START:REVISION_UNAVAILABLE",
             Self::RevisionNotAdmitted(_) => "WORKFLOW_START:REVISION_NOT_ADMITTED",
             Self::UnsupportedBindings => "WORKFLOW_START:UNSUPPORTED_BINDINGS",

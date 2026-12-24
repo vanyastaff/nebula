@@ -89,6 +89,12 @@ configuration, and process lifecycle.
   Caller keys and trigger event identities occupy separate durable namespaces.
   Replays read the original acceptance before consulting the current workflow;
   an unknown commit permits one retry of the identical original envelope.
+  A workflow that another build activated starts on this one too: the service compiles
+  the activated version again, checks the new plan against the activated one
+  (`ExecutablePlanRevision::check_successor_of`) and installs it. The activation keeps
+  naming the first plan, so every build is compared with what a person activated and both
+  builds of an upgrade start the workflow. `WorkflowStartError::IncompatibleBuild` carries
+  what somebody has to look at before activating it again.
 - `FormSources` — loads the options of selects and the fields of dynamic records in
   action and resource forms through the loaders their factories declare, with a time
   limit per load and a limit per workspace. `with_credentials` lets it open the
@@ -135,7 +141,8 @@ configuration, and process lifecycle.
   cannot outlive or detach from it. Neither type carries tenant, admission,
   or reference authority. SQLite and PostgreSQL retain the exact revisions;
   activation and start composition install and load them through these
-  bridges.
+  bridges. `load_recorded` reads a plan of another build to compare with; nothing runs
+  from it.
 - `EngineError` — typed engine-layer error (includes `Telemetry` when metric registration fails at
   `WorkflowEngine::new` time).
 - `EffectExecutionError` — bounded remote-effect failures including durable unknown

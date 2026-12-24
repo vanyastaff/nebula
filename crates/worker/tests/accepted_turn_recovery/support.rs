@@ -746,6 +746,9 @@ fn test_resource_fanout(frozen: Arc<FrozenPluginRegistry>) -> Arc<ResourceFanout
             PlanFlavorRevisionLoader::new(Arc::new(
                 nebula_storage::InMemoryPlanFlavorCatalog::new(&execution),
             )),
+            PlanFlavorRevisionInstaller::new(Arc::new(
+                nebula_storage::InMemoryPlanFlavorCatalog::new(&execution),
+            )),
             frozen,
             Arc::new(nebula_core::accessor::SystemClock),
             ExecutionBudget::default(),

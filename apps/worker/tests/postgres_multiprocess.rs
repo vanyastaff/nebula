@@ -535,6 +535,10 @@ async fn start_executions(
             pool.clone(),
             &nebula_metrics::MetricsRegistry::new(),
         ))),
+        nebula_engine::PlanFlavorRevisionInstaller::new(Arc::new(PgPlanFlavorCatalog::new(
+            pool.clone(),
+            &nebula_metrics::MetricsRegistry::new(),
+        ))),
         core_registry(),
         Arc::new(nebula_core::accessor::SystemClock),
         nebula_execution::ExecutionBudget::default(),

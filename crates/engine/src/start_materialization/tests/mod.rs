@@ -27,6 +27,8 @@ use nebula_workflow::{NodeDefinition, WorkflowBuilder, WorkflowDefinition};
 
 use super::*;
 
+mod another_build;
+
 #[derive(Debug, Clone, Copy)]
 enum CommitFault {
     None,
@@ -158,6 +160,14 @@ impl HasSchema for EmptyContract {
     }
 }
 
+thread_local! {
+    /// The version of `start.run` in the build that a test puts together:
+    /// metadata is a function of the type.
+    static RUN_VERSION: std::cell::Cell<&'static str> = const { std::cell::Cell::new("1.0.0") };
+    /// Whether that build gives `start.run` one more output.
+    static RUN_HAS_REPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 struct FixtureAction;
 
 impl Action for FixtureAction {
@@ -166,7 +176,15 @@ impl Action for FixtureAction {
     type Output = EmptyContract;
 
     fn metadata() -> ActionMetadata {
+        let mut outputs = nebula_action::port::default_output_ports();
+        if RUN_HAS_REPORT.get() {
+            outputs.push(nebula_action::OutputPort::flow(nebula_core::port_key!(
+                "report"
+            )));
+        }
         ActionMetadata::new(nebula_action::metadata_name!("Run"), "start fixture")
+            .with_version(RUN_VERSION.get().parse().unwrap())
+            .with_outputs(outputs)
             .with_effect_contract(nebula_action::effect::ActionEffectContract::ReadOnly)
     }
 
@@ -324,6 +342,9 @@ fn frozen_with_resource_bound_action() -> Arc<FrozenPluginRegistry> {
     frozen_with(true)
 }
 fn frozen_with(include_resource_bound_action: bool) -> Arc<FrozenPluginRegistry> {
+    frozen_from(0x57, include_resource_bound_action)
+}
+fn frozen_from(digest: u8, include_resource_bound_action: bool) -> Arc<FrozenPluginRegistry> {
     let mut plugins = PluginRegistry::new();
     plugins
         .register(Arc::new(
@@ -342,7 +363,7 @@ fn frozen_with(include_resource_bound_action: bool) -> Arc<FrozenPluginRegistry>
     Arc::new(
         plugins
             .freeze(
-                ArtifactSetDigest::from_bytes([0x57; 32]),
+                ArtifactSetDigest::from_bytes([digest; 32]),
                 "1.0.0".parse().unwrap(),
             )
             .unwrap(),
@@ -457,6 +478,16 @@ impl Fixture {
         )
     }
     fn service(&self) -> WorkflowStartService {
+        let catalog = Arc::new(self.executions.plan_flavor_catalog());
+        self.service_on(self.registry.clone(), catalog.clone(), catalog)
+    }
+    /// The service of a build that shares the stores with the others.
+    fn service_on(
+        &self,
+        registry: Arc<FrozenPluginRegistry>,
+        catalog: Arc<dyn nebula_storage_port::PlanFlavorCatalog>,
+        installer: Arc<dyn nebula_storage_port::PlanFlavorCatalogWriter>,
+    ) -> WorkflowStartService {
         WorkflowStartService::new(
             WorkflowStores {
                 workflow: self.workflows.clone(),
@@ -464,8 +495,9 @@ impl Fixture {
             },
             self.executions.clone(),
             self.starts.clone(),
-            PlanFlavorRevisionLoader::new(Arc::new(self.executions.plan_flavor_catalog())),
-            self.registry.clone(),
+            PlanFlavorRevisionLoader::new(catalog),
+            PlanFlavorRevisionInstaller::new(installer),
+            registry,
             Arc::new(FixedClock),
             ExecutionBudget::default(),
         )

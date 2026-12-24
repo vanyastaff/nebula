@@ -74,12 +74,14 @@ fn build_memory_execution_stores(
             Arc::new(node_results.clone());
         let projected_resume_tokens: Arc<dyn nebula_storage_port::store::ResumeTokenStore> =
             Arc::new(resume_token_store.clone());
+        let revision_catalog = Arc::new(nebula_storage::InMemoryPlanFlavorCatalog::new(
+            &execution_store,
+        ));
         WorkerStoreProjection {
             bundles: Arc::new(InMemoryStartAcceptanceStore::new(&execution_store)),
             metrics: metrics.clone(),
-            revision_catalog: Arc::new(nebula_storage::InMemoryPlanFlavorCatalog::new(
-                &execution_store,
-            )),
+            revision_catalog: revision_catalog.clone(),
+            revision_installer: revision_catalog,
             execution_stores: nebula_engine::ExecutionStores {
                 execution: projected_execution,
                 journal: projected_journal,
@@ -181,13 +183,15 @@ fn build_sqlite_execution_stores(
 
     let worker_projection = {
         let worker_metrics = metrics.clone();
+        let revision_catalog = Arc::new(nebula_storage::sqlite::SqlitePlanFlavorCatalog::new(
+            pool.clone(),
+            &worker_metrics,
+        ));
         WorkerStoreProjection {
             bundles: Arc::new(SqliteStartAcceptanceStore::new(pool.clone())),
-            metrics: worker_metrics.clone(),
-            revision_catalog: Arc::new(nebula_storage::sqlite::SqlitePlanFlavorCatalog::new(
-                pool.clone(),
-                &worker_metrics,
-            )),
+            metrics: worker_metrics,
+            revision_catalog: revision_catalog.clone(),
+            revision_installer: revision_catalog,
             execution_stores: nebula_engine::ExecutionStores {
                 execution: Arc::clone(&execution_store),
                 journal: Arc::clone(&journal_reader),
@@ -290,13 +294,15 @@ fn build_postgres_execution_stores(
 
     let worker_projection = {
         let worker_metrics = metrics.clone();
+        let revision_catalog = Arc::new(nebula_storage::postgres::PgPlanFlavorCatalog::new(
+            pool.clone(),
+            &worker_metrics,
+        ));
         WorkerStoreProjection {
             bundles: Arc::new(PgStartAcceptanceStore::new(pool.clone())),
-            metrics: worker_metrics.clone(),
-            revision_catalog: Arc::new(nebula_storage::postgres::PgPlanFlavorCatalog::new(
-                pool.clone(),
-                &worker_metrics,
-            )),
+            metrics: worker_metrics,
+            revision_catalog: revision_catalog.clone(),
+            revision_installer: revision_catalog,
             execution_stores: nebula_engine::ExecutionStores {
                 execution: Arc::clone(&execution_store),
                 journal: Arc::clone(&journal_reader),

@@ -1403,6 +1403,7 @@ impl JournalFixture {
             self.ports.stores.execution.clone(),
             self.ports.starts.clone(),
             PlanFlavorRevisionLoader::new(self.ports.catalog.clone()),
+            PlanFlavorRevisionInstaller::new(self.ports.writer.clone()),
             self.frozen.clone(),
             Arc::new(SystemClock),
             ExecutionBudget::default(),

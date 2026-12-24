@@ -425,6 +425,20 @@ impl PortHandles {
         ))
     }
 
+    /// Workflow starts of a build that has `core.echo` in `echo_version` and
+    /// shares the stores with the build of this harness.
+    pub(crate) fn start_on_another_build(
+        &self,
+        echo_version: &'static str,
+    ) -> Arc<nebula_engine::WorkflowStartService> {
+        exact_runtime::start_on_another_build(
+            &self.workflow_store,
+            Arc::new(self.workflow_versions.clone()),
+            &self.exec_store,
+            echo_version,
+        )
+    }
+
     pub(crate) fn replace_activated_definition(&self, definition: serde_json::Value) {
         self.workflow_versions
             .replace_activated_definition(definition);
