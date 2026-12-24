@@ -136,6 +136,21 @@ changes are expected between minor releases — call them out here.
   | no override, every call reads the slot | override with `Ok(CredentialRefresh::Applied)`, or each refresh rebuilds the instance |
   | no override, the instance logs in once | nothing to change |
 
+- **`RecoveryGate` never gives up, and every resource has one.** See "A resource
+  stops calling a service that does not answer" below. It used to be opt-in,
+  stored resources had none, and it heard only of failed connections, never of
+  failed calls. After five failed attempts it closed for good, until somebody
+  reset it by hand.
+
+  | Before | After |
+  |---|---|
+  | `RecoveryGateConfig { max_attempts, base_backoff }` | `RecoveryGateConfig { failures, base_backoff, max_backoff }`; `failures` in a row close the gate |
+  | `GateState::PermanentlyFailed`, `TryBeginError::PermanentlyFailed`, `RecoveryTicket::fail_permanent` | delete; `fail_transient` |
+  | `TryBeginError::AlreadyInProgress(RecoveryWaiter)`, `RecoveryWaiter` | `TryBeginError::AlreadyInProgress { attempt }` |
+  | `RecoveryGate::base_backoff`, `RecoveryGate::backoff_for_attempt` | `RecoveryGate::config` |
+  | `recovery_gate: None` for a row without a gate | `ResiliencePolicy::without_recovery_gate()` in `Provider::resilience` |
+  | `Exhausted` from `create` closed the gate | an answer: it does not |
+
 - **`ResidentProvider::stale_after` is removed.** Nothing ever read it, so a
   resident instance was never replaced by age. Delete the override; report a
   dead instance from `is_alive_sync` and set `recreate_on_failure`.
@@ -475,6 +490,28 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A resource stops calling a service that does not answer.** While a service
+  was down, every node that needed it called it, waited for a timeout, and tried
+  again. After five calls in a row without an answer the resource now holds the
+  next ones back: they wait, at most ten seconds, while one request at a time
+  tries the service, after one second at first and never more than ten apart.
+  The first answer lets everybody through.
+  - A node held back for longer fails with "the service does not answer; calls
+    to it are paused until it does". Nothing was sent, so a retry policy runs it
+    again, a node that writes too.
+  - An error of the service itself is an answer. For an HTTP API a failed or lost
+    connection, `502`, `503`, `504` and `521` to `524` count as silence, a `500`
+    does not, so one broken endpoint does not stop the calls to the others.
+  - The resource's status is `failed` with the reason `temporary` until a call is
+    answered.
+  - It is on for every resource. An author changes the numbers with
+    `ResiliencePolicy::recovery_gate`, turns it off with
+    `without_recovery_gate`, and marks a failed call that the service did answer
+    with `OperationError::interrupted(..).answered()`.
+  - `ManagedResourceView::gate_state` and the counters
+    `nebula_resource_circuit_breaker_opened_total` and
+    `nebula_resource_circuit_breaker_closed_total` show it to a host.
+
 - **A credential can be limited to some hosts.** Whoever could edit a workspace
   could bind any credential of it to a resource that points at a host of their
   own, and collect the secret there.
@@ -737,6 +774,27 @@ changes are expected between minor releases — call them out here.
 - **A field for any JSON takes the whole output of a node.** Activation refused a
   reference to it, and only an expression worked. A field for a text, a number or a
   boolean now takes the whole output of a node that returns just that.
+
+- **An active workflow keeps starting after an upgrade.** Until now no start
+  worked on a new build until somebody activated the workflow again: a run by
+  hand answered 500 "Stored workflow revisions are inconsistent", a webhook an
+  empty 500, and an event of a resource stopped the worker. An activation
+  belongs to the build that made it. Now the new build compiles the activated
+  version again and starts it. Both builds of a rolling upgrade start the
+  workflow, and so does the old one after a rollback. A person is asked only
+  where something changed for the workflow: a component is gone or no longer
+  takes what the workflow gives it, has another major version (before 1.0,
+  another minor one), or declares other effects, a new output, a changed
+  result, another slot or another way to sign in. Such a start answers 422
+  `workflow-incompatible-build` and names the places to check. It works after
+  the workflow is activated again, and where the workflow no longer fits, after
+  it is changed first. A rollback asks for the same when the older build cannot
+  read what the newer one saved. An event of a resource waits about a day for
+  the activation. Runs that were already waiting when the build
+  changed are not covered by this. In Rust, `WorkflowStartService::new` takes a
+  `PlanFlavorRevisionInstaller` after the loader, and
+  `CoreFlavorRevisionInputs` has a field `installer`; `nebula-plugin` adds
+  `ExecutablePlanRevision::check_successor_of`.
 
 - **The form of an API key no longer asks for a server URL.** The address was
   accepted and then lost: nothing stored or used it. Where a key is sent is set

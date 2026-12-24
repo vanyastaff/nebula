@@ -242,7 +242,8 @@ impl RuntimeFixture {
                 Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
                     executions,
                 )),
-                nebula_engine::PlanFlavorRevisionLoader::new(catalog),
+                nebula_engine::PlanFlavorRevisionLoader::new(catalog.clone()),
+                nebula_engine::PlanFlavorRevisionInstaller::new(catalog),
                 registry,
                 clock,
                 Default::default(),

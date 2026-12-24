@@ -52,6 +52,41 @@ hide the original failure indefinitely. The process
 supervisor still needs an overall termination deadline. A timed-out HTTP drain
 does not assert that every connection task has already stopped.
 
+## Changing the build
+
+`NEBULA_WORKER_ARTIFACT_SET_DIGEST` names the build. Give every release its own
+value: an execution belongs to the build that started it, and only a worker of the
+same build runs it. Workers of two builds with one value take each other's
+executions, and fail those that they cannot run.
+
+An active workflow needs no new activation after an upgrade or a rollback. The
+first start on another build compiles the activated version again and remembers
+the result. A workflow does need one in these cases:
+
+- a component has another major version (before 1.0, another minor one);
+- an action has other effects, a new output, a changed result or another slot, or a
+  credential signs in another way;
+- the build cannot read what a newer one saved. This can happen after a rollback.
+
+A workflow that no longer fits has to be changed before it is activated:
+
+- a component is gone, or no longer takes what the workflow gives it;
+- a node or trigger asks for an exact version (`interface_version`) that the build does
+  not have;
+- the workflow, saved together with the forms of its components, is too large.
+
+Its starts then answer 422 `workflow-incompatible-build` with the places to check,
+and the log has a warning `workflow does not carry over to this build`. Where the
+workflow no longer fits, the answer names only those places, so look at the other
+components that it uses too. A webhook answers 500, and most providers send such a
+call again. An event that arrives from a resource waits about a day for the
+activation.
+
+Executions that were running or waiting on the old build are not moved to the new
+one, and stand still until a worker of the old build runs again. Let them finish
+before you replace the build. On PostgreSQL the workers of both builds can run
+side by side until then.
+
 ## Offline first owner
 
 Run setup with operator access to the deployment database, before opening signup

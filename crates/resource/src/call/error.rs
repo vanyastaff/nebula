@@ -57,6 +57,12 @@ use crate::{
 /// Neither `unreachable` nor `interrupted` tells the rate limit anything,
 /// so a failure never resets a backoff in progress. The throttle's pause is
 /// waited out by the next attempt's quota booking; nothing sleeps.
+///
+/// Both do tell the row's [`RecoveryGate`](crate::RecoveryGate) that the
+/// service is silent, and enough silence in a row pauses the row's calls. An
+/// `interrupted` call that the service itself answered is marked
+/// [`answered`](Self::answered) and says the opposite, as every other
+/// classified error does. An unclassified one says nothing.
 #[derive(Debug, Clone)]
 pub struct OperationError {
     kind: ErrorKind,
@@ -85,7 +91,10 @@ pub(crate) enum Signal {
     /// Provably not sent.
     Unreachable,
     /// May have been sent.
-    Interrupted,
+    Interrupted {
+        /// The service itself said so, see [`OperationError::answered`].
+        answered: bool,
+    },
     /// Sent and definitively refused.
     Rejected,
     /// Sent, and refused for the credential it carried.
@@ -170,7 +179,27 @@ impl OperationError {
     /// replay-safe effect; a `Write` ends with an unknown outcome.
     #[must_use]
     pub fn interrupted(detail: &'static str) -> Self {
-        Self::classified(ErrorKind::Transient, detail, Signal::Interrupted)
+        Self::classified(
+            ErrorKind::Transient,
+            detail,
+            Signal::Interrupted { answered: false },
+        )
+    }
+
+    /// Says of an [`interrupted`](Self::interrupted) call that the service did
+    /// answer, with an error of its own that leaves open whether the call
+    /// applied (an HTTP `500`). Nothing else changes.
+    ///
+    /// Without it the call counts as silence, as a lost connection and a
+    /// gateway's `502` do, and enough silence in a row pauses the calls of the
+    /// row (see [`RecoveryGate`](crate::RecoveryGate)). One broken endpoint
+    /// must not pause the calls to all the others.
+    #[must_use]
+    pub fn answered(mut self) -> Self {
+        if let Signal::Interrupted { answered } = &mut self.signal {
+            *answered = true;
+        }
+        self
     }
 
     /// The provider answered and definitively refused the call (an HTTP
@@ -229,7 +258,7 @@ impl OperationError {
                 SentState::Sent
             },
             Signal::Unreachable => SentState::NotSent,
-            Signal::Interrupted | Signal::Unclassified => SentState::MaybeSent,
+            Signal::Interrupted { .. } | Signal::Unclassified => SentState::MaybeSent,
         }
     }
 
@@ -240,7 +269,7 @@ impl OperationError {
         match self.signal {
             Signal::Throttled { .. } => true,
             Signal::Unreachable => self.kind.is_default_retryable(),
-            Signal::Interrupted => effect.is_replay_safe(),
+            Signal::Interrupted { .. } => effect.is_replay_safe(),
             Signal::Rejected | Signal::CredentialRefused => false,
             Signal::Unclassified => effect.is_replay_safe() && self.kind.is_default_retryable(),
         }

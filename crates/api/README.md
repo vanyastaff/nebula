@@ -117,6 +117,9 @@ persists the execution, exact contract bundle, and Start command, then returns
 202 with its checked persisted receipt. Both routes share the `Idempotency-Key`
 namespace; replay returns the original execution even after workflow republishing.
 Unknown commit outcomes retain the original execution identity in a 503 response.
+A workflow that another build activated starts too, unless a component it uses changed:
+then the answer is 422 `workflow-incompatible-build`, and `errors` names the places to
+check before activating it again.
 The ordinary server installs the engine `ControlConsumer` through its supervised
 in-process worker. A 202 still proves durable admission, not completed consumption;
 clients observe progress through execution detail.

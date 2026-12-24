@@ -58,6 +58,8 @@ Actions, Resources, and Credentials need a versioned distribution unit — one t
 - `ExecutablePlanRevision` / `RecordedExecutablePlanRevisionV1` — immutable checked plan and its
   persistable v1 projection. A recorded value becomes trusted only through the fallible integrity
   check; `validate_against` separately proves exact compatibility with a frozen registry.
+  `check_successor_of` says whether the plan of one build may take the place of the plan
+  that another build activated, or names the components that changed (`PlanSuccessionError`).
 - `PlanCompilationError` / `ExecutablePlanIntegrityError` /
   `PlanRegistryCompatibilityError` — distinct compile, recorded-integrity, and registry
   compatibility boundaries. None proves retention, artifact authenticity, tenant authority, or

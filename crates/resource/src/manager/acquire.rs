@@ -12,6 +12,7 @@ use crate::{
     error::Error,
     hook_guard::{DEFAULT_AUTHOR_HOOK_CEILING, HookFault},
     options::AcquireOptions,
+    recovery::gate::Health,
     resource::Provider,
     runtime::managed::ManagedResource,
     topology::{PoolProvider, Topology},
@@ -171,7 +172,7 @@ impl Manager {
     ///
     /// This method is cancel safe. Dropping the future at any await point
     /// releases the topology permit, settles the drain accounting, and
-    /// auto-fails a held recovery-gate probe ticket (its backoff applies).
+    /// leaves the try of a closed recovery gate to the next caller.
     /// An instance in flight between checkout/create and the returned guard
     /// is destroyed asynchronously via the release queue, never leaked. The
     /// only effect of cancellation is that no guard is returned.
@@ -264,8 +265,8 @@ impl Manager {
     /// # Cancel safety
     ///
     /// Cancel safe: dropping the future releases the topology permit, settles
-    /// the drain accounting and auto-fails a held recovery-gate probe; an
-    /// instance in flight is destroyed asynchronously via the release queue.
+    /// the drain accounting and leaves the try of a closed recovery gate to the
+    /// next caller; an instance in flight is destroyed asynchronously via the release queue.
     pub async fn acquire<R>(
         &self,
         ctx: &ResourceContext,
@@ -571,19 +572,25 @@ impl Manager {
         // acquire must not end past its deadline.
         let budget = options.remaining();
         let entered = tokio::time::Instant::now();
-        self.run_acquire(Arc::clone(&managed), ctx, options, || {
+        let row = &managed;
+        self.run_acquire(Arc::clone(&managed), ctx, options, |new_instance| {
             let hook_timeout = budget.map_or(DEFAULT_AUTHOR_HOOK_CEILING, |budget| {
                 budget.saturating_sub(entered.elapsed())
             });
-            self.acquire
-                .dispatch_checkout(&managed, ctx, options, hook_timeout)
+            let options = options.wanting_new_instance(new_instance);
+            async move {
+                self.acquire
+                    .dispatch_checkout(row, ctx, &options, hook_timeout)
+                    .await
+            }
         })
         .await
     }
 
-    /// Acquire pipeline over an already-resolved [`ManagedResource`]: rate-limit
-    /// wait, strict credential read, then admission, recovery gate and drain
-    /// accounting. The topology dispatch is recomputed on each resilience retry.
+    /// Acquire pipeline over an already-resolved [`ManagedResource`]: the
+    /// recovery gate, the rate-limit wait and the strict credential read, then
+    /// admission and drain accounting. `dispatch` is told whether the checkout
+    /// has to build an instance of its own.
     pub(crate) async fn run_acquire<R, F, Fut>(
         &self,
         managed: Arc<ManagedResource<R>>,
@@ -593,30 +600,65 @@ impl Manager {
     ) -> Result<crate::guard::ResourceGuard<R>, Error>
     where
         R: Provider,
-        F: FnMut() -> Fut,
+        F: FnMut(bool) -> Fut,
         Fut: Future<Output = Result<crate::guard::ResourceGuard<R>, Error>> + Send,
     {
         let started = Instant::now();
-        // Rate limit first, before this acquire is counted as in flight: a
+        // The waits come first, before this acquire is counted as in flight: a
         // caller queued for a slot must not hold up a revoke drain or
         // graceful shutdown. The post-count checks below still reject it if
-        // either began while it waited. Local state, so it runs before the
-        // recovery gate and a denial never reads as backend ill health.
+        // either began while it waited. The recovery gate before the rate
+        // limit, so that callers of a dead service use up no quota.
+        let waits = async {
+            loop {
+                let pass = managed.pass_gate(options.deadline).await?;
+                let limiter = &managed.rate_limiter;
+                if pass.tries() {
+                    limiter.ready_to_try(None, options.deadline).await?;
+                } else {
+                    limiter.ready_to_acquire(options.deadline).await?;
+                }
+                // The service may have stopped answering during the wait for
+                // the slot, which is then spent.
+                if pass.holds() {
+                    return Ok(pass);
+                }
+            }
+        };
         let ready = tokio::select! {
-            ready = managed.rate_limiter.ready_to_acquire(options.deadline) => ready,
+            ready = waits => ready,
             () = self.cancel.cancelled() => Err(Error::cancelled()),
         };
-        ready.inspect_err(|refusal| self.acquire.record_refusal::<R>(refusal))?;
+        let pass = ready.inspect_err(|refusal| self.acquire.record_refusal::<R>(refusal))?;
         // Strict credential admission, phase 1: read every bound credential's
         // availability now, outside every lock (zero reads for a slot-less or
         // interim row). Phase 2 applies it under `Manager.admission` below.
         // Dropping this acquire drops the read.
         let strict = managed.read_credentials_strict(options.remaining()).await;
-        // Lock #1, the recovery gate, the dispatch and the hand-out check:
-        // the part a managed row attempt shares (`AcquireLink`).
-        self.acquire
-            .acquire_admitted(managed, ctx, options, strict.as_ref(), started, dispatch)
-            .await
+        // Lock #1, the dispatch and the hand-out check: the part a managed row
+        // attempt shares (`AcquireLink`).
+        let (guard, pass) = self
+            .acquire
+            .acquire_admitted(
+                managed,
+                ctx,
+                options,
+                super::Arrival {
+                    reading: strict.as_ref(),
+                    started,
+                    pass,
+                },
+                dispatch,
+            )
+            .await?;
+        // What the caller does on the lease is not seen here. A new instance
+        // says that the service answered, one from the idle store nothing.
+        pass.settle(if guard.created() {
+            Health::Answered
+        } else {
+            Health::Unknown
+        });
+        Ok(guard)
     } // visible cross-module after impl split
 
     /// Returns a snapshot of current pool utilization for a registered Pool resource.

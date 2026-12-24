@@ -118,8 +118,8 @@ pub enum ResourceEvent {
         /// The key of the reloaded resource.
         key: ResourceKey,
     },
-    /// An acquire goes ahead as the probe of a recovery gate that opened after
-    /// transient failures.
+    /// An acquire or a managed attempt goes ahead to try a service that did
+    /// not answer the last calls; its recovery gate holds the others back.
     RetryAttempt {
         /// The key of the resource being probed.
         key: ResourceKey,

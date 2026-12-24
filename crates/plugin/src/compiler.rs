@@ -382,16 +382,16 @@ fn unsupported_contract_projection(path: JsonPointer) -> PlanCompilationError {
 }
 
 #[derive(Debug, Clone)]
-struct JsonPointer(String);
+pub(crate) struct JsonPointer(String);
 
 impl JsonPointer {
-    fn root(segment: &str) -> Self {
+    pub(crate) fn root(segment: &str) -> Self {
         let mut value = Self(String::new());
         value.push(segment);
         value
     }
 
-    fn child(mut self, segment: &str) -> Self {
+    pub(crate) fn child(mut self, segment: &str) -> Self {
         self.push(segment);
         self
     }
@@ -413,7 +413,7 @@ impl JsonPointer {
         }
     }
 
-    fn into_string(self) -> String {
+    pub(crate) fn into_string(self) -> String {
         self.0
     }
 }

@@ -267,6 +267,15 @@ pub enum ApiError {
         reason: &'static str,
     },
 
+    /// Another build activated the workflow, and it does not carry over to
+    /// this one (422). Activating it again on this build resolves that.
+    #[classify(category = "validation", code = "API:WORKFLOW_INCOMPATIBLE_BUILD")]
+    #[error("Workflow does not start on this build")]
+    WorkflowIncompatibleBuild {
+        /// What somebody has to look at first, one entry for each place.
+        errors: Vec<ValidationFieldError>,
+    },
+
     /// Acceptance is known, but a checked persisted receipt could not be read.
     #[classify(category = "internal", code = "API:WORKFLOW_START_RECEIPT_UNAVAILABLE")]
     #[error("Accepted workflow start receipt is unavailable")]
@@ -572,6 +581,9 @@ impl ApiError {
                 workflow_revision,
             } => workflow_publication_problem(workflow_id, *version, workflow_revision),
             Self::WorkflowStartRejected { reason } => workflow_start_rejected_problem(reason),
+            Self::WorkflowIncompatibleBuild { errors } => {
+                workflow_incompatible_build_problem(errors.clone())
+            },
             Self::WorkflowStartReceiptUnavailable { execution_id } => {
                 workflow_start_receipt_problem(execution_id)
             },
@@ -900,6 +912,20 @@ fn workflow_start_rejected_problem(reason: &str) -> (StatusCode, ProblemDetails)
     )
 }
 
+fn workflow_incompatible_build_problem(
+    errors: Vec<ValidationFieldError>,
+) -> (StatusCode, ProblemDetails) {
+    let (status, problem) = standard_problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "workflow-incompatible-build",
+        "Workflow Incompatible With This Build",
+        Some(
+            "The workflow was activated on another build and does not carry over to this one. Check the places in `errors` and activate the workflow again.",
+        ),
+    );
+    (status, problem.with_errors(errors))
+}
+
 fn workflow_start_receipt_problem(execution_id: &str) -> (StatusCode, ProblemDetails) {
     let (status, problem) = standard_problem(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -1018,6 +1044,7 @@ impl From<nebula_engine::WorkflowStartError> for ApiError {
 impl From<&nebula_engine::WorkflowStartError> for ApiError {
     fn from(error: &nebula_engine::WorkflowStartError) -> Self {
         use nebula_engine::WorkflowStartError;
+        use nebula_error::ActivationDiagnostics;
         match error {
             WorkflowStartError::InvalidScope
             | WorkflowStartError::InvalidKey
@@ -1041,6 +1068,12 @@ impl From<&nebula_engine::WorkflowStartError> for ApiError {
             },
             WorkflowStartError::UnsupportedRecordedSemantics => Self::WorkflowStartRejected {
                 reason: "The workflow contains unsupported runtime semantics.",
+            },
+            WorkflowStartError::IncompatibleBuild(reason) => Self::WorkflowIncompatibleBuild {
+                errors: nebula_error::canonical_diagnostics(reason.activation_diagnostics())
+                    .iter()
+                    .map(problem::validation_error_from_diagnostic)
+                    .collect(),
             },
             WorkflowStartError::FingerprintMismatch => Self::StartConflict,
             WorkflowStartError::RevisionNotAdmitted(_) => {

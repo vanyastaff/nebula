@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use common::{PoolTestResource, ResidentTestResource, poll_until, test_config, test_ctx};
 use nebula_core::resource_key;
@@ -240,7 +240,7 @@ async fn replacement_and_removal_failures_keep_their_retirement_origin() {
     let mut events = manager.subscribe_events();
 
     register_failing::<3>(&manager);
-    let replacement = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+    let replacement = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             if let Some(ResourceEvent::ResourceTeardownFailed { key, origin, .. }) =
                 events.recv().await
@@ -261,7 +261,7 @@ async fn replacement_and_removal_failures_keep_their_retirement_origin() {
     manager
         .remove(&nebula_resource::key_of::<FailingRetirementResource<3>>())
         .expect("registered row removes");
-    let removal = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+    let removal = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             if let Some(ResourceEvent::ResourceTeardownFailed { key, origin, .. }) =
                 events.recv().await
@@ -529,11 +529,16 @@ fn register_resident(manager: &Manager, scope: ScopeLevel, gate: Option<Arc<Reco
 #[tokio::test]
 async fn an_acquire_refused_before_checkout_counts_as_an_error() {
     let manager = metered();
-    let gate = Arc::new(RecoveryGate::new(RecoveryGateConfig::default()));
+    // Closed for longer than an acquire waits.
+    let gate = Arc::new(RecoveryGate::new(RecoveryGateConfig {
+        base_backoff: Duration::from_mins(1),
+        max_backoff: Duration::from_mins(1),
+        ..RecoveryGateConfig::DEFAULT
+    }));
     register_resident(&manager, ScopeLevel::Global, Some(Arc::clone(&gate)));
     gate.try_begin()
         .expect("idle gate")
-        .fail_permanent("backend is gone");
+        .fail_transient("backend is gone");
 
     for _ in 0..3 {
         let _refused = manager
@@ -630,7 +635,7 @@ async fn registry_backed_metrics_record_operations() {
     // `acquire_total` / `create_total` are recorded synchronously during
     // the acquire (not by the release worker). Poll the precondition the
     // asserts depend on rather than guess a wall-clock delay.
-    poll_until(std::time::Duration::from_secs(2), || {
+    poll_until(Duration::from_secs(2), || {
         manager
             .metrics()
             .map(nebula_resource::ResourceOpsMetrics::snapshot)
@@ -656,9 +661,7 @@ async fn registry_backed_metrics_record_operations() {
     assert_eq!(create_counter.get(), 2);
 
     manager
-        .graceful_shutdown(
-            ShutdownConfig::default().with_drain_timeout(std::time::Duration::from_millis(50)),
-        )
+        .graceful_shutdown(ShutdownConfig::default().with_drain_timeout(Duration::from_millis(50)))
         .await
         .expect("graceful_shutdown must succeed");
 }

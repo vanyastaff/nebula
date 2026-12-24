@@ -168,6 +168,9 @@ impl TestStores {
             catalog: Arc::new(nebula_storage::InMemoryPlanFlavorCatalog::new(
                 &self.execution,
             )),
+            installer: Arc::new(nebula_storage::InMemoryPlanFlavorCatalog::new(
+                &self.execution,
+            )),
             bundles: Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
                 &self.execution,
             )),
@@ -356,6 +359,9 @@ async fn materialize_start(stores: &TestStores, workflow_id: WorkflowId) -> Exec
         stores.execution.clone(),
         starts.clone(),
         nebula_engine::PlanFlavorRevisionLoader::new(Arc::new(
+            stores.execution.plan_flavor_catalog(),
+        )),
+        nebula_engine::PlanFlavorRevisionInstaller::new(Arc::new(
             stores.execution.plan_flavor_catalog(),
         )),
         release_registry(),

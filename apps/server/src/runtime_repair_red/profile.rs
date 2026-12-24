@@ -332,6 +332,7 @@ impl RuntimeRepairHarness {
                     metrics: worker_projection.metrics,
                     artifact_set_digest: nebula_core::ArtifactSetDigest::from_bytes([0x71; 32]),
                     catalog: worker_projection.revision_catalog,
+                    installer: worker_projection.revision_installer,
                     bundles: worker_projection.bundles,
                     credential_resolver: Arc::new(RuntimeRepairCredentialResolver),
                 },

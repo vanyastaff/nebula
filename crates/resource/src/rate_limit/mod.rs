@@ -36,6 +36,8 @@
 //! not backend health, so a denial never trips a
 //! [`RecoveryGate`](crate::RecoveryGate); an unreachable shared store fails
 //! closed as [`ErrorKind::Backpressure`](crate::ErrorKind::Backpressure).
+//! That gate has its settings in the same [`ResiliencePolicy`]: the author of a
+//! resource says there how much silence of the service pauses its calls.
 //!
 //! Lifecycle events are published on *transitions* only —
 //! [`RateLimitEngaged`](crate::ResourceEvent::RateLimitEngaged),
@@ -65,7 +67,7 @@ use serde::{Deserialize, Serialize};
 
 use sha2::{Digest as _, Sha256};
 
-use crate::{error::Error, events::ResourceEvent};
+use crate::{error::Error, events::ResourceEvent, recovery::RecoveryGateConfig};
 
 mod key_lines;
 
@@ -110,6 +112,7 @@ pub struct ResiliencePolicy {
     overrides: Override,
     max_penalty: Duration,
     account_slots: Vec<&'static str>,
+    recovery: Option<RecoveryGateConfig>,
 }
 
 impl Default for ResiliencePolicy {
@@ -119,7 +122,9 @@ impl Default for ResiliencePolicy {
 }
 
 impl ResiliencePolicy {
-    /// No declared limit; rows may add one ([`Override::TightenOnly`]).
+    /// No declared limit; rows may add one ([`Override::TightenOnly`]). A row
+    /// stops calling a service that does not answer
+    /// ([`RecoveryGateConfig::DEFAULT`]).
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -129,6 +134,7 @@ impl ResiliencePolicy {
             overrides: Override::TightenOnly,
             max_penalty: DEFAULT_MAX_PENALTY,
             account_slots: Vec::new(),
+            recovery: Some(RecoveryGateConfig::DEFAULT),
         }
     }
 
@@ -202,6 +208,30 @@ impl ResiliencePolicy {
     pub const fn max_penalty(mut self, max_penalty: Duration) -> Self {
         self.max_penalty = max_penalty;
         self
+    }
+
+    /// Chooses when a row stops calling a service that does not answer, and how
+    /// often it tries again (default: [`RecoveryGateConfig::DEFAULT`]).
+    #[must_use]
+    pub const fn recovery_gate(mut self, config: RecoveryGateConfig) -> Self {
+        self.recovery = Some(config);
+        self
+    }
+
+    /// Lets every call through, however the last ones ended: for a resource
+    /// that reaches many services, where the silence of one says nothing about
+    /// the next.
+    #[must_use]
+    pub const fn without_recovery_gate(mut self) -> Self {
+        self.recovery = None;
+        self
+    }
+
+    /// How a row's own [`RecoveryGate`](crate::RecoveryGate) is set up; `None`
+    /// for a resource without one.
+    #[must_use]
+    pub const fn recovery_config(&self) -> Option<RecoveryGateConfig> {
+        self.recovery
     }
 
     /// The declared limit, if any.
@@ -992,6 +1022,34 @@ impl ResourceLimiter {
         self.ready(deadline).await
     }
 
+    /// What the caller that tries a silent service again waits for (see
+    /// [`RecoveryGate`](crate::RecoveryGate)): the pauses of the account and
+    /// of `key`, not a slot.
+    ///
+    /// Its slot would come after those of everybody in the queue, who all wait
+    /// for what it finds out. Theirs lapse unused meanwhile: it is the only one
+    /// that calls.
+    ///
+    /// # Errors
+    ///
+    /// As [`ready`](Self::ready).
+    pub(crate) async fn ready_to_try(
+        &self,
+        key: Option<(&str, &str)>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(), Error> {
+        let key = key.and_then(|key| self.limit_key(key)).map(|(key, _)| key);
+        loop {
+            self.past_deadline(deadline)?;
+            let pause = self.pause_everywhere(key.as_ref(), deadline).await?;
+            if pause.is_zero() {
+                return Ok(());
+            }
+            let _waiting = Waiting::start(self);
+            tokio::time::sleep(pause).await;
+        }
+    }
+
     /// Waits out a local pause only, one extended meanwhile included, never
     /// past `deadline`, and refuses a deadline that has passed (before or
     /// after the wait).
@@ -1363,13 +1421,9 @@ impl ResourceLimiter {
         key: Option<&LimitKey>,
         deadline: Option<std::time::Instant>,
     ) -> Result<Admission, Error> {
-        let pause_now = || {
-            let key_pause = key.map_or(Duration::ZERO, |key| self.keys.pause_remaining(key));
-            self.pause_remaining().max(key_pause)
-        };
         // The deadline may already have passed, before the store answered or
         // before a late wake-up: the call then does not run.
-        if wait.is_zero() && pause_now().is_zero() {
+        if wait.is_zero() && self.local_pause(key).is_zero() {
             self.past_deadline(deadline)?;
             if self.waiters.load(Ordering::Acquire) == 0 {
                 self.clear();
@@ -1381,24 +1435,42 @@ impl ResourceLimiter {
         self.past_deadline(deadline)?;
         // A penalty recorded after this caller booked, by this process or
         // any other sharing the store, holds it back as well.
+        let pause = self.pause_everywhere(key, deadline).await?;
+        if pause.is_zero() {
+            return Ok(Admission::Proceed);
+        }
+        // The booked slot lapses unused, which errs on sending less. After the
+        // pause another one is booked: every caller that booked before it
+        // would otherwise run the moment it ends, all together.
+        tokio::time::sleep(pause).await;
+        Ok(Admission::Rebook)
+    }
+
+    /// Time left of the pauses of the account and of `key` that this process
+    /// knows.
+    fn local_pause(&self, key: Option<&LimitKey>) -> Duration {
+        let of_key = key.map_or(Duration::ZERO, |key| self.keys.pause_remaining(key));
+        self.pause_remaining().max(of_key)
+    }
+
+    /// Time left of the pauses of the account and of `key`, from this process
+    /// and from the limit store; refused when they end after `deadline`.
+    async fn pause_everywhere(
+        &self,
+        key: Option<&LimitKey>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Duration, Error> {
         let Some(shared) = within(deadline, self.shared_penalty(key)).await else {
             return Err(self.tagged(Error::exhausted(
                 "rate limit store did not answer before the deadline",
                 None,
             )));
         };
-        let pause = pause_now().max(shared?);
-        if pause.is_zero() {
-            return Ok(Admission::Proceed);
-        }
-        // The booked slot lapses unused, which errs on sending less.
+        let pause = self.local_pause(key).max(shared?);
         if pause > max_wait_until(deadline) {
             return Err(self.paused_past_deadline(pause));
         }
-        // Waited out, then booked again: every caller that booked before the
-        // pause would otherwise run the moment it ends, all together.
-        tokio::time::sleep(pause).await;
-        Ok(Admission::Rebook)
+        Ok(pause)
     }
 
     /// Time left of a penalty the limit store holds on the account quota or

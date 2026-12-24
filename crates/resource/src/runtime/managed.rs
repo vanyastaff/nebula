@@ -225,10 +225,8 @@ pub struct ManagedResource<R: Provider> {
     /// acquires ([`Manager::until_accepting`](crate::Manager::until_accepting))
     /// or to hold newer material is told rather than polling.
     pub(crate) phase_changed: Notify,
-    /// Optional recovery gate for thundering-herd prevention.
-    ///
-    /// When set, acquire calls check the gate before proceeding and
-    /// trigger passive recovery on transient failures.
+    /// Keeps callers off the service while it does not answer. `None` for a
+    /// resource whose author opted out and a host that passed none.
     pub(crate) recovery_gate: Option<Arc<RecoveryGate>>,
     /// The row's limit: consumed on every acquire, handed to
     /// `Provider::create` through the context, exposed on the guard.

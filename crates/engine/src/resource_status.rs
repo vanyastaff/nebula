@@ -243,13 +243,22 @@ impl RowStatus {
 /// connections may be reused), so the phase alone would call a row `ready`
 /// that refuses every acquire. It is reported as failed, as an activation
 /// that met the same denial reports it.
+///
+/// `gate` is the state of the row's recovery gate. A closed one holds back
+/// the calls of a row that serves otherwise, so that one is reported as failed
+/// too.
 pub(crate) fn project(
     phase: nebula_resource::state::ResourcePhase,
     credential_denied: Option<ResourceStatusFailure>,
+    gate: Option<&nebula_resource::GateState>,
 ) -> RowStatus {
-    use nebula_resource::state::ResourcePhase;
+    use nebula_resource::{GateState, state::ResourcePhase};
     if let Some(denied) = credential_denied {
         return RowStatus::failed(denied);
+    }
+    let silent = gate.is_some_and(|gate| !matches!(gate, GateState::Idle));
+    if silent && phase.is_accepting() {
+        return RowStatus::failed(failure::service_silent());
     }
     let persisted = match phase {
         ResourcePhase::Initializing => ResourceStatusPhase::Initializing,
@@ -345,7 +354,7 @@ impl ResourceStatusView {
                             .credential_suspension()
                             .and_then(|by| failure::credential_suspended(by.slots())),
                     };
-                    project(row.phase(), denied)
+                    project(row.phase(), denied, row.gate_state().as_ref())
                 })
         };
         for state in activator.row_states() {
