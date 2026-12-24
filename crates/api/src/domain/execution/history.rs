@@ -284,6 +284,7 @@ fn invalid(code: &str, detail: &str, expected: &str, actual: &str) -> ApiError {
         errors: vec![ValidationFieldError {
             code: code.to_owned(),
             detail: detail.to_owned(),
+            rule: None,
             pointer: None,
             path: None,
             expected: Some(expected.to_owned()),

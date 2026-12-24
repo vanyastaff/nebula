@@ -64,6 +64,42 @@ pub struct ActivationDiagnostic {
     expected: String,
     actual: String,
     remediation: String,
+    rule: Option<DiagnosticRule>,
+}
+
+/// The rule inside a contract that a value broke.
+///
+/// "The parameters do not fit the action" covers every rule of the action's
+/// form. This names the one that failed, so that the form can say it next to
+/// the field.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DiagnosticRule {
+    code: String,
+    message: String,
+}
+
+impl DiagnosticRule {
+    /// Stable machine-readable code of the rule, such as `required`.
+    #[must_use]
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// What is wrong, for a person. Its author may be a plugin, so it does not
+    /// belong in a log.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Debug for DiagnosticRule {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DiagnosticRule")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ActivationDiagnostic {
@@ -93,6 +129,7 @@ impl ActivationDiagnostic {
             expected: bounded_field(expected.into()),
             actual: bounded_field(actual.into()),
             remediation: bounded_field(remediation.into()),
+            rule: None,
         };
 
         [
@@ -105,6 +142,23 @@ impl ActivationDiagnostic {
         .iter()
         .all(|field| !field.trim().is_empty())
         .then_some(value)
+    }
+
+    /// Name the rule inside the contract that was broken. Both texts are cut to
+    /// the same bound as the other fields.
+    #[must_use]
+    pub fn with_rule(mut self, code: impl Into<String>, message: impl Into<String>) -> Self {
+        self.rule = Some(DiagnosticRule {
+            code: bounded_field(code.into()),
+            message: bounded_field(message.into()),
+        });
+        self
+    }
+
+    /// The rule inside the contract that was broken, when the contract has rules.
+    #[must_use]
+    pub const fn rule(&self) -> Option<&DiagnosticRule> {
+        self.rule.as_ref()
     }
 
     /// Stable machine-readable diagnostic code.
@@ -172,7 +226,7 @@ pub trait ActivationDiagnostics {
 
 /// Sort and deduplicate diagnostics so equivalent input reports identically.
 ///
-/// Ordering is by `(code, path, expected, actual, remediation)` through the
+/// Ordering is by `(code, path, expected, actual, remediation, rule)` through the
 /// derived `Ord`, which makes the report reproducible: two runs over the same
 /// workflow emit the same sequence, so a snapshot test is meaningful and a
 /// caller diffing two reports sees only real changes.
@@ -266,6 +320,19 @@ mod tests {
         let rendered = diagnostic("/nodes/a", secret);
         assert!(!format!("{rendered}").contains(secret));
         assert!(!format!("{rendered:?}").contains(secret));
+    }
+
+    /// A rule's text may quote the value that broke it, so it is no more fit for
+    /// a log than the contract is.
+    #[test]
+    fn a_broken_rule_is_bounded_and_stays_out_of_debug_and_display() {
+        let plain = diagnostic("/nodes/a/parameters/to", "broken");
+        assert!(plain.rule().is_none());
+        let named = plain.with_rule("min_length", format!("canary{}", "x".repeat(1024)));
+        let rule = named.rule().expect("the rule was named");
+        assert_eq!(rule.code(), "min_length");
+        assert!(rule.message().ends_with(TRUNCATION_MARKER));
+        assert!(!format!("{named:?} {named} {rule:?}").contains("canary"));
     }
 
     #[test]

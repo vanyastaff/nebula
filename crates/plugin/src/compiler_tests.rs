@@ -889,11 +889,153 @@ fn nested_secret_parameter_is_rejected_without_payload_disclosure() {
         diagnostic.expected(),
         diagnostic.actual(),
         diagnostic.remediation(),
+        diagnostic.rule().unwrap().message(),
     ] {
         assert!(!field.contains(SECRET_PAYLOAD));
     }
     assert!(!error.to_string().contains(SECRET_PAYLOAD));
     assert!(!format!("{error:?}").contains(SECRET_PAYLOAD));
+}
+
+/// A form shows the text of the rule next to the field, so every kind of fault
+/// has a place, a code and a text.
+#[test]
+fn a_fault_of_a_form_names_the_field_and_the_rule() {
+    fn input() -> nebula_schema::SchemaBuilder {
+        Schema::builder()
+            .property(
+                Property::string(field_key!("text"))
+                    .required()
+                    .no_expression(),
+            )
+            .property(Property::number(field_key!("retries")).max(3))
+            .property(
+                Property::list(field_key!("to")).item(
+                    Property::object(field_key!("recipient"))
+                        .property(Property::string(field_key!("address")).min_length(3)),
+                ),
+            )
+            .property(SecretField::new(field_key!("token")))
+    }
+    let registry = frozen(vec![
+        action_factory(
+            "run",
+            ActionKind::Stateless,
+            input().build().unwrap(),
+            ValidSchema::empty(),
+        ),
+        action_factory(
+            "start",
+            ActionKind::Trigger,
+            input().build().unwrap(),
+            ValidSchema::empty(),
+        ),
+    ]);
+    let faults = |workflow: WorkflowBuilder| {
+        let workflow = workflow
+            .id(WorkflowId::from_bytes([0x67; 16]))
+            .build()
+            .unwrap();
+        let mut faults = compile_error(&registry, &workflow)
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| {
+                let rule = diagnostic.rule().expect("a form fault names its rule");
+                [diagnostic.path(), rule.code(), rule.message()].map(ToOwned::to_owned)
+            })
+            .collect::<Vec<_>>();
+        faults.sort();
+        faults
+    };
+    let run_node = |data, sources| {
+        NodeDefinition::new(node_key!("run"), "Run", "demo", "run")
+            .unwrap()
+            .with_parameters(NodeParameters::new(data, sources).unwrap())
+    };
+    let in_node = |data: Value, sources: Vec<ValueSource>| {
+        let Value::Object(data) = data else {
+            unreachable!("the data of a case is an object")
+        };
+        faults(WorkflowBuilder::new("Form faults").add_node(run_node(data, sources)))
+    };
+    let empty_expression = ValueSource::Expression {
+        path: ValuePath::single("text"),
+        text: "  ".to_owned(),
+    };
+    let expression = ValueSource::Expression {
+        path: ValuePath::single("text"),
+        text: "$input".to_owned(),
+    };
+    assert_eq!(
+        in_node(json!({"txt": "hi", "token": "abc"}), vec![]),
+        [
+            [
+                "/nodes/run/parameters/text",
+                "required",
+                "field is required"
+            ],
+            [
+                "/nodes/run/parameters/token",
+                "secret.plain_text",
+                "a workflow does not store a secret; take it from a credential",
+            ],
+            [
+                "/nodes/run/parameters/txt",
+                "field.not_found",
+                "the action has no such field",
+            ],
+        ]
+    );
+    assert_eq!(
+        in_node(
+            json!({"text": "hi", "retries": 4, "to": [{"address": "abc"}, {"address": "a"}]}),
+            vec![],
+        ),
+        [
+            [
+                "/nodes/run/parameters/retries",
+                "max",
+                "Value must be at most 3"
+            ],
+            [
+                "/nodes/run/parameters/to/1/address",
+                "min_length",
+                "Must be at least 3 characters",
+            ],
+        ]
+    );
+    assert_eq!(
+        in_node(json!({"text": null}), vec![empty_expression]),
+        [[
+            "/nodes/run/parameters/text",
+            "expression.parse",
+            "the expression is empty"
+        ]]
+    );
+    assert_eq!(
+        in_node(json!({"text": null}), vec![expression])[0][..2],
+        ["/nodes/run/parameters/text", "expression.forbidden"]
+    );
+
+    let trigger = WorkflowBuilder::new("Trigger faults")
+        .add_node(run_node(
+            serde_json::Map::from_iter([("text".to_owned(), json!("hi"))]),
+            vec![],
+        ))
+        .add_trigger(
+            node_key!("hook"),
+            "demo".parse().unwrap(),
+            "start".parse().unwrap(),
+            json!({"text": "hi", "to": [{"address": "a"}]}),
+        );
+    assert_eq!(
+        faults(trigger),
+        [[
+            "/trigger_bindings/hook/config/to/0/address",
+            "min_length",
+            "Must be at least 3 characters",
+        ]]
+    );
 }
 
 #[test]
@@ -932,7 +1074,8 @@ fn trigger_secret_configuration_is_rejected_at_exact_path() {
     let error = compile_error(&registry, &workflow);
     assert!(error.diagnostics().iter().any(|diagnostic| {
         diagnostic.code() == "PLUGIN_PLAN_GRAPH_V1:INVALID_TRIGGER_CONFIGURATION"
-            && diagnostic.path() == "/trigger_bindings/hook/config"
+            && diagnostic.path() == "/trigger_bindings/hook/config/token"
+            && diagnostic.rule().unwrap().code() == "secret.plain_text"
     }));
     assert!(!format!("{error:?}").contains(SECRET_PAYLOAD));
 }

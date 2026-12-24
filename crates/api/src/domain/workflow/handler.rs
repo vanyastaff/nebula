@@ -23,7 +23,7 @@ use crate::{
             WorkflowValidateResponse,
         },
     },
-    error::{ApiError, ApiResult, ProblemDetails},
+    error::{ApiError, ApiResult, ProblemDetails, problem::validation_error_from_diagnostic},
     extractors::{ApiJson, ApiQuery},
     state::AppState,
 };
@@ -641,7 +641,9 @@ pub async fn execute_workflow(
 ///
 /// Always returns **200 OK**. The response body indicates the outcome:
 /// - `{valid: true, errors: []}` — definition is structurally valid.
-/// - `{valid: false, errors: ["…"]}` — definition has validation errors.
+/// - `{valid: false, errors: [{…}]}` — definition has validation errors, each
+///   with the place it is about: `path` is `/nodes/{key}/parameters/…` for a
+///   field of a node's form, `rule` the rule of the form that its value broke.
 ///
 /// A 422 is only returned when the stored JSON cannot be parsed at all (i.e.
 /// the blob is not a `WorkflowDefinition`), which is treated as a validation
@@ -693,8 +695,8 @@ pub async fn validate_workflow_handler(
         Err(error) => error
             .diagnostics()
             .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>(),
+            .map(validation_error_from_diagnostic)
+            .collect(),
     };
     Ok(Json(WorkflowValidateResponse {
         valid: errors.is_empty(),

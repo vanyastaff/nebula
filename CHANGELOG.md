@@ -11,6 +11,16 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **Checking a workflow names the field and the rule.** `POST
+  .../workflows/{wf}/validate` returned texts such as `CODE at /nodes/a/…`. Its
+  `errors` are now the entries that a refused activation has, so a form shows
+  them in one way ([contract](crates/schema/docs/FORM_SCHEMA.md#showing-the-servers-errors)).
+
+  | Before | After |
+  |---|---|
+  | `WorkflowValidateResponse::errors: Vec<String>` | `Vec<ValidationFieldError>` |
+  | `ValidationFieldError { code, detail, .. }` | also `rule`: `None`, or the rule of the form that the value broke |
+
 - **A credential has one refresh path.** `nebula-credential` carried a second
   one that no production code called: `CredentialResolver` with its cached
   handles, scheme factory, circuit breaker and policy routing. It is gone, and
@@ -635,6 +645,10 @@ changes are expected between minor releases — call them out here.
   `.../resource-types/{key}/options`. A load may take 10 seconds, and a workspace
   runs at most 8 at once. An action, resource or credential whose form names a
   source that is not available to it fails admission.
+- **A refused parameter says what is wrong with it.** Activation and `/validate`
+  said only `expected <valid-parameter-contract>` for every mistake. An entry now
+  has the code of the broken rule in `rule` and its text in `detail`, for each
+  field, and the settings of a trigger are reported by field too.
 - **Labels of the values chosen before.** A form that opens with a stored value
   sends it as `chosen` and gets its option back, so it shows the name of a channel
   and not its id. A source with several pages looks it up in
