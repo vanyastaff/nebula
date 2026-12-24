@@ -40,28 +40,36 @@ fn duplicate_display_and_input_entries_are_rejected() {
 }
 
 #[test]
-fn mixed_namespace_duplicates_are_rejected() {
+fn a_section_may_stand_only_once() {
     for attrs in [
-        "#[field(secret)] #[property(input(secret))]",
-        "#[validate(required)] #[property(input(required))]",
-        "#[validate(url)] #[property(validate(url))]",
-        "#[validate(length(min = 8))] #[property(validate(length(max = 64)))]",
-        "#[field(label = \"a\", label = \"b\")]",
-        "#[validate(pattern = \"^a\", pattern = \".*\")]",
+        "#[property(input(secret))] #[property(input(required))]",
+        "#[property(validate(url), validate(non_empty))]",
+        "#[property(display(label = \"a\"))] #[property(display(hidden))]",
     ] {
         rejects(&format!("struct C {{ {attrs} x: String }}"), "duplicate");
     }
 }
 
 #[test]
-fn mixed_namespace_mode_conflicts_are_rejected() {
-    for attrs in [
-        "#[field(no_expression)] #[property(input(expressions = allowed))]",
-        "#[field(expression_required)] #[property(input(expressions = allowed))]",
-        "#[field(multiline)] #[property(display(widget = text))]",
+fn negative_numbers_are_literals() {
+    for (section, ty) in [
+        ("input(default = -5)", "i32"),
+        ("input(default = -9223372036854775808)", "i64"),
+        ("input(default = -0.5)", "f64"),
+        ("validate(range(-10..=-1))", "i32"),
     ] {
-        rejects(&format!("struct C {{ {attrs} x: String }}"), "conflict");
+        let input = syn::parse_str(&format!("struct C {{ #[property({section})] x: {ty} }}"))
+            .expect("test declaration");
+        expand(input).unwrap_or_else(|error| panic!("{section}: {error}"));
     }
+    rejects(
+        "struct C { #[property(input(default = -9223372036854775809))] x: i64 }",
+        "too small",
+    );
+    rejects(
+        "struct C { #[property(validate(range(1..=low)))] x: i64 }",
+        "integer literal",
+    );
 }
 
 #[test]
@@ -126,10 +134,9 @@ fn incompatible_value_rules_are_rejected() {
 fn container_and_variant_secret_intent_is_rejected() {
     for source in [
         "#[property(input(secret))] struct C { x: String }",
-        "#[field(secret)] struct C;",
+        "#[property(input(secret))] struct C;",
         "enum C { #[property(input(secret))] Token { x: String } }",
         "enum C { Token(#[property(input(secret))] Payload) }",
-        "enum C { Token(#[field(secret)] Payload) }",
     ] {
         rejects(source, "not supported");
     }
@@ -139,10 +146,9 @@ fn container_and_variant_secret_intent_is_rejected() {
 fn skipped_secret_intent_is_rejected() {
     for source in [
         "struct C { #[serde(skip)] #[property(input(secret))] x: String }",
-        "struct C { #[field(skip, secret)] x: String }",
         "enum C { #[serde(skip)] #[property(input(secret))] Token { x: String }, Other }",
         "enum C { #[serde(skip)] Token { #[property(input(secret))] x: String }, Other }",
-        "enum C { Token { #[serde(skip_deserializing)] #[field(secret)] x: String } }",
+        "enum C { Token { #[serde(skip_deserializing)] #[property(input(secret))] x: String } }",
     ] {
         rejects(source, "skipped");
     }
@@ -239,14 +245,13 @@ fn union_container_schema_attributes_are_not_ignored() {
 #[test]
 fn decorator_emission_order_matches_pipeline() {
     // Source-attribute order is deliberately REVERSED relative to the
-    // pipeline: the derive parses `#[field]`/`#[property]` into a struct, so
+    // pipeline: the derive parses `#[property]` into a struct, so
     // emitted decorator order must be the fixed pipeline order regardless of
     // how the attributes are written.
     let input = syn::parse_str(
         "struct C { \
-         #[property(display(hidden, group = \"G\", hint = \"text\", \
+         #[property(input(default = \"x\"), display(hidden, group = \"G\", hint = \"text\", \
          placeholder = \"P\", description = \"D\", label = \"L\"))] \
-         #[field(default = \"x\")] \
          x: String }",
     )
     .expect("test declaration");
@@ -275,4 +280,28 @@ fn decorator_emission_order_matches_pipeline() {
         positions.windows(2).all(|window| window[0] < window[1]),
         "decorator markers are not in strictly increasing order: {positions:?}"
     );
+}
+
+#[test]
+fn a_choice_refuses_what_only_a_text_or_a_list_has() {
+    rejects(
+        "struct C { #[property(display(widget = radio))] x: Vec<Method> }",
+        "takes one answer",
+    );
+    rejects(
+        "struct C { #[property(display(widget = select, hint = \"url\"))] x: Method }",
+        "describes a text input",
+    );
+    rejects(
+        "struct C { #[property(display(widget = select))] x: String }",
+        "applies only to a type with",
+    );
+    // Whether the type is a choice is known only to the compiler.
+    let input = syn::parse_str("struct C { #[property(validate(unique))] x: Vec<Method> }")
+        .expect("test declaration");
+    let rendered = expand(input)
+        .expect("a list may be unique")
+        .to_string()
+        .replace(' ', "");
+    assert!(rendered.contains("CHOICES.is_none()"), "{rendered}");
 }

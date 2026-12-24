@@ -1,40 +1,39 @@
 //! Implementation of `#[derive(EnumSelect)]`.
 //!
-//! Generates `impl HasSelectOptions for T { fn select_options() -> Vec<SelectOption> { ... } }`
-//! — one `nebula_schema::SelectOption` per unit variant. Only
-//! unit-style enums are supported; the derive rejects variants that carry
-//! payloads with a compile error.
+//! Generates `HasSelectOptions`, one `nebula_schema::SelectOption` per variant,
+//! and `HasSchema`, so that a field of this type is a select without any
+//! attribute. Only unit-style enums are supported; the derive rejects variants
+//! that carry payloads with a compile error.
 //!
 //! # Value encoding
 //!
-//! A variant's catalog value follows serde so options round-trip back into the
-//! enum: an explicit `#[serde(rename = "..")]` wins, otherwise the enum's
+//! The value of an option is the one serde reads and writes for the variant: an
+//! explicit `#[serde(rename = "..")]` wins, otherwise the enum's
 //! `#[serde(rename_all = ..)]` is applied via serde's *exact* variant algorithm
 //! (so `rename_all = "snake_case"` turns `HTTPProxy` into `h_t_t_p_proxy`, as
-//! serde does). A variant marked `#[serde(skip)]` is omitted; two variants that
-//! collapse to the same value are a spanned compile error.
-//!
-//! With no `#[serde(rename_all)]` the value defaults to the variant in
-//! `snake_case` via [`heck`] (`HTTPProxy` → `http_proxy`) — an `EnumSelect` UI
-//! convention, not serde's own default (which is the variant name as-is). Set
-//! `#[serde(rename_all = "snake_case")]` to align catalog values with serde's
-//! wire names exactly.
+//! serde does), otherwise it is the variant's name. A variant marked
+//! `#[serde(skip)]` is omitted; two variants that collapse to the same value are
+//! a spanned compile error, and so is a serde option that writes something else
+//! than the name.
 
 use std::collections::HashMap;
 
-use heck::ToSnakeCase;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::{Data, DataEnum, DeriveInput, Fields, Ident, ext::IdentExt};
+use syn::{Data, DataEnum, DeriveInput, Fields, ext::IdentExt};
 
-use crate::attrs::{FieldAttrs, RenameRule, SerdeAttrs};
+use crate::{
+    attrs::{SerdeAttrs, VariantAttrs},
+    derive_enum_union::resolve_variant_key,
+    derive_schema::{cached_schema_body, refuse_type_parameters},
+};
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     crate::attrs::reject_field_attributes(&input.attrs, "enum-select containers")?;
+    refuse_type_parameters(&input.generics, "EnumSelect")?;
     let crate_path = crate::crate_path();
     let ty_name = &input.ident;
-    let generics = &input.generics;
-    let (impl_g, ty_g, where_g) = generics.split_for_impl();
+    let (impl_g, ty_g, where_g) = input.generics.split_for_impl();
 
     let variants = match &input.data {
         Data::Enum(DataEnum { variants, .. }) => variants,
@@ -47,6 +46,17 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     };
 
     let container_serde = SerdeAttrs::from_attrs(&input.attrs)?;
+    if container_serde.tag.is_some()
+        || container_serde.content.is_some()
+        || container_serde.untagged
+    {
+        return Err(syn::Error::new_spanned(
+            ty_name,
+            "the value of an option is the variant's name, which serde writes only for an enum \
+             without `tag`, `content` and `untagged`",
+        ));
+    }
+    container_serde.ensure_supported()?;
     let mut option_exprs = Vec::with_capacity(variants.len());
     let mut seen_values = HashMap::with_capacity(variants.len());
     for variant in variants {
@@ -63,7 +73,15 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             crate::attrs::check_skipped_attributes(&variant.attrs)?;
             continue;
         }
-        let value = resolve_variant_value(variant_name, &serde, container_serde.rename_all);
+        if !serde.aliases.is_empty() {
+            return Err(syn::Error::new_spanned(
+                variant_name,
+                "an option has one value, so the schema would refuse a #[serde(alias = ..)] that \
+                 serde reads; remove the alias or make it the name with #[serde(rename = ..)]",
+            ));
+        }
+        serde.ensure_supported()?;
+        let value = resolve_variant_key(variant_name, &serde, container_serde.rename_all);
         if let Some(previous) = seen_values.insert(value.clone(), variant_name.clone()) {
             return Err(syn::Error::new_spanned(
                 variant_name,
@@ -73,23 +91,32 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 ),
             ));
         }
-        let field_attr = FieldAttrs::from_variant_attrs(&variant.attrs, true)?;
-        let label = field_attr
-            .label
-            .unwrap_or_else(|| variant_name.unraw().to_string());
-        let description = field_attr.description;
-        let mut expr = quote! {
+        let VariantAttrs { label, description } = VariantAttrs::from_attrs(&variant.attrs, true)?;
+        let label = label.unwrap_or_else(|| variant_name.unraw().to_string());
+        let description = description.map(|text| quote! { .with_description(#text) });
+        option_exprs.push(quote! {
             #crate_path::SelectOption::new(
                 #crate_path::__private::serde_json::Value::String(#value.to_owned()),
                 #label,
             )
-        };
-        if let Some(desc) = description {
-            expr = quote! { #expr.with_description(#desc) };
-        }
-        option_exprs.push(expr);
+            #description
+        });
+    }
+    if option_exprs.is_empty() {
+        return Err(syn::Error::new_spanned(
+            ty_name,
+            "#[derive(EnumSelect)] needs at least one variant that serde does not skip",
+        ));
     }
 
+    let schema = cached_schema_body(
+        &ty_name.to_string(),
+        quote! {
+            #crate_path::__private::choice_schema(
+                <Self as #crate_path::HasSelectOptions>::select_options(),
+            )
+        },
+    );
     Ok(quote! {
         #[automatically_derived]
         impl #impl_g #crate_path::HasSelectOptions for #ty_name #ty_g #where_g {
@@ -99,25 +126,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 ]
             }
         }
-    })
-}
 
-/// Resolve an enum variant's catalog (option) value, honoring serde: an explicit
-/// `#[serde(rename = "..")]` wins, otherwise `#[serde(rename_all = ..)]` is
-/// applied to the raw-stripped variant, otherwise the variant in `snake_case`
-/// (the `EnumSelect` convention — this matches serde only when the enum also sets
-/// `#[serde(rename_all = "snake_case")]`).
-fn resolve_variant_value(
-    variant_name: &Ident,
-    serde: &SerdeAttrs,
-    container_rename_all: Option<RenameRule>,
-) -> String {
-    if let Some(rename) = &serde.rename {
-        return rename.clone();
-    }
-    let base = variant_name.unraw().to_string();
-    match container_rename_all {
-        Some(rule) => rule.apply_to_variant(&base),
-        None => base.to_snake_case(),
-    }
+        #[automatically_derived]
+        impl #impl_g #crate_path::HasSchema for #ty_name #ty_g #where_g {
+            const CHOICES: ::core::option::Option<
+                fn() -> ::std::vec::Vec<#crate_path::SelectOption>,
+            > = ::core::option::Option::Some(<Self as #crate_path::HasSelectOptions>::select_options);
+
+            #schema
+        }
+    })
 }

@@ -60,9 +60,9 @@ impl<'de> Deserialize<'de> for BorrowedSecret {
 
 #[derive(Deserialize, Schema)]
 struct CredentialInput {
-    #[field(secret)]
+    #[property(input(secret))]
     token: BorrowedSecret,
-    #[field(secret)]
+    #[property(input(secret))]
     optional_token: Option<BorrowedSecret>,
 }
 

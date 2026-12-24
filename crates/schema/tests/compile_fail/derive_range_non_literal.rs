@@ -5,7 +5,7 @@ use nebula_schema::Schema;
 struct Bad {
     // A non-literal range bound — derive must surface a clear error
     // instead of silently dropping the bound.
-    #[validate(range("low".."high"))]
+    #[property(validate(range("low".."high")))]
     count: u32,
 }
 

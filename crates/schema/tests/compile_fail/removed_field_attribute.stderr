@@ -1,0 +1,5 @@
+error: cannot find attribute `field` in this scope
+ --> tests/compile_fail/removed_field_attribute.rs:7:7
+  |
+7 |     #[field(secret)]
+  |       ^^^^^

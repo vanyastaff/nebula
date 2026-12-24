@@ -4,7 +4,7 @@
 //!
 //!   1. **Schema** — `Self::Input::schema()` admits the input definition.
 //!   2. **Validator** — consuming `ValidSchema::validate(AuthoredValue)` proves the `{{ }}` placeholders are
-//!      syntactically valid AND that literal fields satisfy `#[validate(...)]` rules.
+//!      syntactically valid AND that literal fields satisfy `validate(...)` rules.
 //!   3. **Expression** — `ValidValues::resolve(&dyn ExpressionContext)` replaces every
 //!      retained program with data evaluated against the runtime context.
 //!   4. **Typed deserialize** — the resolved JSON tree is deserialized into the typed `Self::Input`

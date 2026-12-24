@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize, Schema)]
 struct PlainSecret {
-    #[field(secret)]
+    #[property(input(secret))]
     token: String,
 }
 

@@ -20,25 +20,25 @@ const DEFAULT_ATTEMPTS: u32 = 3;
 pub enum HttpMethod {
     /// Reads.
     #[default]
-    #[field(label = "GET")]
+    #[property(display(label = "GET"))]
     Get,
     /// Writes; safe to repeat only with an idempotency key.
-    #[field(label = "POST")]
+    #[property(display(label = "POST"))]
     Post,
     /// Replaces; safe to repeat.
-    #[field(label = "PUT")]
+    #[property(display(label = "PUT"))]
     Put,
     /// Changes; safe to repeat only with an idempotency key.
-    #[field(label = "PATCH")]
+    #[property(display(label = "PATCH"))]
     Patch,
     /// Deletes; safe to repeat.
-    #[field(label = "DELETE")]
+    #[property(display(label = "DELETE"))]
     Delete,
     /// Reads the headers only.
-    #[field(label = "HEAD")]
+    #[property(display(label = "HEAD"))]
     Head,
     /// Asks what the resource allows.
-    #[field(label = "OPTIONS")]
+    #[property(display(label = "OPTIONS"))]
     Options,
 }
 
@@ -93,7 +93,7 @@ pub enum Body {
 #[serde(deny_unknown_fields)]
 pub struct RequestInput {
     /// The method; `GET` when absent.
-    #[field(label = "Method", enum_select, default = "GET")]
+    #[property(display(label = "Method"), input(default = "GET"))]
     pub method: Option<HttpMethod>,
     /// Path below the resource's base URL, starting with `/`.
     #[property(display(
@@ -129,16 +129,17 @@ pub struct RequestInput {
     pub idempotency_key: Option<String>,
     /// Whether a refusal that a repeat would not change, such as `404` or
     /// `422`, is an answer. The node fails on it otherwise.
-    #[field(
-        label = "Return refusals",
-        default = false,
-        description = "Pass on an answer such as 404 or 422 instead of failing."
+    #[property(
+        display(
+            label = "Return refusals",
+            description = "Pass on an answer such as 404 or 422 instead of failing."
+        ),
+        input(default = false)
     )]
     pub accept_rejections: Option<bool>,
     /// Most attempts of one run of the node, 3 when absent. A request is repeated only when
     /// the first one was not sent, was throttled, or is safe to repeat.
-    #[field(label = "Attempts", default = 3)]
-    #[property(validate(range(1..=10)))]
+    #[property(display(label = "Attempts"), input(default = 3), validate(range(1..=10)))]
     pub max_attempts: Option<u32>,
 }
 

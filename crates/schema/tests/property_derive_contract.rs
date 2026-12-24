@@ -159,7 +159,6 @@ enum Choice {
 
 #[derive(Schema, Deserialize)]
 struct ExpressionSelect {
-    #[field(enum_select)]
     #[property(input(expressions = allowed))]
     choice: Choice,
 }
@@ -239,7 +238,7 @@ async fn explicit_allowed_select_expressions_validate_and_resolve() {
 struct HalfOpenFloat {
     #[property(validate(range(0..1)))]
     value: f64,
-    #[validate(range(0..1))]
+    #[property(validate(range(0..1)))]
     narrow: Option<f32>,
 }
 

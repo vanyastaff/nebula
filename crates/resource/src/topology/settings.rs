@@ -113,10 +113,10 @@ where
 #[non_exhaustive]
 pub enum PoolStrategySetting {
     /// Reuse the most recently returned instance.
-    #[field(label = "LIFO — reuse the hottest instance")]
+    #[property(display(label = "LIFO — reuse the hottest instance"))]
     Lifo,
     /// Rotate through every instance.
-    #[field(label = "FIFO — rotate evenly")]
+    #[property(display(label = "FIFO — rotate evenly"))]
     Fifo,
 }
 
@@ -126,16 +126,16 @@ pub enum PoolStrategySetting {
 #[non_exhaustive]
 pub enum WarmupSetting {
     /// Create instances on demand.
-    #[field(label = "None — create on first use")]
+    #[property(display(label = "None — create on first use"))]
     None,
     /// Create `min_size` instances one at a time.
-    #[field(label = "Sequential")]
+    #[property(display(label = "Sequential"))]
     Sequential,
     /// Create `min_size` instances concurrently.
-    #[field(label = "Parallel")]
+    #[property(display(label = "Parallel"))]
     Parallel,
     /// Create instances with [`PoolSettings::warmup_interval_ms`] between them.
-    #[field(label = "Staggered")]
+    #[property(display(label = "Staggered"))]
     Staggered,
 }
 
@@ -146,57 +146,57 @@ pub enum WarmupSetting {
 #[non_exhaustive]
 pub struct PoolSettings {
     /// Warmup target and minimum idle instances.
-    #[field(
+    #[property(display(
         label = "Minimum size",
         description = "Warmup target and minimum idle instances"
-    )]
+    ))]
     pub min_size: Option<u32>,
     /// Hard cap on instances (idle and checked out); must be at least 1.
-    #[field(
+    #[property(display(
         label = "Maximum size",
         description = "Cap on idle plus checked-out instances; at least 1"
-    )]
+    ))]
     pub max_size: Option<u32>,
     /// Idle eviction threshold in milliseconds; `0` disables idle eviction.
-    #[field(label = "Idle timeout (ms)", description = "0 disables idle eviction")]
+    #[property(display(label = "Idle timeout (ms)", description = "0 disables idle eviction"))]
     pub idle_timeout_ms: Option<u64>,
     /// Maximum instance lifetime in milliseconds; `0` disables it.
-    #[field(
+    #[property(display(
         label = "Max lifetime (ms)",
         description = "0 disables the lifetime limit"
-    )]
+    ))]
     pub max_lifetime_ms: Option<u64>,
     /// Budget for one `Provider::create`, in milliseconds; must be positive.
-    #[field(
+    #[property(display(
         label = "Create timeout (ms)",
         description = "Budget for one create; must be positive"
-    )]
+    ))]
     pub create_timeout_ms: Option<u64>,
     /// Idle-queue order.
-    #[field(label = "Idle order", enum_select)]
+    #[property(display(label = "Idle order"))]
     pub strategy: Option<PoolStrategySetting>,
     /// Startup warmup.
-    #[field(label = "Warmup", enum_select)]
+    #[property(display(label = "Warmup"))]
     pub warmup: Option<WarmupSetting>,
     /// Delay between staggered warmup creations, in milliseconds. Required
     /// with `warmup = staggered` and rejected otherwise.
-    #[field(
+    #[property(display(
         label = "Warmup interval (ms)",
         description = "Only with staggered warmup"
-    )]
+    ))]
     pub warmup_interval_ms: Option<u64>,
     /// Run `Provider::check` on every checkout.
-    #[field(label = "Test on checkout")]
+    #[property(display(label = "Test on checkout"))]
     pub test_on_checkout: Option<bool>,
     /// Background maintenance interval in milliseconds; positive and at most
     /// one day ([`MAX_MAINTENANCE_INTERVAL`]).
-    #[field(
+    #[property(display(
         label = "Maintenance interval (ms)",
         description = "Positive, at most one day"
-    )]
+    ))]
     pub maintenance_interval_ms: Option<u64>,
     /// Cap on concurrent `Provider::create` calls; must be at least 1.
-    #[field(label = "Concurrent creates", description = "At least 1")]
+    #[property(display(label = "Concurrent creates", description = "At least 1"))]
     pub max_concurrent_creates: Option<u32>,
 }
 
@@ -280,13 +280,13 @@ impl PoolSettings {
 #[non_exhaustive]
 pub struct ResidentSettings {
     /// Recreate the shared instance when its liveness check fails.
-    #[field(label = "Recreate on failure")]
+    #[property(display(label = "Recreate on failure"))]
     pub recreate_on_failure: Option<bool>,
     /// Budget for one `Provider::create`, in milliseconds; must be positive.
-    #[field(
+    #[property(display(
         label = "Create timeout (ms)",
         description = "Budget for one create; must be positive"
-    )]
+    ))]
     pub create_timeout_ms: Option<u64>,
 }
 
@@ -314,13 +314,13 @@ impl ResidentSettings {
 #[non_exhaustive]
 pub enum BoundedModeSetting {
     /// At most [`BoundedSettings::max_concurrent`] leases.
-    #[field(label = "Capped")]
+    #[property(display(label = "Capped"))]
     Capped,
     /// Exactly one lease at a time over a reused instance.
-    #[field(label = "Exclusive")]
+    #[property(display(label = "Exclusive"))]
     Exclusive,
     /// No concurrency limit.
-    #[field(label = "Unbounded")]
+    #[property(display(label = "Unbounded"))]
     Unbounded,
 }
 
@@ -331,11 +331,11 @@ pub enum BoundedModeSetting {
 #[non_exhaustive]
 pub struct BoundedSettings {
     /// Concurrency policy.
-    #[field(label = "Mode", enum_select)]
+    #[property(display(label = "Mode"))]
     pub mode: BoundedModeSetting,
     /// Concurrent lease cap. Required with `mode = capped` (at least 1) and
     /// rejected otherwise.
-    #[field(label = "Max concurrent leases", description = "Only with capped mode")]
+    #[property(display(label = "Max concurrent leases", description = "Only with capped mode"))]
     pub max_concurrent: Option<u32>,
 }
 

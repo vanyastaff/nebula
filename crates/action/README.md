@@ -118,12 +118,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Schema, Deserialize)]
 struct SendTelegramInput {
-    #[field(label = "Chat ID")]
-    #[validate(required)]
+    #[property(display(label = "Chat ID"))]
     chat_id: i64,
 
-    #[field(label = "Text")]
-    #[validate(required, length(max = 4096))]
+    #[property(display(label = "Text"), validate(length(max = 4096)))]
     text: String,
 }
 
@@ -257,7 +255,7 @@ Generic factories (`GenericStatelessFactory<A>`, `GenericStatefulFactory<A>`, �
 
 The v4 surface is a hard break: no compatibility shims preserve the old shapes (see the *Nebula is / is not* table in [`docs/PRODUCT_CANON.md`](../../docs/PRODUCT_CANON.md)). There is no automated codemod; migrate by hand:
 
-1. **Split form data off `Self`.** Move `#[field]`-bearing fields off the action struct into a `<Name>Input: HasSchema + Deserialize` companion struct. Add `type Input = <Name>Input` to the `Action` impl (or `input = <Name>Input` to the derive's struct attribute).
+1. **Split form data off `Self`.** Move form fields off the action struct into a `<Name>Input: HasSchema + Deserialize` companion struct. Add `type Input = <Name>Input` to the `Action` impl (or `input = <Name>Input` to the derive's struct attribute).
 2. **Drop `metadata()` boilerplate from `Self`.** The derive emits fallible `metadata()` from the `#[action(key, version, …)]` arguments and the associated input/output schemas. Generic factories cache the admission result. Delete the manual `impl Action::metadata` block.
 3. **Replace `dependencies()` macros with field attributes.** Old: a separate `DeclaresDependencies` impl listing `ResourceKey`s and `CredentialKey`s. New: `#[resource(key = "…")]` / `#[credential(key = "…")]` per field on the struct.
 4. **Update sub-trait method signatures** to take `Self::Input` explicitly: `execute(&self, input: SendTelegramInput, ctx)` not `execute(&self, ctx)`.

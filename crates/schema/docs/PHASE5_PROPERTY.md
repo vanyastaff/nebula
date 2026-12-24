@@ -1019,7 +1019,8 @@ Before excerpts reference observed files; they are not invented passing tests.
 
 ### Schema Data
 
-Before: [derive_schema.rs](../tests/derive_schema.rs), HttpInput URL declaration.
+Before: the two attributes that `#[derive(Schema)]` read until `#[property]`
+became the only one.
 
 ```rust
 #[field(label = "URL", hint = "url")]

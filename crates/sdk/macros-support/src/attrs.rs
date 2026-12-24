@@ -240,7 +240,7 @@ impl AttrArgs {
     }
 }
 
-/// Parse attribute like `#[field(...)]` (the whole Attribute, not only args).
+/// Parse attribute like `#[action(...)]` (the whole Attribute, not only args).
 pub fn parse_attr(attr: &Attribute, expected: &str) -> Result<Option<AttrArgs>> {
     if !attr.path().is_ident(expected) {
         return Ok(None);

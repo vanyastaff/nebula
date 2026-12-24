@@ -605,7 +605,7 @@ impl ResolvedValues {
     /// Secret text is borrowed directly from its protected allocation while serde
     /// constructs the target; no ordinary plaintext JSON string is created. Types
     /// deriving [`derive@crate::Schema`] must use a [`crate::SecretInput`] leaf for every
-    /// `#[field(secret)]` property. Schema output aliases and recursive field
+    /// `#[property(input(secret))]` field. Schema output aliases and recursive field
     /// projection are applied before root union tagging; no evaluator is involved.
     ///
     /// # Errors

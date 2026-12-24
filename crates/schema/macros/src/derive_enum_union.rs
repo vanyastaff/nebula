@@ -15,7 +15,8 @@
 //!   **rejected** — the former inlines the tag into the payload's field namespace,
 //!   the latter has no discriminant key, so neither can satisfy C1.
 //! - **Variants:** unit (→ no payload), newtype `V(T)` where `T` derives
-//!   `HasSchema` as a struct, and struct `V { .. }`. **Rejected:** tuple
+//!   `HasSchema` as a struct, derives `EnumSelect` or is a `File`, and struct
+//!   `V { .. }`. **Rejected:** tuple
 //!   variants with more than one field, a newtype over a non-struct payload
 //!   (primitive / `Vec` / `Option`), and `#[serde(flatten)]` on a variant field.
 //! - **Renaming:** a variant's wire key follows serde — `#[serde(rename = "..")]`
@@ -33,7 +34,7 @@ use quote::quote;
 use syn::{Data, DataEnum, DeriveInput, Fields, Ident, Variant, ext::IdentExt};
 
 use crate::{
-    attrs::{FieldAttrs, RenameRule, SerdeAttrs, ValidateAttrs},
+    attrs::{FieldAttrs, RenameRule, SerdeAttrs, ValidateAttrs, VariantAttrs},
     derive_schema::{
         FieldContext, build_field_expr, cached_schema_impl, declare_condition_fields,
         loader_registration, resolve_field_key,
@@ -145,7 +146,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             ));
         }
 
-        let variant_attr = FieldAttrs::from_variant_attrs(&variant.attrs, false)?;
+        let variant_attr = VariantAttrs::from_attrs(&variant.attrs, false)?;
         let label = variant_attr
             .label
             .unwrap_or_else(|| variant.ident.unraw().to_string());
@@ -215,7 +216,7 @@ fn classify_tagging(serde: &SerdeAttrs, ty_name: &Ident) -> syn::Result<TokenStr
 /// `#[serde(rename = "..")]` wins, else the container's `#[serde(rename_all)]`
 /// applied to the variant via serde's variant algorithm, else the variant ident
 /// **verbatim** (serde's real default for enum variants).
-fn resolve_variant_key(
+pub(crate) fn resolve_variant_key(
     variant_name: &Ident,
     serde: &SerdeAttrs,
     container_rename_all: Option<RenameRule>,
@@ -273,6 +274,13 @@ fn build_variant_call(
                             #crate_path::Property::file(#crate_path::FieldKey::new(#wire_key)?)
                                 .required()
                                 .into_property()
+                        } else if let ::core::option::Option::Some(__choices) =
+                            <#payload_ty as #crate_path::HasSchema>::CHOICES
+                        {
+                            #crate_path::Property::select(#crate_path::FieldKey::new(#wire_key)?)
+                                .extend_options(__choices())
+                                .required()
+                                .into_property()
                         } else {
                             let __nebula_payload_schema = <#payload_ty as #crate_path::HasSchema>::schema()?;
                             __nebula_payload_schema.ensure_current_semantics()?;
@@ -313,7 +321,7 @@ fn build_variant_call(
                 }
                 field_serde.ensure_supported()?;
                 let field_attr = FieldAttrs::from_attrs(&field.attrs)?;
-                if field_attr.skip || field_serde.skip {
+                if field_serde.skip {
                     crate::attrs::check_skipped_attributes(&field.attrs)?;
                     continue;
                 }

@@ -314,19 +314,19 @@ impl ResiliencePolicy {
 #[non_exhaustive]
 pub struct RateLimitSettings {
     /// Requests permitted per `period_ms`; at least 1.
-    #[field(label = "Requests", description = "Permitted per period; at least 1")]
+    #[property(display(label = "Requests", description = "Permitted per period; at least 1"))]
     pub requests: u32,
     /// Window the requests are spread over, in milliseconds; positive.
-    #[field(
+    #[property(display(
         label = "Period (ms)",
         description = "Window the requests are spread over"
-    )]
+    ))]
     pub period_ms: u64,
     /// Requests allowed back to back after an idle spell; defaults to 1.
-    #[field(
+    #[property(display(
         label = "Burst",
         description = "Back-to-back requests after idling; default 1"
-    )]
+    ))]
     pub burst: Option<u32>,
 }
 
@@ -388,10 +388,10 @@ pub struct ResilienceOverride {
 #[non_exhaustive]
 pub struct KeyedOverride {
     /// The dimension the resource declares, e.g. `chat_id`.
-    #[field(
+    #[property(display(
         label = "Dimension",
         description = "Declared by the resource, e.g. chat_id"
-    )]
+    ))]
     pub dimension: String,
     /// The limit per value of that dimension.
     pub rate: RateLimitSettings,

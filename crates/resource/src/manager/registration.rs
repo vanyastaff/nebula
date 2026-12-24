@@ -659,7 +659,7 @@ impl Manager {
     /// # Errors
     ///
     /// - [`Error::permanent`] when the JSON is not a field tree, fails the
-    ///   `R::Config` schema (missing/invalid declared fields, `#[validate]`
+    ///   `R::Config` schema (missing/invalid declared fields, `validate(..)`
     ///   rules), or fails to deserialize into `R::Config`.
     /// - [`Error::permanent`] when the config carries a top-level field the
     ///   `R::Config` schema does not declare (closed-set guard):

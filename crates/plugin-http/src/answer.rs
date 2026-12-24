@@ -36,7 +36,7 @@ pub struct Answer {
     #[property(display(label = "Body"))]
     pub body: Value,
     /// How to read `body`.
-    #[field(label = "Body format", enum_select)]
+    #[property(display(label = "Body format"))]
     pub body_format: BodyFormat,
 }
 

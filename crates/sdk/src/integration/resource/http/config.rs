@@ -32,39 +32,38 @@ const DEFAULT_API_KEY_HEADER: HeaderName = HeaderName::from_static("x-api-key");
 #[non_exhaustive]
 pub struct HttpConfig {
     /// Origin plus optional mount prefix every request path is appended to.
-    #[field(label = "Base URL")]
+    #[property(display(label = "Base URL"))]
     pub base_url: String,
     /// Time allowed to establish a connection, TLS included, in milliseconds.
-    #[field(label = "Connect timeout (ms)", default = 5000)]
+    #[property(display(label = "Connect timeout (ms)"), input(default = 5000))]
     #[serde(default = "default_connect_timeout_ms")]
     pub connect_timeout_ms: u64,
     /// Time allowed for one buffered request, response body included, in
     /// milliseconds. The unit's deadline may shorten it.
-    #[field(label = "Request timeout (ms)", default = 30000)]
+    #[property(display(label = "Request timeout (ms)"), input(default = 30000))]
     #[serde(default = "default_request_timeout_ms")]
     pub request_timeout_ms: u64,
     /// Longest silence allowed between two reads of a response, in
     /// milliseconds; it bounds a stalled stream.
-    #[field(label = "Read idle timeout (ms)", default = 30000)]
+    #[property(display(label = "Read idle timeout (ms)"), input(default = 30000))]
     #[serde(default = "default_read_idle_timeout_ms")]
     pub read_idle_timeout_ms: u64,
     /// Largest buffered response body, in bytes.
-    #[field(label = "Max response bytes", default = 1048576)]
+    #[property(display(label = "Max response bytes"), input(default = 1048576))]
     #[serde(default = "default_max_response_bytes")]
     pub max_response_bytes: u64,
     /// Largest streamed response body, in bytes.
-    #[field(label = "Max stream bytes", default = 67108864)]
+    #[property(display(label = "Max stream bytes"), input(default = 67108864))]
     #[serde(default = "default_max_stream_bytes")]
     pub max_stream_bytes: u64,
     /// PEM certificates trusted in addition to the platform's roots, for a
     /// private certificate authority.
-    #[field(label = "Extra root certificates (PEM)")]
-    #[property(input(default = []))]
+    #[property(display(label = "Extra root certificates (PEM)"), input(default = []))]
     #[serde(default = "Vec::new")]
     pub extra_root_certificates_pem: Vec<String>,
     /// `User-Agent` sent with every request; the HTTP client's own when
     /// absent.
-    #[field(label = "User agent")]
+    #[property(display(label = "User agent"))]
     pub user_agent: Option<String>,
 }
 

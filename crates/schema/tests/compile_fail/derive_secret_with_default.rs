@@ -3,7 +3,7 @@ use nebula_schema::Schema;
 #[derive(Schema)]
 #[allow(dead_code)]
 struct Bad {
-    #[field(secret, default = "hardcoded-secret")]
+    #[property(input(secret, default = "hardcoded-secret"))]
     api_key: String,
 }
 

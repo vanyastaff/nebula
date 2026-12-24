@@ -109,8 +109,7 @@ identity_state!(TestScheme, "test_lifecycle_state", 1);
 #[derive(Schema, Deserialize)]
 struct TestProps {
     /// Initial secret token.
-    #[field(secret, label = "Token")]
-    #[validate(required)]
+    #[property(display(label = "Token"), input(secret))]
     token: SecretString,
 }
 

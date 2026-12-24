@@ -1,5 +1,5 @@
-error: duplicate property setting `input(required)`
- --> tests/compile_fail/property_mixed_required.rs:3:10
+error: duplicate `input(...)` section in `#[property]`
+ --> tests/compile_fail/property_repeated_section.rs:3:10
   |
 3 | #[derive(Schema)]
   |          ^^^^^^

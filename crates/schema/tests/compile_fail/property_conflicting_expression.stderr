@@ -1,7 +1,5 @@
-error: `input(expressions)` conflicts with a legacy expression-mode setting
- --> tests/compile_fail/property_conflicting_expression.rs:3:10
+error: duplicate property setting `expressions`
+ --> tests/compile_fail/property_conflicting_expression.rs:5:47
   |
-3 | #[derive(Schema)]
-  |          ^^^^^^
-  |
-  = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+5 |     #[property(input(expressions = forbidden, expressions = allowed))]
+  |                                               ^^^^^^^^^^^

@@ -4841,7 +4841,6 @@ dependencies = [
 name = "nebula-schema-macros"
 version = "0.40.0"
 dependencies = [
- "heck",
  "nebula-macro-support",
  "proc-macro2",
  "quote",

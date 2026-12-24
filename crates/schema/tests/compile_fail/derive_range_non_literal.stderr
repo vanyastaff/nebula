@@ -1,8 +1,8 @@
-error: #[validate(range(..))]: bounds must be integer literals
- --> tests/compile_fail/derive_range_non_literal.rs:8:22
+error: expected an integer literal
+ --> tests/compile_fail/derive_range_non_literal.rs:8:31
   |
-8 |     #[validate(range("low".."high"))]
-  |                      ^^^^^
+8 |     #[property(validate(range("low".."high")))]
+  |                               ^^^^^
 
 error[E0599]: no associated function or constant named `schema` found for struct `Bad` in the current scope
   --> tests/compile_fail/derive_range_non_literal.rs:13:18

@@ -3,7 +3,7 @@ use nebula_schema::Schema;
 #[derive(Schema)]
 #[allow(dead_code)]
 struct Bad {
-    #[validate(length(min = 100, max = 50))]
+    #[property(validate(length(min = 100, max = 50)))]
     name: String,
 }
 

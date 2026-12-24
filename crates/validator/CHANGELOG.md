@@ -67,6 +67,8 @@ format, and the `Rule` wire encoding — are catalogued in
 
 ### Fixed
 
+- **`#[derive(Validator)]` compiles in a module that does not import `Validate`.** The
+  generated `SelfValidating::check` called the method by name.
 - **`named_field` corrupted nested field paths.** Composing a parent name over an inner
   validator that had already recorded a path produced `/profile/~1email` — the two halves
   were joined with a dot and then RFC 6901-escaped, so the separator became part of the key

@@ -36,38 +36,40 @@ const DEFAULT_USER_AGENT: &str = "nebula";
 pub struct ApiConfig {
     /// Origin and optional prefix every request path is appended to: `https`,
     /// or `http` for a loopback host.
-    #[field(
+    #[property(display(
         label = "Base URL",
         placeholder = "https://api.example.com/v1",
         description = "Address of the API. Requests are sent below it and nowhere else."
-    )]
+    ))]
     pub base_url: String,
     /// Header an API key is sent in; `X-API-Key` when absent.
-    #[field(
-        label = "API key header",
-        default = "X-API-Key",
-        description = "Used when an API key is bound."
+    #[property(
+        display(
+            label = "API key header",
+            description = "Used when an API key is bound."
+        ),
+        input(default = "X-API-Key")
     )]
     pub api_key_header: Option<String>,
     /// Time allowed for one request, its answer included, in milliseconds;
     /// 30 seconds when absent.
-    #[field(label = "Request timeout (ms)", default = 30000)]
+    #[property(display(label = "Request timeout (ms)"), input(default = 30000))]
     pub request_timeout_ms: Option<u64>,
     /// Time allowed to establish a connection, TLS included, in milliseconds;
     /// 5 seconds when absent.
-    #[field(label = "Connect timeout (ms)", default = 5000)]
+    #[property(display(label = "Connect timeout (ms)"), input(default = 5000))]
     pub connect_timeout_ms: Option<u64>,
     /// Largest response body, in bytes; 1 MiB when absent.
-    #[field(label = "Max response bytes", default = 1048576)]
+    #[property(display(label = "Max response bytes"), input(default = 1048576))]
     pub max_response_bytes: Option<u64>,
     /// `User-Agent` of every request; `nebula` when absent.
-    #[field(label = "User agent", default = "nebula")]
+    #[property(display(label = "User agent"), input(default = "nebula"))]
     pub user_agent: Option<String>,
     /// PEM certificates trusted in addition to the platform's roots.
-    #[field(
+    #[property(display(
         label = "Extra root certificates (PEM)",
         description = "For an API behind a private certificate authority."
-    )]
+    ))]
     pub extra_root_certificates_pem: Option<Vec<String>>,
 }
 

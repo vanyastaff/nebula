@@ -71,20 +71,25 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 /// `#[serde(tag = "..", content = "..")]`); internally-tagged and untagged enums,
 /// and tuple variants with more than one field, are rejected. An enum used as a
 /// struct field becomes a mode field and must be tagged with
-/// `#[serde(tag = "mode", content = "value")]`. (For a choice without payloads,
-/// `#[field(enum_select)]` + `#[derive(EnumSelect)]` gives a select instead.)
+/// `#[serde(tag = "mode", content = "value")]`. (A choice without payloads derives
+/// `EnumSelect` instead.)
 ///
 /// Supported attributes:
-/// - `#[property(...)]` — structured Phase-5 property sections:
-///   `display(...)`, `input(...)`, `validate(...)` and
-///   `options(source = Type, depends_on(field, ..))`, where `Type` implements
-///   `OptionSource`, or `fields(source = Type, depends_on(field, ..))` for a map
-///   whose fields come from a `FieldSource`. `display(visible_when(C))`
-///   and `input(required_when(C))` take a condition over the record's own
-///   fields, for example `eq(field(mode), "custom")` or `condition(name)`.
-/// - `#[field(...)]` — label/description/placeholder/default/hint/secret/
-///   multiline/no_expression/expression_required/enum_select/skip/group.
-/// - `#[validate(...)]` — required/length(min,max)/range(min..=max)/ pattern/url/email.
+/// - `#[property(...)]` — the only attribute of a field:
+///   - `display(label, description, placeholder, hint, group, widget, hidden,
+///     visible_when(C))`;
+///   - `input(required, required_when(C), secret, default = literal,
+///     expressions = allowed | forbidden | required)`;
+///   - `validate(non_empty, length(..), range(..), pattern, url, email,
+///     format, items(..), unique, unique_by(..), each(..), file(..), max_bytes)`;
+///   - `options(source = Type, depends_on(field, ..))`, where `Type` implements
+///     `OptionSource`, or `fields(source = Type, depends_on(field, ..))` for a map
+///     whose fields come from a `FieldSource`.
+///
+///   `C` is a condition over the record's own fields, for example
+///   `eq(field(mode), "custom")` or `condition(name)`.
+/// - A field whose type derives `EnumSelect` is a select, and a `Vec` of that type
+///   is a select with several answers; neither needs an attribute.
 /// - `#[schema(...)]` — struct-level options: `reserved("a", "b")` → keys that may not be used by any field (reusing a removed field's key would
 ///   misread older documents), rejected at expansion if a field's resolved key or
 ///   a `#[serde(alias = ..)]` collides.
@@ -97,18 +102,22 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 ///   `default = "f"` needs the same literal in `input(default = ..)`, and `schema()`
 ///   reports `derive.default_mismatch` when they differ. An option that changes the
 ///   shape on the wire, such as `flatten` or `with`, is rejected.
-#[proc_macro_derive(Schema, attributes(property, field, validate, schema, serde))]
+#[proc_macro_derive(Schema, attributes(property, schema, serde))]
 pub fn derive_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let tokens = derive_schema::expand(input).unwrap_or_else(|error| error.to_compile_error());
     nebula_macro_support::paths::resolve_generated_crate_paths(tokens).into()
 }
 
-/// Derive `HasSelectOptions` (from `nebula-schema`) for a unit-only enum.
-/// Variant names become catalog values following serde (`rename` / `rename_all`,
-/// else `snake_case`); `#[serde(skip)]` drops a variant. Use
-/// `#[field(label = "...")]` to override the display label.
-#[proc_macro_derive(EnumSelect, attributes(property, field))]
+/// Derive `HasSelectOptions` and `HasSchema` (from `nebula-schema`) for an enum
+/// whose variants have no payload.
+///
+/// A field of this type is a select, and a `Vec` of it a select with several
+/// answers. The value of an option is what serde writes for the variant (`rename`
+/// / `rename_all`, else the variant's name); `#[serde(skip)]` drops a variant.
+/// `#[property(display(label = "...", description = "..."))]` on a variant says
+/// how it is shown.
+#[proc_macro_derive(EnumSelect, attributes(property, serde))]
 pub fn derive_enum_select(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let tokens = derive_enum::expand(input).unwrap_or_else(|error| error.to_compile_error());

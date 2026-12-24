@@ -911,7 +911,7 @@ fn six() -> u32 {
 
 #[derive(nebula_schema::Schema, serde::Deserialize)]
 struct MismatchedDefault {
-    #[field(default = 7)]
+    #[property(input(default = 7))]
     #[serde(default = "six")]
     value: u32,
 }

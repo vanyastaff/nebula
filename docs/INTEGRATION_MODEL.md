@@ -130,10 +130,8 @@ does not change compiler epochs, durable hashes, or historical frozen plan bytes
 specifies the revised target contract for separate value and slot grammars with
 explicit associated data types.
 
-**Current implementation:** schema value derives accept structured
-`#[property(display(...), input(...), validate(...))]` and still accept the
-existing `#[field(...)]` / `#[validate(...)]` helpers for in-workspace
-declarations. Integration fields use `#[credential(...)]` / `#[resource(...)]`
+**Current implementation:** `#[property(display(...), input(...), validate(...))]`
+is the only attribute that schema derives read on a value field. Integration fields use `#[credential(...)]` / `#[resource(...)]`
 for slots. The schema-free authoring/admission lifecycle above already exists.
 Fresh schemas carry policy v2: presentation visibility never suppresses value
 requirements. Historical schemas retain their original wire representation but
@@ -376,7 +374,7 @@ flowchart TB
 
 **Dashed edges:** storage materializes data for a new validation pass; credential runtime hands stored state to its encryption and persistence boundary. These are explicit data/authority crossings, not implicit serialization of schema proof tokens.
 
-**Secret custody:** declared string secrets become `ValueTree::Secret` before `ValidValues` is returned, including aliases and nested fields. Predicate and loader contexts exclude protected material. Debug and diagnostic JSON redact secrets; authored wire serialization rejects secret-bearing trees instead of writing redaction markers as restorable values. Ordinary typed extraction refuses secrets. A typed `#[field(secret)]` destination must implement the explicit owned-and-zeroizing `SecretInput` marker. `into_typed_exposing_secrets` feeds protected leaves directly to the target deserializer without first materializing plaintext in an ordinary `serde_json::Value`; `get_secret`/`expose` and `SecretWire` remain explicit trusted disclosure operations. Credential preparation checks the normalized values against `C::Config` without an expression engine; it never validates one copy and resolves a newly ingested, unnormalized copy.
+**Secret custody:** declared string secrets become `ValueTree::Secret` before `ValidValues` is returned, including aliases and nested fields. Predicate and loader contexts exclude protected material. Debug and diagnostic JSON redact secrets; authored wire serialization rejects secret-bearing trees instead of writing redaction markers as restorable values. Ordinary typed extraction refuses secrets. A typed `input(secret)` destination must implement the explicit owned-and-zeroizing `SecretInput` marker. `into_typed_exposing_secrets` feeds protected leaves directly to the target deserializer without first materializing plaintext in an ordinary `serde_json::Value`; `get_secret`/`expose` and `SecretWire` remain explicit trusted disclosure operations. Credential preparation checks the normalized values against `C::Config` without an expression engine; it never validates one copy and resolves a newly ingested, unnormalized copy.
 
 **Where `S` lives:** today the **shape** of `ValidSchema` comes from **author-time Rust** in integration/plugin crates (and registry wiring), not from the snapshot store. Persisted artifacts are **config values and history** (`SNAP`), not the Rust type graph. If product ever versions **schema definitions as data**, the diagram can gain an optional `SNAP -.-> S` edge; until then, keeping `S` only under **author** avoids visual clutter.
 

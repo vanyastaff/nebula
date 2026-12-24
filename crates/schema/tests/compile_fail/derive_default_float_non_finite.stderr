@@ -1,4 +1,4 @@
-error: #[field(default = ..)]: float default must be finite (NaN / infinity are not valid JSON numbers)
+error: `input(default = ..)`: a float default must be finite (NaN / infinity are not valid JSON numbers)
   --> tests/compile_fail/derive_default_float_non_finite.rs:10:5
    |
 10 |     ratio: f64,

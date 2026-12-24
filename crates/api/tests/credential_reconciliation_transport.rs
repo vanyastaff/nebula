@@ -161,8 +161,7 @@ identity_state!(ProbeScheme, "reconcile_probe_state", 1);
 #[derive(Schema, Deserialize)]
 struct ProbeProps {
     /// Initial secret token.
-    #[field(secret, label = "Token")]
-    #[validate(required)]
+    #[property(display(label = "Token"), input(secret))]
     token: SecretString,
 }
 

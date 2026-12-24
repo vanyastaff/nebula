@@ -70,7 +70,6 @@ fn rejects_unknown_duplicate_conflicting_and_malformed_arguments() {
     }
     for helper in [
         "property(input(required))",
-        "field(label = \"x\")",
         "validate(required)",
         "credential",
         "resource",

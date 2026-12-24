@@ -3,7 +3,7 @@ use nebula_schema::Schema;
 #[derive(Schema)]
 #[allow(dead_code)]
 struct Bad {
-    #[validate(range(100..=50))]
+    #[property(validate(range(100..=50)))]
     count: u32,
 }
 
