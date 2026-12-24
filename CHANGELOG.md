@@ -465,6 +465,31 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A credential can be limited to some hosts.** Whoever could edit a workspace
+  could bind any credential of it to a resource that points at a host of their
+  own, and collect the secret there.
+  `PUT /orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts` now sets a list such
+  as `["api.example.com", "*.example.org"]`. A resource that would send the
+  credential elsewhere does not start, and a running one stops and says so in
+  `.../resources/{res}/status/failures`.
+  - An editor can set the first list and shorten it. Only a workspace
+    administrator can lengthen or drop it, and a token needs the new scope
+    `credentials:hosts` for that. An update, a new login and a renewal of the
+    credential keep the list.
+  - `http.api` and every resource on the SDK's `HttpConfig` name the host of their
+    base URL. The author of another resource implements
+    `ResourceConfig::credential_hosts` or writes
+    `#[config(credential_hosts = my_hosts)]`. A resource that does not, and an
+    action with a credential slot of its own, refuse a credential that has a list
+    and work as before with one that has none. So do the option and field sources
+    of a form (`WithCredential`): `.../options` and `.../fields` answer 400 with
+    the code `credential.limited`.
+  - The list does not cover the requests of the credential type itself, such as
+    the renewal of a token.
+  - Update every server and worker before you set the first list. An older build
+    cannot read a credential that has one; its other credentials are not touched.
+    No migration is needed.
+
 - **A failed resource says why.**
   `GET /orgs/{org}/workspaces/{ws}/resources/{res}/status/failures` answers with
   what has to happen before the resource can serve again: `credential_missing`,

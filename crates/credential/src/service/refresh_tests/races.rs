@@ -16,7 +16,8 @@ use super::fixtures::{
 use super::store::{Race, ScriptedStore};
 use crate::runtime::refresh::{ReauthWrite, persist_reauth_required, write_refreshed};
 use crate::{
-    Component, CredentialServiceError, OAuth2Credential, OAuth2State, ReauthReason, SecretString,
+    AllowedHosts, Component, CredentialServiceError, OAuth2Credential, OAuth2State, ReauthReason,
+    SecretString,
 };
 
 #[tokio::test]
@@ -169,7 +170,7 @@ async fn a_rename_racing_the_write_back_keeps_the_rotated_token() {
 /// it still has; a revoke stops it at once.
 #[tokio::test]
 async fn refresh_write_back_bounds_display_churn_and_stops_at_a_tombstone() {
-    let rebuild = |base: &StoredLiveCredential| {
+    let rebuild = |base: &StoredLiveCredential, _: Option<&AllowedHosts>| {
         CredentialReplacement::new(
             base.version(),
             base.name().map(str::to_owned),

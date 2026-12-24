@@ -12,13 +12,13 @@ use serde_json::Value;
 
 use super::acquisition_intent::AcquisitionIntent;
 use super::head::CredentialHead;
-use super::ops::{AcquisitionCompletionEvidence, ResolvedState};
+use super::ops::{AcquisitionCompletionEvidence, ResolvedState, StoredState};
 use crate::contract::registry::RegisteredCredential;
 use crate::resolve::UserInput;
 use crate::{
-    AccountName, CredentialContext, CredentialDisplay, CredentialId, CredentialMaterialTransition,
-    CredentialReplacement, LAST_VALIDATED_AT_METADATA_KEY, PendingToken, StoredCredentialHead,
-    TestResult,
+    AccountName, AllowedHosts, CredentialContext, CredentialDisplay, CredentialId,
+    CredentialMaterialTransition, CredentialReplacement, LAST_VALIDATED_AT_METADATA_KEY,
+    PendingToken, StoredCredentialHead, TestResult,
 };
 use nebula_storage_port::{CredentialPersistenceError, CredentialReplacementFence};
 
@@ -39,7 +39,13 @@ async fn ask_account(
     ctx: &CredentialContext,
 ) -> Option<AccountName> {
     let test = registered.test().ok()?;
-    match tokio::time::timeout(ACCOUNT_TIMEOUT, test(resolved.into(), ctx)).await {
+    let data = resolved.data.limited_to(None);
+    let state = StoredState {
+        data: &data,
+        kind: &resolved.state_kind,
+        version: resolved.state_version,
+    };
+    match tokio::time::timeout(ACCOUNT_TIMEOUT, test(state, ctx)).await {
         Ok(Ok(TestResult::Success { account })) => account,
         Ok(Ok(TestResult::Failed { .. }) | Err(_)) | Err(_) => {
             tracing::warn!(
@@ -85,7 +91,7 @@ impl CredentialService {
         let outcome = registered
             .acquire(props, &ctx, &self.pending, intent.clone())
             .await?;
-        self.finish_acquire(scope, registered, &ctx, outcome, &intent)
+        self.finish_acquire(scope, registered, &ctx, outcome, &intent, None)
             .await
     }
 
@@ -104,6 +110,7 @@ impl CredentialService {
         let registered = self.registered(key)?;
         // Material that needs no user is replaced with an update.
         registered.interactive()?;
+        let hosts = self.hosts(scope, &credential_id.to_string()).await?.hosts;
         let intent = AcquisitionIntent::ReauthorizeExisting {
             credential_id: credential_id.to_string(),
             observed_version: existing.version().get() as u64,
@@ -114,7 +121,7 @@ impl CredentialService {
         let outcome = registered
             .acquire(props, &ctx, &self.pending, intent.clone())
             .await?;
-        self.finish_acquire(scope, registered, &ctx, outcome, &intent)
+        self.finish_acquire(scope, registered, &ctx, outcome, &intent, hosts)
             .await
     }
 
@@ -158,8 +165,16 @@ impl CredentialService {
         let interactive = registered.interactive()?;
         let ctx = self.owner_context(scope);
         let intent = (interactive.pending_intent)(&token, &ctx, &self.pending).await?;
-        self.validate_acquisition_intent(scope, credential_key, &intent)
-            .await?;
+        let hosts = match self
+            .validate_acquisition_intent(scope, credential_key, &intent)
+            .await?
+        {
+            Some(existing) => {
+                let id = existing.credential_id().to_string();
+                self.hosts(scope, &id).await?.hosts
+            },
+            None => None,
+        };
         let outcome = (interactive.resume)(
             &token,
             &user_input,
@@ -168,13 +183,18 @@ impl CredentialService {
             intent.expectation(),
         )
         .await?;
-        self.finish_acquire(scope, registered, &ctx, outcome, &intent)
+        self.finish_acquire(scope, registered, &ctx, outcome, &intent, hosts)
             .await
     }
 
     /// Map an [`AcquireOutcome`](super::ops::AcquireOutcome) into the public [`Acquisition`]:
     /// `Complete` is persisted (shared create path); `Pending`/`Retry`
     /// surface the token + interaction without persisting.
+    ///
+    /// `hosts` is the list of the credential that logs in again. It is read
+    /// before the provider is asked, so that a login is not lost to a list that
+    /// cannot be read. The fence of the intent refuses the write if the list
+    /// has changed since.
     async fn finish_acquire(
         &self,
         scope: &TenantScope,
@@ -182,6 +202,7 @@ impl CredentialService {
         ctx: &CredentialContext,
         outcome: super::ops::AcquireOutcome,
         intent: &AcquisitionIntent,
+        hosts: Option<AllowedHosts>,
     ) -> Result<Acquisition, CredentialServiceError> {
         let credential_key = registered.definition.base().key().as_str();
         match outcome {
@@ -192,7 +213,13 @@ impl CredentialService {
                 let evidence = resolved.completion_evidence;
                 if matches!(intent, AcquisitionIntent::ReauthorizeExisting { .. }) {
                     let head = self
-                        .replace_reauthorized(scope, credential_key, intent, resolved)
+                        .replace_reauthorized(
+                            scope,
+                            credential_key,
+                            intent,
+                            resolved,
+                            hosts.as_ref(),
+                        )
                         .await
                         .map_err(|error| map_acquisition_finalization_error(evidence, error))?;
                     return Ok(Acquisition::Complete { head });
@@ -278,6 +305,7 @@ impl CredentialService {
         key: &str,
         intent: &AcquisitionIntent,
         resolved: ResolvedState,
+        hosts: Option<&AllowedHosts>,
     ) -> Result<CredentialHead, CredentialServiceError> {
         let existing = self
             .validate_acquisition_intent(scope, key, intent)
@@ -288,6 +316,7 @@ impl CredentialService {
                     "credential.acquisition_intent_mismatch",
                 )
             })?;
+        let id = existing.credential_id();
         let display = Self::display_from_metadata(existing.metadata());
         let mut metadata = existing.metadata().clone();
         let now = chrono::Utc::now();
@@ -303,7 +332,7 @@ impl CredentialService {
             metadata,
             CredentialMaterialTransition::advance(crate::MaterialUpdate::Replace(
                 crate::CredentialMaterial::new(
-                    resolved.data.to_vec().into(),
+                    resolved.data.limited_to(hosts).into(),
                     resolved.state_kind,
                     resolved.state_version,
                     resolved.expires_at,
@@ -314,7 +343,6 @@ impl CredentialService {
             existing.material_epoch(),
             key.to_owned(),
         ));
-        let id = existing.credential_id();
         let commit = self
             .store
             .replace(&scope.selector(id), replacement)

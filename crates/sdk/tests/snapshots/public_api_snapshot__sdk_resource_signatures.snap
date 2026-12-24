@@ -92,6 +92,7 @@ pub enum CredentialUnavailableReason {
     CheckUnavailable,
     Absent,
     Refused,
+    HostNotAllowed,
 }
 impl CredentialUnavailableReason {
     pub fn retry_after(self) -> Duration;
@@ -690,6 +691,7 @@ impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self;
     pub fn kind(&self) -> &ErrorKind;
     pub fn detail(&self) -> Option<&'static str>;
+    pub fn credential_slot(&self) -> Option<&str>;
     pub fn resource_key(&self) -> Option<&ResourceKey>;
     pub fn is_retryable(&self) -> bool;
     pub fn retry_after(&self) -> Option<Duration>;

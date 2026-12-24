@@ -92,6 +92,21 @@ macro_rules! impl_fake_handle {
                 unreachable!("this fixture does not install projections")
             }
 
+            fn check_credential_hosts(
+                &self,
+                _slot: &str,
+                _credential: &nebula_credential::CredentialGuardMetadata,
+            ) -> Result<(), crate::Error> {
+                unreachable!("registry lookup fake never installs credential slots")
+            }
+
+            fn credential_refused_for_host(
+                &self,
+                _slot: &str,
+            ) -> Option<crate::runtime::admission::UseMark> {
+                None
+            }
+
             fn install_credential_slot(
                 &self,
                 _slot: &str,

@@ -82,7 +82,7 @@ impl TenantContext {
             //
             // Only permissions with no workspace mapping reach this branch, so
             // the workspace-scoped credential permissions listed below are
-            // dead here: `required_workspace_role` maps all four of them
+            // dead here: `required_workspace_role` maps all five of them
             // (`permission.rs`), and the branch above answers every mapped
             // permission before the org check. An org
             // admin reaches them through the workspace gate instead, because
@@ -110,6 +110,7 @@ impl TenantContext {
                 | Permission::CredentialWrite
                 | Permission::CredentialDelete
                 | Permission::CredentialReconcile
+                | Permission::CredentialHosts
                 | Permission::ResourceRead
                 | Permission::ResourceWrite
                 | Permission::ResourceDelete

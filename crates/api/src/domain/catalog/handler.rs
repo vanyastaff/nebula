@@ -631,6 +631,12 @@ fn source_error(error: FormSourceError) -> ApiError {
             binding_error(&slot, "credential.required", "Choose a credential first")
         },
         FormSourceError::Credential { slot, reason } => credential_error(&slot, &reason),
+        FormSourceError::LimitedCredential { slot } => binding_error(
+            &slot,
+            "credential.limited",
+            "The credential may only be sent to the hosts on its list, and this field does not say \
+             where it sends it",
+        ),
         FormSourceError::NoCredentialStore => {
             ApiError::ServiceUnavailable("Credential service not configured".into())
         },

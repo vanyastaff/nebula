@@ -237,6 +237,36 @@ struct UrlCfg {
     url: String,
 }
 
+fn hosts_of_cfg(cfg: &HostsCfg, slot: &str) -> Option<Vec<String>> {
+    (slot == "api").then(|| vec![cfg.host.clone()])
+}
+
+#[derive(ResourceConfig, nebula_schema::Schema, Clone)]
+#[config(credential_hosts = hosts_of_cfg, schema = external)]
+struct HostsCfg {
+    host: String,
+}
+
+#[test]
+fn credential_hosts_hook_answers_for_each_slot() {
+    let cfg = HostsCfg {
+        host: "api.example.com".to_owned(),
+    };
+    assert_eq!(
+        cfg.credential_hosts("api"),
+        Some(vec!["api.example.com".to_owned()])
+    );
+    assert_eq!(cfg.credential_hosts("proxy"), None);
+}
+
+#[test]
+fn a_config_without_the_hook_does_not_say_where_credentials_go() {
+    let cfg = UrlCfg {
+        url: "https://api.example.com".to_owned(),
+    };
+    assert_eq!(cfg.credential_hosts("api"), None);
+}
+
 #[test]
 fn validate_hook_returns_ok_for_valid_config() {
     let cfg = UrlCfg {

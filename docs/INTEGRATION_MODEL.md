@@ -472,6 +472,15 @@ swapped. Nothing is marked, and the call fails like any other rejection, when a 
 help: the type or this credential has none, the user has to log in again, or the material is less
 than five minutes old.
 
+**Where a credential may be sent:** the owner of a credential can list the hosts it may be sent to, so
+that somebody who may edit a workspace cannot collect its secret with a resource that points at a host
+of their own. An editor can shorten the list and only a workspace administrator can lengthen or drop
+it. A resource says where it sends the credential of a slot with `ResourceConfig::credential_hosts`
+(the SDK's `HttpConfig` answers with the host of its base URL) and does not start, or stops, when that
+host is not on the list. What does not say where it sends a credential gets none that has a list; that
+includes the credential slots of an action and the option and field sources of a form. The list is a
+rule of the platform for its own integrations, not a sandbox around a plugin.
+
 **Rotation/refresh failure contract:** an integration receives projected auth material, never claim
 tokens or storage mutation authority. Refresh/revoke is single-flight in-process and across
 replicas. The durable claim is marked `RefreshInFlight` before provider egress; caller

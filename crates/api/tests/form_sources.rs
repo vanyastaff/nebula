@@ -19,8 +19,8 @@ use common::{
 };
 use nebula_api::{ApiConfig, build_app, ports::credential_command::test_controller_from_service};
 use nebula_credential::{
-    CredentialActor, CredentialCommand, CredentialCommandResult, CredentialDisplay, CredentialId,
-    CredentialService,
+    AllowedHosts, CredentialActor, CredentialCommand, CredentialCommandResult, CredentialDisplay,
+    CredentialId, CredentialService,
 };
 use nebula_engine::FormSources;
 use nebula_storage_port::Scope;
@@ -211,6 +211,22 @@ async fn store_key(service: &Arc<CredentialService>, scope: Scope, key: &str) ->
     head.id
 }
 
+/// Gives the credential `id` a list with the one host `host`.
+async fn limit_to(service: &Arc<CredentialService>, id: &str, host: &str) {
+    test_controller_from_service(Arc::clone(service))
+        .execute(
+            &CredentialActor::user(nebula_core::UserId::new()),
+            &Scope::new(TEST_WS, TEST_ORG),
+            CredentialCommand::LimitHosts {
+                credential_id: id.parse().expect("a credential id"),
+                hosts: AllowedHosts::parse([host]).expect("a list of hosts"),
+                expected_version: None,
+            },
+        )
+        .await
+        .expect("the credential is limited");
+}
+
 /// The form names the credential by its id. The key stays on the server.
 #[tokio::test]
 async fn options_are_listed_with_the_credential_of_the_form() {
@@ -225,6 +241,8 @@ async fn options_are_listed_with_the_credential_of_the_form() {
         "sk-live-rival",
     )
     .await;
+    let limited = store_key(&service, Scope::new(TEST_WS, TEST_ORG), "sk-live-limited").await;
+    limit_to(&service, &limited, "api.example.com").await;
     let sources = FormSources::default().with_credentials(service);
     let people = |credential: Option<&str>| {
         let bindings = credential.map(|id| ("account".to_owned(), json!(id)));
@@ -245,6 +263,7 @@ async fn options_are_listed_with_the_credential_of_the_form() {
         (Some("not an id"), "credential.not_found"),
         (Some(unknown.as_str()), "credential.not_found"),
         (Some(foreign.as_str()), "credential.not_found"),
+        (Some(limited.as_str()), "credential.limited"),
     ] {
         let response = ask_with(sources.clone(), path, &people(credential)).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{credential:?}");

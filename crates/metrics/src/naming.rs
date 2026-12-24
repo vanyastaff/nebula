@@ -921,7 +921,7 @@ pub mod credential_admission_read_outcome {
 }
 
 /// Reason labels for [`NEBULA_RESOURCE_CREDENTIAL_ADMISSION_DENIED_TOTAL`],
-/// one per `CredentialUnavailableReason`. Closed set of seven values.
+/// one per `CredentialUnavailableReason`. Closed set of eight values.
 pub mod credential_admission_denied_reason {
     /// Interactive reauthentication is required.
     pub const REAUTH_REQUIRED: &str = "reauth_required";
@@ -937,6 +937,8 @@ pub mod credential_admission_denied_reason {
     pub const ABSENT: &str = "absent";
     /// The provider refused the credential, and it is being renewed.
     pub const REFUSED: &str = "refused";
+    /// The credential may not be sent to the host of the resource.
+    pub const HOST_NOT_ALLOWED: &str = "host_not_allowed";
 }
 
 /// Counter: provider attempts decided by the resource managed call facade.

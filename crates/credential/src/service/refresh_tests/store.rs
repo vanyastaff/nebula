@@ -10,14 +10,15 @@ use nebula_storage_port::{
     CredentialPersistenceError, CredentialReplacement, CredentialReplacementFence,
     CredentialSelector, CredentialTombstone, RefreshRetryAdmission, RefreshRetryBlock,
     RefreshRetryDelay, RefreshRetryEvidence, RefreshRetryGate, RefreshRetryKind, RefreshRetryPhase,
-    RefreshRetrySnapshot, RefreshRetryTransition, StoredCredential, StoredCredentialHead,
-    StoredCredentialOperationalHead, StoredLiveCredential, StoredTombstonedCredential,
+    RefreshRetrySnapshot, RefreshRetryTransition, SecretBytes, StoredCredential,
+    StoredCredentialHead, StoredCredentialOperationalHead, StoredLiveCredential,
+    StoredTombstonedCredential,
 };
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 
-use super::fixtures::test_owner;
-use crate::CredentialId;
+use super::fixtures::{limited_payload, test_owner};
+use crate::{AllowedHosts, CredentialId};
 
 /// A write by another replica that lands inside the operation under test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,10 @@ pub(super) enum Race {
     GateBeforeFirstWrite,
     /// A revoke just before the first replacement.
     RevokeBeforeFirstWrite,
+    /// A limit to this host just before the first replacement.
+    HostsBeforeFirstWrite(&'static str),
+    /// The same, together with a reauthentication decision.
+    HostsAndReauthBeforeFirstWrite(&'static str),
     /// A rename just before the first replacement.
     RenameBeforeFirstWrite,
     /// A rename just before every replacement.
@@ -99,6 +104,8 @@ impl Race {
                     ..Changes::none(row)
                 },
             )?,
+            Self::HostsBeforeFirstWrite(host) if first => limited(row, host, false)?,
+            Self::HostsAndReauthBeforeFirstWrite(host) if first => limited(row, host, true)?,
             Self::RevokeBeforeFirstWrite if first => tombstone_of(row)?,
             _ => return Ok(None),
         }))
@@ -412,6 +419,10 @@ impl ScriptedStore {
                 current.material_epoch(),
                 current.refresh_retry_gate().cloned(),
             ),
+            CredentialMaterialTransition::Rewrite { .. } => (
+                current.material_epoch().next()?,
+                current.refresh_retry_gate().cloned(),
+            ),
         };
         let (data, state_kind, state_version, expires_at) = match transition.material() {
             Some(material) => (
@@ -517,6 +528,7 @@ struct Changes {
     material_epoch: CredentialMaterialEpoch,
     refresh_retry_gate: Option<RefreshRetryGate>,
     reauth_required: bool,
+    data: SecretBytes,
 }
 
 impl Changes {
@@ -527,8 +539,27 @@ impl Changes {
             material_epoch: current.material_epoch(),
             refresh_retry_gate: current.refresh_retry_gate().cloned(),
             reauth_required: current.reauth_required(),
+            data: current.data().clone(),
         }
     }
+}
+
+/// `current` once somebody said that it may be sent to `host` only.
+fn limited(
+    current: &StoredLiveCredential,
+    host: &str,
+    reauth_required: bool,
+) -> Result<StoredCredential, CredentialPersistenceError> {
+    let hosts = AllowedHosts::parse([host]).expect("the race names a host");
+    rewritten(
+        current,
+        Changes {
+            material_epoch: current.material_epoch().next()?,
+            data: limited_payload(current, &hosts).into(),
+            reauth_required,
+            ..Changes::none(current)
+        },
+    )
 }
 
 /// `current` one version later.
@@ -540,7 +571,7 @@ fn rewritten(
         current.credential_id(),
         changes.name,
         current.credential_key().to_owned(),
-        current.data().clone(),
+        changes.data,
         current.state_kind().to_owned(),
         current.state_version(),
         current.version().next_live()?,

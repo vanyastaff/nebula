@@ -212,89 +212,111 @@ impl ServerCredentialGateway {
         let authentication_binding =
             CredentialAuthenticationBinding::parse(principal.authentication_binding())
                 .map_err(|_| CredentialGatewayError::Internal)?;
-        let command =
-            match command {
-                CredentialGatewayCommand::Create(request) => CredentialCommand::Create {
-                    credential_key: Self::credential_key(&request.credential_key)?,
-                    properties: request.data,
-                    display: CredentialDisplay {
-                        display_name: Some(request.name),
-                        description: request.description,
-                        tags: request.tags.unwrap_or_default().into_iter().collect(),
-                    },
+        let command = match command {
+            CredentialGatewayCommand::Create(request) => CredentialCommand::Create {
+                credential_key: Self::credential_key(&request.credential_key)?,
+                properties: request.data,
+                display: CredentialDisplay {
+                    display_name: Some(request.name),
+                    description: request.description,
+                    tags: request.tags.unwrap_or_default().into_iter().collect(),
                 },
-                CredentialGatewayCommand::Get { credential_id } => CredentialCommand::Get {
-                    credential_id: Self::credential_id(&credential_id)?,
+            },
+            CredentialGatewayCommand::Get { credential_id } => CredentialCommand::Get {
+                credential_id: Self::credential_id(&credential_id)?,
+            },
+            CredentialGatewayCommand::List => CredentialCommand::List,
+            CredentialGatewayCommand::Update {
+                credential_id,
+                request,
+            } => CredentialCommand::Update {
+                credential_id: Self::credential_id(&credential_id)?,
+                properties: request.data,
+                expected_version: request.version,
+                display: CredentialDisplayPatch {
+                    display_name: request.name,
+                    description: request.description,
+                    tags: request
+                        .tags
+                        .map(|tags| tags.into_iter().collect::<BTreeMap<_, _>>()),
                 },
-                CredentialGatewayCommand::List => CredentialCommand::List,
-                CredentialGatewayCommand::Update {
-                    credential_id,
-                    request,
-                } => CredentialCommand::Update {
-                    credential_id: Self::credential_id(&credential_id)?,
-                    properties: request.data,
-                    expected_version: request.version,
-                    display: CredentialDisplayPatch {
-                        display_name: request.name,
-                        description: request.description,
-                        tags: request
-                            .tags
-                            .map(|tags| tags.into_iter().collect::<BTreeMap<_, _>>()),
-                    },
-                },
-                CredentialGatewayCommand::Delete { credential_id } => CredentialCommand::Delete {
-                    credential_id: Self::credential_id(&credential_id)?,
-                },
-                CredentialGatewayCommand::Test { credential_id } => CredentialCommand::Test {
-                    credential_id: Self::credential_id(&credential_id)?,
-                },
-                CredentialGatewayCommand::Refresh { credential_id } => CredentialCommand::Refresh {
-                    credential_id: Self::credential_id(&credential_id)?,
-                },
-                CredentialGatewayCommand::Revoke { credential_id } => CredentialCommand::Revoke {
-                    credential_id: Self::credential_id(&credential_id)?,
-                },
-                CredentialGatewayCommand::Resolve(request) => CredentialCommand::Resolve {
-                    credential_key: Self::credential_key(&request.credential_key)?,
-                    properties: request.data,
-                    authentication_binding,
-                },
-                CredentialGatewayCommand::Reauthorize {
-                    credential_id,
-                    request,
-                } => CredentialCommand::Reauthorize {
-                    credential_id: Self::credential_id(&credential_id)?,
-                    properties: request.data,
-                    authentication_binding,
-                },
-                CredentialGatewayCommand::ContinueResolve(request) => {
-                    let user_input: UserInput = serde_json::from_value(request.user_input)
-                        .map_err(|_| CredentialGatewayError::ValidationFailed {
+            },
+            CredentialGatewayCommand::Delete { credential_id } => CredentialCommand::Delete {
+                credential_id: Self::credential_id(&credential_id)?,
+            },
+            CredentialGatewayCommand::Test { credential_id } => CredentialCommand::Test {
+                credential_id: Self::credential_id(&credential_id)?,
+            },
+            CredentialGatewayCommand::Refresh { credential_id } => CredentialCommand::Refresh {
+                credential_id: Self::credential_id(&credential_id)?,
+            },
+            CredentialGatewayCommand::Revoke { credential_id } => CredentialCommand::Revoke {
+                credential_id: Self::credential_id(&credential_id)?,
+            },
+            CredentialGatewayCommand::Resolve(request) => CredentialCommand::Resolve {
+                credential_key: Self::credential_key(&request.credential_key)?,
+                properties: request.data,
+                authentication_binding,
+            },
+            CredentialGatewayCommand::Reauthorize {
+                credential_id,
+                request,
+            } => CredentialCommand::Reauthorize {
+                credential_id: Self::credential_id(&credential_id)?,
+                properties: request.data,
+                authentication_binding,
+            },
+            CredentialGatewayCommand::ContinueResolve(request) => {
+                let user_input: UserInput =
+                    serde_json::from_value(request.user_input).map_err(|_| {
+                        CredentialGatewayError::ValidationFailed {
                             report: CredentialGatewayValidationReport::single(
                                 CredentialValidationLocation::UserInput,
                                 CredentialValidationCode::UserInputInvalid,
                             ),
-                        })?;
-                    CredentialCommand::ContinueResolve {
-                        credential_key: Self::credential_key(&request.credential_key)?,
-                        pending_token: request.pending_token,
-                        user_input,
-                        authentication_binding,
-                    }
-                },
-                CredentialGatewayCommand::Reconcile {
-                    credential_id,
-                    incident,
-                    decision,
-                    evidence,
-                } => CredentialCommand::Reconcile {
-                    credential_id: Self::credential_id(&credential_id)?,
-                    incident,
-                    decision,
-                    evidence,
-                },
-                _ => return Err(CredentialGatewayError::Internal),
-            };
+                        }
+                    })?;
+                CredentialCommand::ContinueResolve {
+                    credential_key: Self::credential_key(&request.credential_key)?,
+                    pending_token: request.pending_token,
+                    user_input,
+                    authentication_binding,
+                }
+            },
+            CredentialGatewayCommand::Reconcile {
+                credential_id,
+                incident,
+                decision,
+                evidence,
+            } => CredentialCommand::Reconcile {
+                credential_id: Self::credential_id(&credential_id)?,
+                incident,
+                decision,
+                evidence,
+            },
+            CredentialGatewayCommand::GetHosts { credential_id } => CredentialCommand::GetHosts {
+                credential_id: Self::credential_id(&credential_id)?,
+            },
+            CredentialGatewayCommand::LimitHosts {
+                credential_id,
+                hosts,
+                version,
+            } => CredentialCommand::LimitHosts {
+                credential_id: Self::credential_id(&credential_id)?,
+                hosts,
+                expected_version: version,
+            },
+            CredentialGatewayCommand::SetHosts {
+                credential_id,
+                hosts,
+                version,
+            } => CredentialCommand::SetHosts {
+                credential_id: Self::credential_id(&credential_id)?,
+                hosts,
+                expected_version: version,
+            },
+            _ => return Err(CredentialGatewayError::Internal),
+        };
         Ok(command)
     }
 
@@ -324,6 +346,10 @@ impl ServerCredentialGateway {
                     changed: adjudication.changed,
                     evidence_digest: adjudication.evidence_digest,
                 }
+            },
+            CredentialCommandResult::Hosts(hosts) => CredentialGatewayResult::Hosts {
+                hosts: hosts.hosts,
+                version: hosts.version,
             },
             _ => return Err(CredentialGatewayError::Internal),
         };
@@ -563,6 +589,7 @@ fn map_service_error(error: CredentialServiceError) -> CredentialGatewayError {
         CredentialServiceError::OperationBlocked { operation } => {
             CredentialGatewayError::OperationBlocked { operation }
         },
+        CredentialServiceError::HostsWidened => CredentialGatewayError::HostsWidened,
         CredentialServiceError::TypeUnknown { key } => CredentialGatewayError::TypeUnknown { key },
         CredentialServiceError::CapabilityUnsupported { capability, key } => {
             CredentialGatewayError::CapabilityUnsupported { capability, key }

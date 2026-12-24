@@ -8,14 +8,15 @@ use axum::{
     Extension, Json,
     extract::{Path, State},
 };
-use nebula_core::TenantContext;
+use nebula_core::{Permission, TenantContext};
 
 use super::dto::{
-    ContinueResolveRequest, ContinueResolveResponse, CreateCredentialRequest, CredentialResponse,
-    CredentialTypeInfo, ListCredentialTypesResponse, ListCredentialsQuery, ListCredentialsResponse,
-    ReauthorizeCredentialRequest, ReauthorizeCredentialResponse, ReconcileCredentialRequest,
-    ReconcileCredentialResponse, RefreshCredentialResponse, ResolveCredentialRequest,
-    ResolveCredentialResponse, RevokeCredentialResponse, TestCredentialResponse,
+    ContinueResolveRequest, ContinueResolveResponse, CreateCredentialRequest,
+    CredentialHostsResponse, CredentialResponse, CredentialTypeInfo, ListCredentialTypesResponse,
+    ListCredentialsQuery, ListCredentialsResponse, ReauthorizeCredentialRequest,
+    ReauthorizeCredentialResponse, ReconcileCredentialRequest, ReconcileCredentialResponse,
+    RefreshCredentialResponse, ResolveCredentialRequest, ResolveCredentialResponse,
+    RevokeCredentialResponse, SetCredentialHostsRequest, TestCredentialResponse,
     UpdateCredentialRequest,
 };
 use crate::{
@@ -26,8 +27,9 @@ use crate::{
         validate_data_is_object,
     },
     extractors::{ApiJson, ApiQuery},
-    middleware::auth::AuthenticatedPrincipal,
+    middleware::auth::{AuthContext, AuthenticatedPrincipal},
     state::AppState,
+    transport::credential::HostsAuthority,
 };
 
 // --- CRUD handlers ---
@@ -438,6 +440,145 @@ pub async fn reconcile_credential(
         &state, &principal, &scope, &cred, &request,
     )
     .await?;
+    Ok(Json(response))
+}
+
+// --- Hosts ---
+
+/// GET /orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts — the hosts a credential may be sent to.
+///
+/// `hosts` is `null` if there is no limit. The list says where a resource may
+/// send the credential. It does not say anything about the requests the
+/// credential type itself makes, such as the one that renews a token.
+#[utoipa::path(
+    get,
+    path = "/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
+    tag = "workspaces.credentials",
+    security(("bearer" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("cred" = String, Path, description = "Credential identifier (`cred_<ULID>`)."),
+    ),
+    responses(
+        (status = 200, description = "The hosts, or `null` for any host.", body = CredentialHostsResponse),
+        (status = 400, description = "Invalid credential identifier.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
+        (status = 404, description = "Credential does not exist in this workspace.", body = ProblemDetails),
+        (status = 503, description = "Credential authority or persistence is temporarily unavailable.", body = ProblemDetails),
+    ),
+)]
+pub async fn get_credential_hosts(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthenticatedPrincipal>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, cred)): Path<(String, String, String)>,
+) -> ApiResult<Json<CredentialHostsResponse>> {
+    validate_credential_id(&cred)?;
+
+    let scope = crate::middleware::tenancy::request_scope(&tenant)?;
+    let response =
+        crate::transport::credential::get_credential_hosts(&state, &principal, &scope, &cred)
+            .await?;
+    Ok(Json(response))
+}
+
+/// PUT /orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts — limit a credential to some hosts.
+///
+/// Whoever may change credentials may take hosts away, and may limit a
+/// credential that has no list. Adding a host needs `credentials:hosts` as well,
+/// which a workspace administrator has: the list is there for the case that
+/// somebody who may edit a workspace points its credential at a host of their
+/// own.
+///
+/// A running resource takes over the new list before its next use of the
+/// credential, or within half a minute. One that would send the credential to
+/// another host stops, and its status says why.
+#[utoipa::path(
+    put,
+    path = "/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
+    tag = "workspaces.credentials",
+    security(("bearer" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("cred" = String, Path, description = "Credential identifier (`cred_<ULID>`)."),
+    ),
+    request_body = SetCredentialHostsRequest,
+    responses(
+        (status = 200, description = "The list as it is now.", body = CredentialHostsResponse),
+        (status = 400, description = "Invalid credential identifier, an empty or too long list, or an entry that is not a host.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to this workspace, or the list has a host the credential may not be sent to now and the caller lacks `credentials:hosts`.", body = ProblemDetails),
+        (status = 404, description = "Credential does not exist in this workspace.", body = ProblemDetails),
+        (status = 409, description = "The version differs, a refresh or revoke of the credential is under way or waits to be reconciled, or the acknowledgement was lost. The request can be repeated.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Credential authority or persistence is temporarily unavailable.", body = ProblemDetails),
+    ),
+)]
+pub async fn set_credential_hosts(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthenticatedPrincipal>,
+    Extension(auth): Extension<AuthContext>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, cred)): Path<(String, String, String)>,
+    ApiJson(request): ApiJson<SetCredentialHostsRequest>,
+) -> ApiResult<Json<CredentialHostsResponse>> {
+    validate_credential_id(&cred)?;
+
+    // The route asks for `credentials:write`. What the caller may do with the
+    // list on top of that depends on the role and on the scopes of the token.
+    let may_add = tenant.require(Permission::CredentialHosts).is_ok()
+        && auth.grant.require(Permission::CredentialHosts).is_ok();
+    let authority = if may_add {
+        HostsAuthority::Any
+    } else {
+        HostsAuthority::Narrow
+    };
+    let scope = crate::middleware::tenancy::request_scope(&tenant)?;
+    let response = crate::transport::credential::set_credential_hosts(
+        &state, &principal, &scope, &cred, &request, authority,
+    )
+    .await?;
+    Ok(Json(response))
+}
+
+/// DELETE /orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts — let a credential be sent to any
+/// host.
+///
+/// Needs `credentials:hosts`, which a workspace administrator has.
+#[utoipa::path(
+    delete,
+    path = "/orgs/{org}/workspaces/{ws}/credentials/{cred}/hosts",
+    tag = "workspaces.credentials",
+    security(("bearer" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("cred" = String, Path, description = "Credential identifier (`cred_<ULID>`)."),
+    ),
+    responses(
+        (status = 200, description = "There is no list any more: `hosts` is `null`.", body = CredentialHostsResponse),
+        (status = 400, description = "Invalid credential identifier.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller does not have access to this workspace or lacks `credentials:hosts`.", body = ProblemDetails),
+        (status = 404, description = "Credential does not exist in this workspace.", body = ProblemDetails),
+        (status = 409, description = "The credential changed meanwhile, a refresh or revoke of it is under way or waits to be reconciled, or the acknowledgement was lost. The request can be repeated.", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Credential authority or persistence is temporarily unavailable.", body = ProblemDetails),
+    ),
+)]
+pub async fn delete_credential_hosts(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthenticatedPrincipal>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, cred)): Path<(String, String, String)>,
+) -> ApiResult<Json<CredentialHostsResponse>> {
+    validate_credential_id(&cred)?;
+
+    let scope = crate::middleware::tenancy::request_scope(&tenant)?;
+    let response =
+        crate::transport::credential::delete_credential_hosts(&state, &principal, &scope, &cred)
+            .await?;
     Ok(Json(response))
 }
 

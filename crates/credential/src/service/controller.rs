@@ -24,9 +24,11 @@ use crate::audit::{AuditEvent, AuditOperation, AuditResult, AuditSink};
 use crate::metrics::CredentialMetrics;
 use crate::resolve::{TestResult, UserInput};
 use crate::{
-    CredentialAuthenticationBinding, CredentialDisplay, CredentialServiceError, TenantScope,
+    AllowedHosts, CredentialAuthenticationBinding, CredentialDisplay, CredentialServiceError,
+    TenantScope,
 };
 
+use super::hosts::{CredentialHosts, HostsChange};
 use super::{Acquisition, CredentialHead, CredentialService, ManagementRefreshReport};
 
 /// Typed authenticated actor presenting a credential command.
@@ -108,6 +110,12 @@ pub enum CredentialOperation {
     ContinueResolve,
     /// Resolve a poisoned refresh claim with an operator outcome decision.
     Reconcile,
+    /// Read the hosts a credential may be sent to.
+    GetHosts,
+    /// Take hosts away from those a credential may be sent to.
+    LimitHosts,
+    /// Let a credential be sent to other hosts, or to any.
+    SetHosts,
 }
 
 impl CredentialOperation {
@@ -123,16 +131,18 @@ impl CredentialOperation {
     #[must_use]
     pub const fn rbac_permission(self) -> Permission {
         match self {
-            Self::Get | Self::List => Permission::CredentialRead,
+            Self::Get | Self::List | Self::GetHosts => Permission::CredentialRead,
             Self::Create
             | Self::Update
             | Self::Test
             | Self::Refresh
             | Self::Resolve
             | Self::Reauthorize
-            | Self::ContinueResolve => Permission::CredentialWrite,
+            | Self::ContinueResolve
+            | Self::LimitHosts => Permission::CredentialWrite,
             Self::Delete | Self::Revoke => Permission::CredentialDelete,
             Self::Reconcile => Permission::CredentialReconcile,
+            Self::SetHosts => Permission::CredentialHosts,
         }
     }
 }
@@ -302,6 +312,33 @@ pub enum CredentialCommand {
         /// `Debug`.
         evidence: String,
     },
+    /// Read the hosts a credential may be sent to.
+    GetHosts {
+        /// Credential identifier.
+        credential_id: CredentialId,
+    },
+    /// Limit a credential to `hosts`, all of which it may be sent to already.
+    ///
+    /// A list that has another host is refused with
+    /// [`CredentialServiceError::HostsWidened`]. That takes
+    /// [`SetHosts`](Self::SetHosts) and the right to it.
+    LimitHosts {
+        /// Credential identifier.
+        credential_id: CredentialId,
+        /// The hosts to leave.
+        hosts: AllowedHosts,
+        /// Compare-and-swap version when supplied.
+        expected_version: Option<u64>,
+    },
+    /// Say anew where a credential may be sent.
+    SetHosts {
+        /// Credential identifier.
+        credential_id: CredentialId,
+        /// The hosts, or `None` for any host.
+        hosts: Option<AllowedHosts>,
+        /// Compare-and-swap version when supplied.
+        expected_version: Option<u64>,
+    },
 }
 
 impl CredentialCommand {
@@ -319,6 +356,9 @@ impl CredentialCommand {
             Self::Reauthorize { .. } => CredentialOperation::Reauthorize,
             Self::ContinueResolve { .. } => CredentialOperation::ContinueResolve,
             Self::Reconcile { .. } => CredentialOperation::Reconcile,
+            Self::GetHosts { .. } => CredentialOperation::GetHosts,
+            Self::LimitHosts { .. } => CredentialOperation::LimitHosts,
+            Self::SetHosts { .. } => CredentialOperation::SetHosts,
         }
     }
 }
@@ -353,6 +393,8 @@ pub enum CredentialCommandResult {
     /// Reconciliation result: the decision now on record for the credential,
     /// and whether this call recorded it.
     Reconciled(RefreshAdjudication),
+    /// The hosts a credential may be sent to, as read or as they are now.
+    Hosts(CredentialHosts),
 }
 
 impl fmt::Debug for CredentialCommandResult {
@@ -375,6 +417,7 @@ impl fmt::Debug for CredentialCommandResult {
                 .debug_tuple("Reconciled")
                 .field(adjudication)
                 .finish(),
+            Self::Hosts(hosts) => formatter.debug_tuple("Hosts").field(hosts).finish(),
         }
     }
 }
@@ -586,6 +629,41 @@ impl CredentialController {
                 evidence,
             } => CredentialCommandResult::Reconciled(
                 self.reconcile(&scope, &credential_id, incident, decision, &evidence)
+                    .await?,
+            ),
+            CredentialCommand::GetHosts { credential_id } => CredentialCommandResult::Hosts(
+                self.service
+                    .hosts(&scope, &credential_id.to_string())
+                    .await?,
+            ),
+            CredentialCommand::LimitHosts {
+                credential_id,
+                hosts,
+                expected_version,
+            } => CredentialCommandResult::Hosts(
+                self.service
+                    .set_hosts(
+                        &scope,
+                        &credential_id.to_string(),
+                        Some(hosts),
+                        HostsChange::Narrow,
+                        expected_version,
+                    )
+                    .await?,
+            ),
+            CredentialCommand::SetHosts {
+                credential_id,
+                hosts,
+                expected_version,
+            } => CredentialCommandResult::Hosts(
+                self.service
+                    .set_hosts(
+                        &scope,
+                        &credential_id.to_string(),
+                        hosts,
+                        HostsChange::Any,
+                        expected_version,
+                    )
                     .await?,
             ),
         };

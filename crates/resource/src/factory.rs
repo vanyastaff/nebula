@@ -946,7 +946,18 @@ where
                 .map(|binding| (binding.slot_name.clone(), binding.credential_key.clone()))
                 .collect();
             for install in request.slot_installs {
-                match resource.install_credential_slot(&install.slot_name, install.guard) {
+                let slot = &install.slot_name;
+                let limited = install.guard.metadata().allowed_hosts().is_some();
+                match resource.install_credential_slot(slot, install.guard) {
+                    // The registration checks what the resource shows it holds.
+                    Ok(crate::SlotUpdate::Installed)
+                        if limited
+                            && resource
+                                .credential_slot_projection(slot)
+                                .is_none_or(|(_, held)| held.is_none()) =>
+                    {
+                        return Err(crate::credential_hosts::refusal::<R>(slot));
+                    },
                     Ok(crate::SlotUpdate::Installed) => {},
                     Ok(
                         crate::SlotUpdate::Stale { .. }

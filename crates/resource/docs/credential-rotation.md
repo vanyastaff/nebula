@@ -315,6 +315,32 @@ not say whether the row serves: read
 The status a worker publishes does: it calls such a row `failed` and names the
 slot and the reason.
 
+#### A credential that may not be sent to the host
+
+The owner of a credential can list the hosts it may be sent to
+(`nebula_credential::AllowedHosts`). The configuration of a resource says where
+the credential of a slot goes (`ResourceConfig::credential_hosts`). The two are
+compared wherever one of them can change:
+
+| When | A host that is not on the list |
+|---|---|
+| Registration | the row is not registered |
+| `reload_config` | the new configuration is refused, the row keeps the old one |
+| New material for a running row (`install_credential_row`, the fan-out) | the material is not installed and the row is suspended with `CredentialUnavailableReason::HostNotAllowed` |
+
+A resource whose configuration answers `None`, the default, does not say where
+it sends the credential, and that counts as a host that is not on the list. An
+empty answer means that the credential goes nowhere, and always passes.
+
+The last two checks run under `Manager.admission`, so a new configuration and a
+new list cannot pass each other. The suspended row keeps the old material and
+closes its leases, as with any other suspension, because the old material must
+not go to that host any more either. It serves again when material with another
+list installs, or, after a reload to an allowed host, when the material it
+refused is offered again by the next scan or activation. A strict acquire does
+not wait for material the row has refused: it answers `HostNotAllowed`, not
+`Rebinding`.
+
 #### Use revision
 
 Every observation carries where it was made (`CredentialObservedAt`): the
@@ -421,6 +447,7 @@ The strict read of one acquire:
 | usable at the installed material, row admitting, revision not newer | — | admitted |
 | usable at the installed material, newer revision | readmit (fresh generation, predecessor open) | admitted |
 | usable at the installed material, row suspended | reopen under the floors above | admitted if the row admits afterwards |
+| usable or refreshing at newer material that the row refused for its host | — | `HostNotAllowed` |
 | usable or refreshing at newer material, not installed within the wait of [who installs](#who-installs-the-material) | — | `Rebinding` |
 | usable at older material | — | `CheckUnavailable` |
 | refresh still in flight after the join | — | `RefreshInFlight` |
@@ -430,8 +457,8 @@ The strict read of one acquire:
 | store or source unavailable, invalid state, timeout | — | `CheckUnavailable` |
 
 Every blocked slot is suspended; the reported reason is the highest of
-`Absent` > `ReauthRequired` > `OperationBlocked` > `Rebinding` >
-`RefreshInFlight` > `CheckUnavailable`. No refusal takes a recovery-gate
+`Absent` > `ReauthRequired` > `HostNotAllowed` > `OperationBlocked` >
+`Rebinding` > `RefreshInFlight` > `CheckUnavailable`. No refusal takes a recovery-gate
 ticket. Every create is a unit of its own: `warmup_pool`, the registration
 warmup and the maintenance refill read immediately before each create and
 stop at the first refusal, so a block committed between two creates stops

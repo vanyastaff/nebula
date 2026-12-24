@@ -10,6 +10,7 @@ use std::{
 use nebula_schema::{HasSchema, Property, Schema, Transformer, field_key};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use super::*;
 use crate::{
@@ -188,12 +189,10 @@ async fn registered_ops_pass_the_once_normalized_secret_to_the_provider() {
     let decoded: SecretToken = {
         // The resolve path produces the envelope-wrapped payload; decode
         // through the choke point with the row axes it reports.
-        let body = decode_state_payload::<SecretToken>(
-            &state.data,
-            &state.state_kind,
-            state.state_version,
-        )
-        .unwrap();
+        let payload = state.data.limited_to(None);
+        let body =
+            decode_state_payload::<SecretToken>(&payload, &state.state_kind, state.state_version)
+                .unwrap();
         body.into_state().unwrap()
     };
     assert_eq!(decoded.token().expose_secret(), "aa");

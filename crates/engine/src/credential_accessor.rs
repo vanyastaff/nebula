@@ -85,6 +85,20 @@ impl EngineCredentialAccessor {
             )
             .await;
         Some(match resolved {
+            // Nothing says where an action sends what a slot of its own gives
+            // it, so a credential that has a list of hosts stays here.
+            Ok(guard) if guard.metadata().allowed_hosts().is_some() => {
+                tracing::debug!(
+                    credential.key = contract.key().as_str(),
+                    slot,
+                    "credential with a list of hosts not given to an action"
+                );
+                Err(CoreError::credential_unusable(
+                    contract.key().clone(),
+                    "the credential may only be sent to the hosts on its list, and an action does \
+                     not say where it sends it; use it through a resource",
+                ))
+            },
             Ok(guard) => Ok(Box::new(guard)),
             Err(error) => {
                 tracing::debug!(

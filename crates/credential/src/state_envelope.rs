@@ -28,7 +28,10 @@
 //! 3. `interface_version > S::VERSION` → [`StateEnvelopeError::UnknownSchemaVersion`].
 //! 4. `interface_version != state_version` (the row's axis) → [`StateEnvelopeError::VersionAxesDisagree`].
 //! 5. `kind_tag != state_kind` (the row's axis) → [`StateEnvelopeError::KindMismatch`].
-//! 6. `schema_fingerprint != S::SCHEMA_FINGERPRINT` → [`StateEnvelopeError::SchemaFingerprintMismatch`].
+//! 6. `schema_fingerprint` is neither `S::SCHEMA_FINGERPRINT` nor the same one
+//!    marked for a list of hosts → [`StateEnvelopeError::SchemaFingerprintMismatch`].
+//!    The mark without a list, a list without the mark, or a list that is none →
+//!    [`StateEnvelopeError::HostsUnreadable`].
 //! 7. Otherwise the body is returned as the opaque [`crate::state_envelope::StateBody`], a **borrowed
 //!    raw fragment** of the plaintext — no `serde_json::Value` materializes
 //!    for the secret body bytes on either path. [`crate::state_envelope::StateBody::into_state`]
@@ -53,6 +56,26 @@
 //! a future envelope field must not silently turn every new row into a
 //! legacy decode. Only a **missing** required field falls back.
 //!
+//! # The list of hosts
+//!
+//! A credential that may be sent to certain hosts only has an optional fifth
+//! key, `hosts` ([`AllowedHosts`]). It is a sibling of `body`, so the state types
+//! know nothing of it, and it is inside the ciphertext, so whoever can write to
+//! the database can neither widen nor remove it.
+//! [`allowed_hosts`](crate::state_envelope::allowed_hosts) reads it. A
+//! list that cannot be read refuses the row
+//! ([`StateEnvelopeError::HostsUnreadable`]): taken for a missing one it would
+//! let the credential go anywhere.
+//!
+//! A build that does not know the key would tolerate it like any other, send the
+//! credential anywhere and drop the list at the next renewal. So a row with a
+//! list has a marked `schema_fingerprint`, which such a build refuses.
+//!
+//! A state that was just encoded is an
+//! [`EncodedState`](crate::state_envelope::EncodedState), and its bytes come out
+//! only with a list named for it, so no writer of a row can forget the list of
+//! the row it replaces.
+//!
 //! ## Ambiguity edge
 //!
 //! A legacy payload that coincidentally carries all four envelope keys with
@@ -68,17 +91,16 @@
 //! `state_version` column records — the two axes must agree and the decode
 //! side checks that), `kind_tag` = `S::KIND`, `schema_fingerprint` =
 //! `S::SCHEMA_FINGERPRINT` (little-endian), `body` = the state itself.
-//! Serialization is streaming (`serde_json::Serializer` +
-//! `serialize_map`), so no plaintext `Value` intermediate materializes and
-//! the whole buffer lives in `Zeroizing<Vec<u8>>`; callers invoke it inside
+//! The state is serialized straight into a `Zeroizing<Vec<u8>>`, so no
+//! plaintext `Value` materializes; callers invoke it inside
 //! `serde_secret::expose_for_serialization`. Encode never produces legacy.
 
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
-use serde_json::value::RawValue;
+use serde_json::{json, value::RawValue};
 use zeroize::Zeroizing;
 
-use crate::contract::{CredentialState, StateWireFingerprint};
+use crate::contract::{AllowedHosts, CredentialState, StateWireFingerprint};
 
 /// Upper bound on the decrypted plaintext this module will even look at,
 /// checked before any parse or materialization. Generous against every real
@@ -86,6 +108,10 @@ use crate::contract::{CredentialState, StateWireFingerprint};
 /// strings, orders of magnitude below this — while a decrypting writer that
 /// stored an arbitrarily large body is capped here, not at the typed decode.
 pub(crate) const MAX_STATE_PLAINTEXT_BYTES: usize = 1 << 20; // 1 MiB
+
+/// Changes the fingerprint of a row with a list of hosts, so that a build from
+/// before the lists refuses the row. Stored rows depend on the value.
+const LIMITED_MARK: u64 = 0x686f_7374_735f_7631; // "hosts_v1"
 
 /// The envelope record shape (ADR-0107 Seam 2) as it rides inside the
 /// encrypted credential row, read borrowingly: `kind_tag` and `body` borrow
@@ -106,6 +132,10 @@ struct StateEnvelope<'a> {
     /// never materialized.
     #[serde(borrow)]
     body: &'a RawValue,
+    /// The hosts the credential may be sent to. Kept raw, so that a list this
+    /// build cannot read does not make the whole payload look like a legacy one.
+    #[serde(borrow, default)]
+    hosts: Option<&'a RawValue>,
 }
 
 /// Fail-closed envelope check failures.
@@ -176,6 +206,10 @@ pub enum StateEnvelopeError {
     /// envelope-refusal category.
     #[error("stored credential state is neither a valid state envelope nor legacy state JSON")]
     LegacyStateParseFailed,
+    /// The envelope limits the credential to a list of hosts this build cannot
+    /// read.
+    #[error("the list of hosts the stored credential may be sent to cannot be read")]
+    HostsUnreadable,
     /// The decrypted plaintext exceeds `MAX_STATE_PLAINTEXT_BYTES`. Checked
     /// before any parse or materialization, so an oversized stored body is
     /// refused without touching it.
@@ -281,33 +315,119 @@ pub(crate) fn decode_state_payload<'a, S: CredentialState + StateWireFingerprint
         return Err(StateEnvelopeError::KindMismatch { expected: S::KIND });
     }
     let stored = u64::from_le_bytes(envelope.schema_fingerprint);
-    if stored != S::SCHEMA_FINGERPRINT {
+    let marked = stored == S::SCHEMA_FINGERPRINT ^ LIMITED_MARK;
+    if stored != S::SCHEMA_FINGERPRINT && !marked {
         return Err(StateEnvelopeError::SchemaFingerprintMismatch {
             expected: S::SCHEMA_FINGERPRINT,
             stored,
         });
     }
+    let hosts = envelope.hosts.map(read_hosts).transpose()?;
+    if marked != hosts.is_some() {
+        return Err(StateEnvelopeError::HostsUnreadable);
+    }
 
     Ok(StateBody(envelope.body.get().as_bytes()))
 }
 
-/// Wrap a state in the envelope and serialize it, streaming into a
-/// `Zeroizing` buffer (no plaintext `Value` intermediate). Call inside
+/// The hosts the stored credential may be sent to, or `None` for any host. A
+/// row from before the envelope has no list.
+///
+/// It says nothing about the state itself: a reader that uses the state checks
+/// it with [`decode_state_payload`].
+pub(crate) fn allowed_hosts(plaintext: &[u8]) -> Result<Option<AllowedHosts>, StateEnvelopeError> {
+    match serde_json::from_slice::<StateEnvelope<'_>>(plaintext) {
+        Ok(StateEnvelope {
+            hosts: Some(hosts), ..
+        }) => read_hosts(hosts).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn read_hosts(hosts: &RawValue) -> Result<AllowedHosts, StateEnvelopeError> {
+    serde_json::from_str(hosts.get()).map_err(|_| StateEnvelopeError::HostsUnreadable)
+}
+
+/// Whether two stored payloads hold the same state, whatever their lists of
+/// hosts say.
+pub(crate) fn same_state(left: &[u8], right: &[u8]) -> bool {
+    fn body(plaintext: &[u8]) -> &[u8] {
+        serde_json::from_slice::<StateEnvelope<'_>>(plaintext)
+            .map_or(plaintext, |envelope| envelope.body.get().as_bytes())
+    }
+    body(left) == body(right)
+}
+
+/// A state ready to be stored, not yet bound to a list of hosts.
+#[derive(Clone)]
+pub(crate) struct EncodedState {
+    version: u32,
+    kind: String,
+    fingerprint: u64,
+    body: Zeroizing<Vec<u8>>,
+}
+
+impl EncodedState {
+    /// The payload to store for a credential that may be sent to `hosts`, or
+    /// anywhere for `None`.
+    ///
+    /// Whoever writes over a row passes the list of that row, unless changing
+    /// the list is what the write is for.
+    pub(crate) fn limited_to(&self, hosts: Option<&AllowedHosts>) -> Zeroizing<Vec<u8>> {
+        let (fingerprint, tail) = match hosts {
+            Some(hosts) => (
+                self.fingerprint ^ LIMITED_MARK,
+                format!(",\"hosts\":{}}}", hosts.to_json()),
+            ),
+            None => (self.fingerprint, "}".to_owned()),
+        };
+        let head = format!(
+            "{{\"interface_version\":{},\"schema_fingerprint\":{},\"kind_tag\":{},\"body\":",
+            self.version,
+            json!(fingerprint.to_le_bytes()),
+            json!(self.kind),
+        );
+        // Sized up front: growing would leave a copy that is not wiped.
+        let length = head.len() + self.body.len() + tail.len();
+        let mut payload = Zeroizing::new(Vec::with_capacity(length));
+        payload.extend_from_slice(head.as_bytes());
+        payload.extend_from_slice(&self.body);
+        payload.extend_from_slice(tail.as_bytes());
+        payload
+    }
+}
+
+/// Serialize a state for its envelope, streaming into a `Zeroizing` buffer (no
+/// plaintext `Value` intermediate). Call inside
 /// `serde_secret::expose_for_serialization`.
 pub(crate) fn encode_state_payload<S: CredentialState + StateWireFingerprint>(
     state: &S,
-) -> Result<Zeroizing<Vec<u8>>, serde_json::Error> {
-    use serde::ser::{SerializeMap, Serializer as _};
+) -> Result<EncodedState, serde_json::Error> {
+    let mut body = Zeroizing::new(Vec::new());
+    serde_json::to_writer(&mut *body, state)?;
+    Ok(EncodedState {
+        version: S::VERSION,
+        kind: S::KIND.to_owned(),
+        fingerprint: S::SCHEMA_FINGERPRINT,
+        body,
+    })
+}
 
-    let mut buffer = Zeroizing::new(Vec::new());
-    let mut serializer = serde_json::Serializer::new(&mut *buffer);
-    let mut map = serializer.serialize_map(Some(4))?;
-    map.serialize_entry("interface_version", &S::VERSION)?;
-    map.serialize_entry("schema_fingerprint", &S::SCHEMA_FINGERPRINT.to_le_bytes())?;
-    map.serialize_entry("kind_tag", S::KIND)?;
-    map.serialize_entry("body", state)?;
-    map.end()?;
-    Ok(buffer)
+/// Take the state out of a stored payload, to store it with another list of
+/// hosts. Its bytes and its version stay as they are ([`same_state`]); a legacy
+/// row gets an envelope.
+pub(crate) fn rewrap_state_payload<S: CredentialState + StateWireFingerprint>(
+    plaintext: &[u8],
+    state_kind: &str,
+    state_version: u32,
+) -> Result<EncodedState, StateEnvelopeError> {
+    let StateBody(body) = decode_state_payload::<S>(plaintext, state_kind, state_version)?;
+    Ok(EncodedState {
+        version: state_version,
+        kind: state_kind.to_owned(),
+        fingerprint: S::SCHEMA_FINGERPRINT,
+        body: Zeroizing::new(body.to_vec()),
+    })
 }
 
 #[cfg(test)]
@@ -402,6 +522,110 @@ mod tests {
             err.to_string().contains("recursion limit exceeded"),
             "the typed decode must fail on the recursion limit, got {err}"
         );
+    }
+
+    fn token(secret: &str) -> EncodedState {
+        let token = crate::scheme::SecretToken::new(crate::SecretString::new(secret));
+        crate::serde_secret::expose_for_serialization(|| encode_state_payload(&token))
+            .expect("the fixture encodes")
+    }
+
+    fn read_token(plaintext: &[u8]) -> Result<crate::scheme::SecretToken, StateEnvelopeError> {
+        type Token = crate::scheme::SecretToken;
+        let body = decode_state_payload::<Token>(plaintext, Token::KIND, Token::VERSION)?;
+        Ok(body.into_state().expect("the fixture decodes"))
+    }
+
+    fn hosts(entries: &[&str]) -> AllowedHosts {
+        AllowedHosts::parse(entries).expect("the fixture lists hosts")
+    }
+
+    #[test]
+    fn a_state_comes_back_with_the_list_it_was_stored_with() {
+        let state = token("secret");
+        let list = hosts(&["api.example.com", "[::1]"]);
+        for hosts in [None, Some(&list)] {
+            let payload = state.limited_to(hosts);
+            assert_eq!(allowed_hosts(&payload), Ok(hosts.cloned()));
+            let read = read_token(&payload).expect("the row is readable");
+            assert_eq!(read.token().expose_secret(), "secret");
+        }
+        assert!(same_state(
+            &state.limited_to(None),
+            &state.limited_to(Some(&list))
+        ));
+        assert!(!same_state(
+            &state.limited_to(None),
+            &token("other").limited_to(None)
+        ));
+    }
+
+    /// What a payload without a list looks like has not changed, and nobody but
+    /// this build may read one with a list: a build from before the lists
+    /// compares the fingerprint, and would otherwise ignore the key it does not
+    /// know.
+    #[test]
+    fn an_older_build_refuses_a_limited_row() {
+        type Token = crate::scheme::SecretToken;
+        let fingerprint = |payload: &[u8]| {
+            let envelope: Value = serde_json::from_slice(payload).expect("JSON");
+            serde_json::from_value::<[u8; 8]>(envelope["schema_fingerprint"].clone())
+                .map(u64::from_le_bytes)
+                .expect("a fingerprint")
+        };
+        let state = token("secret");
+        let open = state.limited_to(None);
+        assert_eq!(
+            std::str::from_utf8(&open).expect("text"),
+            r#"{"interface_version":1,"schema_fingerprint":[87,140,218,102,164,152,227,136],"kind_tag":"secret_token","body":{"token":"secret"}}"#
+        );
+        assert_eq!(fingerprint(&open), Token::SCHEMA_FINGERPRINT);
+
+        let limited = state.limited_to(Some(&hosts(&["api.example.com"])));
+        assert_eq!(
+            fingerprint(&limited),
+            Token::SCHEMA_FINGERPRINT ^ 0x686f_7374_735f_7631,
+            "stored rows depend on the mark"
+        );
+    }
+
+    /// The mark and the list belong together. One without the other means that
+    /// this build does not know what the row says about hosts.
+    #[test]
+    fn a_mark_and_a_list_only_count_together() {
+        let state = token("secret");
+        let text = |payload: &[u8]| String::from_utf8(payload.to_vec()).expect("JSON");
+        let open = text(&state.limited_to(None));
+        let limited = text(&state.limited_to(Some(&hosts(&["api.example.com"]))));
+        for broken in [
+            limited.replace("\"hosts\"", "\"later\""),
+            limited.replace("[\"api.example.com\"]", "[]"),
+            limited.replace("[\"api.example.com\"]", "\"api.example.com\""),
+            open.replacen('{', "{\"hosts\":[\"api.example.com\"],", 1),
+        ] {
+            assert_eq!(
+                read_token(broken.as_bytes()).err(),
+                Some(StateEnvelopeError::HostsUnreadable),
+                "{broken}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_legacy_row_gets_an_envelope_with_its_list() {
+        type Token = crate::scheme::SecretToken;
+        let legacy = br#"{ "token": "secret" }"#;
+        assert_eq!(allowed_hosts(legacy), Ok(None));
+
+        let list = hosts(&["api.example.com"]);
+        let payload = rewrap_state_payload::<Token>(legacy, Token::KIND, Token::VERSION)
+            .expect("the legacy row is readable")
+            .limited_to(Some(&list));
+
+        assert_eq!(allowed_hosts(&payload), Ok(Some(list)));
+        assert!(same_state(legacy, &payload), "not one byte of it changed");
+        let read = read_token(&payload).expect("the row is readable");
+        assert_eq!(read.token().expose_secret(), "secret");
     }
 
     /// The plaintext size bound fires before any parse: an oversized stored

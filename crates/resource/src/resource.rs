@@ -121,6 +121,49 @@ pub trait ResourceConfig: nebula_schema::HasSchema + Send + Sync + Clone + 'stat
     /// The only correct use of a constant fingerprint is for a **fieldless** config
     /// (unit struct or `()`), where all instances are structurally identical.
     fn fingerprint(&self) -> u64;
+
+    /// The hosts a resource with this configuration sends the credential of
+    /// `slot` to, without a port: the host of a base URL, of a database, of a
+    /// proxy. An empty list says that it is sent nowhere.
+    ///
+    /// The owner of a credential can list the hosts it may be sent to
+    /// ([`AllowedHosts`](nebula_credential::AllowedHosts)). The manager compares
+    /// that list with this answer when it registers a row, reloads its
+    /// configuration or installs new material, and refuses the credential with
+    /// [`HostNotAllowed`](crate::CredentialUnavailableReason::HostNotAllowed)
+    /// when one of the hosts is missing from the list.
+    ///
+    /// `None`, the default, says that the configuration does not tell. A
+    /// credential with a list is refused then, so a resource that knows its
+    /// hosts should answer. The answer is a promise: name every host the
+    /// resource can send the credential to, also those of redirects it follows
+    /// and of servers it learns about later. When it cannot know them all, it
+    /// answers `None`.
+    ///
+    /// ```
+    /// use nebula_resource::{ResourceConfig, Schema};
+    ///
+    /// #[derive(Schema, Clone)]
+    /// struct PgConfig {
+    ///     host: String,
+    /// }
+    ///
+    /// impl ResourceConfig for PgConfig {
+    ///     fn fingerprint(&self) -> u64 {
+    ///         nebula_resource::ConfigFingerprint::new()
+    ///             .field("host", &self.host)
+    ///             .finish()
+    ///     }
+    ///
+    ///     fn credential_hosts(&self, _slot: &str) -> Option<Vec<String>> {
+    ///         Some(vec![self.host.clone()])
+    ///     }
+    /// }
+    /// ```
+    fn credential_hosts(&self, slot: &str) -> Option<Vec<String>> {
+        let _ = slot;
+        None
+    }
 }
 
 /// `()` is the canonical no-config sentinel for resources that take no user configuration.

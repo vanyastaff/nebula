@@ -377,6 +377,11 @@ pub enum CredentialServiceError {
         /// Provider operation holding the durable gate.
         operation: nebula_storage_port::CredentialOperationKind,
     },
+
+    /// A command that may only take hosts away would let the credential be sent
+    /// to a host its list does not have.
+    #[error("the credential may not be sent to a host of the new list yet")]
+    HostsWidened,
 }
 
 impl fmt::Debug for CredentialServiceError {
@@ -402,6 +407,7 @@ impl nebula_error::Classify for CredentialServiceError {
             | Self::ReauthRequired { .. }
             | Self::ScopeViolation { .. }
             | Self::StateEnvelopeRefused(_) => ErrorCategory::Validation,
+            Self::HostsWidened => ErrorCategory::Authorization,
             Self::IdAlreadyExists
             | Self::NameAlreadyExists
             | Self::VersionExhausted
@@ -464,6 +470,7 @@ impl nebula_error::Classify for CredentialServiceError {
             Self::InvalidSlotState => "CREDENTIAL_SERVICE:INVALID_SLOT_STATE",
             Self::StateEnvelopeRefused(_) => "CREDENTIAL_SERVICE:STATE_ENVELOPE_REFUSED",
             Self::OperationBlocked { .. } => "CREDENTIAL_SERVICE:OPERATION_BLOCKED",
+            Self::HostsWidened => "CREDENTIAL_SERVICE:HOSTS_WIDENED",
             Self::Internal(_) => "CREDENTIAL_SERVICE:INTERNAL",
             Self::Cancelled => "CREDENTIAL_SERVICE:CANCELLED",
             Self::ScopeViolation { .. } => "CREDENTIAL_SERVICE:SCOPE_VIOLATION",

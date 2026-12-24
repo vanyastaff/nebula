@@ -236,7 +236,9 @@ impl UseMark {
 /// denial without a revision (an operation in flight or awaiting
 /// reconciliation, a resolver without an observer); the backend bumped the
 /// revision when that denial began, so the floor is only what the slot had
-/// admitted, and a reopen at an equal revision is accepted.
+/// admitted, and a reopen at an equal revision is accepted. A refusal that is
+/// the row's own and not the credential's (a host that is not allowed) is
+/// unwitnessed too: the same revision may serve once the row's settings change.
 ///
 /// Ordered by `(mark, witnessed)`, so the larger of two floors is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -254,8 +256,8 @@ impl SuspensionFloor {
         }
     }
 
-    /// A denial observed without a use revision; `admitted` is what the slot
-    /// had admitted, if known.
+    /// A denial observed without a use revision, `admitted` being what the slot
+    /// had admitted, if known; or one the row itself decided at that revision.
     pub(crate) const fn unwitnessed(admitted: Option<UseMark>) -> Self {
         Self {
             mark: admitted,
@@ -274,8 +276,7 @@ impl SuspensionFloor {
                     tracing::debug!(
                         material_epoch = observed.material_epoch,
                         admission_epoch = observed.admission_epoch,
-                        "credential reopened at the use revision it had admitted: the denial \
-                         carried no revision of its own"
+                        "credential reopened at the use revision it was denied at"
                     );
                 }
                 observed >= floor
@@ -562,6 +563,19 @@ impl AdmissionCell {
                     .collect(),
             )
         })
+    }
+
+    /// The use revision `slot` was refused at because of where the row's
+    /// settings send its credential, while that suspends the row.
+    pub(crate) fn refused_for_host(&self, slot: &str) -> Option<UseMark> {
+        if !self.is_suspended() {
+            return None;
+        }
+        let gate = self.gate();
+        let denial = gate.by_slot.get(slot)?;
+        (denial.reason == CredentialUnavailableReason::HostNotAllowed)
+            .then_some(denial.floor.mark)
+            .flatten()
     }
 
     /// Closes every generation of this row — the current one and older ones

@@ -267,6 +267,13 @@ impl ResourceConfig for HttpConfig {
     fn fingerprint(&self) -> u64 {
         self.fingerprinted().finish()
     }
+
+    /// The host of the base URL, whatever the slot: a request cannot leave it,
+    /// and a redirect is not followed.
+    fn credential_hosts(&self, _slot: &str) -> Option<Vec<String>> {
+        let base = self.base().ok()?;
+        base.host_str().map(|host| vec![host.to_owned()])
+    }
 }
 
 impl HttpConfig {
@@ -485,6 +492,23 @@ mod tests {
     fn https_or_loopback_http_validates(#[case] base: &str) {
         HttpConfig::new(base).validate().expect("valid");
         HttpTransport::new(&HttpConfig::new(base)).expect("transport builds");
+    }
+
+    #[rstest]
+    #[case::port_and_mount("https://API.example.com:8443/v3", Some("api.example.com"))]
+    #[case::trailing_dot("https://api.example.com./", Some("api.example.com."))]
+    #[case::ipv6("http://[::1]:8080", Some("[::1]"))]
+    #[case::other_alphabet("https://b\u{fc}cher.example", Some("xn--bcher-kva.example"))]
+    #[case::userinfo("https://api.example.com@evil.example", None)]
+    #[case::unusable("not a url", None)]
+    fn a_credential_goes_to_the_host_of_the_base_url(
+        #[case] base: &str,
+        #[case] host: Option<&str>,
+    ) {
+        assert_eq!(
+            HttpConfig::new(base).credential_hosts("token"),
+            host.map(|host| vec![host.to_owned()])
+        );
     }
 
     #[rstest]

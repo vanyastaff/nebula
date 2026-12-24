@@ -10,6 +10,7 @@ use nebula_storage_port::{
     RefreshRetryTransition, StoredCredential, StoredLiveCredential,
 };
 
+use super::write_back::same_refresh_authority;
 use crate::error::{RefreshNotAppliedContext, RetryAdvice};
 
 /// Pause before a refresh whose outcome is unknown is sent again. It doubles
@@ -119,9 +120,8 @@ pub(crate) enum ReauthWrite {
 
 /// Install a retry gate without losing a concurrent display-only mutation.
 ///
-/// A CAS conflict is re-read and retried only while the durable material epoch
-/// still identifies the same refresh authority. Material replacement advances
-/// that epoch even when the serialized bytes happen to be identical and
+/// A CAS conflict is re-read and retried only while the row still holds the
+/// state the refresh was sent with ([`same_refresh_authority`]). Anything else
 /// supersedes the old provider result. Repeated display churn is bounded and
 /// fails closed so it cannot turn a result into an immediate duplicate provider
 /// request.
@@ -135,8 +135,7 @@ where
     S: CredentialPersistence + ?Sized,
 {
     let transition = transition_to(&block);
-    let baseline_epoch = observed.material_epoch();
-    let mut current = observed;
+    let mut current = observed.clone();
     let mut last_conflict = None;
 
     for _ in 0..MAX_DISPLAY_RACE_RETRIES {
@@ -159,7 +158,7 @@ where
                     },
                     Err(error) => return RetryGateWrite::DefiniteFailure(error),
                 };
-                if !same_refresh_authority(baseline_epoch, &latest) {
+                if !same_refresh_authority(&observed, &latest) {
                     return RetryGateWrite::Superseded(conflict);
                 }
                 match store.refresh_retry_snapshot(selector).await {
@@ -194,8 +193,7 @@ pub(crate) async fn persist_reauth_required<S>(
 where
     S: CredentialPersistence + ?Sized,
 {
-    let baseline_epoch = observed.material_epoch();
-    let mut current = observed;
+    let mut current = observed.clone();
     let mut last_conflict = None;
 
     for _ in 0..MAX_DISPLAY_RACE_RETRIES {
@@ -220,7 +218,7 @@ where
                 if latest.reauth_required() {
                     return ReauthWrite::Applied;
                 }
-                if !same_refresh_authority(baseline_epoch, &latest) {
+                if !same_refresh_authority(&observed, &latest) {
                     return ReauthWrite::Superseded(conflict);
                 }
                 current = latest;
@@ -256,13 +254,6 @@ fn reauth_replacement(current: &StoredLiveCredential) -> CredentialReplacement {
         current.metadata().clone(),
         CredentialMaterialTransition::advance(MaterialUpdate::Unchanged),
     )
-}
-
-fn same_refresh_authority(
-    baseline_epoch: nebula_storage_port::CredentialMaterialEpoch,
-    current: &StoredLiveCredential,
-) -> bool {
-    baseline_epoch == current.material_epoch()
 }
 
 #[cfg(test)]
