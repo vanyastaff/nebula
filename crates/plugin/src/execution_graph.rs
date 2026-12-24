@@ -1,11 +1,16 @@
 //! Scheduler projection of an integrity-checked recorded plan.
 
-use std::{collections::HashMap, fmt, str::FromStr, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    str::FromStr,
+    time::Duration,
+};
 
-use nebula_core::{ExecutablePlanRevisionId, PortKey, WorkerFlavorRevisionId};
+use nebula_core::{ExecutablePlanRevisionId, NodeKey, PortKey, WorkerFlavorRevisionId};
 use nebula_workflow::{
-    CheckpointingConfig, Connection, ErrorStrategy, NodeDefinition, RateLimit, RetryConfig,
-    WorkflowConfig,
+    CheckpointingConfig, Connection, DependencyGraph, ErrorStrategy, NodeDefinition, RateLimit,
+    RetryConfig, WorkflowConfig, WorkflowError,
 };
 
 use crate::plan::{
@@ -50,6 +55,7 @@ pub struct ExecutableGraph {
     worker_flavor_revision_id: WorkerFlavorRevisionId,
     nodes: Box<[NodeDefinition]>,
     connections: Box<[Connection]>,
+    gates: Box<[NodeKey]>,
     config: WorkflowConfig,
     variables: HashMap<String, serde_json::Value>,
     bindings: Box<[PlanBindingRequirement]>,
@@ -92,11 +98,24 @@ impl ExecutableGraph {
                 })
             })
             .collect::<Result<_, ExecutionGraphProjectionError>>()?;
+        let gate_actions: HashSet<&str> = content
+            .actions
+            .iter()
+            .filter(|action| action.gate)
+            .map(|action| action.key.as_str())
+            .collect();
+        let gates = content
+            .nodes
+            .iter()
+            .filter(|node| gate_actions.contains(node.action_key.as_str()))
+            .map(|node| parse_key(&node.id))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             plan_revision_id: plan.id(),
             worker_flavor_revision_id: plan.worker_flavor_revision_id(),
             nodes,
             connections,
+            gates,
             config: project_config(&content.workflow_config)?,
             variables: content
                 .variables
@@ -129,6 +148,16 @@ impl ExecutableGraph {
     #[must_use]
     pub fn connections(&self) -> &[Connection] {
         &self.connections
+    }
+
+    /// The connections as the scheduler follows them.
+    ///
+    /// # Errors
+    ///
+    /// Refuses connections that do not fit the nodes, which no compiled plan has.
+    pub fn dependency_graph(&self) -> Result<DependencyGraph, WorkflowError> {
+        Ok(DependencyGraph::from_parts(&self.nodes, &self.connections)?
+            .with_gates(self.gates.iter().cloned()))
     }
 
     /// Recorded scheduler configuration, including full-precision durations and retry bits.

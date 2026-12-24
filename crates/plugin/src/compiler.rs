@@ -33,7 +33,8 @@ use crate::plan::{
     RecordedPlanProfileV1, RecordedPluginV1, RecordedRateLimitV1, RecordedResourceV1,
     RecordedRetryV1, RecordedSchemaV1, RecordedSemverV1, RecordedSlotV1, RecordedTriggerV1,
     RecordedVariableV1, RecordedWorkflowConfigV1, RecordedWorkflowVersionV1, draft_secrets,
-    has_main_port, takes_flow_payload, validate_node_parameters, validate_trigger_configuration,
+    has_main_port, repeated_answer, takes_flow_payload, validate_node_parameters,
+    validate_trigger_configuration,
 };
 use crate::resolved_plugin::{
     ActionContractSnapshot, CredentialContractSnapshot, ResourceContractSnapshot,
@@ -506,6 +507,7 @@ fn project_action_snapshot(
             crate::plan_effect::RecordedActionEffectV1::project(metadata.effect_contract())
                 .map_err(|_| ContractProjectionError::InvalidEffectDeclaration)?,
         ),
+        gate: metadata.is_gate(),
     })
 }
 
@@ -1040,23 +1042,33 @@ impl<'a> GraphCompiler<'a> {
             if parameters.is_err() {
                 continue;
             }
-            self.nodes.insert(
-                node.id.to_string(),
-                RecordedNodeV1 {
-                    id: node.id.to_string(),
-                    plugin_key: node.plugin_key.to_string(),
-                    action_key: full_key.to_string(),
-                    action_version: action.version.clone(),
-                    parameters: RecordedParametersV1::Sourced(node.parameters.clone()),
-                    retry_policy: node.retry_policy.as_ref().map(record_retry),
-                    timeout: node.timeout.map(record_duration),
-                    rate_limit: node.rate_limit.as_ref().map(|limit| RecordedRateLimitV1 {
-                        max_requests: limit.max_requests,
-                        window_seconds: limit.window_secs,
-                    }),
-                    enabled: true,
-                },
-            );
+            let recorded = RecordedNodeV1 {
+                id: node.id.to_string(),
+                plugin_key: node.plugin_key.to_string(),
+                action_key: full_key.to_string(),
+                action_version: action.version.clone(),
+                parameters: RecordedParametersV1::Sourced(node.parameters.clone()),
+                retry_policy: node.retry_policy.as_ref().map(record_retry),
+                timeout: node.timeout.map(record_duration),
+                rate_limit: node.rate_limit.as_ref().map(|limit| RecordedRateLimitV1 {
+                    max_requests: limit.max_requests,
+                    window_seconds: limit.window_secs,
+                }),
+                enabled: true,
+            };
+            if let Some(place) = repeated_answer(&recorded, &action) {
+                self.diagnostics.push_faults(
+                    DiagnosticCode::InvalidParameterContract,
+                    &JsonPointer::root("nodes")
+                        .child(node.id.as_str())
+                        .child("parameters"),
+                    DiagnosticValue::ValidParameterContract,
+                    Remediation::AlignParameterContract,
+                    &[ParameterFault::repeated_answer(place)],
+                );
+                continue;
+            }
+            self.nodes.insert(node.id.to_string(), recorded);
         }
     }
 

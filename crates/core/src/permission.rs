@@ -63,6 +63,13 @@ pub enum Permission {
     /// the case that somebody who may edit a workspace points its credential at
     /// a host of their own, so the same person must not be able to lift it.
     CredentialHosts,
+
+    /// Answer a question that a run asked a person.
+    ///
+    /// A question can name who may answer it, and a named person needs no
+    /// other role than one that lets them see the run. So this is a viewer's
+    /// permission, and the engine decides who may answer the question at hand.
+    ExecutionAnswer,
 }
 
 impl Permission {
@@ -74,6 +81,7 @@ impl Permission {
             // Viewer can read
             Self::WorkflowRead
             | Self::ExecutionRead
+            | Self::ExecutionAnswer
             | Self::CredentialRead
             | Self::ResourceRead
             | Self::WorkspaceMemberRead => Some(WorkspaceRole::WorkspaceViewer),

@@ -57,6 +57,7 @@ fn build_memory_execution_stores(
     let journal = InMemoryJournalReader::new(&execution_store);
     let start_acceptance = Arc::new(InMemoryStartAcceptanceStore::new(&execution_store));
     let resume_token_store = execution_store.resume_token_store();
+    let question_store = execution_store.question_store();
     let resume_producer = execution_store.resume_producer();
     let workflow_versions = InMemoryWorkflowVersionStore::new();
     let workflow_store =
@@ -96,6 +97,7 @@ fn build_memory_execution_stores(
                 checkpoints: Arc::new(InMemoryCheckpointStore::new(&execution_store)),
                 idempotency: Arc::new(idempotency),
                 resume_tokens: projected_resume_tokens,
+                questions: Arc::new(question_store.clone()),
                 operation_ledger: Arc::new(InMemoryOperationLedger::new(&execution_store)),
                 request_vault,
             },
@@ -145,6 +147,7 @@ fn build_memory_execution_stores(
         turn_handoff,
         start_reservation_maintenance: start_acceptance,
         resume_token_store: Arc::new(resume_token_store),
+        question_store: Arc::new(question_store),
         resume_producer: Arc::new(resume_producer),
         worker_projection,
         #[cfg(feature = "runtime-repair-red")]
@@ -159,7 +162,7 @@ fn build_sqlite_execution_stores(
 ) -> ExecutionStoreBundle {
     use nebula_storage::sqlite::{
         SqliteControlQueue, SqliteExecutionStore, SqliteJournalReader, SqliteNodeResultStore,
-        SqliteResourceStore, SqliteResumeProducer, SqliteResumeTokenStore,
+        SqliteQuestionStore, SqliteResourceStore, SqliteResumeProducer, SqliteResumeTokenStore,
         SqliteStartAcceptanceStore, SqliteTurnHandoff, SqliteWorkflowStore,
         SqliteWorkflowVersionStore,
     };
@@ -182,9 +185,11 @@ fn build_sqlite_execution_stores(
     let execution_store: Arc<dyn nebula_storage_port::store::ExecutionStore> =
         sqlite_execution_store;
     let journal_reader: Arc<dyn nebula_storage_port::store::ExecutionJournalReader> =
-        Arc::new(SqliteJournalReader::new(reads));
+        Arc::new(SqliteJournalReader::new(reads.clone()));
     let resume_token_store: Arc<dyn nebula_storage_port::store::ResumeTokenStore> =
         Arc::new(SqliteResumeTokenStore::new(pool.clone()));
+    let question_store: Arc<dyn nebula_storage_port::store::QuestionStore> =
+        Arc::new(SqliteQuestionStore::new(pool.clone()).with_read_pool(reads));
     let control_queue: Arc<dyn nebula_storage_port::store::ControlQueue> =
         Arc::new(SqliteControlQueue::new(pool.clone()));
     let turn_handoff: Arc<dyn nebula_storage_port::store::ExecutionTurnHandoff> =
@@ -210,6 +215,7 @@ fn build_sqlite_execution_stores(
                 )),
                 idempotency: Arc::new(SqliteIdempotencyGuard::new(pool.clone())),
                 resume_tokens: Arc::clone(&resume_token_store),
+                questions: Arc::clone(&question_store),
                 operation_ledger: Arc::new(SqliteOperationLedger::new(pool.clone())),
                 request_vault,
             },
@@ -265,6 +271,7 @@ fn build_sqlite_execution_stores(
         turn_handoff,
         start_reservation_maintenance: start_acceptance,
         resume_token_store,
+        question_store,
         resume_producer: Arc::new(SqliteResumeProducer::new(pool)),
         worker_projection,
         #[cfg(feature = "runtime-repair-red")]
@@ -279,9 +286,9 @@ fn build_postgres_execution_stores(
     request_vault: Arc<dyn RequestVault>,
 ) -> ExecutionStoreBundle {
     use nebula_storage::postgres::{
-        PgControlQueue, PgExecutionStore, PgJournalReader, PgNodeResultStore, PgResourceStore,
-        PgResumeProducer, PgResumeTokenStore, PgStartAcceptanceStore, PgTurnHandoff,
-        PgWorkflowStore, PgWorkflowVersionStore,
+        PgControlQueue, PgExecutionStore, PgJournalReader, PgNodeResultStore, PgQuestionStore,
+        PgResourceStore, PgResumeProducer, PgResumeTokenStore, PgStartAcceptanceStore,
+        PgTurnHandoff, PgWorkflowStore, PgWorkflowVersionStore,
     };
     use nebula_storage::postgres::{PgIdempotencyGuard, PgOperationLedger};
     let workflow_store: Arc<dyn nebula_storage_port::store::WorkflowStore> =
@@ -298,6 +305,8 @@ fn build_postgres_execution_stores(
         Arc::new(PgJournalReader::new(pool.clone()));
     let resume_token_store: Arc<dyn nebula_storage_port::store::ResumeTokenStore> =
         Arc::new(PgResumeTokenStore::new(pool.clone()));
+    let question_store: Arc<dyn nebula_storage_port::store::QuestionStore> =
+        Arc::new(PgQuestionStore::new(pool.clone()));
     let control_queue: Arc<dyn nebula_storage_port::store::ControlQueue> =
         Arc::new(PgControlQueue::new(pool.clone()));
     let turn_handoff: Arc<dyn nebula_storage_port::store::ExecutionTurnHandoff> =
@@ -323,6 +332,7 @@ fn build_postgres_execution_stores(
                 )),
                 idempotency: Arc::new(PgIdempotencyGuard::new(pool.clone())),
                 resume_tokens: Arc::clone(&resume_token_store),
+                questions: Arc::clone(&question_store),
                 operation_ledger: Arc::new(PgOperationLedger::new(pool.clone())),
                 request_vault,
             },
@@ -380,6 +390,7 @@ fn build_postgres_execution_stores(
         turn_handoff,
         start_reservation_maintenance: start_acceptance,
         resume_token_store,
+        question_store,
         resume_producer: Arc::new(PgResumeProducer::new(pool)),
         worker_projection,
         #[cfg(feature = "runtime-repair-red")]

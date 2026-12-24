@@ -3,7 +3,7 @@
 use std::{collections::HashSet, fmt, sync::Arc};
 
 use dashmap::DashMap;
-use nebula_core::NodeKey;
+use nebula_core::{ExecutionId, NodeKey, WorkflowId};
 use nebula_expression::{EvaluationContext, ExpressionEngine, ExpressionError};
 use nebula_schema::{
     CompiledProgram, EvalFuture, ExpressionContext, ResolvedValues, ValidSchema, ValidValues,
@@ -21,6 +21,10 @@ pub(crate) struct ParamResolver {
 
 /// Complete context for one node-input admission operation.
 pub(crate) struct NodeInputRequest<'a> {
+    /// `$execution.id`, so that a node can send a link to the run.
+    pub(crate) execution_id: ExecutionId,
+    /// `$workflow.id`.
+    pub(crate) workflow_id: WorkflowId,
     pub(crate) node_key: &'a NodeKey,
     pub(crate) parameters: &'a NodeParameters,
     pub(crate) predecessor_input: serde_json::Value,
@@ -44,6 +48,8 @@ impl ParamResolver {
         request: NodeInputRequest<'_>,
     ) -> Result<PreparedNodeInput, EngineError> {
         let NodeInputRequest {
+            execution_id,
+            workflow_id,
             node_key,
             parameters: params,
             predecessor_input,
@@ -111,6 +117,10 @@ impl ParamResolver {
                 .map_err(|fault| fault.at_node(node_key))?;
             let context = has_expressions.then(|| {
                 expression_values.set_input(predecessor_input);
+                expression_values.set_execution_var("id", execution_id.to_string().into());
+                expression_values.set_workflow(serde_json::json!({
+                    "id": workflow_id.to_string(),
+                }));
                 NodeExpressionContext {
                     engine: Arc::clone(&self.expression_engine),
                     values: expression_values,

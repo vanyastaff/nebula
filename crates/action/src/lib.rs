@@ -78,6 +78,7 @@ pub mod port;
 pub(crate) mod port_key;
 /// Convenience re-exports for action authors.
 pub mod prelude;
+pub mod question;
 /// [`ResourceAction`] DX trait, [`ResourceHandler`] dyn contract, and adapter.
 pub mod resource;
 /// `ResourceProduces<R>` — Output marker for `ResourceAction`.
@@ -170,6 +171,9 @@ pub use poll::{
     PollCursor, PollOutcome, PollResult, PollSource, PollTriggerAdapter,
 };
 pub use port::{ConnectionFilter, DynamicPort, FlowKind, InputPort, OutputPort, SupportPort};
+pub use question::{
+    Assignee, AssigneeError, NO_ANSWER_PORT, Question, QuestionChoice, QuestionError,
+};
 pub use resource::{ResourceAction, ResourceActionAdapter, ResourceHandler};
 pub use resource_produces::ResourceProduces;
 pub use result::{ActionResult, BreakReason, TerminationCode, TerminationReason, WaitCondition};

@@ -3,7 +3,7 @@
 //! `run_frontier` drives ready nodes to completion with bounded concurrency,
 //! and `spawn_node` builds the per-node task. The loop's per-stage extractions
 //! and the Phase 3 success-arm handler live in the sibling child modules
-//! (`complete`, `dispatch`, `fail`, `heaps`, `spawn`, `wake`).
+//! (`complete`, `dispatch`, `fail`, `heaps`, `question`, `spawn`, `wake`).
 //! Split out of `engine.rs` as part of the god-module decomposition (audit
 //! 🔴-1). These remain `impl WorkflowEngine` methods in child modules, so they
 //! keep full access to the engine's private fields, sibling methods, helper
@@ -12,6 +12,7 @@
 
 use super::{
     handoff::{Withheld, withheld_outputs},
+    persistence::ParkRows,
     *,
 };
 
@@ -19,6 +20,7 @@ mod complete;
 mod dispatch;
 mod fail;
 mod heaps;
+mod question;
 mod spawn;
 mod wake;
 
@@ -205,7 +207,7 @@ impl WorkflowEngine {
         // with a timer-based condition (`Until` / `Duration`). Mirrors
         // `retry_heap` but drains to `Completed` instead of `Ready` —
         // a satisfied wait condition means the node is done, not
-        // restarted. Signal-only parked nodes (webhook/approval/execution
+        // restarted. Signal-only parked nodes (webhook/question/execution
         // with no timeout) are NOT on this heap; they stay parked until
         // a `Resume` signal arrives (built separately).
         //
@@ -255,7 +257,7 @@ impl WorkflowEngine {
                         ctx.exec_state,
                         ctx.repo_version,
                         fencing,
-                        Vec::new(),
+                        ParkRows::default(),
                     )
                     .await
                 {
@@ -279,6 +281,7 @@ impl WorkflowEngine {
                     execution_id,
                     error_strategy,
                     fencing,
+                    budget.max_output_bytes,
                     cancel_token,
                 )
                 .await?
@@ -534,7 +537,7 @@ impl WorkflowEngine {
                             ctx.exec_state,
                             ctx.repo_version,
                             fencing,
-                            vec![],
+                            ParkRows::default(),
                         )
                         .await
                     {

@@ -21,10 +21,10 @@ use nebula_storage_port::store::{
     ClaimGeneration, ControlClaim, ControlClaimToken, ControlQueue, ReclaimOutcome,
 };
 
-use super::execution::{QueuedMsg, SharedState};
+use super::execution::{QueuedMsg, SharedState, State};
 
 fn matches_flavor(
-    state: &super::execution::State,
+    state: &State,
     message: &ControlMsg,
     flavor: nebula_core::WorkerFlavorRevisionId,
 ) -> bool {
@@ -59,7 +59,7 @@ fn ulid_hex(id: &[u8; 16]) -> String {
 /// consumer whose claim was reclaimed terminalise a command the current owner
 /// is still dispatching.
 fn acknowledge(
-    state: &mut super::execution::State,
+    state: &mut State,
     claim: &ControlClaimToken,
     terminal_status: &str,
     error: Option<&str>,
@@ -249,28 +249,33 @@ impl InMemoryControlQueue {
     }
 }
 
+/// Queue one `Pending` message, or refuse a taken id.
+pub(super) fn insert_message_locked(st: &mut State, msg: ControlMsg) -> Result<(), StorageError> {
+    if st.queue.contains_key(&msg.id) {
+        return Err(StorageError::Duplicate {
+            entity: "control_queue",
+            detail: ulid_hex(&msg.id),
+        });
+    }
+    st.queue.insert(
+        msg.id,
+        QueuedMsg {
+            msg,
+            status: "Pending".to_string(),
+            processed_by: None,
+            processed_at: None,
+            reclaim_count: 0,
+            error_message: None,
+            claim_generation: 0,
+        },
+    );
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl ControlQueue for InMemoryControlQueue {
     async fn enqueue(&self, msg: &ControlMsg) -> Result<(), StorageError> {
-        let mut st = self.inner.lock();
-        if st.queue.contains_key(&msg.id) {
-            return Err(StorageError::Duplicate {
-                entity: "control_queue",
-                detail: ulid_hex(&msg.id),
-            });
-        }
-        st.queue.insert(
-            msg.id,
-            QueuedMsg {
-                msg: msg.clone(),
-                status: "Pending".to_string(),
-                processed_by: None,
-                processed_at: None,
-                reclaim_count: 0,
-                error_message: None,
-                claim_generation: 0,
-            },
-        );
+        insert_message_locked(&mut self.inner.lock(), msg.clone())?;
         tracing::debug!(
             target: "nebula_storage::inmem",
             command = msg.command.as_str(),

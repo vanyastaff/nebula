@@ -40,7 +40,7 @@ use nebula_storage_port::{
         StartAcceptanceStore, WorkflowVersionStore,
     },
 };
-use nebula_workflow::{DependencyGraph, NodeState};
+use nebula_workflow::NodeState;
 use semver::Version;
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -360,8 +360,7 @@ impl ExecutionCarryOverService {
             return Ok(NextTurn::Due);
         };
         let graph = current.execution_graph().map_err(|_| invalid())?;
-        let graph = DependencyGraph::from_parts(graph.nodes(), graph.connections())
-            .map_err(|_| invalid())?;
+        let graph = graph.dependency_graph().map_err(|_| invalid())?;
         next_turn(&graph, started.state.clone(), at).map_err(|_| invalid())
     }
 

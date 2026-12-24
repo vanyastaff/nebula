@@ -10,6 +10,15 @@
 
 use super::*;
 
+/// What a commit stores for a node that starts to wait for a signal.
+#[derive(Default)]
+pub(super) struct ParkRows {
+    /// The bearer of a webhook wait.
+    pub(super) resume_tokens: Vec<ResumeTokenRow>,
+    /// The question a person has to answer.
+    pub(super) questions: Vec<nebula_storage_port::dto::NewQuestion>,
+}
+
 impl WorkflowEngine {
     /// Check whether a node was already executed (idempotency key is set) and,
     /// if so, load its persisted output, mark it completed, and activate outgoing
@@ -225,7 +234,7 @@ impl WorkflowEngine {
             exec_state,
             repo_version,
             fencing,
-            vec![],
+            ParkRows::default(),
         )
         .await?;
         self.emit_event(ExecutionEvent::NodeFailed {
@@ -255,7 +264,7 @@ impl WorkflowEngine {
         exec_state: &mut ExecutionState,
         repo_version: &mut u64,
         fencing: Option<nebula_storage_port::FencingToken>,
-        resume_tokens: Vec<ResumeTokenRow>,
+        rows: ParkRows,
     ) -> Result<(), EngineError> {
         // No store bundle ⇒ single-process library mode: nothing to
         // checkpoint.
@@ -285,7 +294,7 @@ impl WorkflowEngine {
             exec_state,
             repo_version,
             token,
-            resume_tokens,
+            rows,
             candidate,
         )
         .await
@@ -298,9 +307,7 @@ impl WorkflowEngine {
     /// canonical state — ADR 0008, ); a CAS version mismatch follows
     /// the same #333 refetch-and-abort contract as the legacy path.
     ///
-    /// `resume_tokens` is non-empty only on signal-park commits;
-    /// the batch builder defaults to empty so non-park checkpoints are
-    /// unaffected.
+    /// `rows` is empty except when a node starts to wait for a signal.
     #[expect(clippy::too_many_arguments)]
     #[tracing::instrument(level = "debug", skip_all, fields(%execution_id, %node_key, outcome = tracing::field::Empty))]
     async fn checkpoint_node_port(
@@ -313,7 +320,7 @@ impl WorkflowEngine {
         exec_state: &mut ExecutionState,
         repo_version: &mut u64,
         token: nebula_storage_port::FencingToken,
-        resume_tokens: Vec<ResumeTokenRow>,
+        rows: ParkRows,
         candidate: Option<nebula_execution::NodeCheckpoint>,
     ) -> Result<(), EngineError> {
         let id = execution_id.to_string();
@@ -351,7 +358,8 @@ impl WorkflowEngine {
             state_json,
             execution_listing(exec_state),
         )
-        .with_resume_tokens(resume_tokens);
+        .with_resume_tokens(rows.resume_tokens)
+        .with_questions(rows.questions);
 
         match stores.execution.commit(batch).await {
             Ok(nebula_storage_port::TransitionOutcome::Applied { new_version }) => {

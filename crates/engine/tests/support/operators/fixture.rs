@@ -172,6 +172,7 @@ pub(super) fn in_memory(core: &Arc<nebula_storage::InMemoryExecutionStore>) -> P
             checkpoints: Arc::new(nebula_storage::InMemoryCheckpointStore::new(core)),
             idempotency: Arc::new(nebula_storage::InMemoryIdempotencyGuard::new()),
             resume_tokens: Arc::new(core.resume_token_store()),
+            questions: Arc::new(core.question_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(core)),
             request_vault: Arc::new(
                 nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
@@ -203,6 +204,7 @@ pub(super) fn sqlite(pool: sqlx::SqlitePool) -> Ports {
             checkpoints: Arc::new(SqliteCheckpointStore::new(pool.clone())),
             idempotency: Arc::new(SqliteIdempotencyGuard::new(pool.clone())),
             resume_tokens: Arc::new(SqliteResumeTokenStore::new(pool.clone())),
+            questions: Arc::new(SqliteQuestionStore::new(pool.clone())),
             operation_ledger: Arc::new(SqliteOperationLedger::new(pool.clone())),
             request_vault: Arc::new(
                 nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
@@ -235,6 +237,7 @@ pub(super) fn postgres(pool: sqlx::PgPool) -> Ports {
             checkpoints: Arc::new(PgCheckpointStore::new(pool.clone())),
             idempotency: Arc::new(PgIdempotencyGuard::new(pool.clone())),
             resume_tokens: Arc::new(PgResumeTokenStore::new(pool.clone())),
+            questions: Arc::new(PgQuestionStore::new(pool.clone())),
             operation_ledger: Arc::new(PgOperationLedger::new(pool.clone())),
             request_vault: Arc::new(
                 nebula_storage::request_vault::KeyringRequestVault::ephemeral(),

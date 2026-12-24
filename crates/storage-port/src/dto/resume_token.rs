@@ -57,15 +57,14 @@ pub struct TokenHashLengthError {
 /// The wait kind that triggered a resume-token mint.
 ///
 /// Only signal waits that a bearer can resolve externally get a token.
-/// Timer waits and execution-completion waits are NOT included.
+/// Timer waits, execution-completion waits and questions are NOT included: a
+/// question is answered by its id, by a person who is signed in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ResumeTokenWaitKind {
     /// Node awaiting an inbound HTTP webhook (`WaitCondition::Webhook`).
     Webhook,
-    /// Node awaiting human approval (`WaitCondition::Approval`).
-    Approval,
 }
 
 impl ResumeTokenWaitKind {
@@ -74,7 +73,6 @@ impl ResumeTokenWaitKind {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Webhook => "webhook",
-            Self::Approval => "approval",
         }
     }
 }
@@ -96,7 +94,6 @@ impl std::str::FromStr for ResumeTokenWaitKind {
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         match name {
             "webhook" => Ok(Self::Webhook),
-            "approval" => Ok(Self::Approval),
             _ => Err(UnknownResumeTokenWaitKind),
         }
     }
@@ -109,8 +106,8 @@ impl std::str::FromStr for ResumeTokenWaitKind {
 /// snapshot.  Consumed (atomically deleted and returned) by
 /// [`crate::store::ResumeTokenStore::consume`].
 ///
-/// The `callback_label` is the author-declared `callback_id` or
-/// `approver` identifier — an internal routing label, never a secret.
+/// The `callback_label` is the author-declared `callback_id` — an internal
+/// routing label, never a secret.
 /// The plaintext bearer token that was hashed into `token_hash` is
 /// NEVER stored here.
 ///
@@ -130,7 +127,7 @@ pub struct ResumeTokenRow {
     pub node_key: String,
     /// Which kind of signal wait minted this token.
     pub wait_kind: ResumeTokenWaitKind,
-    /// Author-declared label (`callback_id` / `approver` — never a secret).
+    /// Author-declared label (`callback_id` — never a secret).
     pub callback_label: String,
     /// Row creation timestamp (RFC 3339).
     pub created_at: String,

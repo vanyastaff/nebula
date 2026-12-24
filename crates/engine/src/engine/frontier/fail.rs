@@ -25,6 +25,7 @@ use crate::engine::outcome::{
     compute_retry_decision, effective_retry_policy, error_is_terminal, error_retry_hint,
     next_retry_at, route_failure_edges,
 };
+use crate::engine::persistence::ParkRows;
 use crate::engine::{
     WorkflowEngine, drain_pending_to_cancelled, durable_error_envelope_for, mark_node_failed_as,
 };
@@ -279,7 +280,7 @@ impl WorkflowEngine {
                             ctx.exec_state,
                             ctx.repo_version,
                             fencing,
-                            vec![],
+                            ParkRows::default(),
                         )
                         .await
                     {
@@ -385,7 +386,7 @@ impl WorkflowEngine {
                 ctx.exec_state,
                 ctx.repo_version,
                 fencing,
-                vec![],
+                ParkRows::default(),
             )
             .await
         {

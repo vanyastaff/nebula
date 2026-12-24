@@ -207,6 +207,34 @@ matrix!(
     harness::assert_retention_keeps_unexpired_rollback_windows
 );
 matrix!(
+    question_lands_with_its_commit,
+    harness::questions::assert_question_lands_with_its_commit
+);
+matrix!(
+    one_answer_wins_and_wakes_the_node,
+    harness::questions::assert_one_answer_wins_and_wakes_the_node
+);
+matrix!(
+    deadline_refuses_the_answer,
+    harness::questions::assert_deadline_refuses_the_answer
+);
+matrix!(
+    ending_run_takes_no_answer,
+    harness::questions::assert_ending_run_takes_no_answer
+);
+matrix!(
+    answer_races_the_end_of_the_run,
+    harness::questions::assert_answer_races_the_end_of_the_run
+);
+matrix!(
+    open_questions_filter_and_page,
+    harness::questions::assert_open_questions_filter_and_page
+);
+matrix!(
+    questions_are_scoped_and_purged,
+    harness::questions::assert_questions_are_scoped_and_purged
+);
+matrix!(
     due_timers_page_in_wake_order,
     assert_due_timers_page_in_wake_order
 );
@@ -428,6 +456,30 @@ scoped_matrix!(
 scoped_matrix!(
     scoped_control_queue_outbox_and_fencing,
     assert_control_queue_outbox_and_fencing
+);
+scoped_matrix!(
+    scoped_question_lands_with_its_commit,
+    harness::questions::assert_question_lands_with_its_commit
+);
+scoped_matrix!(
+    scoped_one_answer_wins_and_wakes_the_node,
+    harness::questions::assert_one_answer_wins_and_wakes_the_node
+);
+scoped_matrix!(
+    scoped_deadline_refuses_the_answer,
+    harness::questions::assert_deadline_refuses_the_answer
+);
+scoped_matrix!(
+    scoped_ending_run_takes_no_answer,
+    harness::questions::assert_ending_run_takes_no_answer
+);
+scoped_matrix!(
+    scoped_answer_races_the_end_of_the_run,
+    harness::questions::assert_answer_races_the_end_of_the_run
+);
+scoped_matrix!(
+    scoped_open_questions_filter_and_page,
+    harness::questions::assert_open_questions_filter_and_page
 );
 scoped_matrix!(
     scoped_workflow_store_contract,

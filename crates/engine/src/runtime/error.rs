@@ -265,7 +265,7 @@ pub enum RuntimeError {
     },
 
     /// An action returned `ActionResult::Wait` with a signal-driven condition
-    /// (`Webhook`, `Approval`, or `Execution`) that requires an explicit Resume
+    /// (`Webhook`, `Question`, or `Execution`) that requires an explicit Resume
     /// signal to satisfy. The W-S1 slice only wires timer-based conditions
     /// (`Until` / `Duration`). Signal-driven resume is the W-S2 work item.
     ///
@@ -281,15 +281,14 @@ pub enum RuntimeError {
     #[error(
         "ActionResult::Wait with condition '{condition_kind}' is not yet supported — \
          only 'Until' and 'Duration' (timer-based) conditions are wired in W-S1; \
-         signal-driven resume (Webhook/Approval/Execution) ships in W-S2"
+         signal-driven resume (Webhook/Question/Execution) ships in W-S2"
     )]
     WaitConditionNotSupported {
         /// The `WaitCondition` variant name that was rejected.
         condition_kind: String,
     },
 
-    /// A signal-driven `ActionResult::Wait` (`Webhook` / `Approval` /
-    /// `Execution`) was parked with an explicit `timeout` and that deadline
+    /// A signal-driven `ActionResult::Wait` (`Webhook` / `Execution`) was parked with an explicit `timeout` and that deadline
     /// elapsed before a Resume arrived. The engine fails the node and routes
     /// its outgoing edges through the failure path (OnError / Skip /
     /// FailFast) — the timeout is the declared maximum the author asked the
@@ -308,7 +307,7 @@ pub enum RuntimeError {
     WaitTimedOut {
         /// The parked signal-wait kind. Currently always the literal
         /// `"signal"`: the parked node does not persist the exact
-        /// `WaitCondition` variant (`Webhook` / `Approval` / `Execution`), so
+        /// `WaitCondition` variant (`Webhook` / `Execution`), so
         /// after the timer fires — and especially after a crash + recovery —
         /// only the generic discriminator is recoverable. Per-variant detail
         /// will arrive with persisted resume targeting. The field is retained
@@ -321,6 +320,51 @@ pub enum RuntimeError {
         /// `started_at`, so it may slightly exceed the author-declared timeout.
         timeout_ms: u64,
     },
+
+    /// An action asked a question that nobody could answer, or that cannot be
+    /// stored.
+    #[classify(
+        category = "validation",
+        code = "RUNTIME:INVALID_QUESTION",
+        retryable = false
+    )]
+    #[error("the question cannot be asked: {reason}")]
+    InvalidQuestion {
+        /// Why, without the text of the question.
+        reason: String,
+    },
+
+    /// Nobody answered a question in time, and its `no_answer` port leads
+    /// nowhere. A forgotten deadline must not look like an answer.
+    #[classify(
+        category = "exhausted",
+        code = "RUNTIME:QUESTION_NOT_ANSWERED",
+        retryable = false
+    )]
+    #[error("nobody answered the question in time, and nothing is connected to `no_answer`")]
+    QuestionNotAnswered,
+
+    /// A node woke for an answer that is not there: the record of its question
+    /// is gone, damaged, or in a state that wakes no node.
+    #[classify(
+        category = "internal",
+        code = "RUNTIME:QUESTION_LOST",
+        retryable = false
+    )]
+    #[error("the question has no answer to go on with (its record is {state})")]
+    QuestionLost {
+        /// The state of the record.
+        state: &'static str,
+    },
+
+    /// The answer with the data of its node is more than the run may keep.
+    #[classify(
+        category = "exhausted",
+        code = "RUNTIME:QUESTION_OVER_BUDGET",
+        retryable = false
+    )]
+    #[error("execution budget exceeded: max_output_bytes (the answer to a question)")]
+    QuestionOverBudget,
 
     /// A journaled stateful action's iterations (or a journaled agent's
     /// turns) stopped at the node effect journal's iteration barrier: an

@@ -744,6 +744,10 @@ pub(crate) struct RecordedActionV1 {
     pub(crate) dependencies: RecordedDependenciesV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) effect_contract: Option<crate::plan_effect::RecordedActionEffectV1>,
+    /// Whether the ports are conditions on the nodes behind them. Left out if
+    /// not, so that the plans of before this field keep their identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) gate: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -2154,6 +2158,15 @@ impl ParameterFault {
         )
     }
 
+    pub(crate) fn repeated_answer(place: ValuePath) -> Self {
+        Self::new(
+            "nodes.parameters",
+            place,
+            "unique_by",
+            "another item of the list has this name already",
+        )
+    }
+
     fn open_rules(section: &'static str) -> Self {
         Self::new(
             section,
@@ -2878,6 +2891,45 @@ pub(crate) fn has_main_port(node: &RecordedNodeV1, action: &RecordedActionV1, po
                         None => port == format!("{key}_{index}"),
                     })
         },
+    })
+}
+
+/// The place of a second port with the same name in the list of a gate.
+///
+/// The ports of a gate are answers, and nobody could tell two of one name apart.
+/// Only a new plan is asked this: the action refuses the list as well.
+pub(crate) fn repeated_answer(
+    node: &RecordedNodeV1,
+    action: &RecordedActionV1,
+) -> Option<ValuePath> {
+    if !action.gate {
+        return None;
+    }
+    action.outputs.iter().find_map(|output| {
+        let RecordedOutputPortV1::Dynamic {
+            source_field,
+            label_field: Some(label),
+            ..
+        } = output
+        else {
+            return None;
+        };
+        let mut names = BTreeSet::new();
+        known_items(node, action, source_field)
+            .iter()
+            .enumerate()
+            .find(|(_, item)| {
+                item.get(label)
+                    .and_then(ResolvedValue::as_str)
+                    .is_some_and(|name| !names.insert(name.to_owned()))
+            })
+            .map(|(index, _)| {
+                source_field
+                    .split('.')
+                    .fold(ValuePath::root(), |path, segment| path.push(segment))
+                    .push(index.to_string())
+                    .push(label.as_str())
+            })
     })
 }
 

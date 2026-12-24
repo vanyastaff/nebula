@@ -78,6 +78,8 @@ mod execution_carry_over;
 pub mod form_sources;
 pub mod node_output;
 pub(crate) mod plugin_wiring;
+mod question;
+mod question_service;
 mod recorded_contract;
 mod recorded_graph;
 pub(crate) mod resolver;
@@ -142,6 +144,11 @@ pub use plugin_wiring::PluginWiringError;
 // Re-export plugin types for convenience.
 pub use nebula_plugin::{Plugin, PluginKey, PluginManifest, PluginRegistry, ResolvedPlugin};
 pub use node_output::NodeOutput;
+pub use question::AnswerVia;
+pub use question_service::{
+    Answer, GivenAnswer, InvalidAnswer, MAX_ANSWER_COMMENT_BYTES, Person, QuestionCaller,
+    QuestionList, QuestionService, QuestionServiceError, QuestionView,
+};
 pub use recorded_contract::CheckedExecutionContract;
 pub use resource::{
     KindActivator, RegisterRequest, RegistrarError, ResourceActivatorRegistry, ResourceConfigInput,

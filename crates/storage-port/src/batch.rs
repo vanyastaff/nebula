@@ -5,11 +5,11 @@
 //! takes every required part — scope, execution id, expected CAS version,
 //! lease [`FencingToken`], and the snapshot with its listing — so a batch
 //! missing one does not compile. `commit` writes `new_state` + `outbox` + `journal` +
-//! `resume_tokens` in one transaction (or one mutex-guarded mutation for
+//! `resume_tokens` + `questions` in one transaction (or one mutex-guarded mutation for
 //! InMemory), gated by the version CAS *and* the fencing token. This makes
-//! a split between durable state and outbox/journal/resume-tokens impossible
-//! by construction: there is exactly one call site and one transaction for
-//! the four.
+//! a split between durable state and outbox/journal/resume-tokens/questions
+//! impossible by construction: there is exactly one call site and one
+//! transaction for all of them.
 //!
 //! The `resume_tokens` field carries at most one [`ResumeTokenRow`] per
 //! signal-park: the engine mints the token and pushes the row here so
@@ -18,7 +18,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::dto::ResumeTokenRow;
-use crate::dto::{ContractBundleRecord, ControlMsg, ExecutionListing, JournalEntry};
+use crate::dto::{ContractBundleRecord, ControlMsg, ExecutionListing, JournalEntry, NewQuestion};
 use crate::ids::FencingToken;
 use crate::scope::Scope;
 
@@ -59,6 +59,8 @@ pub struct TransitionBatch {
     /// `ON CONFLICT(execution_id, node_key) DO NOTHING` so a crash
     /// re-drive that re-parks the same node does NOT mint a second token.
     resume_tokens: Vec<ResumeTokenRow>,
+    /// Questions that nodes parked by this commit ask.
+    questions: Vec<NewQuestion>,
     /// Optional execution-owned revision-reference mutation to apply in the
     /// same commit. `None` on non-terminal transitions.
     reference_transition: Option<ExecutionReferenceTransition>,
@@ -93,6 +95,7 @@ impl TransitionBatch {
             outbox: Vec::new(),
             journal: Vec::new(),
             resume_tokens: Vec::new(),
+            questions: Vec::new(),
             reference_transition: None,
             contract: None,
         }
@@ -120,6 +123,17 @@ impl TransitionBatch {
     #[must_use]
     pub fn with_resume_tokens(mut self, tokens: Vec<ResumeTokenRow>) -> Self {
         self.resume_tokens = tokens;
+        self
+    }
+
+    /// Questions to store with the commit that parks the nodes that ask them.
+    ///
+    /// A node has one open question at most, so a second one while the first is
+    /// open fails the commit. A commit that ends the execution closes its open
+    /// questions, whether the batch says so or not.
+    #[must_use]
+    pub fn with_questions(mut self, questions: Vec<NewQuestion>) -> Self {
+        self.questions = questions;
         self
     }
 
@@ -194,7 +208,7 @@ impl TransitionBatch {
     }
 
     /// The same batch retargeted at `scope`: the batch itself, every outbox
-    /// row, and every resume-token row.
+    /// row, and every resume-token row. A question carries no scope of its own.
     ///
     /// This is how a tenancy decorator binds a batch to its tenant. Every
     /// other field is carried over unchanged, so adding a field to the batch
@@ -244,6 +258,12 @@ impl TransitionBatch {
     #[must_use]
     pub fn resume_tokens(&self) -> &[ResumeTokenRow] {
         &self.resume_tokens
+    }
+
+    /// Questions to store in the same transaction.
+    #[must_use]
+    pub fn questions(&self) -> &[NewQuestion] {
+        &self.questions
     }
 
     /// Optional execution-owned revision-reference mutation for this commit.

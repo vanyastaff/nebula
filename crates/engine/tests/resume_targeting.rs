@@ -4,7 +4,7 @@
 //! signal-`Waiting` node of an execution. W-S3a persists each parked node's
 //! resume-IDENTITY (`WaitSignal`) and threads a `ResumeTarget` through
 //! `dispatch_resume` so a Resume arms ONLY the matching wait — and a webhook
-//! Resume can NEVER satisfy an approval gate (the kind-confusion safety rule).
+//! Resume can NEVER wake the node of a question (the kind-confusion safety rule).
 //!
 //! These tests drive a store-backed engine so the durable satisfy-CAS written
 //! by `satisfy_signal_waits` is observable, and assert on EFFECTS (which
@@ -31,8 +31,9 @@ use std::{
 
 use chrono::Utc;
 use nebula_action::{
-    ActionError,
+    ActionError, Question, QuestionChoice,
     action::Action,
+    port_key,
     result::{ActionResult, WaitCondition},
     stateless::StatelessAction,
 };
@@ -45,7 +46,10 @@ use nebula_execution::{ExecutionState, ExecutionStatus};
 use nebula_metrics::MetricsRegistry;
 use nebula_storage::inmem::InMemoryTurnHandoff;
 use nebula_storage::{InMemoryExecutionStore, InMemoryWorkflowVersionStore};
-use nebula_storage_port::{dto::WorkflowVersionRecord, store::ExecutionStore};
+use nebula_storage_port::{
+    dto::WorkflowVersionRecord,
+    store::{ExecutionStore, QuestionStore},
+};
 use nebula_workflow::{
     CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
@@ -131,29 +135,28 @@ impl StatelessAction for WebhookWaitB {
     }
 }
 
-/// Parks on `WaitCondition::Approval { approver: "boss", .. }` (no timeout) →
-/// persists `WaitSignal::Approval { approver: "boss" }`. The approval `message`
-/// is deliberately NOT persisted (that is W-S4).
-struct ApprovalWaitBoss;
+/// Asks a question without a deadline → persists `WaitSignal::Question { id }`.
+struct AskBoss;
 static_action_impl!(
-    ApprovalWaitBoss,
-    "test.target.approval_boss",
+    AskBoss,
+    "test.target.ask_boss",
     pure_action_metadata!(
-        nebula_action::metadata_name!("ApprovalWaitBoss"),
+        nebula_action::metadata_name!("AskBoss"),
         "resume_targeting integration test stub",
-    ),
+    )
+    .with_outputs(vec![nebula_action::OutputPort::flow(port_key!("yes"))]),
 );
-impl StatelessAction for ApprovalWaitBoss {
+impl StatelessAction for AskBoss {
     async fn execute(
         &self,
         _input: <Self as Action>::Input,
         _ctx: &(impl nebula_action::ActionContext + ?Sized),
     ) -> Result<ActionResult<<Self as Action>::Output>, ActionError> {
         Ok(ActionResult::Wait {
-            condition: WaitCondition::Approval {
-                approver: "boss".to_owned(),
-                message: "please approve".to_owned(),
-            },
+            condition: WaitCondition::Question(Box::new(Question::new(
+                "Pay?",
+                vec![QuestionChoice::new(port_key!("yes"), "Pay")],
+            ))),
             timeout: None,
             partial_output: None,
         })
@@ -247,6 +250,7 @@ impl Stores {
             checkpoints: self.checkpoints.clone(),
             idempotency: self.idempotency.clone(),
             resume_tokens: Arc::new(self.execution.resume_token_store()),
+            questions: Arc::new(self.execution.question_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &self.execution,
             )),
@@ -496,31 +500,30 @@ async fn targeted_resume_arms_only_matching_callback() {
     );
 }
 
-/// **W-S3a — a webhook Resume must NOT satisfy an approval gate (KIND-CONFUSION).**
+/// **W-S3a — only its own Resume wakes the node of a question (KIND-CONFUSION).**
 ///
-/// One subgraph parks a `Webhook { callback_id: "boss" }` wait (→ `echo_a`); the
-/// other parks an `Approval { approver: "boss" }` gate (→ `echo_b`). The
-/// identities deliberately COLLIDE ("boss" == "boss"), so the only thing that
-/// can keep a webhook Resume from satisfying the approval gate is the KIND
-/// discriminator. A Resume targeting `Webhook { callback_id: "boss" }` must arm
-/// ONLY the webhook wait and must NEVER touch the approval gate.
+/// One subgraph parks a webhook wait (→ `echo_a`), the other asks a question
+/// (→ `echo_b` on the port `yes`). A Resume that targets a webhook whose
+/// `callback_id` is the id of the question must not touch it, so that only the
+/// KIND discriminator can keep the two apart. An untargeted Resume, which arms
+/// every other signal wait, must leave it alone too: the node would find no
+/// answer and fail.
 ///
 /// This is the load-bearing security invariant: a webhook callback must not be
-/// able to forge a human approval — even when the labels coincide.
+/// able to forge the answer of a person.
 ///
-/// **Falsifiability**: revert the kind-awareness (match on the bare identity
-/// string, ignoring the variant kind) → the colliding "boss" identity makes the
-/// webhook Resume also arm the approval gate → `echo_b == 1` → the
-/// `echo_b == 0` assertion fails → RED.
+/// **Falsifiability**: match on the bare identity string, ignoring the variant
+/// kind, or let `None` arm a question → its node wakes without an answer and
+/// fails → the execution is `Failed` and not `Paused` → RED.
 #[tokio::test]
-async fn webhook_resume_does_not_satisfy_approval_gate() {
+async fn no_other_resume_wakes_a_question() {
     let echo_a = Arc::new(AtomicU32::new(0));
     let echo_b = Arc::new(AtomicU32::new(0));
     let stores = Stores::new();
 
     let registry = Arc::new(ActionRegistry::new());
-    register_stateless(&registry, WebhookWaitX);
-    register_stateless(&registry, ApprovalWaitBoss);
+    register_stateless(&registry, WebhookWaitA);
+    register_stateless(&registry, AskBoss);
     register_stateless(
         &registry,
         CountingEcho {
@@ -535,14 +538,14 @@ async fn webhook_resume_does_not_satisfy_approval_gate() {
     );
 
     let wait_webhook = node_key!("wait_webhook");
-    let wait_approval = node_key!("wait_approval");
+    let ask = node_key!("ask");
     let downstream_a = node_key!("echo_a");
     let downstream_b = node_key!("echo_b");
     let workflow_id = nebula_core::WorkflowId::new();
     let now = Utc::now();
     let wf = WorkflowDefinition {
         id: workflow_id,
-        name: "webhook-vs-approval".into(),
+        name: "webhook-vs-question".into(),
         description: None,
         version: Version::new(0, 1, 0),
         nodes: vec![
@@ -553,20 +556,14 @@ async fn webhook_resume_does_not_satisfy_approval_gate() {
                 "test.target.webhook_a",
             )
             .unwrap(),
-            NodeDefinition::new(
-                wait_approval.clone(),
-                "WaitApproval",
-                "core",
-                "test.target.approval_boss",
-            )
-            .unwrap(),
+            NodeDefinition::new(ask.clone(), "Ask", "core", "test.target.ask_boss").unwrap(),
             NodeDefinition::new(downstream_a.clone(), "EchoA", "core", "test.target.echo").unwrap(),
             NodeDefinition::new(downstream_b.clone(), "EchoB", "core", "test.target.echo_b")
                 .unwrap(),
         ],
         connections: vec![
             Connection::new(wait_webhook, downstream_a),
-            Connection::new(wait_approval, downstream_b),
+            Connection::new(ask, downstream_b).with_from_port(port_key!("yes")),
         ],
         variables: HashMap::new(),
         config: WorkflowConfig::default(),
@@ -587,41 +584,42 @@ async fn webhook_resume_does_not_satisfy_approval_gate() {
     dispatch
         .dispatch_start(&scope, execution_id)
         .await
-        .expect("dispatch_start must park the webhook wait and the approval gate");
-    assert_eq!(
-        stores.persisted_status(execution_id).await,
-        ExecutionStatus::Paused,
-        "execution must be Paused with both signal nodes parked"
-    );
+        .expect("dispatch_start must park the webhook wait and the question");
+    let question = stores
+        .execution
+        .question_store()
+        .latest_of_node(&scope, &execution_id.to_string(), "ask")
+        .await
+        .unwrap()
+        .expect("the commit that parks the node stores its question");
 
-    // A webhook Resume for "boss" must arm ONLY the webhook wait, never the
-    // approval gate — despite the colliding "boss" identity.
     dispatch
         .dispatch_resume(
             &scope,
             execution_id,
             Some(ResumeTarget::Webhook {
-                callback_id: "boss".to_owned(),
+                callback_id: question.id.to_string(),
             }),
         )
         .await
-        .expect("webhook-targeted dispatch_resume must satisfy only the webhook wait");
-
-    assert_eq!(
-        echo_a.load(Ordering::SeqCst),
-        1,
-        "the webhook wait's downstream must run exactly once"
-    );
-    assert_eq!(
-        echo_b.load(Ordering::SeqCst),
-        0,
-        "the APPROVAL gate's downstream must NOT run — a webhook Resume must never \
-         satisfy an approval gate (kind-confusion safety rule)"
-    );
+        .expect("a Resume that matches nothing is no failure");
+    assert_eq!(echo_a.load(Ordering::SeqCst), 0, "its callback_id is \"A\"");
     assert_eq!(
         stores.persisted_status(execution_id).await,
         ExecutionStatus::Paused,
-        "execution must stay Paused — the approval gate is still awaiting approval"
+        "a webhook must not wake the node of a question"
+    );
+
+    dispatch
+        .dispatch_resume(&scope, execution_id, None)
+        .await
+        .expect("an untargeted Resume arms the webhook wait");
+    assert_eq!(echo_a.load(Ordering::SeqCst), 1, "the webhook wait is over");
+    assert_eq!(echo_b.load(Ordering::SeqCst), 0, "nobody has answered");
+    assert_eq!(
+        stores.persisted_status(execution_id).await,
+        ExecutionStatus::Paused,
+        "the question still waits for its answer"
     );
 }
 
@@ -675,37 +673,6 @@ async fn untargeted_resume_keeps_legacy_all_arm() {
         ExecutionStatus::Completed,
         "execution must Complete — both waits armed in one untargeted pass"
     );
-}
-
-/// A `Webhook { callback_id: "boss" }` wait whose callback_id deliberately
-/// COLLIDES with the approval gate's `approver` ("boss"). This makes the
-/// kind-confusion test's safety guard depend on the KIND discriminator alone:
-/// a kind-blind matcher comparing only the identity string would wrongly arm
-/// the approval gate. Reuses the `webhook_a` action key so the registry stays
-/// small (only one webhook action is registered per test).
-struct WebhookWaitX;
-static_action_impl!(
-    WebhookWaitX,
-    "test.target.webhook_a",
-    pure_action_metadata!(
-        nebula_action::metadata_name!("WebhookWaitX"),
-        "resume_targeting integration test stub",
-    ),
-);
-impl StatelessAction for WebhookWaitX {
-    async fn execute(
-        &self,
-        _input: <Self as Action>::Input,
-        _ctx: &(impl nebula_action::ActionContext + ?Sized),
-    ) -> Result<ActionResult<<Self as Action>::Output>, ActionError> {
-        Ok(ActionResult::Wait {
-            condition: WaitCondition::Webhook {
-                callback_id: "boss".to_owned(),
-            },
-            timeout: None,
-            partial_output: None,
-        })
-    }
 }
 
 /// Parks on `WaitCondition::Execution { execution_id }` (no timeout), where

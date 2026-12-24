@@ -159,6 +159,10 @@ pub(super) struct State {
     /// Held in the same `State` so `commit` can INSERT token rows
     /// atomically with the state snapshot under one lock.
     pub(super) resume_tokens: HashMap<Vec<u8>, ResumeTokenRow>,
+    /// Questions of waiting runs. Here, so that a commit writes them with its
+    /// state and an answer queues its command under one lock.
+    pub(super) questions:
+        HashMap<nebula_core::id::QuestionId, nebula_storage_port::dto::QuestionRecord>,
     /// Exact plan/flavor records and authoritative execution references.
     ///
     /// This shares the execution aggregate lock so future start and terminal
@@ -291,6 +295,12 @@ impl InMemoryExecutionStore {
     #[must_use]
     pub fn resume_token_store(&self) -> super::resume_token::InMemoryResumeTokenStore {
         super::resume_token::InMemoryResumeTokenStore::new(Arc::clone(&self.inner))
+    }
+
+    /// The questions of the runs in this store, on the same clock.
+    #[must_use]
+    pub fn question_store(&self) -> super::InMemoryQuestionStore {
+        super::InMemoryQuestionStore::new(Arc::clone(&self.inner), Arc::clone(&self.clock))
     }
 
     /// Build a [`super::resume_producer::InMemoryResumeProducer`] backed by
@@ -648,6 +658,8 @@ fn forget_execution_locked(st: &mut State, id: &str) {
     st.start_keys
         .retain(|_, reservation| reservation.execution_id != id);
     st.resume_tokens.retain(|_, token| token.execution_id != id);
+    st.questions
+        .retain(|_, question| question.execution_id != id);
     st.iteration_checkpoints
         .retain(|key, _| key.execution_id() != id);
     st.control_observation_receipts.retain(|key, _| key.0 != id);
@@ -725,6 +737,7 @@ pub(super) fn commit_locked(
         return Ok(TransitionOutcome::VersionConflict { actual: 0 });
     };
     let row_scope = row.scope.clone();
+    let workflow_id = row.workflow_id.clone();
     let current_version = row.version;
     let current_generation = row.fencing_generation;
     let _ = row;
@@ -761,6 +774,7 @@ pub(super) fn commit_locked(
         .checked_add(1)
         .filter(|value| i64::try_from(*value).is_ok())
         .ok_or_else(|| StorageError::Internal("execution version exhausted".into()))?;
+    super::question::check_commit(st, batch)?;
     // CAS + fencing held — apply the fallible contract and reference changes
     // before mutating any aggregate state. The in-memory adapter has no
     // rollback, so either must fail before any durable in-memory write lands.
@@ -834,11 +848,12 @@ pub(super) fn commit_locked(
             st.resume_tokens.insert(hash_key, token_row.clone());
         }
     }
+    super::question::apply_commit(st, batch, &workflow_id);
     tracing::debug!(
         target: "nebula_storage::inmem",
         execution_id = %id,
         new_version,
-        "commit applied (state + outbox + journal + resume_tokens + reference_transition)"
+        "commit applied (state + outbox + journal + resume_tokens + questions + reference_transition)"
     );
     Ok(TransitionOutcome::Applied { new_version })
 }

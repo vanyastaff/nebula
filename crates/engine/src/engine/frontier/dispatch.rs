@@ -29,6 +29,7 @@ use crate::engine::outcome::{
     RetryDecision, apply_failure_recovery, classify_failure, compute_retry_decision,
     effective_retry_policy, next_retry_at, route_failure_edges,
 };
+use crate::engine::persistence::ParkRows;
 use crate::engine::{
     FactoryDispatch, WorkflowEngine, check_budget, mark_node_skipped, process_outgoing_edges,
     setup_refusal,
@@ -113,7 +114,7 @@ impl WorkflowEngine {
                     ctx.exec_state,
                     ctx.repo_version,
                     fencing,
-                    vec![],
+                    ParkRows::default(),
                 )
                 .await?;
                 process_outgoing_edges(
@@ -293,7 +294,7 @@ impl WorkflowEngine {
                             ctx.exec_state,
                             ctx.repo_version,
                             fencing,
-                            vec![],
+                            ParkRows::default(),
                         )
                         .await
                     {
@@ -372,7 +373,7 @@ impl WorkflowEngine {
                     ctx.exec_state,
                     ctx.repo_version,
                     fencing,
-                    vec![],
+                    ParkRows::default(),
                 )
                 .await
             {

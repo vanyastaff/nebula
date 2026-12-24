@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use nebula_storage::sqlite::{
     SqliteCheckpointStore, SqliteControlQueue, SqliteExecutionStore, SqliteIdempotencyGuard,
-    SqliteJournalReader, SqliteNodeResultStore, SqliteOperationLedger, SqliteResourceRuntime,
-    SqliteResumeTokenStore, SqliteTurnHandoff, SqliteWorkflowStore, SqliteWorkflowVersionStore,
-    init_schema,
+    SqliteJournalReader, SqliteNodeResultStore, SqliteOperationLedger, SqliteQuestionStore,
+    SqliteResourceRuntime, SqliteResumeTokenStore, SqliteTurnHandoff, SqliteWorkflowStore,
+    SqliteWorkflowVersionStore, init_schema,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use thiserror::Error;
@@ -232,6 +232,7 @@ async fn build_stores(
         checkpoints,
         idempotency,
         resume_tokens,
+        questions: Arc::new(SqliteQuestionStore::new(pool.clone())),
         operation_ledger: Arc::new(SqliteOperationLedger::new(pool.clone())),
         request_vault,
     };
@@ -267,8 +268,9 @@ async fn build_pg_stores(
 ) -> Result<WorkerStores, WorkerRunError> {
     use nebula_storage::postgres::{
         PgCheckpointStore, PgControlQueue, PgExecutionStore, PgIdempotencyGuard, PgJournalReader,
-        PgNodeResultStore, PgOperationLedger, PgResourceRuntime, PgResumeTokenStore, PgTurnHandoff,
-        PgWorkflowStore, PgWorkflowVersionStore, init_schema as pg_init_schema,
+        PgNodeResultStore, PgOperationLedger, PgQuestionStore, PgResourceRuntime,
+        PgResumeTokenStore, PgTurnHandoff, PgWorkflowStore, PgWorkflowVersionStore,
+        init_schema as pg_init_schema,
     };
     use sqlx::postgres::PgPoolOptions;
 
@@ -331,6 +333,7 @@ async fn build_pg_stores(
         checkpoints,
         idempotency,
         resume_tokens,
+        questions: Arc::new(PgQuestionStore::new(pool.clone())),
         operation_ledger: Arc::new(PgOperationLedger::new(pool.clone())),
         request_vault,
     };

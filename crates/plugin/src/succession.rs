@@ -67,6 +67,9 @@ impl ExecutablePlanRevision {
     /// without a word, and a component may not make them in one version line:
     ///
     /// - other effects of an action;
+    /// - an action that is a gate now or is none any more
+    ///   ([`ActionMetadata::as_gate`](nebula_action::ActionMetadata::as_gate)):
+    ///   it decides which nodes run after a refusal;
     /// - an output that the activated action did not have, whose results no
     ///   connection of the workflow takes;
     /// - a newer action whose result has lost a field, may now lack one or has
@@ -362,6 +365,13 @@ fn action_change(old: &RecordedActionV1, new: &RecordedActionV1) -> Option<Chang
             "<effects-of-the-activated-action>",
             "<other-effects>",
         ));
+    }
+    if new.gate != old.gate {
+        return Some(if old.gate {
+            Change::new("<gate>", "<no-gate>")
+        } else {
+            Change::new("<no-gate>", "<gate>")
+        });
     }
     if new.outputs.iter().any(|port| !old.outputs.contains(port)) {
         return Some(Change::new(

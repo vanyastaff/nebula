@@ -57,6 +57,32 @@ keeps that instant as `next_wake_at`: the earliest timer, or the end of
   and failed executions belong to the final status. `workflow_executions_started_total`
   counts the first turn only, and the duration includes the waits.
 
+## Questions and gates
+
+A node that returns `WaitCondition::Question` waits for a person. The commit that
+parks it writes the question as a record of its own (`QuestionStore`); the snapshot
+keeps only the id.
+
+- **The record decides.** The answer and the deadline both wake the node, and both
+  read the record under the lock that takes the answer. So the first of the two
+  counts, a lost wake costs time and not the answer, and a wake that comes twice does
+  the same twice. An untargeted Resume never wakes a question.
+- **How the node goes on.** Along the port of the choice, or along `no_answer` when
+  the deadline passed. If nothing is connected to `no_answer`, the node fails with
+  `RUNTIME:QUESTION_NOT_ANSWERED`.
+- **Who may answer** is decided in one place, `QuestionService`: the people whom the
+  question names, whatever role they have; without names, whoever may run workflows;
+  admins for others. A program never answers.
+- **A node behind a gate runs only if the gate lets it.** An action declares itself a
+  gate with `ActionMetadata::as_gate()`, and the plan records it. Usually one input
+  that arrives is enough for a node to run. A gate that ran and took no port that
+  leads to the node, directly or through nodes that were skipped for it, refuses it
+  even so, unless the input that arrived comes from the gate itself or from a node
+  behind it. A gate that was itself skipped refuses nothing: the execution went past
+  the question. Two gates side by side both have to let the node through. To be a gate
+  belongs to the version line of an action: a build that changes it in place has to
+  activate its workflows again.
+
 ## Input Admission
 
 The parameters of a node are schema-internal authored fields: the `data` of its

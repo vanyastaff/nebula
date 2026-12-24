@@ -377,7 +377,7 @@ Modules provided by this crate:
 
 - `prelude` — one-stop `use nebula_sdk::prelude::*` import for common types and traits.
 - `integration` — curated, persona-scoped contracts for integration authors.
-- `action` — typed action and `ActionMetadata` authoring contracts.
+- `action` — typed action and `ActionMetadata` authoring contracts, and what an action needs to ask a person (`Question`, `WaitCondition`).
 - `workflow` — `WorkflowBuilder` for programmatic workflow construction.
 - `runtime` — `TestRuntime`, `RunReport` — in-process test execution harness.
 - `testing` (feature `testing`) — test helpers and fixtures.

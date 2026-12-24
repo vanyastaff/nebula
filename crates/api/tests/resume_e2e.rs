@@ -7,7 +7,6 @@
 //! 3.  Forged/absent bearer — 404, ZERO enqueues.
 //! 4.  Expired token (clock-injected past expiry) — consumed, 404, no enqueue.
 //! 5.  Malformed `expires_at` — consumed, 404, no enqueue (fail-closed).
-//! 6.  Kind-confusion — `Approval`-kind row → 404, ZERO enqueues.
 //! 7.  Scope-from-row — enqueued scope == `row.scope`, unaffected by request headers.
 //! 8.  Per-IP rate-limit fires BEFORE DB: saturate → 429 + `Retry-After`; store not hit.
 //! 9.  Global rate-limit fires BEFORE DB: saturate → 429 + `Retry-After`; store not hit.
@@ -118,20 +117,6 @@ fn webhook_row_with_expiry(
         callback_label.to_owned(),
         "2026-06-21T00:00:00Z".to_owned(),
         Some(expires_at.to_owned()),
-    )
-}
-
-/// `Approval`-kind row — used for the kind-confusion test (test 6).
-fn approval_row(plaintext: &str, execution_id: &str, scope: Scope) -> ResumeTokenRow {
-    ResumeTokenRow::new(
-        token_hash_of(plaintext),
-        scope,
-        execution_id.to_owned(),
-        "node_step_b".to_owned(),
-        ResumeTokenWaitKind::Approval,
-        "approver@example.com".to_owned(),
-        "2026-06-21T00:00:00Z".to_owned(),
-        None,
     )
 }
 
@@ -617,48 +602,6 @@ async fn malformed_expires_at_fails_closed_404_no_enqueue_no_burn() {
     assert!(
         survived.is_some(),
         "malformed-expiry token must NOT be burned by the 404 path (wart fix)"
-    );
-}
-
-/// Test 6 — Kind-confusion: `Approval`-kind row at `POST /resume` → 404, no
-/// enqueue, NO BURN.
-///
-/// The Webhook endpoint must not resolve an Approval wait.  The `_` arm on the
-/// kind-match in the handler is the structural fail-closed gate, and it fires on
-/// the read-only `peek` row so the token is NOT burned (wart fix).
-#[tokio::test]
-async fn approval_kind_row_at_webhook_endpoint_returns_404_no_enqueue_no_burn() {
-    let clock = Arc::new(MockClock::at_now());
-    let harness = build_resume_harness(components_with_clock(clock)).await;
-
-    let bearer = "resume-bearer-t6-approval-kind";
-    harness
-        .token_store
-        .seed_for_test(approval_row(bearer, "exe-t6", test_scope()));
-
-    let resp = harness
-        .app
-        .oneshot(resume_post(bearer, PEER_A))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        resp.status(),
-        StatusCode::NOT_FOUND,
-        "Approval-kind token at /resume must return 404 (fail-closed kind-match)"
-    );
-    assert!(
-        harness.control_queue.snapshot().is_empty(),
-        "Approval-kind token must never enqueue a Resume at the Webhook endpoint"
-    );
-    let survived = harness
-        .token_store
-        .consume(&token_hash_of(bearer))
-        .await
-        .expect("consume must not error");
-    assert!(
-        survived.is_some(),
-        "wrong-kind token must NOT be burned by the 404 path (wart fix)"
     );
 }
 

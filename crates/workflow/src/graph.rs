@@ -1,6 +1,6 @@
 //! DAG dependency graph built on `petgraph`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nebula_core::NodeKey;
 use petgraph::{
@@ -17,6 +17,7 @@ use crate::{
 pub struct DependencyGraph {
     graph: DiGraph<NodeKey, Connection>,
     index_map: HashMap<NodeKey, NodeIndex>,
+    gates: HashSet<NodeKey>,
 }
 
 impl DependencyGraph {
@@ -67,7 +68,42 @@ impl DependencyGraph {
             graph.add_edge(*from_idx, *to_idx, conn.clone());
         }
 
-        Ok(Self { graph, index_map })
+        Ok(Self {
+            graph,
+            index_map,
+            gates: HashSet::new(),
+        })
+    }
+
+    /// Say which nodes are gates: their ports are conditions on the nodes
+    /// behind them. The connections do not tell, it is a property of the
+    /// action of a node.
+    #[must_use]
+    pub fn with_gates(mut self, gates: impl IntoIterator<Item = NodeKey>) -> Self {
+        self.gates = gates.into_iter().collect();
+        self
+    }
+
+    /// Whether any node is a gate.
+    #[must_use]
+    pub fn has_gates(&self) -> bool {
+        !self.gates.is_empty()
+    }
+
+    /// Whether this node is a gate.
+    #[must_use]
+    pub fn is_gate(&self, id: &NodeKey) -> bool {
+        self.gates.contains(id)
+    }
+
+    /// Whether connections lead from one node to the other. A node leads to
+    /// itself.
+    #[must_use]
+    pub fn leads_to(&self, from: &NodeKey, to: &NodeKey) -> bool {
+        match (self.index_map.get(from), self.index_map.get(to)) {
+            (Some(&from), Some(&to)) => algo::has_path_connecting(&self.graph, from, to, None),
+            _ => false,
+        }
     }
 
     /// Returns `true` if the graph contains at least one cycle.

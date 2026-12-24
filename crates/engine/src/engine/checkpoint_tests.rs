@@ -561,7 +561,7 @@ async fn checkpoint_commits_only_processed_node_and_replaces_partial_output() {
             &mut state,
             &mut version,
             Some(fence),
-            vec![],
+            persistence::ParkRows::default(),
         )
         .await
         .unwrap();
@@ -581,7 +581,7 @@ async fn checkpoint_commits_only_processed_node_and_replaces_partial_output() {
             &mut state,
             &mut version,
             Some(fence),
-            vec![],
+            persistence::ParkRows::default(),
         )
         .await
         .unwrap();
@@ -642,7 +642,7 @@ async fn failed_checkpoint_does_not_install_candidate_for_a_later_write() {
             &mut state,
             &mut version,
             Some(fence),
-            vec![],
+            persistence::ParkRows::default(),
         )
         .await
         .unwrap_err();
@@ -666,7 +666,7 @@ async fn failed_checkpoint_does_not_install_candidate_for_a_later_write() {
             &mut state,
             &mut version,
             Some(fence),
-            vec![],
+            persistence::ParkRows::default(),
         )
         .await
         .unwrap();

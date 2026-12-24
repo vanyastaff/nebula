@@ -878,7 +878,7 @@ impl ControlDispatch for EngineControlDispatch {
         execution_id: ExecutionId,
         resume_target: Option<ResumeTarget>,
     ) -> Result<(), ControlDispatchError> {
-        // A Resume is attacker-facing (a webhook/approval callback) and does no
+        // A Resume is attacker-facing (a webhook callback, the answer of a person) and does no
         // work of its own. Unlike Start/Cancel/Restart — whose orphan is a
         // producer bug surfaced as `Rejected` (→ Failed) — a Resume to an
         // unknown / unreadable execution is MOOT: a forged, garbage, or corrupt
@@ -1022,7 +1022,7 @@ impl ControlDispatch for EngineControlDispatch {
             // calls `satisfy_signal_waits`; Start / Restart / worker re-drives do not,
             // so a crashed-and-reclaimed Paused execution re-parks its wait nodes
             // rather than auto-completing them — the structural discriminator that
-            // prevents an unintended auto-approval on crash recovery.
+            // prevents an unintended completion on crash recovery.
             //
             // `satisfy_signal_waits` now holds the execution lease for its CAS, so
             // errors split into two classes with different ack semantics:

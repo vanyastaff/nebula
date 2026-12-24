@@ -31,7 +31,8 @@ use std::sync::Arc;
 use nebula_storage_port::dto::NodeResultRecord;
 use nebula_storage_port::store::{
     CheckpointStore, ExecutionJournalReader, ExecutionStore, IdempotencyGuard, NodeResultStore,
-    OperationLedger, RequestVault, ResumeTokenStore, WorkflowStore, WorkflowVersionStore,
+    OperationLedger, QuestionStore, RequestVault, ResumeTokenStore, WorkflowStore,
+    WorkflowVersionStore,
 };
 use nebula_storage_port::{FencingToken, Scope, StorageError};
 
@@ -114,8 +115,8 @@ pub fn single_tenant_scope() -> Scope {
 }
 
 /// The engine's bundle of the storage-port traits it consumes for execution
-/// state, leases, the journal, node results, idempotency, checkpoints, and
-/// resume tokens.
+/// state, leases, the journal, node results, idempotency, checkpoints, resume
+/// tokens, and questions.
 ///
 /// Constructed at the composition root from already-scoped (decorated)
 /// handles. Every field is an independent port trait; the engine calls them
@@ -138,6 +139,9 @@ pub struct ExecutionStores {
     /// Mint-on-park resume tokens: atomic insert at park time,
     /// consume at resume time (W-S3d), revoke on terminal (W-S3e).
     pub resume_tokens: Arc<dyn ResumeTokenStore>,
+    /// Questions that runs ask people. A commit of `execution` writes and
+    /// closes them, so it must share its backend.
+    pub questions: Arc<dyn QuestionStore>,
     /// Durable effect-slot authority used for preparation, invocation grants,
     /// reconciliation, and terminal outcome commits.
     pub operation_ledger: Arc<dyn OperationLedger>,

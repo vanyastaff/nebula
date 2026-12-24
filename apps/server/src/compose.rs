@@ -292,6 +292,9 @@ pub(crate) struct ExecutionStoreBundle {
     /// the burn and the enqueue across two backends — exactly the durability gap
     /// this seam closes.
     pub(super) resume_producer: Arc<dyn nebula_storage_port::store::ResumeProducer>,
+    /// Questions that runs ask people. The commits of `execution_store` write
+    /// and close them, so it shares that backend.
+    pub(super) question_store: Arc<dyn nebula_storage_port::store::QuestionStore>,
     pub(super) worker_projection: WorkerStoreProjection,
     #[cfg(feature = "runtime-repair-red")]
     pub(super) backend_lifecycle: ProfileBackendLifecycle,
@@ -922,6 +925,7 @@ pub(crate) fn default_state(
         start_reservation_maintenance,
         resume_token_store,
         resume_producer,
+        question_store,
         trigger_store,
         webhook_activation_store,
         worker_projection,
@@ -1044,6 +1048,7 @@ pub(crate) fn default_state(
     state = state
         .with_resume_token_store(resume_token_store)
         .with_resume_producer(resume_producer)
+        .with_question_store(question_store)
         .with_resume_handler_components(resume_components);
 
     Ok(state)

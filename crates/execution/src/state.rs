@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use nebula_core::{
-    ExecutablePlanRevisionId, ExecutionId, NodeKey, WorkerFlavorRevisionId, WorkflowId,
+    ExecutablePlanRevisionId, ExecutionId, NodeKey, QuestionId, WorkerFlavorRevisionId, WorkflowId,
 };
 use nebula_workflow::NodeState;
 use serde::{Deserialize, Serialize};
@@ -90,21 +90,19 @@ pub enum WaitWake {
 /// The external signal a parked [`NodeState::Waiting`] node is waiting **for**
 /// — the persisted resume-identity of a signal-driven wait.
 ///
-/// A signal wait (`Webhook` / `Approval` / `Execution`) is satisfied by an
+/// A signal wait (`Webhook` / `Question` / `Execution`) is satisfied by an
 /// explicit Resume, not a timer. Before W-S3a the parked node recorded only
 /// *that* it was waiting (via [`next_attempt_at`](NodeExecutionState::next_attempt_at)
 /// / [`wait_wake`](NodeExecutionState::wait_wake)), never *what for*: the
 /// `WaitCondition`'s identity was destructured away at park. That made every
 /// Resume untargeted — it armed every signal-`Waiting` node — and let a Resume
-/// for one wait satisfy an unrelated sibling, or a webhook Resume satisfy an
-/// approval gate (two confused-deputy bugs). `WaitSignal` persists the minimum
-/// identity needed to target the arm: the `callback_id` of a webhook, the
-/// `approver` of an approval gate, or the `execution_id` of an execution wait.
+/// for one wait satisfy an unrelated sibling (a confused-deputy bug).
+/// `WaitSignal` persists the minimum identity needed to target the arm: the
+/// `callback_id` of a webhook, the id of a question, or the `execution_id` of an
+/// execution wait.
 ///
-/// Only the **identity** is persisted — never the approval `message`, a webhook
-/// body, or any payload/schema. Carrying the inbound payload is a later slice
-/// (W-S4); persisting it here would widen the durable surface without a
-/// targeting need.
+/// Only the **identity** is persisted — never the text of a question, a webhook
+/// body, or any payload/schema.
 ///
 /// `WaitSignal` is the kind-aware peer of [`WaitWake`]: `wait_wake` records how
 /// a *timer* wake is read, `wait_signal` records which *external signal* a
@@ -124,13 +122,12 @@ pub enum WaitSignal {
         /// match. Mirrors `WaitCondition::Webhook::callback_id`.
         callback_id: String,
     },
-    /// Awaiting human approval from `approver`.
-    Approval {
-        /// Identifier of the person whose approval Resume must match. Mirrors
-        /// `WaitCondition::Approval::approver`. The approval `message` shown to
-        /// the approver is deliberately NOT persisted here — only the identity
-        /// needed for targeting.
-        approver: String,
+    /// Awaiting the answer of a person to a question. The question and its
+    /// answer have a record of their own, and the node goes on by what that
+    /// record says, never by the wake alone.
+    Question {
+        /// The question.
+        id: QuestionId,
     },
     /// Awaiting another execution to complete.
     Execution {
@@ -214,7 +211,7 @@ pub struct NodeExecutionState {
     /// resume-identity of a signal-driven wait. See [`WaitSignal`].
     ///
     /// `Some(_)` exactly when this node is parked on a SIGNAL `WaitCondition`
-    /// (`Webhook` / `Approval` / `Execution`), independent of
+    /// (`Webhook` / `Question` / `Execution`), independent of
     /// [`wait_wake`](Self::wait_wake) / [`next_attempt_at`](Self::next_attempt_at):
     /// a signal-only park carries `wait_signal: Some, wake_at: None,
     /// wait_wake: None`; a signal+timeout park (W-S2b) carries `wait_signal:
@@ -225,7 +222,7 @@ pub struct NodeExecutionState {
     ///
     /// A targeted Resume arms only the node whose `wait_signal` matches the
     /// resume target (a webhook target matches only a `Webhook` signal whose
-    /// `callback_id` is equal — never an `Approval` / `Execution`); an
+    /// `callback_id` is equal — never a `Question` / `Execution`); an
     /// untargeted Resume keeps the legacy all-signal-waits behavior.
     ///
     /// Forward-compat: legacy persisted states that predate this field
@@ -922,7 +919,7 @@ impl ExecutionState {
         // wait (`wait_wake != Some(Completion)`) MUST carry a persisted
         // `wait_signal` identity so a targeted Resume can match it; a timer wait
         // (`wait_wake == Some(Completion)`) MUST NOT — a persisted signal on a
-        // pure timer would let a webhook/approval Resume mis-satisfy it. Same
+        // pure timer would let a webhook/question Resume mis-satisfy it. Same
         // release-safe typed-error pattern as the wake-pairing guard above.
         let is_timer_wait = wait_wake == Some(WaitWake::Completion);
         if is_timer_wait == wait_signal.is_some() {
@@ -936,7 +933,7 @@ impl ExecutionState {
         }
         self.transition_node(node_key.clone(), NodeState::Waiting)?;
         // Stamp or clear the wake instant. `Waiting` with `wake_at ==
-        // None` means the park is signal-driven (webhook/approval/
+        // None` means the park is signal-driven (webhook/question/
         // execution) with no timeout: only an explicit Resume will satisfy
         // the condition. `wait_wake` records how a timer wake (if any) is to
         // be read when it fires; `wait_signal` records the resume-identity a

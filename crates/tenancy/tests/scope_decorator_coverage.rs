@@ -26,7 +26,7 @@ use std::sync::Arc;
 use nebula_storage_port::Scope;
 use nebula_storage_port::store::{
     CheckpointStore, ControlQueue, ExecutionJournalReader, ExecutionStore, ExecutionTurnHandoff,
-    IdempotencyGuard, NodeResultStore, OperationLedger, OperationLedgerAdjudicator,
+    IdempotencyGuard, NodeResultStore, OperationLedger, OperationLedgerAdjudicator, QuestionStore,
     ResourceEventFanoutStore, ResourceExecutionHandoffStore, ResourceSourceLeaseStore,
     ResourceStatusStore, ResourceStore, ResourceSubscriptionStore, ResumeTokenStore,
     SharedResourceStore, StartAcceptanceStore, TriggerStore, WebhookActivationStore, WorkflowStore,
@@ -35,11 +35,12 @@ use nebula_storage_port::store::{
 use nebula_tenancy::{
     ScopedCheckpointStore, ScopedControlQueue, ScopedExecutionJournalReader, ScopedExecutionStore,
     ScopedExecutionTurnHandoff, ScopedIdempotencyGuard, ScopedNodeResultStore,
-    ScopedOperationLedger, ScopedOperationLedgerAdjudicator, ScopedResourceEventFanoutStore,
-    ScopedResourceExecutionHandoffStore, ScopedResourceSourceLeaseStore, ScopedResourceStatusStore,
-    ScopedResourceStore, ScopedResourceSubscriptionStore, ScopedResumeTokenStore,
-    ScopedSharedResourceStore, ScopedStartAcceptanceStore, ScopedTriggerStore,
-    ScopedWebhookActivationStore, ScopedWorkflowStore, ScopedWorkflowVersionStore,
+    ScopedOperationLedger, ScopedOperationLedgerAdjudicator, ScopedQuestionStore,
+    ScopedResourceEventFanoutStore, ScopedResourceExecutionHandoffStore,
+    ScopedResourceSourceLeaseStore, ScopedResourceStatusStore, ScopedResourceStore,
+    ScopedResourceSubscriptionStore, ScopedResumeTokenStore, ScopedSharedResourceStore,
+    ScopedStartAcceptanceStore, ScopedTriggerStore, ScopedWebhookActivationStore,
+    ScopedWorkflowStore, ScopedWorkflowVersionStore,
 };
 use syn::{FnArg, GenericArgument, Item, PathArguments, TraitItem, Type, UseTree};
 
@@ -98,6 +99,7 @@ scope_decorator!(ScopedIdempotencyGuard, IdempotencyGuard);
 scope_decorator!(ScopedControlQueue, ControlQueue);
 scope_decorator!(ScopedExecutionJournalReader, ExecutionJournalReader);
 scope_decorator!(ScopedWebhookActivationStore, WebhookActivationStore);
+scope_decorator!(ScopedQuestionStore, QuestionStore);
 scope_decorator!(ScopedResourceStore, ResourceStore);
 scope_decorator!(ScopedSharedResourceStore, SharedResourceStore);
 scope_decorator!(ScopedResourceSubscriptionStore, ResourceSubscriptionStore);
@@ -122,6 +124,7 @@ const DIRECT_SCOPE_PORTS: &[&str] = &[
     "NodeResultStore",
     "OperationLedger",
     "OperationLedgerAdjudicator",
+    "QuestionStore",
     "ResourceEventFanoutStore",
     "ResourceStatusStore",
     "ResourceStore",

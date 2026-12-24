@@ -55,7 +55,7 @@ pub enum ExecutionStatus {
     Created,
     /// Running nodes.
     Running,
-    /// Paused, waiting for a signal, approval, timer, or webhook.
+    /// Paused, waiting for a signal, an answer, a timer, or a webhook.
     Paused,
     /// Cancellation requested; active nodes are draining.
     Cancelling,
@@ -242,6 +242,10 @@ pub struct ExecutionNodeWait {
     /// to come from outside counts as not come. Absent if it has no end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
+    /// The question that waits for an answer (`qst_<ULID>`), for the kind
+    /// `question`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<String>,
 }
 
 /// Where the end of a wait comes from. More kinds may follow.
@@ -254,8 +258,8 @@ pub enum ExecutionNodeWaitKind {
     Timer,
     /// A call to a webhook.
     Webhook,
-    /// The approval of a person.
-    Approval,
+    /// The answer of a person to a question.
+    Question,
     /// The end of another execution.
     Execution,
     /// A kind that this build does not know.

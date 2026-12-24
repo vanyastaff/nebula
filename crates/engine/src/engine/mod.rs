@@ -22,7 +22,7 @@ use dashmap::DashMap;
 use nebula_action::{ActionError, ActionResult};
 use nebula_core::scope::ScopeLevel;
 use nebula_core::{
-    NodeKey, PortKey, ResourceKey,
+    NodeKey, PortKey, QuestionId, ResourceKey,
     accessor::{Clock, CredentialAccessor, ResourceAccessor, SystemClock},
     id::{ExecutionId, InstanceId, WorkflowId},
     node_key,
@@ -1957,8 +1957,7 @@ impl WorkflowEngine {
         let started = Instant::now();
 
         // Build graph and node map.
-        let graph = DependencyGraph::from_definition(workflow)
-            .map_err(|e| EngineError::PlanningFailed(e.to_string()))?;
+        let graph = self.dependency_graph(workflow)?;
         let node_ids: Vec<NodeKey> = workflow.nodes.iter().map(|n| n.id.clone()).collect();
         let node_map: HashMap<NodeKey, &nebula_workflow::NodeDefinition> =
             workflow.nodes.iter().map(|n| (n.id.clone(), n)).collect();
@@ -2191,7 +2190,7 @@ impl WorkflowEngine {
                 .execution
                 .acquire_lease(scope, &execution_id.to_string(), &holder, ttl)
                 .await
-                .map_err(|e| EngineError::PlanningFailed(format!("acquire lease: {e}")))?;
+                .map_err(|source| EngineError::LeaseAcquisition { source })?;
             let Some(token) = token else {
                 let labels = self
                     .metrics
@@ -2541,6 +2540,31 @@ impl WorkflowEngine {
         }
     }
 
+    /// The connections of a workflow that runs without a compiled plan. The
+    /// registry says which of its nodes are gates.
+    fn dependency_graph(
+        &self,
+        workflow: &WorkflowDefinition,
+    ) -> Result<DependencyGraph, EngineError> {
+        let graph = DependencyGraph::from_definition(workflow)
+            .map_err(|e| EngineError::PlanningFailed(e.to_string()))?;
+        let registry = self.runtime.registry();
+        let is_gate = |node: &nebula_workflow::NodeDefinition| {
+            match &node.interface_version {
+                Some(version) => registry.get_factory_versioned(&node.action_key, version),
+                None => registry.get_factory(&node.action_key),
+            }
+            .is_some_and(|(definition, _)| definition.is_gate())
+        };
+        let gates: Vec<_> = workflow
+            .nodes
+            .iter()
+            .filter(|node| is_gate(node))
+            .map(|node| node.id.clone())
+            .collect();
+        Ok(graph.with_gates(gates))
+    }
+
     /// Validate named support bindings and reject a connection whose source
     /// port is absent from the metadata of the factory that will execute it.
     /// Root flow uses the default input, never a named support binding.
@@ -2799,8 +2823,7 @@ impl WorkflowEngine {
             .map_err(|e| EngineError::PlanningFailed(e.to_string()))?;
 
         // 2. Build dependency graph
-        let graph = DependencyGraph::from_definition(workflow)
-            .map_err(|e| EngineError::PlanningFailed(e.to_string()))?;
+        let graph = self.dependency_graph(workflow)?;
 
         // 2a. Build node lookup map. Built here (rather than immediately
         // before the frontier loop) so the pre-flight below can consult it
@@ -3746,10 +3769,9 @@ fn process_outgoing_edges(
         // Check if target is now fully resolved
         let resolved = resolved_edges.get(&target).copied().unwrap_or(0);
         let required = required_count.get(&target).copied().unwrap_or(0);
-        let activated = activated_edges.get(&target).map_or(0, HashSet::len);
 
         if resolved == required {
-            if activated > 0 {
+            if is_let_through(&target, graph, exec_state, activated_edges) {
                 ready_queue.push_back(target);
             } else {
                 propagate_skip(
@@ -3766,6 +3788,64 @@ fn process_outgoing_edges(
     }
 
     error_handled
+}
+
+/// Whether a node runs once all of its edges are resolved.
+///
+/// Any edge that fired is a way in. A gate (a question to a person) asks for
+/// more: a node behind it runs only if the answer led there. Without this, a
+/// payment that takes its data from a node before the question would be made
+/// although the person declined it.
+///
+/// - A gate refuses a node when it did not take a port that leads there,
+///   directly or through nodes that were skipped for it.
+/// - The refusal does not count when an input arrived from the gate itself or
+///   from a node behind it: somebody else approved after nobody answered. It is
+///   not enough that connections lead there. If the approved payment failed,
+///   nothing arrived from behind the question.
+/// - A gate that did not run refuses nothing: small sums go past the question.
+fn is_let_through(
+    target: &NodeKey,
+    graph: &DependencyGraph,
+    exec_state: &ExecutionState,
+    activated_edges: &ActivatedEdges,
+) -> bool {
+    let Some(ways_in) = activated_edges
+        .get(target)
+        .filter(|edges| !edges.is_empty())
+    else {
+        return false;
+    };
+    if !graph.has_gates() {
+        return true;
+    }
+    let mut seen = HashSet::new();
+    let mut to_follow = vec![target.clone()];
+    while let Some(node) = to_follow.pop() {
+        let fired = activated_edges.get(&node);
+        for edge in graph.incoming_connections(node.clone()) {
+            let source = &edge.from_node;
+            let port = edge.effective_from_port();
+            if fired.is_some_and(|fired| fired.contains(&(source.clone(), port.clone()))) {
+                continue;
+            }
+            let is_skipped = exec_state
+                .node_states
+                .get(source)
+                .is_some_and(|node| node.state == NodeState::Skipped);
+            if is_skipped {
+                if seen.insert(source.clone()) {
+                    to_follow.push(source.clone());
+                }
+            } else if graph.is_gate(source)
+                && !ways_in.iter().any(|(from, _)| graph.leads_to(source, from))
+            {
+                tracing::debug!(node = %target, gate = %source, "the answer does not lead to the node");
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Evaluate whether an edge should activate given the source node's outcome.
@@ -3863,10 +3943,9 @@ fn propagate_skip(
 
         let resolved = resolved_edges.get(&target).copied().unwrap_or(0);
         let required = required_count.get(&target).copied().unwrap_or(0);
-        let activated = activated_edges.get(&target).map_or(0, HashSet::len);
 
         if resolved == required {
-            if activated > 0 {
+            if is_let_through(&target, graph, exec_state, activated_edges) {
                 ready_queue.push_back(target);
             } else {
                 propagate_skip(
@@ -4100,9 +4179,9 @@ fn is_signal_wait(ns: &nebula_execution::state::NodeExecutionState) -> bool {
 ///
 /// A target matches ONLY a same-kind signal with an equal identity: a
 /// `Webhook` target matches a `WaitSignal::Webhook` whose `callback_id` is
-/// equal, and NEVER an `Approval` or `Execution` wait. This is the structural
+/// equal, and NEVER a `Question` or `Execution` wait. This is the structural
 /// safety control that closes the kind-confusion confused-deputy bug — a
-/// webhook Resume can never satisfy an approval gate, regardless of string
+/// webhook Resume can never wake the node of a question, regardless of string
 /// collisions.
 ///
 /// A node with no persisted `wait_signal` (a legacy row, or a timer wait) never
@@ -4116,8 +4195,8 @@ fn matches_resume_target(
             Some(WaitSignal::Webhook { callback_id }),
             ResumeTarget::Webhook { callback_id: want },
         ) => callback_id == want,
-        (Some(WaitSignal::Approval { approver }), ResumeTarget::Approval { approver: want }) => {
-            approver == want
+        (Some(WaitSignal::Question { id }), ResumeTarget::Question { question_id: want }) => {
+            want.parse::<QuestionId>().is_ok_and(|want| *id == want)
         },
         (
             Some(WaitSignal::Execution { execution_id }),
@@ -4146,11 +4225,11 @@ fn matches_resume_target(
 ///
 /// - `Some(target)` → KIND-AWARE match via [`matches_resume_target`]: arms only
 ///   the node whose persisted [`WaitSignal`] equals the target by kind +
-///   identity. This is the structural close of both confused-deputy bugs (one
-///   Resume satisfying a sibling wait; a webhook Resume satisfying an approval
-///   gate).
+///   identity. This is the structural close of the confused-deputy bugs (one
+///   Resume satisfying a sibling wait; a webhook Resume answering a question).
 /// - `None` → the legacy untargeted Resume: arms every signal-`Waiting` node
-///   (preserves the W-S2b behavior).
+///   (preserves the W-S2b behavior), except one that waits for an answer: it
+///   would find no answer and fail.
 ///
 /// Mutates only the in-memory `exec_state` (via [`arm_wait_completion`], the
 /// paired `next_attempt_at`/`wait_wake` write); the CALLER owns the lease and
@@ -4173,7 +4252,7 @@ fn arm_signal_waits_under_lease(
                 && is_signal_wait(ns)
                 && match resume_target {
                     Some(target) => matches_resume_target(ns, target),
-                    None => true,
+                    None => !matches!(ns.wait_signal, Some(WaitSignal::Question { .. })),
                 }
         })
         .map(|(id, _)| id.clone())
@@ -4270,8 +4349,8 @@ fn mark_node_failed_as(
 ///
 /// **Known residual channels, recorded rather than silently widened in scope.**
 /// `PlanningFailed` interpolates the underlying error at
-/// several construction sites — `timer_scan`'s `list_due_timers`, this module's
-/// `acquire lease`, and `DependencyGraph::from_definition` — so it carries
+/// several construction sites — `timer_scan`'s `list_due_timers` and
+/// `DependencyGraph::from_definition` — so it carries
 /// storage and workflow text, not only a timer-scan message. Its messages are
 /// therefore bounded and escaped but *not* provenance-verified. Closing that
 /// needs the construction sites to carry provenance, which is a separate change.

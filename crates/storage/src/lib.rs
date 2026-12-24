@@ -75,6 +75,9 @@ mod node_result;
 /// Operation-ledger decisions: state vocabulary, fence comparison, and
 /// outcome write-once rules.
 mod operation_ledger;
+/// Question decisions: why an answer is refused, and how a stored question is
+/// read.
+mod question;
 /// Resource-status decisions: TTL clipping, prune horizon, persisted-value
 /// conversions.
 mod resource_status;

@@ -19,6 +19,7 @@ mod membership;
 mod node_result;
 mod operation_ledger;
 mod operation_protocol;
+mod question;
 mod resource_event;
 mod resource_handoff;
 mod resource_lease;
@@ -87,6 +88,12 @@ pub use operation_protocol::{
     EffectPhase, FrozenOutcomeEvidence, InvocationDisposition, OperationAdvance, OperationCommand,
     OperationProtocolRecord, OutcomeEvidenceSource, PositionRange, PreparedEffectContract,
     PreparedEffectPolicy, PreparedEffectPolicyBuilder, UnsentFailureCode,
+};
+pub use question::{
+    AnswerOutcome, MAX_QUESTION_ANSWER_BYTES, MAX_QUESTION_ASSIGNEE_BYTES, MAX_QUESTION_ASSIGNEES,
+    MAX_QUESTION_BODY_BYTES, NewQuestion, OpenQuestionQuery, QuestionAnswer, QuestionAudience,
+    QuestionContentError, QuestionCursor, QuestionPage, QuestionPageSize, QuestionPageSizeError,
+    QuestionRecipient, QuestionRecord, QuestionStatus, StoredAnswer, UnknownQuestionStatus,
 };
 pub use resource_event::{
     AcceptResourceEventOutcome, AcceptResourceEventRequest, ClaimedResourceDelivery,

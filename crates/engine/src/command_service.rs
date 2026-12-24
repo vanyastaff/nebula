@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use nebula_core::{ExecutionId, Principal, W3cTraceContext};
+use nebula_core::{ExecutionId, W3cTraceContext};
 use nebula_execution::ExecutionStatus;
 use nebula_metrics::{
     MetricsRegistry,
@@ -56,9 +56,6 @@ pub enum ExecutionCommandError {
     /// The control-queue write failed; the command was **not** recorded.
     #[error("failed to enqueue control command")]
     Enqueue(#[source] StorageError),
-    /// Only a human user can approve: the principal is not a user.
-    #[error("only a user principal can deliver an approval signal")]
-    ApproverNotUser,
     /// An `ExecutionCompleted` signal named an execution that has not reached
     /// a terminal state; the completion is a durable fact, not a claim.
     #[error("awaited execution {execution_id} has not completed (status '{status}')")]
@@ -96,9 +93,7 @@ impl ExecutionCommandError {
     fn outcome(&self) -> &'static str {
         match self {
             Self::Terminal { .. } => execution_command_outcome::TERMINAL,
-            Self::ApproverNotUser | Self::AwaitedNotTerminal { .. } => {
-                execution_command_outcome::FORBIDDEN
-            },
+            Self::AwaitedNotTerminal { .. } => execution_command_outcome::FORBIDDEN,
             Self::NotFound(_) | Self::ResumeTokenNotFound => execution_command_outcome::NOT_FOUND,
             Self::QueueUnavailable(_) | Self::ResumeUnwired => {
                 execution_command_outcome::UNAVAILABLE
@@ -110,14 +105,15 @@ impl ExecutionCommandError {
 
 /// A signal an authenticated caller may deliver through
 /// [`ExecutionCommandService::signal`]. Its identity is never a free-form
-/// payload: the approver comes from the caller's principal, and webhook waits
-/// are not representable (they resume only with their bearer).
+/// payload, and waits for a webhook or for an answer are not representable: the
+/// first resume only with their bearer, the second only with the stored answer.
 ///
 /// ```no_run
 /// # use nebula_engine::{ExecutionCommandService, Signal};
 /// # async fn deliver(svc: &ExecutionCommandService, scope: &nebula_storage_port::Scope,
-/// #     id: nebula_core::ExecutionId, caller: &nebula_core::Principal) {
-/// let _ = svc.signal(scope, id, caller, Signal::Approval, None).await;
+/// #     id: nebula_core::ExecutionId, done: nebula_core::ExecutionId) {
+/// let completed = Signal::ExecutionCompleted { execution_id: done };
+/// let _ = svc.signal(scope, id, completed, None).await;
 /// # }
 /// ```
 ///
@@ -126,20 +122,9 @@ impl ExecutionCommandError {
 /// ```compile_fail
 /// # use nebula_engine::{ExecutionCommandService, Signal};
 /// # async fn deliver(svc: &ExecutionCommandService, scope: &nebula_storage_port::Scope,
-/// #     id: nebula_core::ExecutionId, caller: &nebula_core::Principal) {
+/// #     id: nebula_core::ExecutionId) {
 /// let webhook = Signal::Webhook { callback_id: "cb".to_owned() };
-/// let _ = svc.signal(scope, id, caller, webhook, None).await;
-/// # }
-/// ```
-///
-/// Nor can a caller name the approver:
-///
-/// ```compile_fail
-/// # use nebula_engine::{ExecutionCommandService, Signal};
-/// # async fn deliver(svc: &ExecutionCommandService, scope: &nebula_storage_port::Scope,
-/// #     id: nebula_core::ExecutionId, caller: &nebula_core::Principal) {
-/// let approval = Signal::Approval { approver: "anyone".to_owned() };
-/// let _ = svc.signal(scope, id, caller, approval, None).await;
+/// let _ = svc.signal(scope, id, webhook, None).await;
 /// # }
 /// ```
 ///
@@ -155,8 +140,6 @@ impl ExecutionCommandError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Signal {
-    /// Approve the gate parked for the calling user.
-    Approval,
     /// Report that the awaited execution completed.
     ExecutionCompleted {
         /// The execution the parked wait is gated on.
@@ -288,19 +271,16 @@ impl ExecutionCommandService {
 
     /// Deliver a typed signal to one parked wait of the execution.
     ///
-    /// Authority comes from the caller, never from a payload:
+    /// A signal is a fact that is checked, never a claim of the caller:
     ///
-    /// - [`Signal::Approval`] targets the approval gate whose approver is the
-    ///   authenticated `principal`'s user id (`usr_…`); any other principal
-    ///   kind is refused with [`ExecutionCommandError::ApproverNotUser`].
     /// - [`Signal::ExecutionCompleted`] is admitted only if the awaited execution
     ///   exists in `scope` and has durably reached a terminal state; otherwise it
     ///   is refused (`NotFound` / [`ExecutionCommandError::AwaitedNotTerminal`]).
     /// - A webhook wait cannot be signalled here — it resumes only through
     ///   [`Self::resume_webhook`] with its verified bearer.
     /// - There is deliberately no untargeted resume: the storage-port contract
-    ///   has an untargeted Resume arm *every* signal wait (approval and webhook
-    ///   gates included, kept for already-queued messages), so this service
+    ///   has an untargeted Resume arm *every* webhook and execution wait (kept
+    ///   for already-queued messages), so this service
     ///   only ever enqueues identity-targeted signals.
     ///
     /// The signal is acknowledged only once it is durably on the control
@@ -311,28 +291,17 @@ impl ExecutionCommandService {
     /// See [`ExecutionCommandError`]; delivery remains execution-owner fenced.
     #[tracing::instrument(
         name = "execution.command.signal",
-        skip(self, scope, principal, signal, w3c),
+        skip(self, scope, signal, w3c),
         fields(execution_id = %execution_id),
     )]
     pub async fn signal(
         &self,
         scope: &Scope,
         execution_id: ExecutionId,
-        principal: &Principal,
         signal: Signal,
         w3c: Option<W3cTraceContext>,
     ) -> Result<CommandReceipt, ExecutionCommandError> {
         let target = match signal {
-            Signal::Approval => {
-                let Principal::User(user) = principal else {
-                    let refusal = ExecutionCommandError::ApproverNotUser;
-                    self.record("signal", refusal.outcome());
-                    return Err(refusal);
-                };
-                ResumeTarget::Approval {
-                    approver: user.to_string(),
-                }
-            },
             Signal::ExecutionCompleted {
                 execution_id: awaited,
             } => {

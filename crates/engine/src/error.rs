@@ -27,6 +27,14 @@ pub enum EngineError {
     /// Stop a turn after its control checkpoint or acknowledgement was lost.
     #[error("execution control acceptance was interrupted")]
     ControlTurnInterrupted,
+    /// The store did not say whether this runner has the lease. Nothing has run,
+    /// so whoever asked may ask again.
+    #[error("execution lease could not be acquired")]
+    LeaseAcquisition {
+        /// Typed storage diagnosis, excluded from the boundary message.
+        #[source]
+        source: nebula_storage_port::StorageError,
+    },
     /// The acknowledged lease could not be renewed before action dispatch.
     #[error("execution lease adoption could not be confirmed")]
     LeaseAdoption {
@@ -485,6 +493,7 @@ impl nebula_error::Classify for EngineError {
             Self::MissingExactRuntime
             | Self::ControlTurnHandoff { .. }
             | Self::ControlTurnInterrupted
+            | Self::LeaseAcquisition { .. }
             | Self::LeaseAdoption { .. }
             | Self::RecoveryHandoff { .. }
             | Self::ExecutionRead { .. }
@@ -549,6 +558,7 @@ impl nebula_error::Classify for EngineError {
             Self::ControlTurnHandoff { .. } => "ENGINE:CONTROL_TURN_HANDOFF",
             Self::ControlTurnVersionConflict { .. } => "ENGINE:CONTROL_TURN_VERSION_CONFLICT",
             Self::ControlTurnInterrupted => "ENGINE:CONTROL_TURN_INTERRUPTED",
+            Self::LeaseAcquisition { .. } => "ENGINE:LEASE_ACQUISITION",
             Self::LeaseAdoption { .. } => "ENGINE:LEASE_ADOPTION",
             Self::RecoveryHandoff { .. } => "ENGINE:RECOVERY_HANDOFF",
             Self::RecoveryVersionConflict { .. } => "ENGINE:RECOVERY_VERSION_CONFLICT",

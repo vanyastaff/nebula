@@ -219,8 +219,8 @@ async fn revoke_on_terminal_removes_all_tokens_for_execution() {
         scope.clone(),
         "exe-t4".to_owned(),
         "node-b".to_owned(),
-        ResumeTokenWaitKind::Approval,
-        "approver@example.com".to_owned(),
+        ResumeTokenWaitKind::Webhook,
+        "callback-b".to_owned(),
         "2026-06-21T00:00:01Z".to_owned(),
         None,
     );

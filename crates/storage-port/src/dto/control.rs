@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 /// crate — because the control-queue DTO cannot depend on `nebula-execution`;
 /// the engine matches a `ResumeTarget` against a parked node's `WaitSignal` by
 /// kind + identity. Carrying the kind (not a bare string) is the structural
-/// safety control: a webhook Resume can never match an approval gate.
+/// safety control: a webhook Resume can never match a question.
 ///
 /// `ControlMsg.resume_target == None` means an untargeted Resume — it arms
 /// every signal-driven wait of the execution (the W-S2b behavior), preserved
-/// for back-compat and for callers that do not yet target.
+/// for back-compat and for callers that do not yet target. It never arms a
+/// question: only an answer does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 #[non_exhaustive]
@@ -23,16 +24,17 @@ pub enum ResumeTarget {
         /// Must equal the parked `WaitSignal::Webhook::callback_id`.
         callback_id: String,
     },
-    /// Target an approval gate by approver identity.
-    Approval {
-        /// Must equal the parked `WaitSignal::Approval::approver`.
-        approver: String,
-    },
     /// Target an execution-completion wait by the awaited execution id.
     Execution {
         /// Must equal the parked `WaitSignal::Execution::execution_id`
         /// (opaque string form).
         execution_id: String,
+    },
+    /// Target the node that asked a question.
+    Question {
+        /// Must equal the parked `WaitSignal::Question::id` (opaque string
+        /// form).
+        question_id: String,
     },
 }
 

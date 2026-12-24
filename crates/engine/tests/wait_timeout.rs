@@ -1,7 +1,7 @@
 //! Integration tests for ADR-0099 **W-S2b** — signal-driven `ActionResult::Wait`
 //! conditions parked WITH an explicit `timeout`.
 //!
-//! A signal wait (`Webhook` / `Approval` / `Execution`) parked with
+//! A signal wait (`Webhook` / `Question` / `Execution`) parked with
 //! `timeout: Some(dur)` keeps its execution **`Running`** (a live frontier loop
 //! sits on the timeout timer in `wait_heap`). Two outcomes:
 //!
@@ -273,6 +273,7 @@ impl WtStores {
             checkpoints: self.checkpoints.clone(),
             idempotency: self.idempotency.clone(),
             resume_tokens: Arc::new(self.execution.resume_token_store()),
+            questions: Arc::new(self.execution.question_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &self.execution,
             )),
@@ -2049,6 +2050,7 @@ async fn fenced_out_self_arm_sends_arm_failed_then_deferred() {
                 checkpoints: Arc::new(nebula_storage::InMemoryCheckpointStore::new(&inner)),
                 idempotency: Arc::new(nebula_storage::InMemoryIdempotencyGuard::new()),
                 resume_tokens: Arc::new(inner.resume_token_store()),
+                questions: Arc::new(inner.question_store()),
                 operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                     &inner,
                 )),

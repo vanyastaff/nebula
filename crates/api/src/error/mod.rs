@@ -344,6 +344,29 @@ pub enum ApiError {
     #[error("Resource gone: {0}")]
     Gone(String),
 
+    /// The question takes no answer any more (409).
+    ///
+    /// Distinct from the generic [`Self::Conflict`]: the problem document holds
+    /// the question as it is now, so the client can say who was faster.
+    #[classify(
+        category = "conflict",
+        code = "API:QUESTION_NOT_OPEN",
+        retryable = false
+    )]
+    #[error("The question is not open any more")]
+    QuestionNotOpen {
+        /// The question as it is now.
+        question: Box<nebula_api_contract::v1::question::Question>,
+    },
+
+    /// The answer does not fit the question (422).
+    #[classify(category = "validation", code = "API:INVALID_ANSWER")]
+    #[error("The answer does not fit the question")]
+    InvalidAnswer {
+        /// What is wrong with which part of the answer.
+        errors: Vec<ValidationFieldError>,
+    },
+
     /// Semantically invalid entity that cannot be processed (422).
     #[classify(category = "validation", code = "API:UNPROCESSABLE")]
     #[error("Unprocessable entity: {0}")]
@@ -642,6 +665,16 @@ impl ApiError {
             Self::Gone(message) => {
                 standard_problem(StatusCode::GONE, "gone", "Gone", Some(message))
             },
+            Self::QuestionNotOpen { question } => question_not_open_problem(question),
+            Self::InvalidAnswer { errors } => {
+                let (status, problem) = standard_problem(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid-answer",
+                    "Invalid Answer",
+                    Some("The answer does not fit the question."),
+                );
+                (status, problem.with_errors(errors.clone()))
+            },
             Self::Unprocessable(message) => standard_problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "unprocessable",
@@ -735,6 +768,24 @@ fn validation_problem(
         Some(detail),
     );
     (status, problem.with_errors(errors.to_vec()))
+}
+
+fn question_not_open_problem(
+    question: &nebula_api_contract::v1::question::Question,
+) -> (StatusCode, ProblemDetails) {
+    use nebula_api_contract::v1::question::QuestionStatus;
+
+    let detail = match question.status {
+        QuestionStatus::Answered => "Somebody has answered this question already.",
+        QuestionStatus::Expired => "The time to answer this question is over.",
+        QuestionStatus::Closed => "The execution that asked this question has ended.",
+        _ => "This question takes no answer any more.",
+    };
+    let (status, problem) = conflict_problem("question-not-open", "Question Not Open", detail);
+    (
+        status,
+        problem.with_extensions(serde_json::json!({ "question": question })),
+    )
 }
 
 fn start_conflict_problem() -> (StatusCode, ProblemDetails) {

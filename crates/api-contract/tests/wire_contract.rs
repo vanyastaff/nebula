@@ -10,6 +10,7 @@ use nebula_api_contract::v1::{
         ExecutionResponse, StartExecutionRequest,
     },
     problem::ProblemDetails,
+    question::{AnswerQuestionRequest, AnswerVia, Question, QuestionStatus},
     shared::{PaginatedResponse, PaginationParams},
     webhook::{RegisterWebhookRequest, RegisterWebhookResponse},
     workflow::{
@@ -90,14 +91,61 @@ fn a_node_says_what_it_waits_for() {
     for wait in [
         json!({"kind":"timer", "until":"2026-10-07T00:01:00.000000Z"}),
         json!({"kind":"webhook"}),
-        json!({"kind":"approval"}),
+        json!({"kind":"question", "question_id":"qst_01"}),
         json!({"kind":"execution"}),
     ] {
         round_trip::<ExecutionNode>(json!({"status":"waiting", "wait":wait, "attempts":[]}));
     }
     // A client of today reads the runs of a later server.
-    let later: ExecutionNodeWait = serde_json::from_value(json!({"kind":"question"})).unwrap();
+    let later: ExecutionNodeWait = serde_json::from_value(json!({"kind":"eclipse"})).unwrap();
     assert_eq!(later.kind, ExecutionNodeWaitKind::Unknown);
+}
+
+#[test]
+fn a_question_round_trips_and_keeps_its_texts_out_of_debug() {
+    let mut question = json!({
+        "id":"qst_01", "execution_id":"exe_01", "workflow_id":"wf_01", "node_key":"ask",
+        "text":"Pay ACME?", "choices":[{"port":"yes", "label":"Pay", "needs_comment":false}],
+        "status":"open", "asked_at":"2026-10-07T00:00:00.000000Z", "can_answer":true
+    });
+    round_trip::<Question>(question.clone());
+    for (field, value) in [
+        ("details", json!("Invoice 17")),
+        ("assignees", json!(["ann@example.com"])),
+        ("status", json!("answered")),
+        ("expires_at", json!("2026-10-08T00:00:00.000000Z")),
+        ("settled_at", json!("2026-10-07T01:00:00.000000Z")),
+        (
+            "answer",
+            json!({
+                "choice":"yes", "comment":"private", "user_id":"usr_01",
+                "email":"ann@example.com", "via":"session"
+            }),
+        ),
+    ] {
+        question[field] = value;
+    }
+    round_trip::<Question>(question.clone());
+    let answer = json!({"choice":"yes", "comment":"private"});
+    round_trip::<AnswerQuestionRequest>(answer.clone());
+    let shown = format!(
+        "{:?} {:?} {:?}",
+        serde_json::from_value::<Question>(question.clone()).unwrap(),
+        serde_json::from_value::<Question>(question.clone())
+            .unwrap()
+            .answer,
+        serde_json::from_value::<AnswerQuestionRequest>(answer).unwrap()
+    );
+    for text in ["ACME", "Invoice", "private", "ann@example.com"] {
+        assert!(!shown.contains(text), "{shown}");
+    }
+
+    // A client of today reads the questions of a later server.
+    question["status"] = json!("delegated");
+    question["answer"]["via"] = json!("letter");
+    let later: Question = serde_json::from_value(question).unwrap();
+    assert_eq!(later.status, QuestionStatus::Unknown);
+    assert_eq!(later.answer.unwrap().via, AnswerVia::Unknown);
 }
 
 #[test]

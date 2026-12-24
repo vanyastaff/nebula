@@ -112,6 +112,12 @@ pub enum NodeCheckpoint {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         withheld: Option<OutputWithheld>,
     },
+    /// The node asked a person a question and waits for the answer. What it asked
+    /// is in the record of the question.
+    Asked {
+        /// What the node goes on with when the question is settled.
+        partial_output: Option<serde_json::Value>,
+    },
     /// The node failed; only error edges may activate.
     Failed {
         /// Canonical error-port input when the failure has a handler.
@@ -130,6 +136,7 @@ impl fmt::Debug for NodeCheckpoint {
         formatter.write_str(match self {
             Self::ActionResult { .. } => "NodeCheckpoint::ActionResult(<redacted>)",
             Self::TimerCompleted { .. } => "NodeCheckpoint::TimerCompleted(<redacted>)",
+            Self::Asked { .. } => "NodeCheckpoint::Asked(<redacted>)",
             Self::Failed { .. } => "NodeCheckpoint::Failed(<redacted>)",
             Self::Recovered {} => "NodeCheckpoint::Recovered",
             Self::Bypassed {} => "NodeCheckpoint::Bypassed",

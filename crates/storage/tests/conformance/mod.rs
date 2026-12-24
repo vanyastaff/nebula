@@ -32,9 +32,9 @@ use nebula_storage_port::dto::{
 };
 use nebula_storage_port::store::{
     ClaimGeneration, ControlClaimToken, ControlQueue, ExecutionJournalReader, ExecutionRetention,
-    ExecutionStore, IdempotencyGuard, NodeResultStore, StartAcceptanceStore, StartContractIdentity,
-    StartMaterialization, TriggerStore, WebhookActivationStore, WorkflowStore,
-    WorkflowVersionStore,
+    ExecutionStore, IdempotencyGuard, NodeResultStore, QuestionStore, StartAcceptanceStore,
+    StartContractIdentity, StartMaterialization, TriggerStore, WebhookActivationStore,
+    WorkflowStore, WorkflowVersionStore,
 };
 use nebula_storage_port::{
     BeginDrainOutcome, ExecutionReferenceTransition, FencingToken, PlanFlavorCatalogAdmin,
@@ -79,6 +79,8 @@ pub(crate) trait Backend: Send + Sync {
     async fn idempotency_guard(&self) -> Arc<dyn IdempotencyGuard>;
     /// The node-output / node-result store over the same executions.
     async fn node_result_store(&self) -> Arc<dyn NodeResultStore>;
+    /// The questions of the runs in [`Backend::execution_store`].
+    async fn question_store(&self) -> Arc<dyn QuestionStore>;
     /// A control-queue (durable outbox) backed by this backend, sharing
     /// the same store as [`Backend::execution_store`] so a `commit`'s
     /// outbox rows are observable through `claim_pending`.
@@ -243,6 +245,9 @@ impl Backend for InMemoryBackend {
     async fn node_result_store(&self) -> Arc<dyn NodeResultStore> {
         Arc::new(self.node_results.clone())
     }
+    async fn question_store(&self) -> Arc<dyn QuestionStore> {
+        Arc::new(self.store.question_store())
+    }
     async fn control_queue(&self) -> Arc<dyn ControlQueue> {
         Arc::new(nebula_storage::inmem::InMemoryControlQueue::new(
             &self.store,
@@ -364,6 +369,16 @@ impl Backend for SqliteBackend {
     }
     #[cfg(not(feature = "sqlite"))]
     async fn node_result_store(&self) -> Arc<dyn NodeResultStore> {
+        unimplemented!("build with --features sqlite to exercise the SQLite backend")
+    }
+    #[cfg(feature = "sqlite")]
+    async fn question_store(&self) -> Arc<dyn QuestionStore> {
+        Arc::new(nebula_storage::sqlite::SqliteQuestionStore::new(
+            self.pool().await,
+        ))
+    }
+    #[cfg(not(feature = "sqlite"))]
+    async fn question_store(&self) -> Arc<dyn QuestionStore> {
         unimplemented!("build with --features sqlite to exercise the SQLite backend")
     }
     #[cfg(feature = "sqlite")]
@@ -613,6 +628,16 @@ impl Backend for PostgresBackend {
         unimplemented!("build with --features postgres to exercise the Postgres backend")
     }
     #[cfg(feature = "postgres")]
+    async fn question_store(&self) -> Arc<dyn QuestionStore> {
+        Arc::new(nebula_storage::postgres::PgQuestionStore::new(
+            self.pool().await,
+        ))
+    }
+    #[cfg(not(feature = "postgres"))]
+    async fn question_store(&self) -> Arc<dyn QuestionStore> {
+        unimplemented!("build with --features postgres to exercise the Postgres backend")
+    }
+    #[cfg(feature = "postgres")]
     async fn control_queue(&self) -> Arc<dyn ControlQueue> {
         Arc::new(nebula_storage::postgres::PgControlQueue::new(
             self.pool().await,
@@ -762,6 +787,7 @@ impl Backend for PostgresBackend {
 
 mod dispatch;
 mod history;
+pub(crate) mod questions;
 mod requirements;
 pub(crate) mod resources;
 mod retention;
@@ -2780,6 +2806,13 @@ impl<B: Backend> Backend for ScopedBackend<B> {
     async fn node_result_store(&self) -> Arc<dyn NodeResultStore> {
         Arc::new(nebula_tenancy::ScopedNodeResultStore::new(
             self.inner.node_result_store().await,
+            scope_a(),
+        ))
+    }
+
+    async fn question_store(&self) -> Arc<dyn QuestionStore> {
+        Arc::new(nebula_tenancy::ScopedQuestionStore::new(
+            self.inner.question_store().await,
             scope_a(),
         ))
     }

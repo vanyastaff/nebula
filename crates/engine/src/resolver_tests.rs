@@ -19,6 +19,8 @@ async fn resolved_data(
     let shared_outputs = DashMap::new();
     let resolved = make_resolver()
         .prepare(NodeInputRequest {
+            execution_id: ExecutionId::new(),
+            workflow_id: WorkflowId::new(),
             node_key: &node_key!("test"),
             parameters: params,
             predecessor_input: input,
@@ -79,6 +81,42 @@ async fn expression_resolution_evaluates() {
     assert_eq!(result["count"], json!(6));
 }
 
+/// A message to a person links to the run that sends it.
+#[tokio::test]
+async fn an_expression_reads_the_ids_of_its_run() {
+    let schema = Schema::builder()
+        .property(Property::string(FieldKey::new("link").unwrap()))
+        .build()
+        .unwrap();
+    let (execution_id, workflow_id) = (ExecutionId::new(), WorkflowId::new());
+    let outputs = DashMap::new();
+    let shared_outputs = DashMap::new();
+    let mut params = NodeParameters::default();
+    params.set_template("link", "/w/{{ $workflow.id }}/runs/{{ $execution.id }}");
+
+    let resolved = make_resolver()
+        .prepare(NodeInputRequest {
+            execution_id,
+            workflow_id,
+            node_key: &node_key!("test"),
+            parameters: &params,
+            predecessor_input: json!(null),
+            outputs: &outputs,
+            shared_outputs: &shared_outputs,
+            schema: &schema,
+            cancellation: CancellationToken::new(),
+        })
+        .unwrap()
+        .resolve()
+        .await
+        .unwrap();
+    let input: serde_json::Value = resolved.into_typed_exposing_secrets().unwrap();
+    assert_eq!(
+        input["link"],
+        json!(format!("/w/{workflow_id}/runs/{execution_id}"))
+    );
+}
+
 #[tokio::test]
 async fn expression_resolution_observes_cancellation_before_evaluation() {
     let schema = Schema::builder()
@@ -92,6 +130,8 @@ async fn expression_resolution_observes_cancellation_before_evaluation() {
     let cancellation = CancellationToken::new();
     let prepared = make_resolver()
         .prepare(NodeInputRequest {
+            execution_id: ExecutionId::new(),
+            workflow_id: WorkflowId::new(),
             node_key: &node_key!("test"),
             parameters: &params,
             predecessor_input: json!(null),
@@ -124,6 +164,8 @@ fn expression_snapshot_rejects_deep_output_before_admission() {
 
     let error = make_resolver()
         .prepare(NodeInputRequest {
+            execution_id: ExecutionId::new(),
+            workflow_id: WorkflowId::new(),
             node_key: &node_key!("test"),
             parameters: &params,
             predecessor_input: json!(null),
@@ -149,6 +191,8 @@ fn expression_snapshot_rejects_aggregate_before_populating_shared_cache() {
 
     let error = make_resolver()
         .prepare(NodeInputRequest {
+            execution_id: ExecutionId::new(),
+            workflow_id: WorkflowId::new(),
             node_key: &node_key!("test"),
             parameters: &params,
             predecessor_input: json!(null),
