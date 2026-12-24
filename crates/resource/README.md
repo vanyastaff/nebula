@@ -205,6 +205,18 @@ resource that declares no rate pays nothing: its limiter paces nothing and
 only honours pauses, kept in-process. (The `Limited` closure family that
 wrapped a client is removed since 0.26.0; see "Rate-limit profiles".)
 
+The same policy holds what happens when the service stops answering. After five
+calls in a row without an answer the row's `RecoveryGate` closes: callers wait,
+at most ten seconds, and one of them at a time tries the service again, after
+one second at first and never more than ten apart. Past that wait a call is refused
+as `Exhausted` with a `retry_after`, unsent. The first answer lets everybody
+through. An error of the service itself is an answer, so one broken endpoint
+does not stop the calls to the others: `OperationError::unreachable` and
+`interrupted` count as silence, and `interrupted(..).answered()` does not.
+`ResiliencePolicy::recovery_gate(RecoveryGateConfig { .. })` changes the
+numbers, and `without_recovery_gate()` turns it off for a resource that reaches
+many services. See [`recovery.md`](docs/recovery.md).
+
 Limits per key — Telegram's one message per second per chat — are declared
 with `ResiliencePolicy::keyed("chat_id", rate)` on top of the account rate, and
 apply only to calls that name the key: an attempt at `Cost::keyed("chat_id",
@@ -380,7 +392,7 @@ manager.register(RegistrationSpec {
     scope: ScopeLevel::Global,
     slot_identity: SlotIdentity::Unbound,      // structural dedup/resolution key (see below)
     topology: Resident::new(ResidentConfig::default()),
-    recovery_gate: None,                       // Option<Arc<RecoveryGate>>
+    recovery_gate: None,                       // a gate of the row's own; Some(Arc<RecoveryGate>) shares one
     rate_limit: None,
 })?;
 ```
@@ -700,22 +712,24 @@ across a wait, and `Manager.admission` is never held across an await:
    removal or replacement `Cancelled`; the unit's generation closed as for an
    acquire's hand-out; suspension `CredentialUnavailable`; a phase that refuses acquires
    `Backpressure`);
-2. the quota at the attempt's `Cost`, holding nothing (`FREE` only waits out
-   a pause);
+2. the recovery gate, then the quota at the attempt's `Cost`, holding nothing
+   (`FREE` only waits out a pause). While the service does not answer, one
+   attempt at a time tries it; the others wait for a moment and are then
+   `Exhausted`;
 3. the **row gate**: one permit per checkout, FIFO, sized to the topology's
    lease capacity (`Topology::lease_capacity`) at first use — attempts queue
    here rather than failing on a full pool or a taken seat; full until the
-   deadline is `Backpressure`. If the provider asks to slow down meanwhile,
-   typically in answer to the call that held the permit, the attempt gives its
-   permit back and books again after the pause. A same-identity replacement takes the gate over
+   deadline is `Backpressure`. If the provider asks to slow down or stops
+   answering meanwhile, typically in answer to the call that held the permit,
+   the attempt gives its permit back and starts over at step 2. A same-identity replacement takes the gate over
    at its own size, so its units queue behind the displaced row's leases; a
    unit still waiting on the displaced row is refused `Backpressure` when its
    turn comes, and its retry finds the successor;
 4. the strict read R1 outside every lock (zero reads for a slot-less or
    interim row), the unit's pin on its first attempt;
 5. the acquire pipeline's own admission under `Manager.admission` (lock #1),
-   the recovery gate, the checkout outside every lock (bounded by the unit's
-   deadline), and the hand-out check;
+   the checkout outside every lock (bounded by the unit's deadline), and the
+   hand-out check;
 6. after a checkout that **created** its instance on a strict row, a
    join-next re-read R2 (an idle hit is served by R1); then, on a strict row,
    lock #2: taint, shutdown, R2 applied, suspension, the checkout's
@@ -981,7 +995,7 @@ is not SDK-exported.
 - `ResourcePhase`, `ResourceStatus` — lifecycle phase tracking for observability.
 - `ResourceEvent` — lifecycle events (`Registered`, registry-unpublish `Removed`, `AcquireSuccess`, `AcquireFailed`, `Released`, `HealthChanged`, `ConfigReloaded`, `RetryAttempt`, `BackpressureDetected`, `RecoveryGateChanged`, `SlotRefreshed`, `SlotRevoked`, `SlotRefreshFailed`, `SlotRevokeFailed`, `RetiredCleanupFailed`, `ResourceTeardownFailed`, `MaintenanceEvicted`, `HoldDeadlineExceeded`). `ResourceTeardownFailed` reports every failing row-retirement stage with a fixed secret-free message; shutdown still returns only the first typed failure as its aggregate result.
 - `ResourceOpsMetrics`, `ResourceOpsSnapshot` — registry-backed operation counters.
-- `RecoveryGate`, `RecoveryGateConfig`, `RecoveryTicket`, `RecoveryWaiter`, `GateState` — thundering-herd recovery gate.
+- `RecoveryGate`, `RecoveryGateConfig`, `RecoveryTicket`, `GateState` — the gate that holds a row's calls back while its service does not answer; every row has one.
 - Open `Topology<R>` trait + framework topology structs `Pooled<R>` / `Resident<R>` / `Bounded<R>` (reached monomorphically through `Provider::Topology`; no dispatch enum — the framework owns the acquire loop).
 - Per-topology hook traits: `PoolProvider`, `ResidentProvider`, `BoundedProvider`.
 - Topology configs / constructors: `PoolConfig`, `ResidentConfig`, `BoundedMode` (`Bounded::capped`/`exclusive`/`unbounded`).
@@ -1123,7 +1137,7 @@ multi-tenant, credential-rotating workflow engine is:
 |------------|--------------------|----------|-----|------------------------|
 | Credential-rotation fan-out + revoke fence (no TOCTOU window) | Yes — built-in, see [`credential-rotation.md`](docs/credential-rotation.md) | No | No | No |
 | Hold-deadline leak watchdog (HikariCP `leakDetectionThreshold` lineage) | Yes — `Provider::max_hold_duration` + `HoldDeadlineExceeded` event | No | No | No |
-| Jittered anti-thundering-herd recovery gate | Yes — `RecoveryGate`, equal-jitter backoff | No | No | Partial (connection-level retry only) |
+| Calls stop while the backend is silent, and one at a time tries it | Yes — `RecoveryGate`, equal-jitter backoff | No | No | Partial (connection-level retry only) |
 | Topology choice (Pooled / Resident / Bounded) + an open `Topology` trait for a fourth | Yes | Pool only | Pool only | Pool only |
 | Typed, retryable `ErrorKind` taxonomy | Yes — see the `error` module's caller-action table | Partial (typed but not retry-classified) | Partial | Partial |
 | Documented + tested cancel safety on every acquire path | Yes — see "Guarantees" in the crate-root rustdoc | Not documented as a contract | Not documented as a contract | Not documented as a contract |

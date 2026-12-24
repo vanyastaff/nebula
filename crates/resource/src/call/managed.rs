@@ -44,6 +44,7 @@ use crate::{
     guard::{LeaseClosing, ResourceGuard},
     metrics::{ResourceOpsMetrics, SessionOutcome},
     rate_limit::{DEFAULT_MAX_PENALTY, Verdict},
+    recovery::gate::{Health, MAX_GATE_WAIT, MIN_SILENCE, Pass},
     resource::Provider,
     runtime::{
         admission::{AdmissionGeneration, CloseCause},
@@ -940,6 +941,7 @@ where
             deadline,
             max_attempts,
             effect,
+            patience_ends: None,
         };
         // Bounded by the unit's deadline. Only an owner's grant shrinks it
         // while the operation runs, so an unowned unit keeps the plain timer.
@@ -1020,6 +1022,9 @@ pub struct OperationCx<'u, R: Provider + PinSlots> {
     /// The unit's declared effect: whether [`call`](Self::call) may send
     /// an attempt that may have been applied again.
     effect: Effect,
+    /// When the unit stops waiting for a service that does not answer. Set by
+    /// its first wait, for all its attempts together.
+    patience_ends: Option<tokio::time::Instant>,
 }
 
 impl<R: Provider + PinSlots> fmt::Debug for OperationCx<'_, R> {
@@ -1045,14 +1050,18 @@ impl<R: Provider + PinSlots> OperationCx<'_, R> {
     ///    `CredentialUnavailable` for a suspended one, `Cancelled` on removal,
     ///    replacement or shutdown, `Backpressure` in a phase that refuses
     ///    work.
-    /// 3. **Quota** — the cost is booked on the row's limit (a [`Cost::FREE`]
-    ///    attempt only waits out a provider's pause), waiting for its slot no
-    ///    later than the unit's deadline with nothing checked out. The wait
-    ///    ends early when the unit's generation closes, the manager shuts
-    ///    down or the unit is cancelled before its first grant; a slot booked
-    ///    meanwhile is forfeited. A cost above the burst fails permanently, a
-    ///    slot past the deadline is `Exhausted` with a `retry_after`, an
-    ///    unreachable limit store is `Backpressure`.
+    /// 3. **Recovery gate and quota**, with nothing checked out — while the
+    ///    service does not answer, one attempt at a time tries it. The others
+    ///    wait for the outcome, at most [`MAX_GATE_WAIT`] for all attempts of a
+    ///    unit together, and are then `Exhausted` with a `retry_after`. Then
+    ///    the cost is booked on the row's limit (a [`Cost::FREE`] attempt, and
+    ///    the one that tries a silent service, only wait out a provider's
+    ///    pause), waiting for its slot no later than the unit's deadline.
+    ///    Either wait ends early when the unit's generation closes, the manager
+    ///    shuts down or the unit is cancelled before its first grant; a slot
+    ///    booked meanwhile is forfeited. A cost above the burst fails
+    ///    permanently, a slot past the deadline is `Exhausted` with a
+    ///    `retry_after`, an unreachable limit store is `Backpressure`.
     /// 4. **Row gate** — one permit per checkout, FIFO, sized to the
     ///    topology's capacity; still full at the unit's deadline:
     ///    `Backpressure`.
@@ -1104,15 +1113,7 @@ impl<R: Provider + PinSlots> OperationCx<'_, R> {
             shared.owner_refused_next();
         }
         let (checkout, pin) = admitted?;
-        Ok(Attempt {
-            checkout: Box::new(checkout),
-            managed: &host.managed,
-            pin,
-            shared,
-            cost,
-            granted: tokio::time::Instant::now(),
-            settled: false,
-        })
+        Ok(Attempt::granted(checkout, &host.managed, pin, shared, cost))
     }
 
     /// Makes one provider call costing `cost` per attempt: `f` runs on each
@@ -1263,22 +1264,21 @@ impl<R: Provider + PinSlots> OperationCx<'_, R> {
         checkout.session = Some(SessionWatch {
             metrics: host.link.metrics().cloned(),
         });
-        Ok(Attempt {
-            checkout: Box::new(checkout),
-            managed: &host.managed,
-            pin,
-            shared,
-            cost,
-            granted: tokio::time::Instant::now(),
-            settled: false,
-        })
+        Ok(Attempt::granted(checkout, &host.managed, pin, shared, cost))
     }
 
-    /// Budget, the row pre-check and the quota booking: every step before
-    /// anything is checked out or pinned. A [`Cost::FREE`] attempt still
-    /// honours the limit's pauses, and every wait also ends when the
-    /// manager shuts down.
-    pub(super) async fn admit_local(&self, cost: &Cost) -> Result<(), OperationError> {
+    /// Budget, the row pre-check, the recovery gate and the quota booking:
+    /// every step before anything is checked out or pinned. A [`Cost::FREE`]
+    /// attempt still honours the limit's pauses, and every wait also ends when
+    /// the manager shuts down.
+    ///
+    /// `pass` is the attempt's from the recovery gate, taken here unless it
+    /// has one that still holds.
+    pub(super) async fn admit_local(
+        &mut self,
+        cost: &Cost,
+        pass: &mut Option<Pass>,
+    ) -> Result<(), OperationError> {
         if self.shared.attempts() >= self.max_attempts.get() {
             return Err(OperationError::new(
                 ErrorKind::Permanent,
@@ -1291,30 +1291,80 @@ impl<R: Provider + PinSlots> OperationCx<'_, R> {
         precheck()?;
         let limiter = &row.managed.rate_limiter;
         let deadline = Some(self.deadline.into_std());
-        let booking = async {
-            if cost.is_free() {
-                return limiter.ready_to_acquire(deadline).await;
+        loop {
+            if !pass.as_ref().is_some_and(Pass::holds) {
+                *pass = Some(match row.managed.try_pass_gate() {
+                    Some(pass) => pass,
+                    // Boxed: a rare wait must not grow the future of every unit.
+                    None => Box::pin(self.wait_for_service()).await?,
+                });
             }
-            match cost.key() {
-                Some((dimension, value)) => {
-                    limiter
-                        .ready_for_weighted(dimension, value, cost.permits(), deadline)
-                        .await
-                },
-                None => limiter.ready_weighted(cost.permits(), deadline).await,
+            let tries = pass.as_ref().is_some_and(Pass::tries);
+            let booking = async {
+                if tries {
+                    return limiter.ready_to_try(cost.key(), deadline).await;
+                }
+                if cost.is_free() {
+                    return limiter.ready_to_acquire(deadline).await;
+                }
+                match cost.key() {
+                    Some((dimension, value)) => {
+                        limiter
+                            .ready_for_weighted(dimension, value, cost.permits(), deadline)
+                            .await
+                    },
+                    None => limiter.ready_weighted(cost.permits(), deadline).await,
+                }
+            };
+            let shutdown = row.link.admission().cancel().cancelled();
+            let booked = tokio::select! {
+                biased;
+                () = shutdown => Err(Error::cancelled()),
+                booked = limiter.wait_under(generation, self.shared.cancel_before_grant(), booking) => booked,
+            };
+            if let Err(error) = booked {
+                precheck()?;
+                return Err(quota_refusal(&error));
             }
-        };
+            // The service may have stopped answering while the attempt waited
+            // for its slot. The slot is then spent, and it books another one
+            // when its turn comes.
+            if pass.as_ref().is_some_and(Pass::holds) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Waits until the service answers again or it is this attempt's turn to
+    /// try it (see [`RecoveryGate`](crate::RecoveryGate)).
+    ///
+    /// The attempts of a unit share one [`MAX_GATE_WAIT`]: a node that calls a
+    /// dead service must not stay for as many of them as its operation has
+    /// attempts.
+    async fn wait_for_service(&mut self) -> Result<Pass, OperationError> {
+        let (row, generation) = (self.host, self.generation);
+        let patience_ends = *self
+            .patience_ends
+            .get_or_insert_with(|| tokio::time::Instant::now() + MAX_GATE_WAIT);
+        let until = patience_ends.min(self.deadline);
+        let wait = row.managed.pass_gate(Some(until.into_std()));
         let shutdown = row.link.admission().cancel().cancelled();
-        let booked = tokio::select! {
+        let passed = tokio::select! {
             biased;
             () = shutdown => Err(Error::cancelled()),
-            booked = limiter.wait_under(generation, self.shared.cancel_before_grant(), booking) => booked,
+            passed = row
+                .managed
+                .rate_limiter
+                .wait_under(generation, self.shared.cancel_before_grant(), wait) => passed,
         };
-        if let Err(error) = booked {
-            precheck()?;
-            return Err(quota_refusal(&error));
-        }
-        Ok(())
+        passed.map_err(|error| {
+            row.precheck(generation)
+                .err()
+                .unwrap_or_else(|| match error.detail() {
+                    Some(detail) => OperationError::new(error.kind().clone(), detail),
+                    None => quota_refusal(&error),
+                })
+        })
     }
 
     /// The unit's deadline: the operation is stopped at it, and no quota wait
@@ -1401,6 +1451,9 @@ pub(super) struct Checkout<R: Provider> {
     /// Set while a session runs on the checkout; a checkout dropped with it
     /// set was abandoned mid-session and is counted so.
     session: Option<SessionWatch>,
+    /// The attempt's pass from the row's recovery gate, until it is settled
+    /// with how the call ended. Dropped with the checkout it says nothing.
+    pass: Option<Pass>,
 }
 
 /// A session in progress on a checkout, for its outcome counter.
@@ -1409,12 +1462,13 @@ struct SessionWatch {
 }
 
 impl<R: Provider> Checkout<R> {
-    pub(super) fn new(guard: ResourceGuard<R>) -> Self {
+    pub(super) fn new(guard: ResourceGuard<R>, pass: Pass) -> Self {
         Self {
             guard,
             tainted: AtomicBool::new(false),
             taint_on_abandon: false,
             session: None,
+            pass: Some(pass),
         }
     }
 }
@@ -1444,7 +1498,47 @@ impl<R: Provider + PinSlots> fmt::Debug for Attempt<'_, R> {
     }
 }
 
-impl<R: Provider + PinSlots> Attempt<'_, R> {
+impl<'a, R: Provider + PinSlots> Attempt<'a, R> {
+    /// The attempt on `checkout`, whose call may start now.
+    fn granted(
+        mut checkout: Checkout<R>,
+        managed: &'a Arc<ManagedResource<R>>,
+        pin: &'a UnitPin<R::Pinned>,
+        shared: &'a UnitShared,
+        cost: Cost,
+    ) -> Self {
+        let granted = tokio::time::Instant::now();
+        if let Some(pass) = &mut checkout.pass {
+            pass.start(granted.into_std());
+        }
+        Self {
+            checkout: Box::new(checkout),
+            managed,
+            pin,
+            shared,
+            cost,
+            granted,
+            settled: false,
+        }
+    }
+
+    /// Tells the row's recovery gate how the call ended; `None`: it was not
+    /// made, or was given up early.
+    fn heard(&mut self, health: Option<Health>) {
+        let pass = self.checkout.pass.take();
+        if let (Some(pass), Some(health)) = (pass, health) {
+            pass.settle(health);
+        }
+    }
+
+    /// What a call without an answer says, `detail` its error. One that the
+    /// unit's own deadline cut off after a moment says nothing: the service
+    /// may only be slow.
+    fn silence(&self, detail: &'static str) -> Option<Health> {
+        let cut_off = tokio::time::Instant::now() >= self.shared.deadline();
+        (!cut_off || self.granted.elapsed() >= MIN_SILENCE).then_some(Health::Down(detail))
+    }
+
     /// The instance the attempt runs on: the attempt's own checkout.
     #[must_use]
     pub fn instance(&self) -> &R::Instance {
@@ -1495,10 +1589,33 @@ impl<R: Provider + PinSlots> Attempt<'_, R> {
     ///   an [`interrupted`](OperationError::interrupted) or unclassified one
     ///   `MaybeSent`; neither tells the rate limit anything.
     ///
+    /// The result also tells the row's [`RecoveryGate`](crate::RecoveryGate)
+    /// whether the service answered. An `unreachable` or `interrupted` call
+    /// says it did not, unless its error is marked
+    /// [`answered`](OperationError::answered); an unclassified one says
+    /// nothing.
+    ///
     /// Both reports are bounded and never fail the unit. An attempt dropped
     /// unfinished counts as `MaybeSent`.
     pub async fn finish<T>(self, result: &Result<T, OperationError>) {
         let mut attempt = self;
+        attempt.heard(match result {
+            Ok(_) => Some(Health::Answered),
+            Err(error) => match error.signal() {
+                Signal::Throttled { .. }
+                | Signal::Rejected
+                | Signal::CredentialRefused
+                | Signal::Interrupted { answered: true } => Some(Health::Answered),
+                Signal::Interrupted { answered: false } => attempt.silence(error.detail()),
+                Signal::Unreachable if *error.kind() == ErrorKind::Transient => {
+                    attempt.silence(error.detail())
+                },
+                // Not sent for a reason of this side: a full buffer, a client
+                // that was shut down.
+                Signal::Unreachable => None,
+                Signal::Unclassified => Some(Health::Unknown),
+            },
+        });
         let (sent, note, verdict) = match result {
             Ok(_) => (SentState::Sent, CallNote::Applied, Some(Verdict::Pass)),
             Err(error) => {
@@ -1521,7 +1638,7 @@ impl<R: Provider + PinSlots> Attempt<'_, R> {
                         CallNote::Rejected(ErrorKindCode::of(error.kind())),
                         Some(Verdict::Pass),
                     ),
-                    Signal::Unreachable | Signal::Interrupted | Signal::Unclassified => {
+                    Signal::Unreachable | Signal::Interrupted { .. } | Signal::Unclassified => {
                         (sent, CallNote::Plain, None)
                     },
                 }
@@ -1563,6 +1680,11 @@ impl<R: Provider + PinSlots> Attempt<'_, R> {
         } else {
             CallNote::Plain
         };
+        attempt.heard(Some(if sent == SentState::Sent {
+            Health::Answered
+        } else {
+            Health::Unknown
+        }));
         attempt.shared.record(sent, note);
         attempt.settled = true;
     }
@@ -1615,6 +1737,14 @@ impl<R: Provider + PinSlots> Drop for Attempt<'_, R> {
     fn drop(&mut self) {
         if !self.settled {
             self.shared.record(SentState::MaybeSent, CallNote::Plain);
+            // The deadline of the unit ended a call that nobody answered. A
+            // session may have had many answers before, so it says nothing.
+            if self.checkout.session.is_none()
+                && self.granted.elapsed() >= MIN_SILENCE
+                && tokio::time::Instant::now() >= self.shared.deadline()
+            {
+                self.heard(Some(Health::Down("no answer before the unit's deadline")));
+            }
         }
     }
 }

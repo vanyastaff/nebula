@@ -315,7 +315,8 @@ impl ManagerConfig {
 pub struct RegisterOptions {
     /// Scope level for the resource (default: `Global`).
     pub scope: ScopeLevel,
-    /// Optional recovery gate for thundering-herd prevention.
+    /// A recovery gate shared by the rows of one backend. `None` gives the row
+    /// a gate of its own, as [`Provider::resilience`] declares it.
     pub recovery_gate: Option<Arc<RecoveryGate>>,
     /// Collision-free structural slot identity over this registration's
     /// resolved per-slot credential bindings. Defaults to
@@ -357,7 +358,8 @@ impl RegisterOptions {
         self
     }
 
-    /// Attach a recovery gate for this registration.
+    /// Use `gate`, which other rows of the same backend may share, instead of
+    /// a gate of the row's own.
     #[must_use]
     pub fn with_recovery_gate(mut self, gate: Arc<RecoveryGate>) -> Self {
         self.recovery_gate = Some(gate);
@@ -423,9 +425,10 @@ pub struct RegistrationSpec<R: Provider> {
     /// [`Provider::Topology`] — e.g. `Pooled::new(pool_config, fingerprint)`
     /// — and hand it here.
     pub topology: R::Topology,
-    /// Optional recovery gate for thundering-herd prevention.
+    /// A recovery gate shared by the rows of one backend. `None` gives the row
+    /// a gate of its own, as [`Provider::resilience`] declares it.
     ///
-    /// Resources on one backend may share a gate; its
+    /// A shared gate's
     /// [`RecoveryGateChanged`](crate::ResourceEvent::RecoveryGateChanged)
     /// events then carry the key registered first.
     pub recovery_gate: Option<Arc<RecoveryGate>>,

@@ -503,6 +503,7 @@ impl OperationError {
     pub fn unreachable(detail: &'static str) -> Self;
     pub fn unreachable_as(kind: ErrorKind, detail: &'static str) -> Self;
     pub fn interrupted(detail: &'static str) -> Self;
+    pub fn answered(mut self) -> Self;
     pub fn rejected(detail: &'static str) -> Self;
     pub fn credential_refused(detail: &'static str) -> Self;
     pub fn rejected_as(kind: ErrorKind, detail: &'static str) -> Self;
@@ -525,7 +526,7 @@ exported as nebula_sdk::integration::resource::Attempt
 pub struct Attempt<'a, R: Provider + PinSlots> {
     /* private fields */
 }
-impl<R: Provider + PinSlots> Attempt<'_, R> {
+impl<'a, R: Provider + PinSlots> Attempt<'a, R> {
     pub fn instance(&self) -> &R::Instance;
     pub fn credentials(&self) -> &R::Pinned;
     pub fn idempotency_key(&self) -> Option<&IdempotencyKey>;
@@ -760,6 +761,9 @@ impl ResiliencePolicy {
     pub const fn scope(mut self, scope: LimitScope) -> Self;
     pub const fn overrides(mut self, overrides: Override) -> Self;
     pub const fn max_penalty(mut self, max_penalty: Duration) -> Self;
+    pub const fn recovery_gate(mut self, config: RecoveryGateConfig) -> Self;
+    pub const fn without_recovery_gate(mut self) -> Self;
+    pub const fn recovery_config(&self) -> Option<RecoveryGateConfig>;
     pub const fn declared_rate(&self) -> Option<Rate>;
     pub const fn limit_scope(&self) -> LimitScope;
     pub const fn penalty_cap(&self) -> Duration;
@@ -782,6 +786,19 @@ impl ResourceLimiter {
     pub async fn penalize_for(&self, dimension: &str, value: impl fmt::Display, retry_after: Duration) -> Result<(), Error>;
 }
 impl fmt::Debug for ResourceLimiter
+
+## struct nebula_resource::recovery::gate::RecoveryGateConfig
+exported as nebula_sdk::integration::resource::RecoveryGateConfig
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryGateConfig {
+    pub failures: NonZeroU32,
+    pub base_backoff: Duration,
+    pub max_backoff: Duration,
+}
+impl RecoveryGateConfig {
+    pub const DEFAULT: Self = Self { failures: NonZeroU32::new(5).unwrap(), base_backoff: Duration::from_secs(1), max_backoff: MAX_GATE_WAIT };
+}
+impl Default for RecoveryGateConfig
 
 ## struct nebula_resource::resource::TeardownCx
 exported as nebula_sdk::integration::resource::TeardownCx

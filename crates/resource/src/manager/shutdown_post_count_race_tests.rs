@@ -614,7 +614,7 @@ async fn run_acquire_rejects_when_drain_completed_after_lookup_passed() {
             Arc::clone(&managed),
             &acquire_ctx,
             &AcquireOptions::default(),
-            || {
+            |_new_instance| {
                 let managed = Arc::clone(&managed);
                 let ctx = &acquire_ctx;
                 async move { race_resident_acquire(&managed, ctx).await }
@@ -666,7 +666,7 @@ async fn run_acquire_still_succeeds_when_not_shutting_down() {
             Arc::clone(&managed),
             &acquire_ctx,
             &AcquireOptions::default(),
-            || {
+            |_new_instance| {
                 let managed = Arc::clone(&managed);
                 let ctx = &acquire_ctx;
                 async move { race_resident_acquire(&managed, ctx).await }

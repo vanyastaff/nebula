@@ -55,8 +55,8 @@ fn recovery_gate_begin_resolve_cycle() {
 #[test]
 fn recovery_gate_fail_transient_and_retry() {
     let config = RecoveryGateConfig {
-        max_attempts: 5,
         base_backoff: std::time::Duration::from_millis(0),
+        ..RecoveryGateConfig::DEFAULT
     };
     let gate = RecoveryGate::new(config);
 
@@ -72,14 +72,14 @@ fn recovery_gate_fail_transient_and_retry() {
 }
 
 #[test]
-fn recovery_gate_permanent_failure() {
+fn recovery_gate_reset_after_a_failure() {
     let gate = RecoveryGate::new(RecoveryGateConfig::default());
     let ticket = gate.try_begin().unwrap();
-    ticket.fail_permanent("certificate expired");
+    ticket.fail_transient("certificate expired");
 
-    assert!(matches!(gate.state(), GateState::PermanentlyFailed { .. }));
+    assert!(matches!(gate.state(), GateState::Failed { .. }));
 
-    // Further attempts fail.
+    // Further attempts have to wait.
     assert!(gate.try_begin().is_err());
 
     // Admin reset clears it.
@@ -639,14 +639,17 @@ async fn acquire_surfaces_underlying_transient_error_kind() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn acquire_failure_passively_triggers_recovery_gate() {
+async fn acquire_failures_in_a_row_trigger_the_recovery_gate() {
     let manager = Manager::new();
     // Always fails with transient error.
     let resource = FailingResidentResource::new(100);
-    let gate = Arc::new(RecoveryGate::new(RecoveryGateConfig {
-        max_attempts: 5,
+    let create_counter = resource.create_count.clone();
+    let config = RecoveryGateConfig {
         base_backoff: std::time::Duration::from_mins(5),
-    }));
+        max_backoff: std::time::Duration::from_mins(5),
+        ..RecoveryGateConfig::DEFAULT
+    };
+    let gate = Arc::new(RecoveryGate::new(config));
     let resident_rt = Resident::<FailingResidentResource>::new(ResidentConfig::default());
 
     manager
@@ -663,16 +666,34 @@ async fn acquire_failure_passively_triggers_recovery_gate() {
 
     let ctx = test_ctx();
 
-    // First acquire fails — should trigger the gate.
-    let _ = manager
-        .acquire::<FailingResidentResource>(&ctx, &AcquireOptions::default())
-        .await;
-
-    // Gate should no longer be Idle.
+    // One failed acquire proves no outage, five in a row do.
+    for _ in 0..config.failures.get() {
+        assert!(matches!(gate.state(), GateState::Idle));
+        let failure = manager
+            .acquire::<FailingResidentResource>(&ctx, &AcquireOptions::default())
+            .await
+            .expect_err("create fails");
+        assert_eq!(*failure.kind(), ErrorKind::Transient);
+    }
     assert!(
-        !matches!(gate.state(), GateState::Idle),
-        "gate should have been triggered by transient acquire failure, got {:?}",
+        matches!(gate.state(), GateState::Failed { attempt: 1, .. }),
+        "gate should have been triggered by transient acquire failures, got {:?}",
         gate.state()
+    );
+
+    // The next acquire does not reach the backend.
+    let refusal = manager
+        .acquire::<FailingResidentResource>(&ctx, &AcquireOptions::default())
+        .await
+        .expect_err("the gate is closed for minutes");
+    assert!(
+        matches!(refusal.kind(), ErrorKind::Exhausted { retry_after: Some(after) } if !after.is_zero()),
+        "the refusal says when to come back, got {refusal:?}"
+    );
+    assert!(refusal.detail().is_some(), "and why");
+    assert_eq!(
+        create_counter.load(Ordering::Relaxed),
+        u64::from(config.failures.get())
     );
 }
 
@@ -680,15 +701,18 @@ async fn acquire_failure_passively_triggers_recovery_gate() {
 // Recovery gate integration tests
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn recovery_gate_blocks_acquire_when_permanently_failed() {
+#[tokio::test(start_paused = true)]
+async fn recovery_gate_blocks_acquire_while_closed_for_long() {
     let resource = ResidentTestResource::new();
     let resident_rt = Resident::<ResidentTestResource>::new(ResidentConfig::default());
 
-    let gate = RecoveryGate::new(RecoveryGateConfig::default());
-    // Force permanent failure.
+    let gate = RecoveryGate::new(RecoveryGateConfig {
+        base_backoff: std::time::Duration::from_mins(1),
+        max_backoff: std::time::Duration::from_mins(1),
+        ..RecoveryGateConfig::DEFAULT
+    });
     let ticket = gate.try_begin().expect("gate starts idle");
-    ticket.fail_permanent("backend certificate expired");
+    ticket.fail_transient("backend certificate expired");
 
     let manager = Manager::new();
     manager
@@ -704,18 +728,31 @@ async fn recovery_gate_blocks_acquire_when_permanently_failed() {
         .expect("registration should succeed");
 
     let ctx = test_ctx();
+    let began = tokio::time::Instant::now();
     let result: Result<ResourceGuard<ResidentTestResource>, _> =
         manager.acquire(&ctx, &AcquireOptions::default()).await;
 
-    let err = result.expect_err("acquire should fail when gate is permanently failed");
-    assert_eq!(
-        *err.kind(),
-        ErrorKind::Permanent,
-        "should be a permanent error"
+    let err = result.expect_err("acquire should fail while the gate is closed");
+    assert!(
+        matches!(
+            err.kind(),
+            ErrorKind::Exhausted {
+                retry_after: Some(_)
+            }
+        ),
+        "should say when to come back, got {err:?}"
     );
+    assert_eq!(began.elapsed(), std::time::Duration::ZERO, "at once");
+
+    // And goes on when that time has come.
+    tokio::time::sleep(err.retry_after().expect("a hint")).await;
+    let _lease: ResourceGuard<ResidentTestResource> = manager
+        .acquire(&ctx, &AcquireOptions::default())
+        .await
+        .expect("the attempt is due");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn recovery_gate_blocks_acquire_when_in_progress() {
     let resource = ResidentTestResource::new();
     let resident_rt = Resident::<ResidentTestResource>::new(ResidentConfig::default());
@@ -738,14 +775,16 @@ async fn recovery_gate_blocks_acquire_when_in_progress() {
         .expect("registration should succeed");
 
     let ctx = test_ctx();
+    let began = tokio::time::Instant::now();
     let result: Result<ResourceGuard<ResidentTestResource>, _> =
         manager.acquire(&ctx, &AcquireOptions::default()).await;
 
+    // It waits for the attempt under way, but not for good.
     let err = result.expect_err("acquire should fail when gate is in progress");
+    assert!(err.is_retryable(), "should be a retryable error: {err:?}");
     assert_eq!(
-        *err.kind(),
-        ErrorKind::Transient,
-        "should be a transient error"
+        began.elapsed(),
+        nebula_resource::recovery::gate::MAX_GATE_WAIT
     );
 }
 
@@ -789,11 +828,10 @@ async fn health_check_surfaces_recovery_gate_state() {
     );
 }
 
-/// A resource registered without a `RecoveryGate` reports `gate_state:
-/// None` — the snapshot does not fabricate a state for a gate that was
-/// never attached.
+/// A resource registered without a host's `RecoveryGate` has one of its own,
+/// as its author declared it.
 #[tokio::test]
-async fn health_check_gate_state_is_none_without_a_gate() {
+async fn health_check_shows_the_rows_own_gate() {
     let resource = ResidentTestResource::new();
     let resident_rt = Resident::<ResidentTestResource>::new(ResidentConfig::default());
 
@@ -814,8 +852,9 @@ async fn health_check_gate_state_is_none_without_a_gate() {
         .health_check::<ResidentTestResource>(&ScopeLevel::Global)
         .expect("resource is registered");
     assert!(
-        health.gate_state.is_none(),
-        "no gate attached ⇒ no gate_state"
+        matches!(health.gate_state, Some(GateState::Idle)),
+        "a row's own gate starts open, got {:?}",
+        health.gate_state
     );
     assert_eq!(
         health.rate_limit_profile,
@@ -858,8 +897,8 @@ async fn recovery_gate_allows_acquire_after_backoff_expires() {
     let resident_rt = Resident::<ResidentTestResource>::new(ResidentConfig::default());
 
     let gate = RecoveryGate::new(RecoveryGateConfig {
-        max_attempts: 5,
         base_backoff: std::time::Duration::from_millis(0), // instant expiry
+        ..RecoveryGateConfig::DEFAULT
     });
     // Fail transiently — backoff is 0ms, so retry_at is already in the past.
     let ticket = gate.try_begin().expect("gate starts idle");
@@ -1150,10 +1189,9 @@ async fn graceful_shutdown_happy_path_returns_zero_outstanding() {
 /// #322: before the fix, `check_recovery_gate` inspected `gate.state()`
 /// read-only and, on expired `Failed`, returned `Ok(())` so every caller
 /// proceeded. A herd of N concurrent acquires after backoff expiry would
-/// all hit the backend. The new `admit_through_gate` CAS-claims the probe
-/// slot up front, so exactly one caller becomes the probe and the others
-/// receive an admission error.
-#[tokio::test]
+/// all hit the backend. The gate gives the attempt to one caller up front,
+/// and the others wait for how it ends.
+#[tokio::test(start_paused = true)]
 async fn probe_boundary_serializes_callers_under_herd() {
     let manager = Arc::new(Manager::new());
 
@@ -1163,10 +1201,11 @@ async fn probe_boundary_serializes_callers_under_herd() {
     let create_counter = resource.create_count.clone();
 
     let gate = Arc::new(RecoveryGate::new(RecoveryGateConfig {
-        max_attempts: 100,
-        // Very short backoff so we can unblock quickly, but long enough
-        // that the second herd all arrives before any retry.
-        base_backoff: std::time::Duration::from_millis(15),
+        failures: std::num::NonZeroU32::MIN,
+        // Long enough that a failed attempt closes the gate for longer than
+        // the rest of the herd waits.
+        base_backoff: std::time::Duration::from_secs(30),
+        max_backoff: std::time::Duration::from_mins(1),
     }));
 
     let resident_rt = Resident::<FailingResidentResource>::new(ResidentConfig::default());
@@ -1197,7 +1236,7 @@ async fn probe_boundary_serializes_callers_under_herd() {
 
     // Wait until the gate's backoff expires so the next try_begin from
     // Failed transitions to InProgress.
-    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
 
     // Fire a herd of 64 concurrent acquires. Exactly one must be admitted
     // as the probe (calling `create`); the rest must receive an admission

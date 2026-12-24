@@ -22,7 +22,7 @@
 - `src/topology/` + `src/runtime/` — `Pooled<R>` / `Resident<R>` / `Bounded<R>` built-in topologies (`Topology<R>` impls; Bounded = runtime concurrency cap, capped/exclusive/unbounded, no warm pool); the framework-owned `InstanceStore<Entry>` is the real idle queue (`ManagedResource.store`)
 - `src/runtime/sole_instance.rs` — `InstanceClaim`, the right of a single-instance row identity to have its one instance open. It moves with the entry; whoever destroys the entry drops the claim after `destroy`, never before
 - `src/runtime/lease_budget.rs` — `LeaseBudget`, the lease count of one row identity; a same-identity replacement inherits it, so a displaced row's leases still count. The topology sizes the budget its `try_reserve` draws from; `Topology::lease_capacity` sizes a second one, the row gate where `ResourceHandle` units queue
-- `src/release_queue/mod.rs` — `ReleaseQueue` best-effort async drain (canon §11.4); `src/recovery/` — thundering-herd `RecoveryGate`
+- `src/release_queue/mod.rs` — `ReleaseQueue` best-effort async drain (canon §11.4); `src/recovery/` — `RecoveryGate`, holds a row's calls back while its service is silent (every row has one; `docs/recovery.md`)
 
 ## Conventions & never-do
 
@@ -36,7 +36,7 @@
 
 Known defects of peer pools, breakers and workflow engines. A change that reintroduces one needs an explicit reason in review.
 
-- **Local state is not backend health** (Envoy `split_external_local_origin_errors`): only `Transient` / `Exhausted` may trip `RecoveryGate`; `Backpressure` and `Revoked` never do (`manager/gate.rs`).
+- **Local state is not backend health** (Envoy `split_external_local_origin_errors`): only silence of the service trips `RecoveryGate` (`Transient` from a checkout, `unreachable` / unanswered `interrupted` from a call). An answer never does, not even an error or `Exhausted`; a full pool, a cancel and `Revoked` never do (`manager/gate.rs`).
 - **No lockstep expiry or retry** (HikariCP `maxLifetime` attenuation, AWS `buffer_time` jitter): any fleet-wide timer — lifetime, backoff, refresh-ahead — gets jitter.
 - **Single-probe recovery** (Resilience4j half-open defaults to 10 calls): keep exactly one prober per gate.
 - **No panics on operator input**: `Instant + Duration` goes through `crate::deadline::deadline_after`; config validation returns `Error::permanent`.

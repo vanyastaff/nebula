@@ -41,7 +41,7 @@
 | `SlotCell<S>` — публичная generation-stamped lock-free ячейка слота | `src/slot.rs` |
 | `ResourceGuard<R>` — выданная `Manager` RAII-лиза topology entry; host-only (manager/engine/tests), с 0.27.0 не action route и не экспортируется SDK. Action держит `ResourceHandle<R>` (`ResourceRef<R>` и `HasResourcesExt` удалены) | `src/guard.rs`; `src/call/row.rs` |
 | `Registry`, `LookupOutcome`, `ManagedResourceView` — type-erased хранилище, scope-aware read-only lookup; operational handle остаётся crate-private | `src/registry.rs` |
-| `ReleaseQueue` — best-effort async drain (§11.4); `RecoveryGate`+`RecoveryTicket`/`RecoveryWaiter`/`GateState` — thundering-herd | `src/release_queue/mod.rs`; `src/recovery/gate.rs` |
+| `ReleaseQueue` — best-effort async drain (§11.4); `RecoveryGate`+`RecoveryTicket`/`GateState` — придерживает вызовы строки, пока сервис молчит; есть у каждой строки, настраивается в `ResiliencePolicy` | `src/release_queue/mod.rs`; `src/recovery/gate.rs` |
 | `Error`/`ErrorKind`; `ResourceEvent`; `ResourceOpsMetrics`/`ResourceOpsSnapshot` | `src/error.rs`; `src/events.rs`; `src/metrics.rs` |
 | `ResourceContext` + scope-хелперы; `AcquireOptions`; `ReloadOutcome`; `ResourcePhase`/`ResourceStatus` | `src/context.rs`; `src/options.rs`; `src/reload.rs`; `src/state.rs` |
 | feature `rotation`: `ResourceFanoutDriver`, `ResourceFanoutIndex`, `Bind`, `RotationOutcome` | `src/credential_fanout/` |
