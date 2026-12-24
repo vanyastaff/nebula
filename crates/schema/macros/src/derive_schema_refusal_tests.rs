@@ -277,11 +277,11 @@ fn a_named_condition_is_checked_before_its_first_use() {
     for (conditions, reason) in [
         (
             quote!(condition(a, is_true(field(absent)))),
-            "absent inbound field",
+            "no inbound field",
         ),
         (
             quote!(condition(a, is_true(field(hidden)))),
-            "absent inbound field",
+            "no inbound field",
         ),
         (
             quote!(condition(a, condition(missing))),

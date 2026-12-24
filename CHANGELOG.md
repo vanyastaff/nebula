@@ -582,6 +582,11 @@ changes are expected between minor releases — call them out here.
   and an expression without a result fails the node instead of clearing anything
   ([authoring](crates/schema/docs/FORM_SCHEMA.md#authoring)).
 
+- **Shared form fields, written once.** `#[serde(flatten)]` puts the fields of one
+  struct, such as paging or a time range, into the form of every action that needs
+  them, with their labels, conditions and rules
+  ([authoring](crates/schema/docs/FORM_SCHEMA.md#authoring)).
+
 - **Dates, times and exact numbers in forms.** A `NaiveDate`, `NaiveTime` or
   `DateTime` member of a derived schema is a text that the server checks, and
   `#[property(validate(format = decimal))]` does the same for a `String`, also

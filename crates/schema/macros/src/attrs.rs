@@ -1514,8 +1514,8 @@ pub(crate) struct SerdeAttrs {
     pub rename_all: Option<RenameRule>,
     pub rename: Option<String>,
     pub skip: bool,
-    /// `Some(span)` when `#[serde(flatten)]` is present — used to anchor the
-    /// "flatten not yet supported" compile error at the attribute.
+    /// `Some(span)` when `#[serde(flatten)]` is present: the fields of the member
+    /// stand next to those of the record.
     pub flatten_span: Option<Span>,
     /// `#[serde(alias = "..")]` keys (deserialize-only alternative wire keys).
     /// Empty unless the field carries one or more aliases.

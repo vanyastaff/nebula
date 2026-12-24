@@ -103,14 +103,16 @@ when the current node is a list.
   properties only. Slots, bindings, tenant authority, file scanning and runtime
   capability checks remain outside `ValidSchema`.
 - A newtype and a `#[serde(transparent)]` struct have the schema of their payload.
-- A serde option that changes the value on the wire (`with`, `from`, `flatten`) is
-  a compile error. `#[serde(default = "five")]` needs the same literal in
+- A serde option that changes the value on the wire (`with`, `from`) is a compile
+  error. `#[serde(default = "five")]` needs the same literal in
   `input(default = 5)`; `schema()` calls the function and reports
   `derive.default_mismatch` when the two differ.
 - What the Rust type or serde says already has no key of its own: serde names and
   skips a field, `Option<T>` makes it optional, and a type that derives
   `EnumSelect` makes it a select (`Vec` of the type: a select with several
   answers). The value of an option is what serde writes for the variant.
+- `#[serde(flatten)]` puts the fields and rules of another derived struct into this
+  one. A key that both read is a compile error; see `docs/FORM_SCHEMA.md`.
 - `Patch<T>` is a change to a stored value: keep it, clear it or write a new one.
   The attributes of the field describe the new value; see `docs/FORM_SCHEMA.md`.
 - `#[property(options(source = S, depends_on(field, ...)))]` offers options that

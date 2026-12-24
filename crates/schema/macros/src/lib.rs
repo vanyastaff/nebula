@@ -113,8 +113,10 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 ///   key: `rename` / `rename_all` rename the field or variant, `skip` /
 ///   `skip_deserializing` drop it, `tag` / `content` select adjacent enum tagging.
 ///   `default = "f"` needs the same literal in `input(default = ..)`, and `schema()`
-///   reports `derive.default_mismatch` when they differ. An option that changes the
-///   shape on the wire, such as `flatten` or `with`, is rejected.
+///   reports `derive.default_mismatch` when they differ. `flatten` puts the fields
+///   and rules of a struct that derives `Schema` into this one; a key that both read
+///   does not compile, and `schema()` reports `derive.flattened_secret` for a secret
+///   in it. An option that changes the shape on the wire, such as `with`, is rejected.
 #[proc_macro_derive(Schema, attributes(property, schema, serde))]
 pub fn derive_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

@@ -557,8 +557,8 @@ fn macro_private_surface_matches_the_explicit_allowlist() {
                 }
                 pub mod __private {
                     pub use nebula_schema::__private::{
-                        LiteralFieldKey, embedded_record, embedded_text, embedded_union,
-                        field_key_from_validated_literal,
+                        LiteralFieldKey, RecordKeys, embedded_record, embedded_text, embedded_union,
+                        field_key_from_validated_literal, flatten_into,
                         list_item_record, list_item_union, patch_field, serde_json, tracing, union_newtype_payload,
                         union_payload, validator,
                     };
