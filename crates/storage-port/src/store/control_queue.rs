@@ -131,10 +131,15 @@ pub trait ControlQueue: Send + Sync + std::fmt::Debug {
         batch_size: u32,
     ) -> Result<Vec<ControlClaim>, StorageError>;
 
-    /// Claim only commands whose persisted execution reference has this exact flavor.
+    /// Claim only commands whose persisted execution reference has this exact
+    /// flavor, and interrupt commands of every flavor.
+    ///
+    /// To cancel an execution runs no component of it, so any worker can. The
+    /// build that started the execution may be gone for good after an upgrade,
+    /// and a cancel that only its workers take would wait forever.
     ///
     /// The execution must agree with the message's scope and retain a live
-    /// reference to the exact flavor. Apply this predicate before
+    /// reference to the exact flavor, or to any one for an interrupt. Apply this predicate before
     /// ordering/limiting and minting claims. Catalog drain does not invalidate
     /// an existing live reference, while a terminally released reference cannot
     /// admit a new delivery. Missing or released references never fall back to

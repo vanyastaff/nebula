@@ -681,4 +681,5 @@ async fn oracle(ports: Ports) {
         outcome => panic!("handoff/reclaim must have exactly one winner: {outcome:?}"),
     }
     terminal_rows_age_out(&ports).await;
+    left_behind_oracle::run(&ports).await;
 }

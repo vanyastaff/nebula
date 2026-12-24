@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use nebula_storage_port::dto::{DueTimer, DueTimerCursor, ExecutionRecord};
-use nebula_storage_port::store::{ExecutionRetention, ExecutionStore, IdempotencyGuard};
+use nebula_storage_port::store::{
+    ExecutionRetention, ExecutionStore, IdempotencyGuard, StartContractIdentity,
+};
 use nebula_storage_port::{
     ExecutionHistoryPage, ExecutionHistoryQuery, ExecutionListingStatus, ExecutionSummary,
     FencingToken, MicrosInstant, Scope, StorageError, TransitionBatch, TransitionOutcome,
@@ -323,17 +325,21 @@ impl ExecutionStore for SqliteExecutionStore {
         id: &str,
         token: FencingToken,
     ) -> Result<bool, StorageError> {
-        let res = sqlx::query(
-            "UPDATE executions SET lease_holder = NULL, lease_expires_at = NULL \
-             WHERE org_id = ? AND workspace_id = ? AND id = ? AND fencing_generation = ?",
-        )
-        .bind(&scope.org_id)
-        .bind(&scope.workspace_id)
-        .bind(id)
-        .bind(encode_generation(token)?)
-        .execute(&self.pool)
-        .await
-        .map_err(storage_error)?;
+        // A deadline in the past keeps when the lease was released. It is a
+        // millisecond back, the precision of this clock, so that the next
+        // owner need not wait.
+        let sql = format!(
+            "UPDATE executions SET lease_holder = NULL, lease_expires_at = {NOW_MICROS} - 1000 \
+             WHERE org_id = ? AND workspace_id = ? AND id = ? AND fencing_generation = ?"
+        );
+        let res = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&scope.org_id)
+            .bind(&scope.workspace_id)
+            .bind(id)
+            .bind(encode_generation(token)?)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_error)?;
         Ok(res.rows_affected() == 1)
     }
 
@@ -538,6 +544,29 @@ impl SqliteIdempotencyGuard {
     }
 }
 
+/// Point the live reference of the execution at its new contract, whose bundle
+/// the same transaction has replaced.
+async fn move_reference(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    contract: StartContractIdentity,
+) -> Result<(), StorageError> {
+    let ids = contract.revisions();
+    sqlx::query(
+        "UPDATE execution_revision_references \
+         SET execution_contract_bundle_id = ?, executable_plan_id = ?, worker_flavor_id = ? \
+         WHERE execution_id = ? AND reference_state = 'live'",
+    )
+    .bind(contract.bundle_id().as_bytes().as_slice())
+    .bind(ids.plan().as_bytes().as_slice())
+    .bind(ids.worker_flavor().as_bytes().as_slice())
+    .bind(id)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage_error)?;
+    Ok(())
+}
+
 async fn apply_reference_transition(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
@@ -684,6 +713,9 @@ pub(super) async fn commit_locked(
             actual: cur_version,
         });
     }
+    if batch.contract().is_some() && super::left_behind::is_command_claimed(tx, batch).await? {
+        return Ok(TransitionOutcome::FencedOut);
+    }
 
     let new_version = cur_version
         .checked_add(1)
@@ -783,6 +815,10 @@ pub(super) async fn commit_locked(
 
     if let Some(transition) = batch.reference_transition() {
         apply_reference_transition(tx, &id, transition).await?;
+    }
+    if let Some(contract) = batch.contract() {
+        super::start_acceptance::replace_contract(tx, batch, contract).await?;
+        move_reference(tx, &id, contract.identity()).await?;
     }
 
     tracing::debug!(

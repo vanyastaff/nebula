@@ -102,7 +102,8 @@ fn ordered_migrations_are_the_only_embedded_schema_source() {
 
     // Terminal dereference and rollback retention are storage-owned reference
     // mutations: the SQL execution adapters update the reference row in the
-    // same commit as the terminal aggregate state change, and the SQL catalog
+    // same commit as the terminal aggregate state change, or as the contract of
+    // an execution that goes on under another build, and the SQL catalog
     // adapters release expired rollback windows during bounded cleanup.
     let mut reference_update_sites = source_files
         .iter()

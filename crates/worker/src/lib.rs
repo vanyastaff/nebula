@@ -13,6 +13,7 @@
 //! 5. Drains durable resource-event deliveries and execution handoffs.
 //! 6. Reconciles live resource credentials against durable credential projection.
 //! 7. Retires deleted stored resources independently of diagnostic publication.
+//! 8. Takes over executions of another build that no worker of it is left for.
 //!
 //! ## Wiring honesty
 //!
@@ -52,6 +53,7 @@
 //! # }
 //! ```
 //!
+mod carry_over;
 mod recovery;
 mod resource_maintenance;
 
@@ -60,8 +62,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nebula_engine::{
-    ControlConsumer, DEFAULT_TIMER_SCAN_INTERVAL, EngineControlDispatch, ExecutionStores,
-    ResourceFanoutCoordinator, ResourceStatusPublisher, WorkflowEngine,
+    ControlConsumer, DEFAULT_TIMER_SCAN_INTERVAL, EngineControlDispatch, ExecutionCarryOverService,
+    ExecutionStores, ResourceFanoutCoordinator, ResourceStatusPublisher, WorkflowEngine,
 };
 use nebula_storage_port::dto::StatusWorkerId;
 use nebula_storage_port::store::{
@@ -187,6 +189,7 @@ enum Component {
     ControlConsumer,
     TimerScanner,
     AcceptedTurnRecovery,
+    ExecutionCarryOver,
     ResourceFanout,
     ResourceReconciliation,
     ResourceMaintenance,
@@ -200,6 +203,7 @@ impl Component {
             Self::ControlConsumer => "control-consumer",
             Self::TimerScanner => "timer-scanner",
             Self::AcceptedTurnRecovery => "accepted-turn-recovery",
+            Self::ExecutionCarryOver => "execution-carry-over",
             Self::ResourceFanout => "resource-fanout",
             Self::ResourceReconciliation => "resource-reconciliation",
             Self::ResourceMaintenance => "resource-maintenance",
@@ -227,6 +231,7 @@ pub struct WorkerRuntime {
     /// Held by the runtime rather than by the caller so it lives and dies with
     /// the other worker components under one cancellation tree.
     control_consumer: ControlConsumer,
+    carry_over: Option<(Arc<ExecutionCarryOverService>, Duration)>,
     resource_fanout: Arc<ResourceFanoutCoordinator>,
     resource_status: Option<ResourceStatusPublisher>,
     processor_id: [u8; 16],
@@ -409,6 +414,25 @@ impl WorkerRuntime {
         });
         labels.insert(handle.id(), Component::TimerScanner);
 
+        if let Some((service, patience)) = self.carry_over {
+            let owner = Arc::clone(&self.turn_recovery);
+            let holder = format!("carry-over:{}", hex_id(&self.processor_id));
+            let carry_over_shutdown = shutdown.clone();
+            let handle = components.spawn(async move {
+                carry_over::run(
+                    service,
+                    owner,
+                    self.worker_flavor,
+                    patience,
+                    (holder, self.handoff_lease_ttl),
+                    carry_over_shutdown,
+                )
+                .await;
+                Ok(Component::ExecutionCarryOver)
+            });
+            labels.insert(handle.id(), Component::ExecutionCarryOver);
+        }
+
         let recovery_engine = Arc::clone(&self.engine);
         let recovery_shutdown = shutdown.clone();
         let recovery_holder = format!("recovery:{}", hex_id(&self.processor_id));
@@ -548,6 +572,7 @@ pub struct WorkerRuntimeBuilder {
     /// at `build` time — see [`WorkerBuildError::NoTurnHandoff`].
     turn_handoff: Option<Arc<dyn ExecutionTurnHandoff>>,
     turn_recovery: Option<Arc<dyn TurnRecovery>>,
+    carry_over: Option<(Arc<ExecutionCarryOverService>, Duration)>,
     resource_fanout: Option<Arc<ResourceFanoutCoordinator>>,
     resource_status: Option<Arc<dyn ResourceStatusStore>>,
     processor_id: [u8; 16],
@@ -599,6 +624,7 @@ impl WorkerRuntimeBuilder {
             control_queue: None,
             turn_handoff: None,
             turn_recovery: None,
+            carry_over: None,
             resource_fanout: None,
             resource_status: None,
             processor_id,
@@ -636,6 +662,23 @@ impl WorkerRuntimeBuilder {
     /// root rather than a tenant-facing request state.
     pub fn with_turn_recovery(mut self, recovery: Arc<dyn TurnRecovery>) -> Self {
         self.turn_recovery = Some(recovery);
+        self
+    }
+
+    /// Take over executions of other builds that no worker of them is left for,
+    /// if they can go on under this one. Without it they wait for a worker of
+    /// their own build.
+    ///
+    /// `service` must use the frozen registry of this worker's engine, and the
+    /// backend that the turn recovery lists executions from. An execution is
+    /// left to the workers of its own build for `patience`, which has to be
+    /// longer than the restart of a worker takes.
+    pub fn with_execution_carry_over(
+        mut self,
+        service: Arc<ExecutionCarryOverService>,
+        patience: Duration,
+    ) -> Self {
+        self.carry_over = Some((service, patience));
         self
     }
 
@@ -804,6 +847,7 @@ impl WorkerRuntimeBuilder {
             worker_flavor: worker_flavor_revision,
             timer_scan_interval,
             control_consumer,
+            carry_over: self.carry_over,
             resource_fanout,
             resource_status,
             processor_id: self.processor_id,

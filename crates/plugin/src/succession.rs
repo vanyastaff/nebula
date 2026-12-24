@@ -1,8 +1,9 @@
 //! When a plan compiled on one build may take the place of the plan that was
 //! activated on another.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use nebula_core::{ActionKey, NodeKey};
 use nebula_error::ActivationDiagnostic;
 use nebula_schema::{Assignability, OutputSchema, Property, RequiredMode};
 use semver::Version;
@@ -18,9 +19,9 @@ use crate::{
 };
 
 /// The workflow fits this build, but a component of it no longer promises what
-/// it promised when the workflow was activated.
+/// it promised when the workflow was activated or its execution started.
 #[derive(Debug, Clone, thiserror::Error)]
-#[error("a component changed what it promises since the workflow was activated")]
+#[error("a component of the workflow is not the same on this build")]
 pub struct PlanSuccessionError {
     diagnostics: Box<[ActivationDiagnostic]>,
 }
@@ -158,6 +159,114 @@ impl ExecutablePlanRevision {
     }
 }
 
+/// How far an execution has come under the plan that it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecutionProgress {
+    begun: BTreeSet<NodeKey>,
+    filled: BTreeSet<(NodeKey, String)>,
+}
+
+impl ExecutionProgress {
+    /// `begun` are the unfinished nodes that have recorded a call or a step.
+    /// One that waits for a timer or a signal is not among them: its action has
+    /// run, and what is left does not call it again. `filled` are the slots of
+    /// unfinished nodes that hold a resource or credential.
+    #[must_use]
+    pub const fn new(begun: BTreeSet<NodeKey>, filled: BTreeSet<(NodeKey, String)>) -> Self {
+        Self { begun, filled }
+    }
+}
+
+impl ExecutablePlanRevision {
+    /// The nodes that under this plan run another version of their action, or
+    /// call another version of a resource, than under `current`, the plan of
+    /// the same workflow version on another build. The action is as `current`
+    /// runs it.
+    #[must_use]
+    pub fn nodes_changed_since(&self, current: &Self) -> BTreeMap<NodeKey, (ActionKey, Version)> {
+        let nodes = current.recorded().content.nodes.iter();
+        nodes
+            .filter(|old| {
+                let changes = version_changes(&old.id, current.recorded(), self.recorded());
+                !changes.is_empty()
+            })
+            .filter_map(|old| {
+                let version = Version::try_from(&old.action_version).ok()?;
+                Some((
+                    old.id.parse().ok()?,
+                    (old.action_key.parse().ok()?, version),
+                ))
+            })
+            .collect()
+    }
+
+    /// Check that an execution can go on under this plan after `current`, the
+    /// plan of the same workflow version on another build.
+    ///
+    /// All that [`check_successor_of`](Self::check_successor_of) asks for is
+    /// needed here too. An execution adds what it has already done:
+    ///
+    /// - a node that has recorded a call or a step goes on in the very same
+    ///   version of its action, with the same version of its resources. The
+    ///   record is of these versions, and the node could not tell any more what
+    ///   it has done;
+    /// - a slot that holds something is still there. An older action may not
+    ///   know it, and would go on without the credential that the node had.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlanSuccessionError`] with every place that keeps the
+    /// execution from going on.
+    pub fn check_continuation_of(
+        &self,
+        current: &Self,
+        progress: &ExecutionProgress,
+    ) -> Result<(), PlanSuccessionError> {
+        let mut diagnostics = match self.check_successor_of(current) {
+            Ok(()) => Vec::new(),
+            Err(changed) => changed.diagnostics.into_vec(),
+        };
+        let before = current.recorded();
+        let after = self.recorded();
+        let begun = progress.begun.iter().flat_map(|node| {
+            version_changes(node.as_str(), before, after)
+                .into_iter()
+                .filter_map(|(place, change)| {
+                    ActivationDiagnostic::new(
+                        "PLUGIN_PLAN_SUCCESSION:NODE_IN_PROGRESS",
+                        place.into_string(),
+                        change.expected,
+                        change.actual,
+                        "let the build that began the node finish it",
+                    )
+                })
+        });
+        let lost = before.bindings.iter().filter_map(|old| {
+            let RecordedBindingSiteV1::Node(node) = &old.site else {
+                return None;
+            };
+            let is_filled = progress
+                .filled
+                .iter()
+                .any(|(site, key)| site.as_str() == node && *key == old.slot_key);
+            (is_filled && counterpart(old, after).is_none())
+                .then(|| Change::new(takes(old), "<no-such-slot>").at(slot(old), "SLOT_CHANGED"))?
+        });
+        for place in begun.chain(lost) {
+            // A new version line or a lost required slot has been named already.
+            if diagnostics.iter().all(|known| known.path() != place.path()) {
+                diagnostics.push(place);
+            }
+        }
+        if diagnostics.is_empty() {
+            return Ok(());
+        }
+        Err(PlanSuccessionError {
+            diagnostics: nebula_error::canonical_diagnostics(diagnostics).into_boxed_slice(),
+        })
+    }
+}
+
 /// What the activated plan had and what this build has instead.
 #[derive(Clone)]
 struct Change {
@@ -184,6 +293,50 @@ impl Change {
     }
 }
 
+/// Where the calls of a node are to another version: of its action, and of the
+/// resources in its slots.
+fn version_changes(
+    node: &str,
+    before: &RecordedExecutablePlanRevisionV1,
+    after: &RecordedExecutablePlanRevisionV1,
+) -> Vec<(JsonPointer, Change)> {
+    let of = |plan: &RecordedExecutablePlanRevisionV1| {
+        let mut nodes = plan.content.nodes.iter();
+        let node = nodes.find(|it| it.id == node)?;
+        Some(node.action_version.clone())
+    };
+    let action = of(before)
+        .zip(of(after))
+        .filter(|(old, new)| new != old)
+        .map(|(old, new)| {
+            let place = JsonPointer::root("nodes").child(node).child("action_key");
+            (place, Change::new(version_name(&old), version_name(&new)))
+        });
+    let resources = before
+        .bindings
+        .iter()
+        .filter(|old| matches!(&old.site, RecordedBindingSiteV1::Node(site) if site == node))
+        .filter_map(|old| {
+            let new = counterpart(old, after)?;
+            let (old_version, new_version) = (resource_version(old)?, resource_version(new)?);
+            (new_version != old_version).then(|| {
+                let name = |slot, version| format!("{} {}", takes(slot), version_name(version));
+                (
+                    slot(old),
+                    Change::new(name(old, old_version), name(new, new_version)),
+                )
+            })
+        });
+    action.into_iter().chain(resources).collect()
+}
+
+const fn resource_version(binding: &RecordedBindingV1) -> Option<&RecordedSemverV1> {
+    match &binding.contract {
+        RecordedBindingContractV1::Resource { version, .. } => Some(version),
+        RecordedBindingContractV1::Credential { .. } => None,
+    }
+}
+
 fn version_change(old: &RecordedSemverV1, new: &RecordedSemverV1) -> Option<Change> {
     let same_line = new.major == old.major && (old.major > 0 || new.minor == old.minor);
     (!same_line).then(|| {
@@ -193,12 +346,16 @@ fn version_change(old: &RecordedSemverV1, new: &RecordedSemverV1) -> Option<Chan
             } else {
                 format!("0.{}.x", old.minor)
             },
-            Version::try_from(new).map_or_else(
-                |_| "<invalid-version>".to_owned(),
-                |version| version.to_string(),
-            ),
+            version_name(new),
         )
     })
+}
+
+fn version_name(version: &RecordedSemverV1) -> String {
+    Version::try_from(version).map_or_else(
+        |_| "<invalid-version>".to_owned(),
+        |version| version.to_string(),
+    )
 }
 
 fn action_change(old: &RecordedActionV1, new: &RecordedActionV1) -> Option<Change> {

@@ -485,7 +485,10 @@ impl ExecutionStore for InMemoryExecutionStore {
             return Ok(false);
         }
         row.lease_holder = None;
-        row.lease_expires_at = None;
+        // A deadline in the past keeps when the lease was released. It is a
+        // millisecond back, the precision of an acceptance, so that the next
+        // owner need not wait.
+        row.lease_expires_at = Some(self.clock.now() - chrono::Duration::milliseconds(1));
         Ok(true)
     }
 
@@ -751,14 +754,20 @@ pub(super) fn commit_locked(
             actual: current_version,
         });
     }
+    if batch.contract().is_some() && super::left_behind::is_command_claimed(st, batch) {
+        return Ok(TransitionOutcome::FencedOut);
+    }
     let new_version = current_version
         .checked_add(1)
         .filter(|value| i64::try_from(*value).is_ok())
         .ok_or_else(|| StorageError::Internal("execution version exhausted".into()))?;
-    // CAS + fencing held — apply the fallible reference transition before
-    // mutating any aggregate state. The in-memory adapter has no rollback,
-    // so an incompatible terminal reference change must fail before any
-    // durable in-memory write lands.
+    // CAS + fencing held — apply the fallible contract and reference changes
+    // before mutating any aggregate state. The in-memory adapter has no
+    // rollback, so either must fail before any durable in-memory write lands.
+    // A batch with both is refused by the first.
+    if let Some(contract) = batch.contract() {
+        super::start_acceptance::replace_contract_locked(st, batch, contract)?;
+    }
     if let Some(transition) = batch.reference_transition()
         && let Ok(execution_id) = id.parse::<nebula_core::id::ExecutionId>()
     {

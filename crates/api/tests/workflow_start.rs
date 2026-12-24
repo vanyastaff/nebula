@@ -309,3 +309,39 @@ async fn a_workflow_says_whether_it_starts_and_what_to_check_if_not() {
     let saved = send(&state, "PUT", &workflow, rename).await;
     assert_eq!(saved["state"], "inactive");
 }
+
+#[tokio::test]
+async fn an_execution_says_what_keeps_it_from_going_on_after_an_update() {
+    let (mut state, handles) = create_state_with_port_handles().await;
+    let workflow = nebula_core::WorkflowId::new();
+    handles
+        .seed_workflow(workflow, make_valid_workflow_definition(&workflow))
+        .await;
+    publish(&state, workflow, 1).await;
+    let start = format!("/workflows/{workflow}/executions");
+    let started = send(&state, "POST", &start, serde_json::json!({})).await;
+    let execution = format!("/executions/{}", started["id"].as_str().unwrap());
+    let read =
+        async |state: &AppState| send(state, "GET", &execution, serde_json::Value::Null).await;
+
+    for service in [None, Some(handles.carry_over_on_another_build("1.1.0"))] {
+        state.execution_carry_over = service;
+        let shown = read(&state).await;
+        assert!(shown.get("blocked_by").is_none(), "{shown}");
+    }
+
+    state.execution_carry_over = Some(handles.carry_over_on_another_build("2.0.0"));
+    let shown = read(&state).await;
+    let [place] = shown["blocked_by"].as_array().unwrap().as_slice() else {
+        panic!("one node is in the way: {shown}");
+    };
+    assert!(place["path"].as_str().unwrap().ends_with("/action_key"));
+    assert!(
+        place["remediation"]
+            .as_str()
+            .unwrap()
+            .contains("cancel the execution"),
+        "{place}"
+    );
+    assert_eq!(shown["status"], "created");
+}

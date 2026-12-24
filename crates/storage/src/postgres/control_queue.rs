@@ -253,7 +253,8 @@ impl PgControlQueue {
                      SELECT 1 FROM execution_revision_references r \
                      WHERE r.org_id = c.org_id AND r.workspace_id = c.workspace_id \
                        AND r.execution_id = c.execution_id \
-                       AND r.worker_flavor_id = $3 AND r.reference_state = 'live' \
+                       AND r.reference_state = 'live' \
+                       AND (r.worker_flavor_id = $3 OR c.command IN ('Cancel', 'Terminate')) \
                  ) ORDER BY c.command IN ('Cancel', 'Terminate') DESC, c.id \
                  LIMIT $2 FOR UPDATE OF c SKIP LOCKED \
              ) RETURNING id, execution_id, workspace_id, org_id, command, \

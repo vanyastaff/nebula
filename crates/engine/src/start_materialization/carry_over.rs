@@ -12,7 +12,9 @@ use std::{collections::HashMap, fmt, sync::Arc};
 
 use nebula_core::WorkflowVersionId;
 use nebula_error::{ActivationDiagnostic, ActivationDiagnostics};
-use nebula_plugin::{ExecutablePlanRevision, PlanCompilationError, PlanSuccessionError};
+use nebula_plugin::{
+    ExecutablePlanRevision, FrozenPluginRegistry, PlanCompilationError, PlanSuccessionError,
+};
 use nebula_storage_port::{
     PlanFlavorRevisionIds, dto::WorkflowActivation, store::StartRevisionRejection,
 };
@@ -265,12 +267,9 @@ impl WorkflowStartService {
         activation: WorkflowActivation,
         definition: Value,
     ) -> Result<ExecutablePlanRevision, WorkflowStartError> {
-        let definition = WorkflowDefinition::from_document(definition)
-            .map_err(|error| incompatible(BuildIncompatibility::Format(Box::new(error))))?;
-        let plan = self
-            .registry
-            .compile_graph_v1(activation.workflow_version_id(), &definition)
-            .map_err(|error| incompatible(BuildIncompatibility::Compilation(error)))?;
+        let plan =
+            compile_on_this_build(&self.registry, activation.workflow_version_id(), definition)
+                .map_err(incompatible)?;
         let activated = self
             .loader
             .load_recorded(activation.revisions())
@@ -286,6 +285,19 @@ impl WorkflowStartService {
             .map_err(|error| incompatible(BuildIncompatibility::Component(error)))?;
         Ok(plan)
     }
+}
+
+/// The plan of a stored workflow version on the build of `registry`.
+pub(crate) fn compile_on_this_build(
+    registry: &FrozenPluginRegistry,
+    version: WorkflowVersionId,
+    definition: Value,
+) -> Result<ExecutablePlanRevision, BuildIncompatibility> {
+    let definition = WorkflowDefinition::from_document(definition)
+        .map_err(|error| BuildIncompatibility::Format(Box::new(error)))?;
+    registry
+        .compile_graph_v1(version, &definition)
+        .map_err(BuildIncompatibility::Compilation)
 }
 
 fn incompatible(reason: BuildIncompatibility) -> WorkflowStartError {

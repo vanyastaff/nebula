@@ -917,6 +917,7 @@ pub(crate) fn default_state(
         resume_producer,
         trigger_store,
         webhook_activation_store,
+        worker_projection,
         ..
     } = execution_bundle;
 
@@ -934,6 +935,20 @@ pub(crate) fn default_state(
         Arc::clone(&workflow_version_store),
         Arc::clone(&registry),
         nebula_engine::PlanFlavorRevisionInstaller::new(Arc::clone(&revision_installer)),
+        Arc::new(nebula_core::accessor::SystemClock),
+    ));
+    // The API only asks what is in the way of an execution. A worker moves it.
+    let carry_over = Arc::new(nebula_engine::ExecutionCarryOverService::new(
+        nebula_engine::ExecutionRecords {
+            versions: Arc::clone(&workflow_version_store),
+            executions: Arc::clone(&execution_store),
+            contracts: Arc::clone(&start_acceptance),
+            operations: worker_projection.execution_stores.operation_ledger,
+            checkpoints: worker_projection.execution_stores.checkpoints,
+        },
+        nebula_engine::PlanFlavorRevisionLoader::new(Arc::clone(&revision_catalog)),
+        nebula_engine::PlanFlavorRevisionInstaller::new(Arc::clone(&revision_installer)),
+        Arc::clone(&registry),
         Arc::new(nebula_core::accessor::SystemClock),
     ));
     let mut start = nebula_engine::WorkflowStartService::new(
@@ -967,6 +982,7 @@ pub(crate) fn default_state(
     )
     .with_workflow_activation(activation)
     .with_workflow_start(start)
+    .with_execution_carry_over(carry_over)
     .with_resource_store(Arc::clone(&resource_store))
     // Resources run in worker processes; their status is read back from
     // what those workers publish on the same backend.

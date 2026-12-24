@@ -74,6 +74,7 @@ pub mod engine;
 pub use effect_driver::EffectExecutionError;
 pub mod error;
 pub mod event;
+mod execution_carry_over;
 pub mod form_sources;
 pub mod node_output;
 pub(crate) mod plugin_wiring;
@@ -125,6 +126,9 @@ pub use engine::{
 };
 pub use error::EngineError;
 pub use event::{ExecutionEvent, NodeFailedDetails};
+pub use execution_carry_over::{
+    ExecutionCarryOver, ExecutionCarryOverError, ExecutionCarryOverService, ExecutionRecords,
+};
 pub use form_sources::{ChosenCredentials, FormSourceError, FormSources};
 // What `FormSources` and `ResourceActivatorRegistry` take and return, for callers
 // without a schema dependency.

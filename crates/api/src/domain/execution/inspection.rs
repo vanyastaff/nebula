@@ -69,6 +69,7 @@ pub(super) fn detail(record: ExecutionRecord) -> ApiResult<ExecutionDetailRespon
         nodes,
         total_retries: state.total_retries,
         total_output_bytes: state.total_output_bytes,
+        blocked_by: Vec::new(),
     })
 }
 

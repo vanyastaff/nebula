@@ -741,24 +741,10 @@ async fn save_echo_workflow_scoped(stores: &TestStores, scope: &Scope) -> Arc<Va
     Arc::new(validated)
 }
 
-// ── Acceptance test ───────────────────────────────────────────────────────────
-
-#[tokio::test(start_paused = true)]
-async fn control_start_waits_for_worker_with_retained_exact_flavor() {
-    use nebula_storage_port::store::ControlQueue;
-    fn scope() -> Scope {
-        static SCOPE: OnceLock<Scope> = OnceLock::new();
-        SCOPE
-            .get_or_init(|| {
-                Scope::new(
-                    nebula_core::WorkspaceId::new().to_string(),
-                    nebula_core::OrgId::new().to_string(),
-                )
-            })
-            .clone()
-    }
-    let stores = TestStores::new();
-    let workflow = save_echo_workflow_scoped(&stores, &scope()).await;
+/// An execution of the echo workflow that the build of [`make_engine`] accepted
+/// and no worker has begun.
+async fn accept_echo_run(stores: &TestStores, scope: &Scope) -> nebula_core::ExecutionId {
+    let workflow = save_echo_workflow_scoped(stores, scope).await;
     let workflow_id = workflow.definition().id;
     let registry = Arc::new(frozen_fixture(
         &[TEST_PLUGIN_KEY.parse().unwrap()],
@@ -773,7 +759,7 @@ async fn control_start_waits_for_worker_with_retained_exact_flavor() {
         )),
         Arc::new(nebula_core::accessor::SystemClock),
     )
-    .activate(&scope(), workflow_id, 1, workflow.definition().clone())
+    .activate(scope, workflow_id, 1, workflow.definition().clone())
     .await
     .unwrap();
     let starts = WorkflowStartService::new(
@@ -795,7 +781,7 @@ async fn control_start_waits_for_worker_with_retained_exact_flavor() {
     .unwrap();
     let receipt = starts
         .start(
-            &scope(),
+            scope,
             workflow_id,
             Some(serde_json::json!({"value":17})),
             Some("exact-control"),
@@ -803,7 +789,27 @@ async fn control_start_waits_for_worker_with_retained_exact_flavor() {
         )
         .await
         .unwrap();
-    let execution_id = receipt.state().execution_id;
+    receipt.state().execution_id
+}
+
+// ── Acceptance test ───────────────────────────────────────────────────────────
+
+#[tokio::test(start_paused = true)]
+async fn control_start_waits_for_worker_with_retained_exact_flavor() {
+    use nebula_storage_port::store::ControlQueue;
+    fn scope() -> Scope {
+        static SCOPE: OnceLock<Scope> = OnceLock::new();
+        SCOPE
+            .get_or_init(|| {
+                Scope::new(
+                    nebula_core::WorkspaceId::new().to_string(),
+                    nebula_core::OrgId::new().to_string(),
+                )
+            })
+            .clone()
+    }
+    let stores = TestStores::new();
+    let execution_id = accept_echo_run(&stores, &scope()).await;
     let before = stores
         .execution
         .get(&scope(), &execution_id.to_string())
@@ -1066,6 +1072,281 @@ async fn builder_rejects_zero_control_polling() {
             matches!(result, Err(WorkerBuildError::ZeroControlPolling)),
             "{poll_interval:?} / {batch_size} must be rejected at build time; got {result:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_worker_finishes_what_another_build_left_behind() {
+    let scope = Scope::new(
+        nebula_core::WorkspaceId::new().to_string(),
+        nebula_core::OrgId::new().to_string(),
+    );
+    let stores = TestStores::new();
+    let execution_id = accept_echo_run(&stores, &scope).await;
+    let plugins = [
+        TEST_PLUGIN_KEY.parse().unwrap(),
+        "test.extra".parse().unwrap(),
+    ];
+    let (engine, count) = make_engine_with_plugins(&stores, true, &plugins).await;
+    let flavor = engine.worker_flavor_context().unwrap().revision_id();
+    let catalog = Arc::new(stores.execution.plan_flavor_catalog());
+    let carry_over = nebula_engine::ExecutionCarryOverService::new(
+        nebula_engine::ExecutionRecords {
+            versions: stores.versions.clone(),
+            executions: stores.execution.clone(),
+            contracts: Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
+                &stores.execution,
+            )),
+            operations: stores.execution_stores().operation_ledger,
+            checkpoints: stores.checkpoints.clone(),
+        },
+        nebula_engine::PlanFlavorRevisionLoader::new(catalog.clone()),
+        nebula_engine::PlanFlavorRevisionInstaller::new(catalog),
+        Arc::new(frozen_fixture(&plugins, count.clone())),
+        Arc::new(nebula_core::accessor::SystemClock),
+    );
+    let worker =
+        WorkerRuntimeBuilder::from_wired_engine(engine, stores.execution_stores(), proc16(0xD4))
+            .with_control_queue(Arc::new(InMemoryControlQueue::new(&stores.execution)))
+            .with_turn_handoff(stores.turn_handoff())
+            .with_turn_recovery(stores.turn_handoff())
+            .with_resource_fanout(stores.resource_fanout(&plugins))
+            .with_execution_carry_over(Arc::new(carry_over), Duration::ZERO)
+            .build()
+            .unwrap();
+    let cancel = CancellationToken::new();
+    let handle = worker.spawn(cancel.clone());
+    let finished = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let id = execution_id.to_string();
+            let record = stores.execution.get(&scope, &id).await.unwrap().unwrap();
+            if record.status.is_terminal() {
+                break <ExecutionState as serde::Deserialize>::deserialize(&record.state).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a worker of another build finishes the execution");
+    cancel.cancel();
+    handle.await.unwrap().unwrap();
+    assert_eq!(finished.status, ExecutionStatus::Completed);
+    assert_eq!(finished.worker_flavor_revision_id, Some(flavor));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_start_goes_back_to_the_queue_if_its_execution_is_for_another_build() {
+    let scope = Scope::new(
+        nebula_core::WorkspaceId::new().to_string(),
+        nebula_core::OrgId::new().to_string(),
+    );
+    let stores = TestStores::new();
+    let execution_id = accept_echo_run(&stores, &scope).await;
+    let own = <ExecutionState as serde::Deserialize>::deserialize(
+        &stores
+            .execution
+            .get(&scope, &execution_id.to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+    )
+    .unwrap()
+    .worker_flavor_revision_id
+    .unwrap();
+    // An execution can go to another build between the claim of its command and
+    // the look at the execution. A claim that does not ask for the build
+    // leaves this worker in the same place.
+    let queue = InMemoryControlQueue::new(&stores.execution);
+    let claims = queue.claim_pending(&proc16(0xD6), 8).await.unwrap();
+    assert_eq!(claims.len(), 1);
+    let plugins = [
+        TEST_PLUGIN_KEY.parse().unwrap(),
+        "test.extra".parse().unwrap(),
+    ];
+    let (engine, count) = make_engine_with_plugins(&stores, true, &plugins).await;
+    let dispatch = nebula_engine::EngineControlDispatch::new(
+        engine,
+        stores.execution.clone(),
+        stores.turn_handoff(),
+        "too-late".to_owned(),
+        Duration::from_secs(30),
+    );
+    let outcome = nebula_engine::ControlDispatch::dispatch_claimed_start(
+        &dispatch,
+        &scope,
+        execution_id,
+        claims[0].token.clone(),
+    )
+    .await;
+    std::assert_matches!(
+        outcome,
+        nebula_engine::ClaimedControlDispatchOutcome::NotAccepted(Err(
+            nebula_engine::ControlDispatchError::Deferred(_)
+        ))
+    );
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    queue.release_claim(&claims[0].token).await.unwrap();
+    let again = queue
+        .claim_pending_for_flavor(&proc16(0xD7), 8, own)
+        .await
+        .unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].msg.id, claims[0].msg.id);
+}
+
+#[tokio::test]
+async fn a_worker_leaves_the_timer_of_another_build_and_takes_its_cancel() {
+    let scope = Scope::new(
+        nebula_core::WorkspaceId::new().to_string(),
+        nebula_core::OrgId::new().to_string(),
+    );
+    let stores = TestStores::new();
+    let execution_id = accept_echo_run(&stores, &scope).await;
+    let id = execution_id.to_string();
+    let read = async || {
+        let record = stores.execution.get(&scope, &id).await.unwrap().unwrap();
+        let state = <ExecutionState as serde::Deserialize>::deserialize(&record.state).unwrap();
+        (record, state)
+    };
+
+    // A worker of its own build has parked the node, and its time has come.
+    let (record, mut state) = read().await;
+    state.transition_status(ExecutionStatus::Running).unwrap();
+    let due = chrono::Utc::now() - Duration::from_secs(5);
+    let mut node = nebula_execution::NodeExecutionState::new();
+    node.state = nebula_workflow::NodeState::Waiting;
+    node.arm_wait_completion(due);
+    state.set_node_state(node_key!("step"), node);
+    let lease = stores
+        .execution
+        .acquire_lease(&scope, &id, "its-own-worker", Duration::from_secs(30))
+        .await
+        .unwrap()
+        .unwrap();
+    let parked = nebula_storage_port::TransitionBatch::new(
+        scope.clone(),
+        id.clone(),
+        record.version,
+        lease,
+        serde_json::to_value(&state).unwrap(),
+        nebula_storage_port::ExecutionListing::new(
+            nebula_storage_port::ExecutionListingStatus::Running,
+            state.started_at,
+            None,
+        )
+        .with_next_wake_at(Some(due)),
+    );
+    stores.execution.commit(parked).await.unwrap();
+    stores
+        .execution
+        .release_lease(&scope, &id, lease)
+        .await
+        .unwrap();
+
+    let plugins = [
+        TEST_PLUGIN_KEY.parse().unwrap(),
+        "test.extra".parse().unwrap(),
+    ];
+    let (engine, count) = make_engine_with_plugins(&stores, true, &plugins).await;
+    let overdue = stores
+        .execution
+        .list_due_timers(chrono::Utc::now(), None, 10)
+        .await;
+    assert_eq!(overdue.unwrap().len(), 1);
+    assert_eq!(engine.sweep_overdue_timers().await.unwrap(), 0);
+    assert_eq!(read().await.1.status, ExecutionStatus::Running);
+
+    assert!(stores.execution.request_cancel(&scope, &id).await.unwrap());
+    assert_eq!(engine.sweep_overdue_timers().await.unwrap(), 1);
+    assert_eq!(read().await.1.status, ExecutionStatus::Cancelled);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_cancel_waits_for_the_build_that_can_read_the_execution() {
+    for (field, value) in [
+        ("status", serde_json::json!("daydreaming")),
+        ("node_states", serde_json::json!("in another way")),
+    ] {
+        let scope = Scope::new(
+            nebula_core::WorkspaceId::new().to_string(),
+            nebula_core::OrgId::new().to_string(),
+        );
+        let stores = TestStores::new();
+        let execution_id = accept_echo_run(&stores, &scope).await;
+        let id = execution_id.to_string();
+        let lease = stores
+            .execution
+            .acquire_lease(&scope, &id, "its-own-worker", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let record = stores.execution.get(&scope, &id).await.unwrap().unwrap();
+        let mut state = record.state;
+        state[field] = value;
+        let saved = nebula_storage_port::TransitionBatch::new(
+            scope.clone(),
+            id.clone(),
+            record.version,
+            lease,
+            state.clone(),
+            nebula_storage_port::ExecutionListing::new(
+                nebula_storage_port::ExecutionListingStatus::Running,
+                None,
+                None,
+            ),
+        );
+        stores.execution.commit(saved).await.unwrap();
+        stores
+            .execution
+            .release_lease(&scope, &id, lease)
+            .await
+            .unwrap();
+
+        // To the build that the execution belongs to it is an error.
+        let own = [TEST_PLUGIN_KEY.parse().unwrap()];
+        let another = [
+            TEST_PLUGIN_KEY.parse().unwrap(),
+            "test.extra".parse().unwrap(),
+        ];
+        for (plugins, is_done) in [(&own[..], false), (&another[..], true)] {
+            let (engine, _) = make_engine_with_plugins(&stores, true, plugins).await;
+            let dispatch = nebula_engine::EngineControlDispatch::new(
+                engine,
+                stores.execution.clone(),
+                stores.turn_handoff(),
+                "any-build".to_owned(),
+                Duration::from_secs(30),
+            );
+            let outcome =
+                nebula_engine::ControlDispatch::dispatch_cancel(&dispatch, &scope, execution_id)
+                    .await;
+            assert_eq!(outcome.is_ok(), is_done, "{field}: {outcome:?}");
+        }
+        assert!(
+            stores
+                .execution
+                .cancel_requested(&scope, &id)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            stores
+                .execution
+                .get(&scope, &id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            state
+        );
+        let due = stores
+            .execution
+            .list_due_timers(chrono::Utc::now(), None, 10)
+            .await;
+        assert_eq!(due.unwrap().len(), 1);
     }
 }
 

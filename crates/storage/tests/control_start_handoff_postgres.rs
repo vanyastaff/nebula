@@ -14,6 +14,9 @@ mod recovery_oracle;
 #[path = "support/control_turn_oracle.rs"]
 mod control_turn_oracle;
 
+#[path = "support/left_behind_oracle.rs"]
+mod left_behind_oracle;
+
 include!("support/control_start_handoff_oracle.rs");
 
 #[path = "support/postgres_schema.rs"]

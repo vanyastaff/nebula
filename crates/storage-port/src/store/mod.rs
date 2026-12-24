@@ -75,8 +75,8 @@ pub use turn_handoff::{
     ControlStartAcceptance, ControlStartHandoff, ControlTurnCommand, ControlTurnCommit,
     ControlTurnCommitOutcome, ControlTurnTransition, ExecutionAdmissionRefusal,
     ExecutionAdmissionRefusalOutcome, ExecutionTurnHandoff, FlavorMismatchSnapshot,
-    RecoverableTurn, RecoverableTurnPage, RecoveryTurnAcceptance, RecoveryTurnHandoff,
-    TurnRecovery,
+    LeftBehindExecution, RecoverableTurn, RecoverableTurnPage, RecoveryTurnAcceptance,
+    RecoveryTurnHandoff, TurnRecovery,
 };
 pub use webhook::WebhookActivationStore;
 pub use workflow::{WorkflowPublicationError, WorkflowStore, WorkflowVersionStore};

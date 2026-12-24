@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
 
+use super::problem::ValidationFieldError;
+
 /// Start workflow execution request
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -165,6 +167,12 @@ pub struct ExecutionDetailResponse {
     pub total_retries: u32,
     /// Output bytes accounted for by the execution owner.
     pub total_output_bytes: u64,
+    /// What keeps an unfinished execution from going on after an update of the
+    /// server, in the shape that a refused start has. A worker of the build
+    /// that the execution belongs to can still finish it. Without one the
+    /// execution waits until it is cancelled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<ValidationFieldError>,
 }
 
 /// Persisted lifecycle of one workflow node.

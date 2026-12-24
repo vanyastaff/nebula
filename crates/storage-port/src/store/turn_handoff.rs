@@ -681,6 +681,41 @@ impl RecoverableTurnPage {
     }
 }
 
+/// An execution that the workers of another build left behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftBehindExecution {
+    scope: Scope,
+    execution_id: String,
+    is_due: bool,
+}
+
+impl LeftBehindExecution {
+    /// Record an execution that another build is due to work on and does not.
+    pub const fn new(scope: Scope, execution_id: String, is_due: bool) -> Self {
+        Self {
+            scope,
+            execution_id,
+            is_due,
+        }
+    }
+    /// Tenant of the execution.
+    pub const fn scope(&self) -> &Scope {
+        &self.scope
+    }
+    /// The execution.
+    pub fn execution_id(&self) -> &str {
+        &self.execution_id
+    }
+    /// Whether a command waits for it or a durable timer of it has passed.
+    ///
+    /// Otherwise a worker has only given up its turn. All that is left may be
+    /// to wait for a later timer, as after a restart of that worker, and only
+    /// the state of the execution tells.
+    pub const fn is_due(&self) -> bool {
+        self.is_due
+    }
+}
+
 /// Runtime's exact preflight applied to an advisory recovery candidate.
 #[derive(Debug, Clone)]
 pub struct RecoveryTurnHandoff<'a> {
@@ -927,6 +962,32 @@ pub trait TurnRecovery: Send + Sync + fmt::Debug {
         after: Option<&str>,
         limit: u32,
     ) -> Result<RecoverableTurnPage, StorageError>;
+
+    /// Executions of other builds that something has been due for since before
+    /// `due_before`, with no worker on them, in the order of their ids.
+    ///
+    /// Something is due when a command waits in the control queue, when a
+    /// durable timer has passed, or when an accepted turn was given up. A
+    /// worker of the execution's own build takes any of these within seconds,
+    /// so what stays longer has no such worker. An interrupt does not count:
+    /// every build takes it. `due_before` is in the past by the time that the
+    /// own build is given; a lease has to have run out, or to have been
+    /// released, that long ago as well. A row without the end of a lease was
+    /// never leased, or version 0.44 or older released it, and counts as free.
+    ///
+    /// At most `limit` rows are returned, `limit` is in `1..=256`, and a
+    /// shorter page is the last one. `after` is the last execution of the page
+    /// before. The list is advisory: it grants no authority over an execution.
+    ///
+    /// # Errors
+    /// Invalid limits and backend failures return bounded storage errors.
+    async fn list_left_behind(
+        &self,
+        flavor: WorkerFlavorRevisionId,
+        due_before: chrono::DateTime<chrono::Utc>,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<LeftBehindExecution>, StorageError>;
 
     /// Recheck marker, exact live reference, CAS and expired lease, then grant once.
     ///

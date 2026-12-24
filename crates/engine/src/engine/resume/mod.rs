@@ -7,15 +7,19 @@
 
 use super::*;
 use nebula_core::WorkerFlavorRevisionId;
+use serde::Deserialize as _;
 
 mod lease;
 use lease::{ExactTurnFailure, LeasePreparation, ResumeLeaseRequest, ResumeLeaseSource};
 mod recorded_execution;
 use recorded_execution::ValidatedRecordedExecution;
 mod recovery;
+mod start_points;
 pub use recovery::{
     ClaimedStartOutcome, ClaimedStartRequest, RecoveryTurnOutcome, RecoveryTurnRequest,
 };
+pub(crate) use start_points::{NextTurn, next_turn};
+use start_points::{StartPoints, only_waits, restart_interrupted, start_points};
 
 struct LoadedExactExecution {
     repository_version: u64,
@@ -289,19 +293,7 @@ impl WorkflowEngine {
                 );
             }
         }
-        let interrupted_nodes: Vec<NodeKey> = state
-            .node_states
-            .iter()
-            .filter(|(_, node_state)| {
-                !node_state.state.is_terminal()
-                    && node_state.state != NodeState::WaitingRetry
-                    && node_state.state != NodeState::Waiting
-            })
-            .map(|(node_id, _)| node_id.clone())
-            .collect();
-        for node_id in interrupted_nodes {
-            let _ = state.override_node_state(node_id, NodeState::Pending);
-        }
+        restart_interrupted(&mut state);
 
         let outputs = Arc::new(DashMap::new());
         for (node_id, output) in persisted_outputs {
@@ -334,112 +326,11 @@ impl WorkflowEngine {
             return Err(rejection.into());
         }
 
-        let mut activated_edges: ActivatedEdges = HashMap::new();
-        let mut resolved_edges: HashMap<NodeKey, usize> = HashMap::new();
-        let mut seed_nodes = Vec::new();
-        for (node_id, node_state) in &state.node_states {
-            if !node_state.state.is_terminal() {
-                continue;
-            }
-            let routing = match node_state.state {
-                NodeState::Skipped
-                    if state
-                        .checkpoint
-                        .as_ref()
-                        .and_then(|checkpoint| checkpoint.nodes().get(node_id))
-                        .is_some_and(|evidence| {
-                            matches!(evidence, nebula_execution::NodeCheckpoint::Bypassed {})
-                        }) =>
-                {
-                    checkpoint::CheckpointRouting::Bypass
-                },
-                NodeState::Skipped | NodeState::Cancelled => checkpoint::CheckpointRouting::None,
-                _ => checkpoint::checkpoint_routing(
-                    state
-                        .checkpoint
-                        .as_ref()
-                        .and_then(|checkpoint| checkpoint.nodes().get(node_id))
-                        .ok_or(EngineError::InvalidRecordedCheckpoint)?,
-                )?,
-            };
-            for connection in graph.outgoing_connections(node_id.clone()) {
-                let target = connection.to_node.clone();
-                *resolved_edges.entry(target.clone()).or_insert(0) += 1;
-                let activates_target = match &routing {
-                    checkpoint::CheckpointRouting::Action(result) => {
-                        evaluate_edge(connection.effective_from_port(), Some(result), false)
-                    },
-                    checkpoint::CheckpointRouting::Main | checkpoint::CheckpointRouting::Bypass => {
-                        evaluate_edge(connection.effective_from_port(), None, false)
-                    },
-                    checkpoint::CheckpointRouting::Error => {
-                        evaluate_edge(connection.effective_from_port(), None, true)
-                    },
-                    checkpoint::CheckpointRouting::None => false,
-                };
-                if activates_target {
-                    activated_edges
-                        .entry(target)
-                        .or_default()
-                        .insert((node_id.clone(), connection.effective_from_port().clone()));
-                }
-            }
-        }
-
-        let required_edges: HashMap<_, _> = node_map
-            .keys()
-            .map(|node_id| {
-                (
-                    node_id.clone(),
-                    graph.incoming_connections(node_id.clone()).len(),
-                )
-            })
-            .collect();
-        let mut newly_ready = VecDeque::new();
-        let unreachable_nodes: Vec<_> = state
-            .node_states
-            .iter()
-            .filter(|(node_id, node_state)| {
-                node_state.state == NodeState::Pending
-                    && required_edges.get(*node_id).is_some_and(|required| {
-                        *required > 0
-                            && resolved_edges.get(*node_id).copied().unwrap_or(0) == *required
-                    })
-                    && activated_edges.get(*node_id).is_none_or(HashSet::is_empty)
-            })
-            .map(|(node_id, _)| node_id.clone())
-            .collect();
-        for node_id in unreachable_nodes {
-            propagate_skip(
-                node_id,
-                &graph,
-                &mut state,
-                &mut resolved_edges,
-                &activated_edges,
-                &required_edges,
-                &mut newly_ready,
-            );
-        }
-        for (node_id, node_state) in &state.node_states {
-            if node_state.state.is_terminal()
-                || matches!(
-                    node_state.state,
-                    NodeState::WaitingRetry | NodeState::Waiting
-                )
-            {
-                continue;
-            }
-            let required = graph.incoming_connections(node_id.clone()).len();
-            let resolved = resolved_edges.get(node_id).copied().unwrap_or(0);
-            if required == 0
-                || (resolved == required
-                    && activated_edges
-                        .get(node_id)
-                        .is_some_and(|sources| !sources.is_empty()))
-            {
-                seed_nodes.push(node_id.clone());
-            }
-        }
+        let StartPoints {
+            nodes: seed_nodes,
+            activated_edges,
+            resolved_edges,
+        } = start_points(&graph, &mut state)?;
 
         let mut budget = state
             .budget
@@ -463,17 +354,7 @@ impl WorkflowEngine {
         };
         let semaphore = Arc::new(Semaphore::new(budget.max_concurrent_nodes));
         if matches!(lease_source, ResumeLeaseSource::Recovery(_))
-            && seed_nodes.is_empty()
-            && state
-                .node_states
-                .values()
-                .any(|node| !node.state.is_terminal())
-            && !state.node_states.values().any(|node| {
-                matches!(node.state, NodeState::Waiting | NodeState::WaitingRetry)
-                    && node
-                        .next_attempt_at
-                        .is_some_and(|wake| wake <= turn_started_at)
-            })
+            && only_waits(&state, &seed_nodes, turn_started_at)
         {
             return Err(ExactTurnFailure::NotReady);
         }
@@ -1559,6 +1440,16 @@ impl WorkflowEngine {
         outcome
     }
 
+    /// Whether a stored state names another build than this one.
+    fn is_of_another_build(&self, state: &serde_json::Value) -> bool {
+        let pinned = state
+            .get("worker_flavor_revision_id")
+            .and_then(|id| WorkerFlavorRevisionId::deserialize(id).ok());
+        pinned
+            .zip(self.worker_flavor_context())
+            .is_some_and(|(pinned, build)| pinned != build.revision_id())
+    }
+
     /// Inner read-modify-write under an already-held lease (extracted so the
     /// lease release in [`Self::cancel_dangling_nodes`] always runs).
     async fn cancel_dangling_nodes_under_lease(
@@ -1595,13 +1486,25 @@ impl WorkflowEngine {
         // dispatch `Deferred` reason rather than only a log line. Keep it
         // value-free and framework-authored; the parenthesised summary adds the
         // failure kind and parser position from the same value-free helper.
-        let mut exec_state: ExecutionState = serde_json::from_str(&state_str).map_err(|e| {
-            let summary = nebula_error::decode::value_free_decode_summary(&e);
-            EngineError::PlanningFailed(format!(
-                "cancel_dangling_nodes: stored state for {execution_id} does not decode as this \
-                 build's execution-state shape ({summary})"
-            ))
-        })?;
+        let mut exec_state: ExecutionState = match serde_json::from_str(&state_str) {
+            Ok(state) => state,
+            Err(e) => {
+                let summary = nebula_error::decode::value_free_decode_summary(&e);
+                if self.is_of_another_build(&record.state) {
+                    tracing::warn!(
+                        %execution_id,
+                        reason = %summary,
+                        "another build saved the state of a cancelled execution in a form that \
+                         this one does not know; a worker of that build has to cancel it"
+                    );
+                    return Ok(CancelDanglingOutcome::LeftToItsBuild);
+                }
+                return Err(EngineError::PlanningFailed(format!(
+                    "cancel_dangling_nodes: stored state for {execution_id} does not decode as \
+                     this build's execution-state shape ({summary})"
+                )));
+            },
+        };
 
         // The run is already over — cancelled earlier (idempotent redelivery),
         // or it reached `Completed` / `Failed` / `TimedOut` before the cancel

@@ -155,6 +155,17 @@ impl ActivationDiagnostic {
         self
     }
 
+    /// Say what to do about it in another situation than the diagnostic was made
+    /// for. A blank text changes nothing.
+    #[must_use]
+    pub fn with_remediation(mut self, remediation: impl Into<String>) -> Self {
+        let remediation = remediation.into();
+        if !remediation.trim().is_empty() {
+            self.remediation = bounded_field(remediation);
+        }
+        self
+    }
+
     /// The rule inside the contract that was broken, when the contract has rules.
     #[must_use]
     pub const fn rule(&self) -> Option<&DiagnosticRule> {
@@ -246,6 +257,21 @@ mod tests {
     fn diagnostic(path: &str, actual: &str) -> ActivationDiagnostic {
         ActivationDiagnostic::new("E001", path, "a contract", actual, "fix it")
             .expect("the fixture uses non-empty diagnostic fields")
+    }
+
+    #[test]
+    fn another_remediation_keeps_the_rest_and_is_never_blank() {
+        let here = diagnostic("/nodes/a", "b");
+        let there = here.clone().with_remediation("wait");
+        assert_eq!(there.remediation(), "wait");
+        assert_eq!((there.path(), there.actual()), (here.path(), here.actual()));
+        assert_eq!(here.clone().with_remediation(" "), here);
+        assert_eq!(
+            here.with_remediation("x".repeat(MAX_DIAGNOSTIC_FIELD_BYTES + 1))
+                .remediation()
+                .len(),
+            MAX_DIAGNOSTIC_FIELD_BYTES + TRUNCATION_MARKER.len()
+        );
     }
 
     #[test]

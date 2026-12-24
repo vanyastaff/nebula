@@ -37,11 +37,8 @@ fn matches_flavor(
     let Ok(execution_id) = message.execution_id.parse() else {
         return false;
     };
-    super::plan_flavor_catalog::execution_matches_live_flavor(
-        &state.revision_catalog,
-        execution_id,
-        flavor,
-    )
+    super::plan_flavor_catalog::live_flavor(&state.revision_catalog, execution_id)
+        .is_some_and(|live| live == flavor || message.command.is_interrupt())
 }
 
 /// Format a raw 16-byte ULID as lowercase hex for `StorageError` ids, without

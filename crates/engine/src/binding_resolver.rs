@@ -3,8 +3,9 @@
 use std::{fmt, future::Future, pin::Pin};
 
 use nebula_execution::{
-    CredentialCapability, ExecutionBindingEntryV2, ExecutionBindingManifestV2,
-    ExecutionBindingSiteV2, ExecutionBindingTargetV2,
+    BindingContractVersion, CredentialBindingContractV2, CredentialCapability,
+    ExecutionBindingEntryV2, ExecutionBindingManifestV2, ExecutionBindingSiteV2,
+    ExecutionBindingTargetV2, ResourceBindingContractV2,
 };
 use nebula_plugin::{PlanBindingContract, PlanBindingRequirement, PlanBindingSite};
 use nebula_storage_port::Scope;
@@ -76,6 +77,67 @@ pub(crate) fn validate_manifest(
         return Err(BindingResolutionError::InvalidManifest);
     }
     Ok(())
+}
+
+/// What an execution has bound, under a plan of another build: the same objects
+/// in the same slots, with the contracts that `requirements` ask for.
+///
+/// Nothing is chosen here. A slot that the plan does not have is left out, and
+/// one that is new in it stays empty; [`validate_manifest`] and
+/// `ExecutablePlanRevision::check_continuation_of` say whether that is allowed.
+pub(crate) fn carry_manifest(
+    requirements: &[PlanBindingRequirement],
+    manifest: Option<&ExecutionBindingManifestV2>,
+) -> Result<ExecutionBindingManifestV2, BindingResolutionError> {
+    let invalid = |_| BindingResolutionError::InvalidManifest;
+    let mut entries = Vec::new();
+    for entry in manifest
+        .into_iter()
+        .flat_map(ExecutionBindingManifestV2::entries)
+    {
+        let Some(requirement) = requirements.iter().find(|requirement| {
+            requirement.slot_key() == entry.slot_key()
+                && site_matches(entry.site(), requirement.site())
+        }) else {
+            continue;
+        };
+        let version = |version: &semver::Version| {
+            BindingContractVersion::parse(&version.to_string()).map_err(invalid)
+        };
+        let target = match (entry.target(), requirement.contract()) {
+            (
+                ExecutionBindingTargetV2::Credential { credential_id, .. },
+                PlanBindingContract::Credential {
+                    key,
+                    version: now,
+                    required_capabilities,
+                    ..
+                },
+            ) => ExecutionBindingTargetV2::Credential {
+                credential_id: *credential_id,
+                contract: CredentialBindingContractV2::new(
+                    key.clone(),
+                    version(now)?,
+                    credential_capabilities(*required_capabilities),
+                ),
+            },
+            (
+                ExecutionBindingTargetV2::Resource { resource_id, .. },
+                PlanBindingContract::Resource {
+                    key, version: now, ..
+                },
+            ) => ExecutionBindingTargetV2::Resource {
+                resource_id: *resource_id,
+                contract: ResourceBindingContractV2::new(key.clone(), version(now)?),
+            },
+            _ => return Err(BindingResolutionError::InvalidManifest),
+        };
+        entries.push(
+            ExecutionBindingEntryV2::new(entry.site().clone(), entry.slot_key(), target)
+                .map_err(invalid)?,
+        );
+    }
+    ExecutionBindingManifestV2::new(entries).map_err(invalid)
 }
 
 fn entry_matches(entry: &ExecutionBindingEntryV2, requirement: &PlanBindingRequirement) -> bool {

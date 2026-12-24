@@ -9,10 +9,10 @@ use std::time::Duration;
 use nebula_core::ArtifactSetDigest;
 use nebula_credential::CredentialSlotResolver;
 use nebula_engine::{
-    ActionRegistry, ActionRuntime, DataPassingPolicy, EngineError, ExecutionStores,
-    InProcessRunner, PluginWiringError, ResourceFanoutCoordinator,
-    ResourceFanoutCoordinatorBuildError, WorkflowEngine, WorkflowStartBuildError,
-    WorkflowStartService, WorkflowStores,
+    ActionRegistry, ActionRuntime, DataPassingPolicy, EngineError, ExecutionCarryOverService,
+    ExecutionRecords, ExecutionStores, InProcessRunner, PluginWiringError,
+    ResourceFanoutCoordinator, ResourceFanoutCoordinatorBuildError, WorkflowEngine,
+    WorkflowStartBuildError, WorkflowStartService, WorkflowStores,
 };
 use nebula_metrics::MetricsRegistry;
 use nebula_storage_port::{
@@ -81,6 +81,9 @@ pub enum ComposeError {
     Worker(#[from] WorkerBuildError),
 }
 
+/// How long an execution is left to the workers of its own build. A restart and
+/// the replacement of one worker by the next take less.
+const LEFT_BEHIND_AFTER: Duration = Duration::from_mins(1);
 const RESOURCE_FANOUT_CLAIM_TTL: Duration = Duration::from_secs(30);
 const RESOURCE_FANOUT_BATCH_SIZE: u16 = 1;
 const RESOURCE_FANOUT_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -175,8 +178,9 @@ impl ResourceFanoutInputs {
 ///    dispatch its actions.
 /// 4. Retain the release's frozen registry with the exact catalog loader in the engine. The
 ///    [`WorkerRuntimeBuilder`] derives its routing context from this configuration.
-/// 5. Build the workflow-start owner and durable resource coordinator from the
-///    same backend roles and frozen registry, then attach it to the worker.
+/// 5. Build the workflow-start owner, the durable resource coordinator and the
+///    service that takes over executions of other builds from the same backend
+///    roles and frozen registry, then attach them to the worker.
 ///
 /// Returns a ready-to-configure [`WorkerRuntimeBuilder`] and the shared
 /// [`MetricsRegistry`]. The engine is captured inside the
@@ -383,6 +387,19 @@ fn build_core_flavor_runtime_impl(
     for plugin in &plugins {
         engine = engine.with_plugin(Arc::clone(plugin))?;
     }
+    let carry_over = Arc::new(ExecutionCarryOverService::new(
+        ExecutionRecords {
+            versions: Arc::clone(&resource_fanout.workflows.versions),
+            executions: Arc::clone(&execution_stores.execution),
+            contracts: Arc::clone(&revisions.bundles),
+            operations: Arc::clone(&execution_stores.operation_ledger),
+            checkpoints: Arc::clone(&execution_stores.checkpoints),
+        },
+        nebula_engine::PlanFlavorRevisionLoader::new(Arc::clone(&revisions.catalog)),
+        nebula_engine::PlanFlavorRevisionInstaller::new(Arc::clone(&revisions.installer)),
+        Arc::clone(&frozen),
+        Arc::clone(&start_clock),
+    ));
     let start_service = Arc::new(WorkflowStartService::new(
         resource_fanout.workflows,
         Arc::clone(&execution_stores.execution),
@@ -438,6 +455,7 @@ fn build_core_flavor_runtime_impl(
     )
     .with_turn_handoff(turn_handoff)
     .with_turn_recovery(turn_recovery)
+    .with_execution_carry_over(carry_over, LEFT_BEHIND_AFTER)
     .with_resource_fanout(resource_fanout)
     .with_resource_status_store(resource_status);
 

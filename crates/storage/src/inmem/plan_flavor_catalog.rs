@@ -154,13 +154,31 @@ pub(super) fn execution_matches_live_flavor(
     execution_id: ExecutionId,
     flavor: WorkerFlavorRevisionId,
 ) -> bool {
+    live_flavor(catalog, execution_id) == Some(flavor)
+}
+
+/// The flavor that an execution holds live, if it still holds one.
+pub(super) fn live_flavor(
+    catalog: &RevisionCatalogState,
+    execution_id: ExecutionId,
+) -> Option<WorkerFlavorRevisionId> {
     catalog
         .references
         .get(&RevisionReferenceOwner::for_execution(execution_id))
-        .is_some_and(|row| {
-            row.reference.ids.worker_flavor() == flavor
-                && matches!(row.state, RevisionReferenceState::Live)
-        })
+        .filter(|row| matches!(row.state, RevisionReferenceState::Live))
+        .map(|row| row.reference.ids.worker_flavor())
+}
+
+/// Put `reference` in the place of the live one of the same execution.
+pub(super) fn replace_live_reference(
+    catalog: &mut RevisionCatalogState,
+    reference: RevisionReference,
+) {
+    if let Some(row) = catalog.references.get_mut(&reference.owner)
+        && matches!(row.state, RevisionReferenceState::Live)
+    {
+        row.reference = reference;
+    }
 }
 
 trait RevisionClock: fmt::Debug + Send + Sync {

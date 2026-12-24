@@ -439,6 +439,19 @@ impl PortHandles {
         )
     }
 
+    /// What a build that has `core.echo` in `echo_version` says about the
+    /// executions of this harness.
+    pub(crate) fn carry_over_on_another_build(
+        &self,
+        echo_version: &'static str,
+    ) -> Arc<nebula_engine::ExecutionCarryOverService> {
+        exact_runtime::carry_over_on_another_build(
+            Arc::new(self.workflow_versions.clone()),
+            &self.exec_store,
+            echo_version,
+        )
+    }
+
     pub(crate) fn replace_activated_definition(&self, definition: serde_json::Value) {
         self.workflow_versions
             .replace_activated_definition(definition);

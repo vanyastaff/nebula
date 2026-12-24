@@ -10,9 +10,9 @@ use nebula_action::{
 };
 use nebula_core::{Dependencies, ExecutionId, OperationId, WorkflowId, action_key, node_key};
 use nebula_engine::{
-    ActionRegistry, ActionRuntime, DataPassingPolicy, ExecutionStores, InProcessRunner,
-    PlanFlavorRevisionInstaller, PlanFlavorRevisionLoader, ResourceFanoutCoordinator,
-    WorkflowEngine, WorkflowStartService,
+    ActionRegistry, ActionRuntime, DataPassingPolicy, ExecutionCarryOverService, ExecutionRecords,
+    ExecutionStores, InProcessRunner, PlanFlavorRevisionInstaller, PlanFlavorRevisionLoader,
+    ResourceFanoutCoordinator, WorkflowEngine, WorkflowStartService,
 };
 use nebula_execution::{
     ExecutionBudget, ExecutionContractBundle, ExecutionRevisions, ExecutionState,
@@ -20,14 +20,15 @@ use nebula_execution::{
 use nebula_metrics::MetricsRegistry;
 use nebula_plugin::{FrozenPluginRegistry, Plugin, PluginManifest, PluginRegistry, ResolvedPlugin};
 use nebula_storage_port::{
-    FencingToken, Scope,
+    FencingToken, Scope, StorageError,
     dto::{
         ClaimResourceRuntimeWorkRequest, ContractBundleRecord, ControlCommand, ControlMsg,
         MaterializedStart, NewExecution, ResourceLeaseHolder, ResourceLeaseTtl, ResourcePageSize,
+        WorkflowActivation, WorkflowVersionRecord,
     },
     store::{
         ControlQueue, PlanFlavorCatalog, PlanFlavorCatalogWriter, StartAcceptanceStore,
-        StartContractIdentity, StartMaterialization,
+        StartContractIdentity, StartMaterialization, WorkflowVersionStore,
     },
 };
 use nebula_workflow::{Connection, NodeDefinition, WorkflowDefinition};
@@ -210,9 +211,14 @@ impl Plugin for FixturePlugin {
         vec![self.factory.clone()]
     }
 }
+/// The builds that the tests start their workers of.
+const BUILD: u8 = 0x79;
+const ANOTHER_BUILD: u8 = 0x7A;
+
 fn registry(
     calls: &Arc<Calls>,
     block_successor: bool,
+    build: u8,
 ) -> (Arc<ActionRegistry>, Arc<FrozenPluginRegistry>) {
     let actions = Arc::new(ActionRegistry::new());
     actions
@@ -236,7 +242,7 @@ fn registry(
         .unwrap();
     let frozen = plugins
         .freeze(
-            nebula_core::ArtifactSetDigest::from_bytes([0x79; 32]),
+            nebula_core::ArtifactSetDigest::from_bytes([build; 32]),
             "1.0.0".parse().unwrap(),
         )
         .unwrap();
@@ -530,6 +536,7 @@ pub(super) struct Admitted {
     pub scope: Scope,
     pub id: ExecutionId,
     pub input: serde_json::Value,
+    pub version: WorkflowVersionRecord,
 }
 
 async fn materialize(
@@ -601,11 +608,27 @@ async fn materialize(
             .unwrap(),
         StartMaterialization::Accepted { .. }
     );
-    Admitted { scope, id, input }
+    let version = WorkflowVersionRecord {
+        workflow_id: workflow.id.to_string(),
+        number: 1,
+        published: true,
+        pinned: false,
+        definition: serde_json::to_value(&workflow).unwrap(),
+        activation: Some(WorkflowActivation::new(
+            plan.workflow_version_id(),
+            nebula_storage_port::PlanFlavorRevisionIds::new(plan.id(), frozen.revision().id()),
+        )),
+    };
+    Admitted {
+        scope,
+        id,
+        input,
+        version,
+    }
 }
 
 pub(super) async fn admit(ports: Ports, calls: &Arc<Calls>) -> Admitted {
-    let (_, frozen) = registry(calls, false);
+    let (_, frozen) = registry(calls, false, BUILD);
     let workflow = WorkflowDefinition {
         id: WorkflowId::new(),
         name: "Worker recovery".to_owned(),
@@ -668,8 +691,66 @@ pub(super) fn worker(
     nebula_worker::WorkerRuntime,
     std::sync::Weak<WorkflowEngine>,
 ) {
-    let (registry, frozen) = registry(calls, blocked);
-    build_worker(ports, registry, frozen)
+    let (registry, frozen) = registry(calls, blocked, BUILD);
+    build_worker(ports, registry, frozen, None)
+}
+
+/// The one version that the executions of a test were started from. They are
+/// written without an activation, which a real store asks for.
+#[derive(Debug)]
+struct ActivatedVersion(WorkflowVersionRecord);
+
+#[async_trait::async_trait]
+impl WorkflowVersionStore for ActivatedVersion {
+    async fn create(&self, _: &Scope, _: WorkflowVersionRecord) -> Result<(), StorageError> {
+        unreachable!("a worker saves no version")
+    }
+    async fn get(
+        &self,
+        _: &Scope,
+        workflow_id: &str,
+        number: u32,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        let found = self.0.workflow_id == workflow_id && self.0.number == number;
+        Ok(found.then(|| self.0.clone()))
+    }
+    async fn get_published(
+        &self,
+        _: &Scope,
+        _: &str,
+    ) -> Result<Option<WorkflowVersionRecord>, StorageError> {
+        unreachable!("an execution keeps its version, not the published one")
+    }
+    async fn list(&self, _: &Scope, _: &str) -> Result<Vec<WorkflowVersionRecord>, StorageError> {
+        unreachable!("an execution names its version")
+    }
+}
+
+/// A worker of a build that did not start `admitted` and takes it over as soon
+/// as nobody works on it.
+pub(super) fn worker_of_another_build(
+    ports: Ports,
+    calls: &Arc<Calls>,
+    admitted: &Admitted,
+) -> (
+    nebula_worker::WorkerRuntime,
+    std::sync::Weak<WorkflowEngine>,
+) {
+    let (registry, frozen) = registry(calls, false, ANOTHER_BUILD);
+    let service = ExecutionCarryOverService::new(
+        ExecutionRecords {
+            versions: Arc::new(ActivatedVersion(admitted.version.clone())),
+            executions: ports.stores.execution.clone(),
+            contracts: ports.bundles.clone(),
+            operations: ports.stores.operation_ledger.clone(),
+            checkpoints: ports.stores.checkpoints.clone(),
+        },
+        PlanFlavorRevisionLoader::new(ports.catalog.clone()),
+        PlanFlavorRevisionInstaller::new(ports.writer.clone()),
+        frozen.clone(),
+        Arc::new(nebula_core::accessor::SystemClock),
+    );
+    build_worker(ports, registry, frozen, Some(Arc::new(service)))
 }
 
 pub(super) fn effect_worker(
@@ -680,13 +761,14 @@ pub(super) fn effect_worker(
     std::sync::Weak<WorkflowEngine>,
 ) {
     let (registry, frozen) = effect_registry(observations);
-    build_worker(ports, registry, frozen)
+    build_worker(ports, registry, frozen, None)
 }
 
 fn build_worker(
     ports: Ports,
     registry: Arc<ActionRegistry>,
     frozen: Arc<FrozenPluginRegistry>,
+    carry_over: Option<Arc<ExecutionCarryOverService>>,
 ) -> (
     nebula_worker::WorkerRuntime,
     std::sync::Weak<WorkflowEngine>,
@@ -720,10 +802,12 @@ fn build_worker(
             .with_turn_handoff(ports.handoff)
             .with_turn_recovery(ports.recovery)
             .with_resource_fanout(resource_fanout)
-            .with_handoff_lease_ttl(Duration::from_secs(1))
-            .build()
-            .unwrap();
-    (worker, weak)
+            .with_handoff_lease_ttl(Duration::from_secs(1));
+    let worker = match carry_over {
+        Some(service) => worker.with_execution_carry_over(service, Duration::ZERO),
+        None => worker,
+    };
+    (worker.build().unwrap(), weak)
 }
 
 fn test_resource_fanout(frozen: Arc<FrozenPluginRegistry>) -> Arc<ResourceFanoutCoordinator> {

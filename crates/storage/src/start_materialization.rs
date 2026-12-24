@@ -5,9 +5,11 @@ use nebula_core::{
     WorkerFlavorRevisionId, WorkflowId, WorkflowVersionId, WorkspaceId,
 };
 use nebula_storage_port::dto::{
-    ContractBundleFormat, ControlCommand, MaterializedStart, StoredContractBundle,
+    ContractBundleFormat, ContractBundleRecord, ControlCommand, MaterializedStart,
+    StoredContractBundle,
 };
-use nebula_storage_port::store::StartMaterializationError;
+use nebula_storage_port::store::{StartMaterializationError, StartRevisionRejection};
+use nebula_storage_port::{StorageError, TransitionBatch};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -112,7 +114,7 @@ pub(crate) fn validate_envelope(
 }
 
 pub(crate) fn validate_catalog_header(
-    start: &MaterializedStart<'_>,
+    workflow_id: &str,
     bundle: &BundleHeader,
     bytes: &[u8],
 ) -> Result<(), StartMaterializationError> {
@@ -130,9 +132,7 @@ pub(crate) fn validate_catalog_header(
     }
     let plan: Plan =
         serde_json::from_slice(bytes).map_err(|_| StartMaterializationError::InvalidEnvelope)?;
-    let workflow_id: WorkflowId = start
-        .execution()
-        .workflow_id
+    let workflow_id: WorkflowId = workflow_id
         .parse()
         .map_err(|_| StartMaterializationError::InvalidEnvelope)?;
     if plan.claimed_id != bundle.executable_plan_revision_id
@@ -144,6 +144,74 @@ pub(crate) fn validate_catalog_header(
         return Err(StartMaterializationError::InvalidEnvelope);
     }
     Ok(())
+}
+
+/// The contract of a commit that replaces the execution's own, checked against
+/// that one, the tenant and the state it is committed with. What the catalog
+/// says about its plan is checked by the caller.
+pub(crate) fn validate_replacement(
+    batch: &TransitionBatch,
+    contract: &ContractBundleRecord,
+    replaced: &[u8],
+) -> Result<BundleHeader, StorageError> {
+    #[derive(Deserialize)]
+    struct Pins {
+        executable_plan_revision_id: ExecutablePlanRevisionId,
+        worker_flavor_revision_id: WorkerFlavorRevisionId,
+    }
+    let pins = Pins::deserialize(batch.new_state()).map_err(|_| refused_contract("its state"))?;
+    let header: BundleHeader =
+        serde_json::from_slice(contract.bytes()).map_err(|_| refused_contract("its form"))?;
+    let replaced: BundleHeader = serde_json::from_slice(replaced)
+        .map_err(|_| StorageError::Corrupt("execution contract bundle".into()))?;
+    let identity = contract.identity();
+    let ids = identity.revisions();
+    if pins.executable_plan_revision_id != ids.plan()
+        || pins.worker_flavor_revision_id != ids.worker_flavor()
+    {
+        return Err(refused_contract("its state"));
+    }
+    if header.bundle_id != identity.bundle_id()
+        || header.executable_plan_revision_id != ids.plan()
+        || header.revisions.worker_flavor != ids.worker_flavor()
+    {
+        return Err(refused_contract("its identity"));
+    }
+    // The replaced contract is of the tenant that the commit is for.
+    if header.org_id != replaced.org_id
+        || header.workspace_id != replaced.workspace_id
+        || header.revisions.workflow != replaced.revisions.workflow
+    {
+        return Err(refused_contract("the contract it replaces"));
+    }
+    if batch.reference_transition().is_some() {
+        return Err(refused_contract("the end of the execution"));
+    }
+    Ok(header)
+}
+
+/// A commit named a contract that does not fit.
+pub(crate) fn refused_contract(misfit: &str) -> StorageError {
+    StorageError::InvalidInput(format!("the new execution contract does not fit {misfit}"))
+}
+
+/// The catalog does not admit the plan or the flavor of a new contract.
+pub(crate) fn rejected_contract(rejection: StartRevisionRejection) -> StorageError {
+    StorageError::InvalidInput(format!(
+        "the revisions of the new execution contract are not admitted: {}",
+        <&'static str>::from(rejection)
+    ))
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) fn format_name(
+    contract: &ContractBundleRecord,
+) -> Result<&'static str, StartMaterializationError> {
+    match contract.format() {
+        ContractBundleFormat::V1Json => Ok("v1_json"),
+        ContractBundleFormat::V2Json => Ok("v2_json"),
+        _ => Err(StartMaterializationError::InvalidEnvelope),
+    }
 }
 
 /// V1 commits to every original field; recursive key sorting is independent of
@@ -238,22 +306,20 @@ pub(crate) fn sql_error(error: sqlx::Error) -> StartMaterializationError {
         sqlx::Error::Database(database) if database.is_unique_violation() => {
             StartMaterializationError::MaterializationConflict
         },
-        sqlx::Error::RowNotFound => {
-            StartMaterializationError::Storage(nebula_storage_port::StorageError::not_found(
-                "start materialization dependency",
-                "required row",
-            ))
-        },
+        sqlx::Error::RowNotFound => StartMaterializationError::Storage(StorageError::not_found(
+            "start materialization dependency",
+            "required row",
+        )),
         sqlx::Error::Database(_)
         | sqlx::Error::Decode(_)
         | sqlx::Error::ColumnDecode { .. }
         | sqlx::Error::ColumnNotFound(_)
         | sqlx::Error::TypeNotFound { .. } => {
-            StartMaterializationError::Storage(nebula_storage_port::StorageError::Serialization(
+            StartMaterializationError::Storage(StorageError::Serialization(
                 "start materialization statement or stored row is invalid".into(),
             ))
         },
-        _ => StartMaterializationError::Storage(nebula_storage_port::StorageError::Connection(
+        _ => StartMaterializationError::Storage(StorageError::Connection(
             "start materialization backend operation failed".into(),
         )),
     }
@@ -274,11 +340,11 @@ mod tests {
     fn sql_error_distinguishes_missing_rows_from_backend_unavailability() {
         assert!(matches!(
             sql_error(sqlx::Error::RowNotFound),
-            StartMaterializationError::Storage(nebula_storage_port::StorageError::NotFound { .. })
+            StartMaterializationError::Storage(StorageError::NotFound { .. })
         ));
         assert!(matches!(
             sql_error(sqlx::Error::PoolClosed),
-            StartMaterializationError::Storage(nebula_storage_port::StorageError::Connection(_))
+            StartMaterializationError::Storage(StorageError::Connection(_))
         ));
     }
 

@@ -93,6 +93,9 @@ pub trait ExecutionStore: Send + Sync + std::fmt::Debug {
 
     /// Release the lease. Returns `false` if `token` no longer owns it
     /// (idempotent).
+    ///
+    /// Anybody can acquire it at once. The row keeps the moment, for
+    /// [`list_left_behind`](super::TurnRecovery::list_left_behind).
     async fn release_lease(
         &self,
         scope: &Scope,
