@@ -10,8 +10,8 @@ use serde_json::{Number, Value};
 
 use crate::{
     BooleanWidget, CodeWidget, FieldKey, FieldPath, InputHint, ListWidget, NumberWidget,
-    ObjectWidget, RequiredMode, ScalarKind, SecretWidget, SelectOption, SelectWidget, StringWidget,
-    Transformer, VisibilityMode, error::ValidationError, mode::ExpressionMode,
+    ObjectWidget, RequiredMode, ScalarKind, SecretWidget, SelectOption, SelectWidget, SourceAccess,
+    StringWidget, Transformer, VisibilityMode, error::ValidationError, mode::ExpressionMode,
 };
 
 // ── Macro ────────────────────────────────────────────────────────────────────
@@ -623,6 +623,8 @@ define_field!(SelectField {
     searchable: bool = false,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     value_type: Option<ScalarKind> = None,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential: Option<String> = None,
     widget: SelectWidget = SelectWidget::Dropdown,
 } expr: ExpressionMode::Forbidden);
 
@@ -663,6 +665,7 @@ impl SelectField {
     #[must_use]
     pub fn source<S: crate::OptionSource>(mut self) -> Self {
         self.searchable |= S::SEARCHABLE;
+        self.credential = <S::Access as SourceAccess>::CREDENTIAL.map(str::to_owned);
         self.loader(S::KEY)
     }
 
@@ -941,6 +944,8 @@ define_field!(JsonField {} expr: ExpressionMode::Allowed);
 define_field!(DynamicField {
     depends_on: Vec<FieldPath> = Vec::new(),
     loader: Option<String> = None,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential: Option<String> = None,
 } expr: ExpressionMode::Allowed);
 
 impl DynamicField {
@@ -956,7 +961,8 @@ impl DynamicField {
     /// The type that declares the field registers `S` in
     /// [`HasSchema::register_loaders`](crate::HasSchema::register_loaders).
     #[must_use]
-    pub fn source<S: crate::FieldSource>(self) -> Self {
+    pub fn source<S: crate::FieldSource>(mut self) -> Self {
+        self.credential = <S::Access as SourceAccess>::CREDENTIAL.map(str::to_owned);
         self.loader(S::KEY)
     }
 
@@ -1660,6 +1666,15 @@ impl Property {
         match self {
             Self::Select(field) => field.loader.as_deref(),
             Self::Dynamic(field) => field.loader.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Key of the credential type that the property's loader works with.
+    pub(crate) fn loader_credential(&self) -> Option<&str> {
+        match self {
+            Self::Select(field) => field.credential.as_deref(),
+            Self::Dynamic(field) => field.credential.as_deref(),
             _ => None,
         }
     }

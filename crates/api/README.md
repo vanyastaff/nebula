@@ -1064,6 +1064,7 @@ above for the enforcement guarantee.
 | `GET`    | `/api/v1/actions`                                                         | List action catalog                                                        |
 | `GET`    | `/api/v1/actions/{key}`                                                   | Action detail                                                             |
 | `GET`    | `/api/v1/actions/{key}/form`                                              | Form that edits the action input                                          |
+| `GET`    | `/api/v1/actions/{key}/credential-slots`                                  | Credentials that a node with the action can be given                      |
 | `GET`    | `/api/v1/plugins`                                                         | List plugin catalog                                                        |
 | `GET`    | `/api/v1/resource-types`                                                  | List resource types that can be created                                    |
 | `GET`    | `/api/v1/resource-types/{key}/form`                                       | Forms that edit a resource `config` and `topology`                        |

@@ -679,15 +679,10 @@ async fn build_port_state_with(with_credential_port: bool) -> (AppState, PortHan
     // A composed CredentialService is always wired with the first-party type
     // set. The schema port is conditional because catalog availability is an
     // independent read-model capability, not mutation authority.
-    let key = Arc::new(
-        nebula_storage::credential::EnvKeyProvider::from_base64(TEST_CRED_KEY_B64)
-            .expect("valid 32-byte AES key fixture"),
-    );
-    let svc = nebula_api::ports::credential_service_factory::with_memory_store(key)
-        .await
-        .expect("credential service composes");
     let state = state.with_credential_gateway(
-        nebula_api::ports::credential_command::test_gateway_from_service(svc),
+        nebula_api::ports::credential_command::test_gateway_from_service(
+            memory_credential_service().await,
+        ),
     );
     let state = if with_credential_port {
         let port = nebula_api::ports::credential_schema_registry::try_default_registry_port()
@@ -708,6 +703,15 @@ async fn build_port_state_with(with_credential_port: bool) -> (AppState, PortHan
             workflow_versions,
         },
     )
+}
+
+/// A credential service over a store of its own.
+pub(crate) async fn memory_credential_service() -> Arc<nebula_credential::CredentialService> {
+    let key = nebula_storage::credential::EnvKeyProvider::from_base64(TEST_CRED_KEY_B64)
+        .expect("valid 32-byte AES key fixture");
+    nebula_api::ports::credential_service_factory::with_memory_store(Arc::new(key))
+        .await
+        .expect("credential service composes")
 }
 
 /// Build a port-wired `AppState` with the credential catalog read-model.

@@ -2,9 +2,10 @@
 //! loading by the address a form knows.
 
 use nebula_schema::{
-    AuthoredValue, ExpressionMode, FieldPath, HasSchema, LoaderContext, LoaderRegistry,
-    LoaderResult, OptionSource, Property, ScalarKind, Schema, SecretInput, SelectOption,
-    SourceRequest, ValidSchema, ValidationError, field_key,
+    AuthoredValue, ExpressionMode, FieldPath, FieldSource, HasSchema, LoaderContext,
+    LoaderRegistry, LoaderResult, OptionSource, Property, ScalarKind, Schema, SecretInput,
+    SelectOption, SourceAccess, SourceField, SourceGrant, SourceRequest, ValidSchema,
+    ValidationError, field_key,
 };
 use pretty_assertions::assert_eq;
 use serde::Deserialize;
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 struct Echo;
 
 impl OptionSource for Echo {
+    type Access = ();
     const KEY: &'static str = "test.echo";
     const SEARCHABLE: bool = true;
 
@@ -33,6 +35,7 @@ impl OptionSource for Echo {
 struct Regions;
 
 impl OptionSource for Regions {
+    type Access = ();
     const KEY: &'static str = "test.regions";
 
     async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
@@ -169,6 +172,7 @@ fn the_type_registers_every_source_it_names() {
 fn two_sources_cannot_share_a_key() {
     struct Impostor;
     impl OptionSource for Impostor {
+        type Access = ();
         const KEY: &'static str = Regions::KEY;
         async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
             Ok(Vec::new().into())
@@ -515,4 +519,181 @@ async fn a_dependency_in_a_list_is_read_from_the_same_row() {
     ] {
         assert_eq!(seen::<Rows>(field, values.clone()).await.unwrap(), expected);
     }
+}
+
+/// The access of a source that works with an account.
+struct Account(&'static str);
+
+impl SourceAccess for Account {
+    const CREDENTIAL: Option<&'static str> = Some("test.account");
+
+    fn from_grant(grant: SourceGrant) -> Option<Self> {
+        grant.take()
+    }
+}
+
+struct OwnChannels;
+
+impl OptionSource for OwnChannels {
+    type Access = Account;
+    const KEY: &'static str = "test.own_channels";
+
+    async fn load(
+        context: LoaderContext<Account>,
+    ) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        Ok(vec![SelectOption::new("C1", context.access.0)].into())
+    }
+}
+
+struct OwnColumns;
+
+impl FieldSource for OwnColumns {
+    type Access = Account;
+    const KEY: &'static str = "test.own_columns";
+
+    async fn load(context: LoaderContext<Account>) -> Result<Vec<SourceField>, ValidationError> {
+        Ok(vec![SourceField::new(context.access.0, Property::string)])
+    }
+}
+
+#[derive(Schema, Deserialize)]
+#[expect(dead_code, reason = "only the schema is read")]
+struct Report {
+    #[property(options(source = Regions))]
+    region: String,
+    to: Vec<Post>,
+}
+
+#[derive(Schema, Deserialize)]
+#[expect(dead_code, reason = "only the schema is read")]
+struct Post {
+    #[property(options(source = OwnChannels))]
+    channel: String,
+    #[property(fields(source = OwnColumns))]
+    row: serde_json::Map<String, Value>,
+}
+
+#[test]
+fn a_source_names_the_credential_it_works_with() {
+    let schema = Report::schema().unwrap();
+
+    let form = serde_json::to_value(schema.form().unwrap()).unwrap();
+    let fields = &form["root"]["fields"];
+    assert_eq!(
+        fields[0]["input"]["source"],
+        json!({"loader": "test.regions"})
+    );
+    let row = &fields[1]["input"]["item"]["input"]["fields"];
+    for (field, loader) in [(&row[0], OwnChannels::KEY), (&row[1], OwnColumns::KEY)] {
+        assert_eq!(
+            field["input"]["source"],
+            json!({"loader": loader, "credential": "test.account"})
+        );
+    }
+
+    let recorded: ValidSchema =
+        serde_json::from_value(serde_json::to_value(&schema).unwrap()).unwrap();
+    assert_eq!(recorded, schema, "a stored schema keeps the credential");
+
+    schema
+        .check_source_credentials(["test.other", "test.account"])
+        .unwrap();
+    for (slots, code) in [
+        (&["test.other"][..], "loader.no_credential_slot"),
+        (
+            &["test.account", "test.account"],
+            "loader.ambiguous_credential_slot",
+        ),
+    ] {
+        let report = schema
+            .check_source_credentials(slots.iter().copied())
+            .unwrap_err();
+        assert_eq!(report.errors().count(), 2, "one per source");
+        assert!(report.errors().all(|error| error.code() == code));
+    }
+}
+
+#[tokio::test]
+async fn a_source_loads_only_with_what_it_needs() {
+    let schema = Report::schema().unwrap();
+    let loaders = loaders::<Report>();
+    let request = |field: &str| SourceRequest::new(field, json!({}));
+
+    let channel = request("/to/0/channel");
+    assert_eq!(
+        schema.source_credential(&channel).unwrap(),
+        Some("test.account")
+    );
+    assert_eq!(schema.source_credential(&request("/region")).unwrap(), None);
+
+    let granted = channel.with_grant(SourceGrant::new(Account("team")));
+    let page = schema.load_field_options(&loaders, granted).await.unwrap();
+    assert_eq!(page.items[0].label, "team");
+    let granted = request("/to/0/row").with_grant(SourceGrant::new(Account("team")));
+    let fields = schema.load_record_fields(&loaders, granted).await.unwrap();
+    assert_eq!(fields[0].key, "team");
+
+    for grant in [SourceGrant::default(), SourceGrant::new("team")] {
+        let request = request("/to/0/channel").with_grant(grant);
+        let refused = schema.load_field_options(&loaders, request).await;
+        assert_eq!(refused.unwrap_err().code(), "loader.failed");
+    }
+}
+
+/// Has more channels than one page and looks a chosen one up by its value.
+struct Paged;
+
+impl OptionSource for Paged {
+    type Access = ();
+    const KEY: &'static str = "test.paged";
+
+    async fn load(context: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        assert!(context.chosen.is_empty(), "these are looked up");
+        Ok(LoaderResult::page(
+            vec![SelectOption::new("C1", "general")],
+            "2",
+        ))
+    }
+
+    async fn find_chosen(
+        context: LoaderContext,
+    ) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        assert_eq!((context.filter, context.cursor), (None, None));
+        let found = |id: Value| SelectOption::new(id.clone(), format!("name of {id}"));
+        let mut options: Vec<_> = context.chosen.into_iter().map(found).collect();
+        options.push(SelectOption::new("C9", "not asked for"));
+        Ok(options.into())
+    }
+}
+
+#[derive(Schema, Deserialize)]
+#[expect(dead_code, reason = "only the schema is read")]
+struct Subscription {
+    #[property(options(source = Regions))]
+    region: String,
+    #[property(options(source = Paged))]
+    channels: Vec<String>,
+}
+
+#[tokio::test]
+async fn chosen_values_get_their_options_instead_of_a_page() {
+    let schema = Subscription::schema().unwrap();
+    let loaders = loaders::<Subscription>();
+    let ask = async |field: &str, chosen: Value| {
+        let request = SourceRequest::new(field, json!({}))
+            .with_filter(Some("gen".to_owned()))
+            .with_cursor(Some("2".to_owned()))
+            .with_chosen(serde_json::from_value(chosen).unwrap());
+        schema.load_field_options(&loaders, request).await
+    };
+
+    let page = ask("/channels", json!(["C7", "C8"])).await.unwrap();
+    let labels: Vec<_> = page.items.iter().map(|option| &*option.label).collect();
+    assert_eq!(labels, [r#"name of "C7""#, r#"name of "C8""#]);
+
+    let listed = ask("/region", json!(["eu", "gone"])).await.unwrap();
+    assert_eq!(listed.items, [SelectOption::new("eu", "Europe")]);
+
+    let refused = ask("/region", json!(vec!["eu"; 101])).await.unwrap_err();
+    assert_eq!(refused.code(), "loader.too_many_chosen");
 }

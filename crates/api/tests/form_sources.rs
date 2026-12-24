@@ -1,5 +1,6 @@
 //! `POST .../actions/{key}/options` and `.../fields`: a form asks for the options
-//! of a select and for the fields of a dynamic record.
+//! of a select and for the fields of a dynamic record, some of them with the
+//! credential that it has chosen.
 //!
 //! The resource type routes share the handler code after the registry lookup.
 //! Their success path runs in `examples/tests/sdk_component_forms.rs`, because this
@@ -7,19 +8,33 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use axum::{body::Body, http::StatusCode, response::Response};
 use common::{
-    build_me_state, create_test_jwt,
+    TEST_ORG, TEST_WS, build_me_state, create_test_jwt,
     form_fixture::{PROVIDER_WORDS, with_form_action},
-    http_helpers::{auth_json, body_string},
-    ws_path,
+    http_helpers::{auth_get, auth_json, body_string},
+    memory_credential_service, ws_path,
 };
-use nebula_api::{ApiConfig, build_app};
+use nebula_api::{ApiConfig, build_app, ports::credential_command::test_controller_from_service};
+use nebula_credential::{
+    CredentialActor, CredentialCommand, CredentialCommandResult, CredentialDisplay, CredentialId,
+    CredentialService,
+};
+use nebula_engine::FormSources;
+use nebula_storage_port::Scope;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 async fn ask(path: &str, body: &Value) -> Response<Body> {
-    let state = build_me_state().with_insecure_tenant_rbac_bypass_for_tests();
+    ask_with(FormSources::default(), path, body).await
+}
+
+async fn ask_with(sources: FormSources, path: &str, body: &Value) -> Response<Body> {
+    let state = build_me_state()
+        .with_insecure_tenant_rbac_bypass_for_tests()
+        .with_form_sources(sources);
     let app = build_app(with_form_action(state), &ApiConfig::for_test());
     app.oneshot(auth_json("POST", &ws_path(path), &create_test_jwt(), body))
         .await
@@ -71,6 +86,22 @@ async fn options_follow_the_form_page_by_page() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["options"][0]["label"], "acme/all/second");
     assert_eq!(page.get("next_cursor"), None);
+}
+
+/// A form that opens with stored values asks for their labels.
+#[tokio::test]
+async fn chosen_values_get_their_options_back() {
+    let ask = |chosen: Value| json!({"field": "/channel", "values": {"workspace": "acme"}, "chosen": chosen});
+
+    let (status, page) = options(&ask(json!(["C0", "C1"]))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["options"].as_array().map(Vec::len), Some(1), "{page}");
+    assert_eq!(page["options"][0]["value"], "C1");
+    assert_eq!(page.get("next_cursor"), None);
+
+    let (status, problem) = options(&ask(json!(vec!["C1"; 101]))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(problem["errors"][0]["pointer"], "/chosen");
 }
 
 /// A new form has no values yet, and an expression has none until it runs.
@@ -158,4 +189,100 @@ async fn an_unknown_component_is_not_found_and_a_missing_registry_unavailable() 
         let unwired = ask(&format!("/resource-types/chat/{what}"), &body).await;
         assert_eq!(unwired.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
+}
+
+/// Stores an API key in the workspace `scope` and returns its id.
+async fn store_key(service: &Arc<CredentialService>, scope: Scope, key: &str) -> String {
+    let created = test_controller_from_service(Arc::clone(service))
+        .execute(
+            &CredentialActor::user(nebula_core::UserId::new()),
+            &scope,
+            CredentialCommand::Create {
+                credential_key: nebula_core::credential_key!("api_key"),
+                properties: json!({ "api_key": key }),
+                display: CredentialDisplay::default(),
+            },
+        )
+        .await
+        .expect("the credential is created");
+    let CredentialCommandResult::Head(head) = created else {
+        panic!("creation returns the stored head");
+    };
+    head.id
+}
+
+/// The form names the credential by its id. The key stays on the server.
+#[tokio::test]
+async fn options_are_listed_with_the_credential_of_the_form() {
+    let service = memory_credential_service().await;
+    let own = store_key(&service, Scope::new(TEST_WS, TEST_ORG), "sk-live-team").await;
+    let foreign = store_key(
+        &service,
+        Scope::new(
+            "ws_00000000000000000000000002",
+            "org_00000000000000000000000002",
+        ),
+        "sk-live-rival",
+    )
+    .await;
+    let sources = FormSources::default().with_credentials(service);
+    let people = |credential: Option<&str>| {
+        let bindings = credential.map(|id| ("account".to_owned(), json!(id)));
+        let bindings = serde_json::Map::from_iter(bindings);
+        json!({"field": "/mention", "credential_bindings": bindings})
+    };
+
+    let path = "/actions/chat.send/options";
+    let response = ask_with(sources.clone(), path, &people(Some(&own))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = body_string(response).await;
+    assert!(page.contains("known to team"), "{page}");
+    assert!(!page.contains("sk-live"), "{page}");
+
+    let unknown = CredentialId::new().to_string();
+    for (credential, code) in [
+        (None, "credential.required"),
+        (Some("not an id"), "credential.not_found"),
+        (Some(unknown.as_str()), "credential.not_found"),
+        (Some(foreign.as_str()), "credential.not_found"),
+    ] {
+        let response = ask_with(sources.clone(), path, &people(credential)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{credential:?}");
+        let problem: Value =
+            serde_json::from_str(&body_string(response).await).expect("a problem document");
+        assert_eq!(problem["errors"][0]["code"], code, "{credential:?}");
+        assert_eq!(
+            problem["errors"][0]["pointer"],
+            "/credential_bindings/account"
+        );
+    }
+
+    let unwired = ask(path, &people(Some(&own))).await;
+    assert_eq!(unwired.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn an_action_names_the_credentials_it_takes() {
+    let state = with_form_action(build_me_state());
+    let app = build_app(state, &ApiConfig::for_test());
+    let path = "/api/v1/actions/chat.send/credential-slots";
+    let response = app
+        .oneshot(auth_get(path, &create_test_jwt()))
+        .await
+        .expect("app must respond");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let taken: Value = serde_json::from_str(&body_string(response).await).expect("JSON body");
+    assert_eq!(
+        taken,
+        json!({
+            "slots": [{
+                "name": "account",
+                "credential_key": "api_key",
+                "required": true,
+                "purpose": "The account that posts",
+            }],
+            "at_most_one": false,
+        })
+    );
 }

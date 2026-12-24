@@ -4,15 +4,26 @@
 //! `nebula-schema` finds the loader behind a field and decides which values it
 //! may see. It has no clock and knows no tenant, so the limits live here: how
 //! long a loader may take, and how much of the process one workspace can keep
-//! busy with sources that do not answer.
+//! busy with sources that do not answer. The credential that a source works with
+//! is opened here too, for the length of one load.
 
-use std::{collections::HashMap, panic::AssertUnwindSafe, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    panic::AssertUnwindSafe,
+    sync::Arc,
+    time::Duration,
+};
 
 use futures::FutureExt;
 use nebula_action::ActionFactory;
+use nebula_core::Dependencies;
+use nebula_credential::{
+    Capabilities, CredentialId, CredentialSlotResolveError, CredentialSlotResolver, TenantScope,
+};
 use nebula_resource::ResourceDefinition;
 use nebula_schema::{
-    FormField, LoaderRegistry, LoaderResult, SelectOption, SourceRequest, ValidSchema,
+    FormField, LoaderRegistry, LoaderResult, SelectOption, SourceGrant, SourceRequest, ValidSchema,
     ValidationError,
 };
 use nebula_storage_port::Scope;
@@ -21,6 +32,7 @@ use tokio::{
     sync::{AcquireError, Semaphore},
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::ResourceFactory;
 
@@ -53,15 +65,47 @@ pub enum FormSourceError {
     /// Too many loads are already running.
     #[error("too many form sources are being loaded")]
     Busy,
+    /// The source works with a credential and the form has none in this slot.
+    #[error("the slot `{slot}` has no credential for the form source to work with")]
+    NoCredential {
+        /// Name of the credential slot.
+        slot: String,
+    },
+    /// The credential chosen for the slot cannot be used now.
+    #[error("the credential in the slot `{slot}` cannot be used: {reason}")]
+    Credential {
+        /// Name of the credential slot.
+        slot: String,
+        /// Why it cannot be used.
+        #[source]
+        reason: CredentialSlotResolveError,
+    },
+    /// This process cannot open credentials.
+    #[error("this instance cannot open credentials for form sources")]
+    NoCredentialStore,
 }
+
+/// The credentials chosen in a form: the credential's id by the name of its slot.
+pub type ChosenCredentials = BTreeMap<String, String>;
 
 /// Loads the options and the fields of action and resource forms.
 ///
 /// Share one instance per process: it holds the limits. Clones are cheap and
 /// share them.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FormSources {
     limits: Arc<Limits>,
+    credentials: Option<Arc<dyn CredentialSlotResolver>>,
+}
+
+impl fmt::Debug for FormSources {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FormSources")
+            .field("limits", &self.limits)
+            .field("opens_credentials", &self.credentials.is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -89,26 +133,40 @@ impl FormSources {
                 process: Semaphore::new(MAX_LOADS),
                 workspaces: Mutex::new(HashMap::new()),
             }),
+            credentials: None,
         }
+    }
+
+    /// Open the credentials that sources work with through `resolver`.
+    #[must_use]
+    pub fn with_credentials(mut self, resolver: Arc<dyn CredentialSlotResolver>) -> Self {
+        self.credentials = Some(resolver);
+        self
     }
 
     /// Load a page of options for a select of an action's input form.
     ///
     /// # Errors
     ///
-    /// Returns [`FormSourceError`] when the request does not fit the form, or
-    /// the source fails, is too slow or has to wait too long for its turn.
+    /// Returns [`FormSourceError`] when the request does not fit the form, the
+    /// credential that the source works with is not among `credentials` or cannot
+    /// be used, or the source fails, is too slow or has to wait too long for its
+    /// turn.
     ///
     /// cancel-safe: dropping the call drops the loader and frees its turn.
     pub async fn options_for_action(
         &self,
         scope: &Scope,
         factory: &dyn ActionFactory,
+        credentials: &ChosenCredentials,
         request: SourceRequest,
     ) -> Result<LoaderResult<SelectOption>, FormSourceError> {
-        let schema = factory.definition().base().schema();
-        self.options(scope, schema, &factory.loaders(), request)
-            .await
+        let form = Form {
+            schema: factory.definition().base().schema(),
+            dependencies: factory.dependencies(),
+            loaders: factory.loaders(),
+        };
+        self.options(scope, &form, credentials, request).await
     }
 
     /// Load the fields of a dynamic record of an action's input form.
@@ -122,11 +180,15 @@ impl FormSources {
         &self,
         scope: &Scope,
         factory: &dyn ActionFactory,
+        credentials: &ChosenCredentials,
         request: SourceRequest,
     ) -> Result<Vec<FormField>, FormSourceError> {
-        let schema = factory.definition().base().schema();
-        self.fields(scope, schema, &factory.loaders(), request)
-            .await
+        let form = Form {
+            schema: factory.definition().base().schema(),
+            dependencies: factory.dependencies(),
+            loaders: factory.loaders(),
+        };
+        self.fields(scope, &form, credentials, request).await
     }
 
     /// Load a page of options for a select of a resource's `config` form, whose
@@ -142,11 +204,15 @@ impl FormSources {
         &self,
         scope: &Scope,
         factory: &dyn ResourceFactory,
+        credentials: &ChosenCredentials,
         request: SourceRequest,
     ) -> Result<LoaderResult<SelectOption>, FormSourceError> {
-        let definition = resource_definition(factory)?;
-        let schema = definition.base().schema();
-        self.options(scope, schema, &factory.loaders(), request.literal_only())
+        let form = Form {
+            schema: resource_definition(factory)?.base().schema(),
+            dependencies: factory.dependencies(),
+            loaders: factory.loaders(),
+        };
+        self.options(scope, &form, credentials, request.literal_only())
             .await
     }
 
@@ -161,11 +227,15 @@ impl FormSources {
         &self,
         scope: &Scope,
         factory: &dyn ResourceFactory,
+        credentials: &ChosenCredentials,
         request: SourceRequest,
     ) -> Result<Vec<FormField>, FormSourceError> {
-        let definition = resource_definition(factory)?;
-        let schema = definition.base().schema();
-        self.fields(scope, schema, &factory.loaders(), request.literal_only())
+        let form = Form {
+            schema: resource_definition(factory)?.base().schema(),
+            dependencies: factory.dependencies(),
+            loaders: factory.loaders(),
+        };
+        self.fields(scope, &form, credentials, request.literal_only())
             .await
     }
 
@@ -177,12 +247,16 @@ impl FormSources {
     async fn options(
         &self,
         scope: &Scope,
-        schema: &ValidSchema,
-        loaders: &LoaderRegistry,
+        form: &Form<'_>,
+        credentials: &ChosenCredentials,
         request: SourceRequest,
     ) -> Result<LoaderResult<SelectOption>, FormSourceError> {
-        self.in_turn(scope, schema.load_field_options(loaders, request))
-            .await
+        self.in_turn(scope, async {
+            let request = self.granted(scope, form, credentials, request).await?;
+            let options = form.schema.load_field_options(&form.loaders, request);
+            options.await.map_err(failure)
+        })
+        .await
     }
 
     #[tracing::instrument(
@@ -193,19 +267,85 @@ impl FormSources {
     async fn fields(
         &self,
         scope: &Scope,
-        schema: &ValidSchema,
-        loaders: &LoaderRegistry,
+        form: &Form<'_>,
+        credentials: &ChosenCredentials,
         request: SourceRequest,
     ) -> Result<Vec<FormField>, FormSourceError> {
-        self.in_turn(scope, schema.load_record_fields(loaders, request))
+        self.in_turn(scope, async {
+            let request = self.granted(scope, form, credentials, request).await?;
+            let fields = form.schema.load_record_fields(&form.loaders, request);
+            fields.await.map_err(failure)
+        })
+        .await
+    }
+
+    /// Opens the credential that the source behind `request.field` works with.
+    ///
+    /// The caller may edit what the form belongs to and could run it with any
+    /// credential of the workspace, so choosing one here gives no new right.
+    async fn granted(
+        &self,
+        scope: &Scope,
+        form: &Form<'_>,
+        credentials: &ChosenCredentials,
+        request: SourceRequest,
+    ) -> Result<SourceRequest, FormSourceError> {
+        let needed = form
+            .schema
+            .source_credential(&request)
+            .map_err(FormSourceError::Request)?;
+        let Some(needed) = needed else {
+            return Ok(request);
+        };
+        let Some((slot, key)) = form
+            .dependencies
+            .credential_slots()
+            .find(|(_, key)| key.as_str() == needed)
+        else {
+            // Admission refuses such a form.
+            tracing::error!(
+                credential_key = needed,
+                "form source has no credential slot"
+            );
+            return Err(FormSourceError::Source);
+        };
+        let slot = slot.slot_key;
+        let chosen = credentials
+            .get(slot)
+            .ok_or_else(|| FormSourceError::NoCredential {
+                slot: slot.to_owned(),
+            })?;
+        let resolver = self
+            .credentials
+            .as_ref()
+            .ok_or(FormSourceError::NoCredentialStore)?;
+        let unusable = |reason| {
+            tracing::debug!(credential_key = needed, slot, %reason, "form source got no credential");
+            FormSourceError::Credential {
+                slot: slot.to_owned(),
+                reason,
+            }
+        };
+        let id = CredentialId::parse(chosen)
+            .map_err(|_| unusable(CredentialSlotResolveError::NotFound))?;
+        let guard = resolver
+            .resolve_slot(
+                &TenantScope::from_scope(scope),
+                id,
+                key.clone(),
+                Capabilities::empty(),
+                CancellationToken::new(),
+            )
             .await
+            .map_err(unusable)?;
+        Ok(request.with_grant(SourceGrant::new(guard)))
     }
 
     /// Runs one load within the limits of the process and of the workspace.
     async fn in_turn<T>(
         &self,
         scope: &Scope,
-        load: impl Future<Output = Result<T, ValidationError>>,
+        load: impl Future<Output = Result<T, FormSourceError>>,
     ) -> Result<T, FormSourceError> {
         let limits = &*self.limits;
         let workspace = limits.workspace(scope);
@@ -219,7 +359,7 @@ impl FormSources {
         };
         let load = AssertUnwindSafe(load).catch_unwind();
         match timeout(limits.load_timeout, load).await {
-            Ok(Ok(result)) => result.map_err(failure),
+            Ok(Ok(result)) => result,
             Ok(Err(_)) => {
                 tracing::error!("form source panicked");
                 Err(FormSourceError::Source)
@@ -230,6 +370,13 @@ impl FormSources {
             },
         }
     }
+}
+
+/// A form with sources, and what its owner declared for them.
+struct Form<'a> {
+    schema: &'a ValidSchema,
+    dependencies: &'a Dependencies,
+    loaders: LoaderRegistry,
 }
 
 fn resource_definition(

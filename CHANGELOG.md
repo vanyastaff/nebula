@@ -610,6 +610,17 @@ changes are expected between minor releases — call them out here.
   `.../resource-types/{key}/options`. A load may take 10 seconds, and a workspace
   runs at most 8 at once. An action, resource or credential whose form names a
   source that is not available to it fails admission.
+- **Labels of the values chosen before.** A form that opens with a stored value
+  sends it as `chosen` and gets its option back, so it shows the name of a channel
+  and not its id. A source with several pages looks it up in
+  `OptionSource::find_chosen`.
+- **Form options listed with the credential of the node.** A source with
+  `type Access = WithCredential<C>` gets the credential that the form has chosen
+  for the slot of type `C`, so a form can offer the channels or the tables of an
+  account. The form sends its id in `credential_bindings`, and the new
+  `GET /actions/{key}/credential-slots` lists the slots of an action. Whoever may
+  edit the workflow sees the list; the credential stays on the server
+  ([contract](crates/schema/docs/FORM_SCHEMA.md#loading-with-a-credential)).
 - **Forms with fields that are known only at run time**, such as a row of the table
   that the user chooses. `#[property(fields(source = S, depends_on(..)))]` on a
   map names a `FieldSource`, and a form asks for its fields at

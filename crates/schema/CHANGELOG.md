@@ -108,6 +108,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `loaders_of::<T>()` collects the loaders of a type.
 - `ValidSchema::load_field_options` answers a form's `SourceRequest`. The
   loader receives only the declared dependencies of the field.
+- `SourceRequest::with_chosen` asks for the options of values that were chosen
+  before, up to `MAX_CHOSEN_VALUES`. `OptionSource::find_chosen` looks them up; by
+  default they are taken from the first page.
+- `OptionSource::Access` and `FieldSource::Access` say what a source works with
+  besides them: `()`, or a type that implements the new `SourceAccess`, such as
+  `WithCredential` of `nebula-credential`. The form document names its credential
+  type as `source.credential`, `ValidSchema::source_credential` tells whoever
+  serves the request, which hands it over with `SourceRequest::with_grant`, and
+  `ValidSchema::check_source_credentials` reports `loader.no_credential_slot` and
+  `loader.ambiguous_credential_slot` at admission.
 - `ValidSchema::check_loaders` reports `loader.not_registered` and the new
   `loader.duplicate_key`.
 - `SelectField::value_type` declares the type of a value outside the options. The

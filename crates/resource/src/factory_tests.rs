@@ -1541,6 +1541,7 @@ fn topology_settings_cannot_take_options_from_a_source() {
     struct Hosts;
 
     impl nebula_schema::OptionSource for Hosts {
+        type Access = ();
         const KEY: &'static str = "test.hosts";
 
         async fn load(

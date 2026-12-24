@@ -746,7 +746,13 @@ where
     }
 
     fn admit_definition(&self) -> Result<ResourceDefinition, crate::ResourceAdmissionError> {
-        ResourceDefinition::admit_for::<R>()
+        let definition = ResourceDefinition::admit_for::<R>()?;
+        definition.base().schema().check_source_credentials(
+            self.dependencies
+                .credential_slots()
+                .map(|(_, credential)| credential.as_str()),
+        )?;
+        Ok(definition)
     }
 }
 

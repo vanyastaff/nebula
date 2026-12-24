@@ -107,6 +107,8 @@ pub(crate) mod erased;
 pub mod error;
 /// Ephemeral lifecycle observations; never durable command delivery.
 pub(crate) mod event;
+/// The credential that an option source of a form works with.
+mod form_source;
 /// Pending state store trait for interactive credential flows.
 pub mod pending_store;
 /// Credential-owned resolution, projection and refresh coordination.
@@ -165,6 +167,7 @@ pub use nebula_credential_macros::{AuthScheme, StateWireFingerprint, credential}
 // Pending-state operations are generic and retain a byte-core dyn bridge.
 // Credential persistence itself is directly object-safe in storage-port.
 pub use erased::{DynPendingStateStore, ErasedPendingStore};
+pub use form_source::WithCredential;
 // Pending state store
 pub use pending_store::{PendingStateStore, PendingStoreError};
 // Refresh coordination (`RefreshCoordinator`, `RefreshDisposition`, …) lives in the

@@ -1098,6 +1098,14 @@ impl AppState {
         self
     }
 
+    /// Set how forms load what they offer. Without it, a source that works with a
+    /// credential reports `503 Service Unavailable`.
+    #[must_use = "builder methods must be chained or built"]
+    pub fn with_form_sources(mut self, sources: nebula_engine::FormSources) -> Self {
+        self.form_sources = sources;
+        self
+    }
+
     /// Attach a plugin registry for the plugin catalog endpoints.
     #[must_use = "builder methods must be chained or built"]
     pub fn with_plugin_registry(mut self, registry: Arc<RwLock<PluginRegistry>>) -> Self {

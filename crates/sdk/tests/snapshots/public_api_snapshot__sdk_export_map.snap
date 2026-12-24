@@ -439,6 +439,7 @@ nebula_sdk::prelude::WebhookAction => nebula_action::webhook::WebhookAction [use
 nebula_sdk::prelude::WebhookHttpResponse => nebula_action::webhook::WebhookHttpResponse [use]
 nebula_sdk::prelude::WebhookRequest => nebula_action::WebhookRequest [use]
 nebula_sdk::prelude::WebhookResponse => nebula_action::webhook::WebhookResponse [use]
+nebula_sdk::prelude::WithCredential => nebula_credential::WithCredential [use]
 nebula_sdk::prelude::WorkflowBuilder => crate::workflow::WorkflowBuilder [use]
 nebula_sdk::prelude::WorkflowDefinition => nebula_workflow::WorkflowDefinition [use]
 nebula_sdk::prelude::WorkflowId => nebula_core::WorkflowId [use]

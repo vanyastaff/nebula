@@ -125,7 +125,7 @@ pub use engine::{
 };
 pub use error::EngineError;
 pub use event::{ExecutionEvent, NodeFailedDetails};
-pub use form_sources::{FormSourceError, FormSources};
+pub use form_sources::{ChosenCredentials, FormSourceError, FormSources};
 // What `FormSources` and `ResourceActivatorRegistry` take and return, for callers
 // without a schema dependency.
 pub use nebula_schema::{

@@ -127,6 +127,8 @@ pub use nebula_credential::{
     OAuth2Token,
     SecretString,
     SecretToken,
+    // What an option source gets to list the data of an account
+    WithCredential,
 };
 pub use nebula_credential::{AuthScheme, credential};
 pub use nebula_credential::{CredentialContext, CredentialId};

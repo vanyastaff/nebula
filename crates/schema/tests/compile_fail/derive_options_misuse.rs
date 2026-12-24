@@ -3,6 +3,7 @@ use nebula_schema::{LoaderContext, LoaderResult, OptionSource, Schema, SelectOpt
 struct Channels;
 
 impl OptionSource for Channels {
+    type Access = ();
     const KEY: &'static str = "channels";
 
     async fn load(_: LoaderContext) -> Result<LoaderResult<SelectOption>, ValidationError> {

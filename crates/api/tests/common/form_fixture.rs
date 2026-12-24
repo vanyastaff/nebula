@@ -1,9 +1,11 @@
-//! An action whose form loads the options of one field and the fields of another.
+//! An action whose form loads the options of two fields, one of them with a
+//! credential, and the fields of another.
 
 use std::sync::{Arc, OnceLock};
 
 use nebula_action::{Action, ActionMetadata, ActionResult, InstanceFactory, StatelessAction};
 use nebula_api::AppState;
+use nebula_credential::{ApiKeyCredential, WithCredential};
 use nebula_engine::ActionRegistry;
 use nebula_schema::{
     AuthoredValue, FieldSource, LoaderContext, LoaderResult, OptionSource, Property, Schema,
@@ -32,6 +34,7 @@ fn workspace(context: &LoaderContext) -> Result<String, ValidationError> {
 struct Channels;
 
 impl OptionSource for Channels {
+    type Access = ();
     const KEY: &'static str = "chat.channels";
     const SEARCHABLE: bool = true;
 
@@ -52,6 +55,7 @@ impl OptionSource for Channels {
 struct Extras;
 
 impl FieldSource for Extras {
+    type Access = ();
     const KEY: &'static str = "chat.extras";
 
     async fn load(context: LoaderContext) -> Result<Vec<SourceField>, ValidationError> {
@@ -63,9 +67,27 @@ impl FieldSource for Extras {
     }
 }
 
+/// Lists the people that the account knows.
+struct People;
+
+impl OptionSource for People {
+    type Access = WithCredential<ApiKeyCredential>;
+    const KEY: &'static str = "chat.people";
+
+    async fn load(
+        context: LoaderContext<Self::Access>,
+    ) -> Result<LoaderResult<SelectOption>, ValidationError> {
+        let key = context.access.token().expose_secret();
+        let account = key.rsplit('-').next().unwrap_or("nobody");
+        Ok(vec![SelectOption::new("U1", format!("known to {account}"))].into())
+    }
+}
+
 #[derive(serde::Deserialize, Schema)]
 struct Message {
     workspace: String,
+    #[property(options(source = People))]
+    mention: Option<String>,
     #[property(options(source = Channels, depends_on(workspace)))]
     channel: String,
     #[property(fields(source = Extras, depends_on(workspace)))]
@@ -85,7 +107,20 @@ impl Action for SendMessage {
 
     fn dependencies() -> &'static nebula_core::Dependencies {
         static DEPENDENCIES: OnceLock<nebula_core::Dependencies> = OnceLock::new();
-        DEPENDENCIES.get_or_init(nebula_core::Dependencies::new)
+        DEPENDENCIES.get_or_init(|| {
+            nebula_core::Dependencies::new().slot_field(nebula_core::SlotField {
+                slot_key: "account",
+                default_id: "account",
+                kind: nebula_core::SlotKind::Credential {
+                    type_id: std::any::TypeId::of::<ApiKeyCredential>(),
+                    type_name: std::any::type_name::<ApiKeyCredential>(),
+                    key: nebula_credential::key_of::<ApiKeyCredential>(),
+                },
+                required: true,
+                lazy: false,
+                purpose: Some("The account that posts"),
+            })
+        })
     }
 }
 

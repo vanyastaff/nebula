@@ -500,9 +500,9 @@ impl ServerRuntime {
                 )?;
                 state = transport.prepare_state(state, bind_address)?;
                 state = state.with_idempotency_store(idempotency_store);
-                // The webhook execution resolver and authenticated command controller
-                // share the same service instance. Only the resolver retains direct
-                // execution-plane access; AppState receives the API-owned gateway.
+                // The webhook execution resolver, the form sources and the authenticated
+                // command controller share the same service instance. Only the first two
+                // open credentials; AppState receives the API-owned gateway.
                 let webhook_secret_resolver = Arc::new(
                     crate::webhook_credential_resolver::CredentialBackedWebhookSecretResolver::new(
                         Arc::clone(&credential_service),
@@ -510,7 +510,11 @@ impl ServerRuntime {
                 );
                 state = state
                     .with_credential_schema(Arc::clone(&credential_runtime.catalog))
-                    .with_webhook_secret_resolver(webhook_secret_resolver);
+                    .with_webhook_secret_resolver(webhook_secret_resolver)
+                    .with_form_sources(
+                        nebula_engine::FormSources::default()
+                            .with_credentials(Arc::clone(&credential_service) as _),
+                    );
                 if state.membership_store.is_some() && state.workspace_resolver.is_some() {
                     let credential_authority: Arc<dyn CredentialTenantAuthority> =
                         Arc::new(ServerCredentialAuthority::new(

@@ -47,8 +47,9 @@ stamp `Action::KEY`, derive both schemas, stamp the action kind, validate the
 package once, and retain the resulting immutable definition.
 `ActionFactory::definition()` returns the shared `Arc<ActionDefinition>` by
 reference. Admission fails when the input form names an option source that is not
-registered; `ActionFactory::loaders()` hands the registered ones to whoever
-serves the form. Propagate factory construction errors before
+registered, or one that works with a credential of a type for which the action
+does not have exactly one slot; `ActionFactory::loaders()` hands the registered
+ones to whoever serves the form. Propagate factory construction errors before
 publishing a catalog entry.
 
 Typed input and output roots retain their serde shape. Unit values serialize as

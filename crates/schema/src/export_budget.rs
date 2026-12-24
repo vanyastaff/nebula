@@ -187,7 +187,8 @@ impl Serialize for SourceField<'_> {
             Property::Select(field) => serialize_field!(SelectField, field, {
                 options => SourceOptions(options), dynamic => dynamic, loader => loader,
                 depends_on => depends_on, multiple => multiple, allow_custom => allow_custom,
-                searchable => searchable, value_type => value_type, widget => widget,
+                searchable => searchable, value_type => value_type, credential => credential,
+                widget => widget,
             }),
             Property::Object(field) => serialize_field!(ObjectField, field, {
                 fields => SourceFields(fields), widget => widget,
@@ -207,7 +208,7 @@ impl Serialize for SourceField<'_> {
             }),
             Property::Json(field) => serialize_field!(JsonField, field, {}),
             Property::Dynamic(field) => serialize_field!(DynamicField, field, {
-                depends_on => depends_on, loader => loader,
+                depends_on => depends_on, loader => loader, credential => credential,
             }),
             Property::Notice(field) => {
                 serialize_field!(NoticeField, field, { severity => severity })

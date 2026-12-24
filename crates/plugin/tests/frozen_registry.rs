@@ -348,9 +348,11 @@ fn freeze(
         .expect("test registry must freeze")
 }
 
-fn assert_action_projection_read_once() {
+/// Admission reads both, to check the form against the slots, and the resolved
+/// plugin takes its snapshot of the dependencies. Nobody asks the action again.
+fn assert_action_projection_is_a_snapshot() {
     assert_eq!(OBSERVED_ACTION_METADATA_READS.load(Ordering::Relaxed), 1);
-    assert_eq!(OBSERVED_ACTION_DEPENDENCY_READS.load(Ordering::Relaxed), 1);
+    assert_eq!(OBSERVED_ACTION_DEPENDENCY_READS.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -365,7 +367,7 @@ fn resolved_plugin_snapshots_contracts_for_frozen_use() {
     };
     let resolved = Arc::new(ResolvedPlugin::from(plugin).expect("test plugin must resolve"));
 
-    assert_action_projection_read_once();
+    assert_action_projection_is_a_snapshot();
 
     assert_eq!(resolved.actions().count(), 1);
     assert_eq!(resolved.credentials().count(), 1);
@@ -393,7 +395,7 @@ fn resolved_plugin_snapshots_contracts_for_frozen_use() {
     plan.validate_against(&frozen)
         .expect("compatibility consumes the same snapshots");
 
-    assert_action_projection_read_once();
+    assert_action_projection_is_a_snapshot();
 }
 
 #[test]
