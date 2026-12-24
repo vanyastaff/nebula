@@ -440,6 +440,26 @@ impl PlanFlavorRevisionRecord {
     pub const fn worker_flavor(&self) -> &WorkerFlavorRevisionRecord {
         &self.worker_flavor
     }
+
+    /// Check both records against the limits of
+    /// [`RevisionRecordBytes::deserialize_json`]. A catalog refuses to insert a
+    /// pair that fails here.
+    ///
+    /// # Errors
+    ///
+    /// Returns a payload-redacted [`RevisionCatalogError`] that names the first
+    /// record which is malformed or exceeds a limit.
+    pub fn check_limits(&self) -> Result<(), RevisionCatalogError> {
+        self.plan_bytes.deserialize_json::<serde::de::IgnoredAny>(
+            PlanFlavorRevisionTarget::ExecutablePlan(self.ids.plan()),
+        )?;
+        self.worker_flavor
+            .record_bytes()
+            .deserialize_json::<serde::de::IgnoredAny>(PlanFlavorRevisionTarget::WorkerFlavor(
+                self.ids.worker_flavor(),
+            ))?;
+        Ok(())
+    }
 }
 
 /// Catalog lifecycle target.

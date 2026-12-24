@@ -7,6 +7,7 @@ use axum::{
 };
 use chrono::Utc;
 use nebula_core::{TenantContext, WorkflowId};
+use nebula_storage_port::dto::WorkflowVersionRecord;
 use nebula_workflow::WorkflowDefinition;
 use serde_json::Value;
 
@@ -20,13 +21,20 @@ use crate::{
         workflow::dto::{
             ActivateWorkflowParams, CreateWorkflowRequest, ListWorkflowsResponse,
             UpdateWorkflowDocumentRequest, WorkflowDocumentResponse, WorkflowResponse,
-            WorkflowValidateResponse,
+            WorkflowState, WorkflowValidateResponse,
         },
     },
-    error::{ApiError, ApiResult, ProblemDetails, problem::validation_error_from_diagnostic},
+    error::{
+        ApiError, ApiResult, ProblemDetails, ValidationFieldError,
+        problem::validation_error_from_diagnostic,
+    },
     extractors::{ApiJson, ApiQuery},
     state::AppState,
 };
+
+/// How many places a list names for a workflow that needs a new activation. The
+/// workflow itself names all of them.
+const MAX_LISTED_ERRORS: usize = 3;
 
 /// Identity and control fields inside a stored workflow definition that the
 /// API must never let a client overwrite via `update_workflow`.
@@ -105,34 +113,13 @@ pub async fn list_workflows(
 
     let total = state.workflow_count_scoped(&scope).await?;
 
-    // Map to response DTOs
-    let workflow_responses: Vec<WorkflowResponse> = workflows
-        .into_iter()
-        .map(|(id, definition)| {
-            // Extract fields from workflow definition JSON
-            let name = definition
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Unnamed Workflow")
-                .to_string();
-
-            let description = definition
-                .get("description")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-
-            let created_at = extract_timestamp(&definition, "created_at").unwrap_or(0);
-            let updated_at = extract_timestamp(&definition, "updated_at").unwrap_or(0);
-
-            WorkflowResponse {
-                id: id.to_string(),
-                name,
-                description,
-                created_at,
-                updated_at,
-            }
-        })
-        .collect();
+    let mut workflow_responses = Vec::with_capacity(workflows.len());
+    for (id, version) in workflows {
+        let mut workflow = saved_workflow(id.to_string(), &version.definition);
+        (workflow.state, workflow.errors) = workflow_state(&state, id, &version).await;
+        workflow.errors.truncate(MAX_LISTED_ERRORS);
+        workflow_responses.push(workflow);
+    }
 
     Ok(Json(ListWorkflowsResponse {
         workflows: workflow_responses,
@@ -174,37 +161,71 @@ pub async fn get_workflow(
         .map_err(|e| ApiError::validation_message(format!("Invalid workflow ID: {e}")))?;
 
     // Fetch the workflow scoped to the caller's tenant.
-    let (revision, definition) = state
+    let (revision, version) = state
         .workflow_with_version_scoped(&scope, workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
 
-    // Extract fields from workflow definition JSON
-    let name = definition
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Unnamed Workflow")
-        .to_string();
-
-    let description = definition
-        .get("description")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-
-    let created_at = extract_timestamp(&definition, "created_at").unwrap_or(0);
-    let updated_at = extract_timestamp(&definition, "updated_at").unwrap_or(0);
+    let mut workflow = saved_workflow(id, &version.definition);
+    (workflow.state, workflow.errors) = workflow_state(&state, workflow_id, &version).await;
 
     Ok(Json(WorkflowDocumentResponse {
-        definition,
+        definition: version.definition,
         revision,
-        workflow: WorkflowResponse {
-            id,
-            name,
-            description,
-            created_at,
-            updated_at,
-        },
+        workflow,
     }))
+}
+
+/// A stored workflow as its author described it.
+fn saved_workflow(id: String, definition: &Value) -> WorkflowResponse {
+    let text = |field: &str| {
+        definition
+            .get(field)
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+    };
+    WorkflowResponse {
+        id,
+        name: text("name").unwrap_or_else(|| "Unnamed Workflow".to_owned()),
+        description: text("description"),
+        created_at: extract_timestamp(definition, "created_at").unwrap_or(0),
+        updated_at: extract_timestamp(definition, "updated_at").unwrap_or(0),
+        state: None,
+        errors: Vec::new(),
+    }
+}
+
+/// Whether the saved version starts on this server, and what to check if a
+/// person has to activate it again.
+async fn workflow_state(
+    state: &AppState,
+    id: WorkflowId,
+    version: &WorkflowVersionRecord,
+) -> (Option<WorkflowState>, Vec<ValidationFieldError>) {
+    let Some(activation) = version.activation else {
+        return (Some(WorkflowState::Inactive), Vec::new());
+    };
+    let Some(starts) = &state.workflow_start else {
+        return (None, Vec::new());
+    };
+    match starts
+        .check_activated(activation, &version.definition)
+        .await
+    {
+        Ok(places) if places.is_empty() => (Some(WorkflowState::Active), Vec::new()),
+        Ok(places) => (
+            Some(WorkflowState::NeedsActivation),
+            places
+                .iter()
+                .map(validation_error_from_diagnostic)
+                .collect(),
+        ),
+        // One workflow that cannot be read must not hide the others.
+        Err(error) => {
+            tracing::warn!(workflow_id = %id, %error, "cannot tell whether a workflow starts");
+            (None, Vec::new())
+        },
+    }
 }
 
 /// Create workflow
@@ -317,6 +338,8 @@ pub async fn create_workflow(
         description: payload.description,
         created_at: now_secs,
         updated_at: now_secs,
+        state: Some(WorkflowState::Inactive),
+        errors: Vec::new(),
     };
 
     Ok((StatusCode::CREATED, Json(response)))
@@ -357,10 +380,11 @@ pub async fn update_workflow(
         .map_err(|e| ApiError::validation_message(format!("Invalid workflow ID: {e}")))?;
 
     // Get current workflow with version, scoped to the tenant.
-    let (version, mut definition) = state
+    let (version, stored) = state
         .workflow_with_version_scoped(&scope, workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
+    let mut definition = stored.definition;
 
     if payload
         .expected_revision
@@ -450,31 +474,13 @@ pub async fn update_workflow(
         .workflow_save_scoped(&scope, workflow_id, version, definition.clone())
         .await?;
 
-    // Extract fields for response
-    let name = definition
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Unnamed Workflow")
-        .to_string();
-
-    let description = definition
-        .get("description")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-
-    let created_at = extract_timestamp(&definition, "created_at").unwrap_or(0);
-    let updated_at = extract_timestamp(&definition, "updated_at").unwrap_or(0);
+    let mut workflow = saved_workflow(id, &definition);
+    workflow.state = Some(WorkflowState::Inactive);
 
     Ok(Json(WorkflowDocumentResponse {
         revision: version + 1,
         definition,
-        workflow: WorkflowResponse {
-            id,
-            name,
-            description,
-            created_at,
-            updated_at,
-        },
+        workflow,
     }))
 }
 
@@ -558,7 +564,7 @@ pub async fn activate_workflow(
 
     // Get current workflow with version for optimistic concurrency,
     // scoped to the tenant.
-    let (version, definition) = state
+    let (version, stored) = state
         .workflow_with_version_scoped(&scope, workflow_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Workflow {id} not found")))?;
@@ -571,7 +577,7 @@ pub async fn activate_workflow(
         ));
     }
 
-    let workflow_def = WorkflowDefinition::from_document(definition)?;
+    let workflow_def = WorkflowDefinition::from_document(stored.definition)?;
 
     let service = state.workflow_activation.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("Workflow activation is not configured".into())
@@ -588,6 +594,8 @@ pub async fn activate_workflow(
         description: persisted.description,
         created_at: persisted.created_at.timestamp(),
         updated_at: persisted.updated_at.timestamp(),
+        state: Some(WorkflowState::Active),
+        errors: Vec::new(),
     }))
 }
 

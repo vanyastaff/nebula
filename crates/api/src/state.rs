@@ -760,7 +760,7 @@ impl AppState {
         Ok(published)
     }
 
-    /// Read a workflow's `(version, definition)`, or `None` if absent,
+    /// Read a workflow's revision and published version, or `None` if absent,
     /// scoped to the caller's tenant. The workflow row + its published
     /// version's definition are read through a freshly bound
     /// `nebula-tenancy` decorator pair keyed by `scope` (the
@@ -772,7 +772,7 @@ impl AppState {
         &self,
         scope: &Scope,
         id: nebula_core::id::WorkflowId,
-    ) -> Result<Option<(u64, serde_json::Value)>, ApiError> {
+    ) -> Result<Option<(u64, WorkflowVersionRecord)>, ApiError> {
         let rows = ScopedWorkflowStore::new(Arc::clone(&self.workflow_store), scope.clone());
         let id_str = id.to_string();
         let Some(row) = rows
@@ -785,7 +785,7 @@ impl AppState {
         Ok(self
             .workflow_published_version_scoped(scope, id)
             .await?
-            .map(|v| (row.version, v.definition)))
+            .map(|published| (row.version, published)))
     }
 
     /// Persist a workflow definition with optimistic concurrency, as a
@@ -903,7 +903,7 @@ impl AppState {
         scope: &Scope,
         offset: usize,
         limit: usize,
-    ) -> Result<Vec<(nebula_core::id::WorkflowId, serde_json::Value)>, ApiError> {
+    ) -> Result<Vec<(nebula_core::id::WorkflowId, WorkflowVersionRecord)>, ApiError> {
         let rows_store = ScopedWorkflowStore::new(Arc::clone(&self.workflow_store), scope.clone());
         let versions = ScopedWorkflowVersionStore::new(
             Arc::clone(&self.workflow_version_store),
@@ -913,7 +913,7 @@ impl AppState {
             .list(scope)
             .await
             .map_err(|e| ApiError::Internal(format!("Failed to list workflows: {e}")))?;
-        let mut out: Vec<(nebula_core::id::WorkflowId, i64, serde_json::Value)> =
+        let mut out: Vec<(nebula_core::id::WorkflowId, i64, WorkflowVersionRecord)> =
             Vec::with_capacity(listed.len());
         for row in listed {
             let Some(published) = versions
@@ -939,7 +939,7 @@ impl AppState {
                 "created_at",
             )
             .unwrap_or(0);
-            out.push((wid, created, published.definition));
+            out.push((wid, created, published));
         }
         // Contract: ORDER BY created_at, id.
         out.sort_by(|a, b| {
@@ -950,7 +950,7 @@ impl AppState {
             .into_iter()
             .skip(offset)
             .take(limit)
-            .map(|(id, _, def)| (id, def))
+            .map(|(id, _, published)| (id, published))
             .collect())
     }
 
