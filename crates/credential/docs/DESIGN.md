@@ -397,9 +397,11 @@ Each item carries the ADR's own state as of 2026-06-12, then what the tree shows
 - **D1 — ADR: "partial"; `#[credential]` attr + `CredentialPolicy` shipped, OAuth2 still a
   monolithic type, no shared `OAuth2Protocol` module yet.** Now: done, 2026-12-23. The attribute
   macro is the only authoring path, and `src/oauth2/` is the shared protocol: it composes requests,
-  reads answers and holds the stored state, for a login and for a renewal alike. `OAuth2Credential`
-  keeps the form and maps answers to the credential contract. Providers as data, or as types of
-  their own, are not there yet.
+  reads answers, holds the stored state and maps the outcome to the credential contract, for a
+  login and for a renewal alike. `OAuth2Credential` keeps the form. A named service is a type of
+  its own that adds an `OAuth2Service` (its addresses and deviations) to a form, as in
+  `nebula-plugin-services`; the maintainer chose that over a list of services inside one type, so
+  that a slot can ask for the account of one service.
 - **D2 — ADR: "partial"; "runtime does not yet route policy-first in all paths".** Now: dropped.
   No production path ever read a policy, so `CredentialPolicy`, `fn policy` and the
   `CredentialResolver` that consulted it were removed on 2026-12-23 together with the second

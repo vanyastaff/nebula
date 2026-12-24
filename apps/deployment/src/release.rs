@@ -6,6 +6,7 @@ use nebula_core::ArtifactSetDigest;
 use nebula_plugin::{FrozenPluginRegistry, PluginRegistry, ResolvedPlugin, RuntimeContractVersion};
 use nebula_plugin_core::CorePlugin;
 use nebula_plugin_http::{AddressPolicy, HttpPlugin};
+use nebula_plugin_services::ServicePlugin;
 
 /// The linked first-party plugins and their matching frozen dispatch registry.
 #[derive(Debug)]
@@ -51,12 +52,13 @@ impl CoreRelease {
         artifact: ArtifactSetDigest,
         addresses: AddressPolicy,
     ) -> Result<Self, CoreReleaseError> {
-        let plugins = vec![
-            Arc::new(ResolvedPlugin::from(CorePlugin::try_new()?)?),
-            Arc::new(ResolvedPlugin::from(
-                HttpPlugin::try_new()?.connecting_to(addresses),
-            )?),
-        ];
+        let mut plugins = vec![Arc::new(ResolvedPlugin::from(CorePlugin::try_new()?)?)];
+        for service in ServicePlugin::all()? {
+            plugins.push(Arc::new(ResolvedPlugin::from(service)?));
+        }
+        plugins.push(Arc::new(ResolvedPlugin::from(
+            HttpPlugin::try_new()?.connecting_to(addresses),
+        )?));
         let mut registry = PluginRegistry::new();
         for plugin in &plugins {
             registry.register(Arc::clone(plugin))?;

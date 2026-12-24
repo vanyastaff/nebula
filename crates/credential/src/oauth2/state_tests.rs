@@ -40,7 +40,7 @@ fn pending() -> OAuth2Pending {
         client_id: "cid".to_owned(),
         client_secret: SecretString::new("super_secret"),
         auth_style: AuthStyle::Header,
-        pkce_verifier: SecretString::new("verifier-canary"),
+        pkce_verifier: Some(SecretString::new("verifier-canary")),
         state: "state-canary".to_owned(),
         redirect_uri: "https://app.example.com/oauth2/callback-canary".to_owned(),
     }
@@ -181,9 +181,9 @@ fn a_pending_login_scrubs_every_field() {
     assert!(pending.client_id.is_empty());
     assert!(pending.state.is_empty());
     assert!(pending.redirect_uri.is_empty());
-    for secret in [&pending.client_secret, &pending.pkce_verifier] {
-        assert!(secret.expose_secret().bytes().all(|byte| byte == 0));
-    }
+    assert!(pending.pkce_verifier.is_none());
+    let secret = pending.client_secret.expose_secret();
+    assert!(secret.bytes().all(|byte| byte == 0));
 }
 
 #[test]

@@ -239,24 +239,25 @@ hardened transport.
 
 ## Connecting an OAuth2 provider
 
-The `oauth2` form takes the addresses of the provider. These come from the documentation of each
-provider; no test in this repository talks to a live one.
+A service that Nebula knows by name has a credential type of its own, whose form asks for no
+address: GitHub, Google, Microsoft and Slack in
+[`nebula-plugin-services`](../plugin-services/README.md). Such a type is a form and an
+`OAuth2Service`; login and renewal are the ones of `src/oauth2/`, which `oauth2` uses too. The
+service sends the browser back to the callback address of the deployment
+(`CredentialService::with_callback_url`).
 
-| Provider | `auth_url` | `token_url` |
-|---|---|---|
-| GitHub | `https://github.com/login/oauth/authorize` | `https://github.com/login/oauth/access_token` |
-| Google | `https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent` | `https://oauth2.googleapis.com/token` |
-| Microsoft | `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/authorize` | `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token` |
-| Atlassian | `https://auth.atlassian.com/authorize?audience=api.atlassian.com&prompt=consent` | `https://auth.atlassian.com/oauth/token` |
+For every other provider there is `oauth2`. Its form takes the addresses, which stand in the
+documentation of the provider. For Atlassian, for example, they are
+`https://auth.atlassian.com/authorize?audience=api.atlassian.com&prompt=consent` and
+`https://auth.atlassian.com/oauth/token`. No test in this repository talks to a live provider.
 
-- A parameter that only one provider knows goes into `auth_url`, as in the rows of Google and
-  Atlassian. The parameters of the protocol itself cannot be set there.
-- Microsoft and Atlassian issue a refresh token only for the scope `offline_access`, Google only for
-  `access_type=offline`. Without a refresh token the credential ends with its access token.
+- A parameter that only one provider knows goes into `auth_url`, like the two of Atlassian. The
+  parameters of the protocol itself cannot be set there.
+- Without a refresh token the credential ends with its access token. Many providers issue one only
+  for a scope such as `offline_access`.
 - Scopes are joined with a space. A provider that wants commas gets them from one entry that has
   commas in it.
-- PKCE is always sent. Slack accepts it from an app that has turned PKCE on, which cannot be undone
-  and makes its refresh tokens expire; its documentation does not say what other apps get.
+- PKCE is always sent. A provider that refuses it needs a type of its own.
 
 What a token endpoint answers is read in one of three ways:
 

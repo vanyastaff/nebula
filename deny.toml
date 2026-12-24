@@ -228,6 +228,7 @@ deny = [
     "nebula-engine",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-services",
     "nebula-sdk",
     "nebula-server",
     "nebula-worker",
@@ -252,6 +253,7 @@ deny = [
     # registry, so a plan can name them.
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-services",
     "nebula-resource",
     "nebula-sdk",
     # Dev-only: the examples member hosts the live SDK→API credential contract
@@ -321,6 +323,7 @@ deny = [
     "nebula-plugin",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-services",  # dev-only
     "nebula-resource",
     "nebula-resource-macros",  # dev-only
     "nebula-sdk",
@@ -409,6 +412,7 @@ deny = [
     "nebula-plugin",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-services",
     "nebula-resource",
     "nebula-sdk",
     "nebula-server",
@@ -433,6 +437,10 @@ deny = [
   { crate = "nebula-plugin-http", wrappers = [
     "nebula-deployment",
   ], reason = "First-party plugin is wired only by the shared deployment release" },
+  { crate = "nebula-plugin-services", wrappers = [
+    "nebula-deployment",
+    "nebula-plugin-http",
+  ], reason = "Accounts of named services: wired by the shared deployment release, taken by the HTTP resource" },
   { crate = "nebula-plugin-macros", wrappers = [
     "nebula-plugin",
   ], reason = "Derive crate; only nebula-plugin re-exports it" },
@@ -456,6 +464,7 @@ deny = [
     "nebula-plugin",
     "nebula-plugin-core",
     "nebula-plugin-http",
+    "nebula-plugin-services",
     "nebula-resource",
     "nebula-sdk",
     "nebula-server",

@@ -16,6 +16,7 @@ nebula-metrics = { path = "../../crates/metrics" }
 nebula-plugin = { path = "../../crates/plugin" }
 nebula-plugin-core = { path = "../../crates/plugin-core" }
 nebula-plugin-http = { path = "../../crates/plugin-http" }
+nebula-plugin-services = { path = "../../crates/plugin-services" }
 nebula-storage-port = { path = "../../crates/storage-port" }
 nebula-worker = { path = "../../crates/worker" }
 nebula-eventbus = { path = "../../crates/eventbus", optional = true }

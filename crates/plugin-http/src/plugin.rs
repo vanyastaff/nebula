@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use nebula_action::{ActionFactory, factory::GenericStatelessFactory};
-use nebula_core::plugin_key;
-use nebula_metadata::{PluginDependency, PluginManifest};
+use nebula_core::{PluginKey, plugin_key};
+use nebula_metadata::{PluginDependency, PluginManifest, PluginManifestBuilder};
 use nebula_plugin::{Plugin, PluginError};
 use nebula_resource::{KindActivator, Resident, ResidentConfig, ResourceFactory, topology};
 use nebula_sdk::integration::resource::http::AddressPolicy;
@@ -38,17 +38,28 @@ impl std::fmt::Debug for HttpPlugin {
     }
 }
 
-/// `core` as far back as it contributes the credential types [`Api`] takes.
-fn core_dependency() -> PluginDependency {
+/// The plugins that contribute the credential types [`Api`] takes, each as far
+/// back as it does.
+fn credential_plugins() -> [PluginDependency; 5] {
+    [
+        since(plugin_key!("core"), 2, 1),
+        since(plugin_key!("github"), 1, 0),
+        since(plugin_key!("google"), 1, 0),
+        since(plugin_key!("microsoft"), 1, 0),
+        since(plugin_key!("slack"), 1, 0),
+    ]
+}
+
+fn since(plugin: PluginKey, major: u64, minor: u64) -> PluginDependency {
     let since = Comparator {
         op: Op::Caret,
-        major: 2,
-        minor: Some(1),
+        major,
+        minor: Some(minor),
         patch: None,
         pre: semver::Prerelease::EMPTY,
     };
     PluginDependency::new(
-        plugin_key!("core"),
+        plugin,
         VersionReq {
             comparators: vec![since],
         },
@@ -62,10 +73,14 @@ impl HttpPlugin {
     ///
     /// [`PluginError`] when the manifest or an action definition does not admit.
     pub fn try_new() -> Result<Self, PluginError> {
-        let manifest = PluginManifest::builder("http", "HTTP")
-            .version(semver::Version::new(1, 0, 0))
+        let manifest = credential_plugins()
+            .into_iter()
+            .fold(
+                PluginManifest::builder("http", "HTTP"),
+                PluginManifestBuilder::dependency,
+            )
+            .version(semver::Version::new(1, 1, 0))
             .description("Calls any HTTP API")
-            .dependency(core_dependency())
             .build()?;
         Ok(Self {
             manifest,

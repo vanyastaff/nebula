@@ -145,11 +145,11 @@ pub use credentials::{
     BearerTokenCredential, BearerTokenProperties, OAuth2Credential, OAuth2Properties,
     SharedKeyCredential, SharedKeyProperties, SigningKeyCredential, SigningKeyProperties,
 };
-// What an OAuth2 credential stores
 pub use metrics::CredentialMetrics;
 /// Re-export core's [`CredentialAccessor`] trait as the canonical accessor trait.
 pub use nebula_core::accessor::CredentialAccessor;
-pub use oauth2::{OAuth2Pending, OAuth2State};
+// What a credential type of one OAuth2 service is made of
+pub use oauth2::{OAuth2Pending, OAuth2Service, OAuth2State};
 // Domain identifiers — re-exported from nebula_core for discoverability.
 pub use nebula_core::{CredentialId, CredentialKey, credential_key};
 // Re-exported so `#[credential]` can emit `::nebula_credential::schema_of`

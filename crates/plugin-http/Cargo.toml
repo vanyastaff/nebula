@@ -17,6 +17,7 @@ nebula-core = { path = "../core" }
 nebula-credential = { path = "../credential" }
 nebula-metadata = { path = "../metadata" }
 nebula-plugin = { path = "../plugin" }
+nebula-plugin-services = { path = "../plugin-services" }
 nebula-resource = { path = "../resource" }
 nebula-schema = { path = "../schema" }
 # The HTTP adapter an external integration is written on.

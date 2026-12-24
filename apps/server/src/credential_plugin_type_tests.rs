@@ -127,6 +127,7 @@ async fn a_plugin_credential_type_is_listed_stored_tested_and_read_into_a_slot()
         acme_types(),
         encryption(DEVELOPMENT_KEY_BASE64).key_provider,
         Vec::new(),
+        None,
         Arc::new(nebula_metrics::MetricsRegistry::new()),
     )
     .await

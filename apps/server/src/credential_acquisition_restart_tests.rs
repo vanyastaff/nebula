@@ -283,3 +283,80 @@ async fn oauth_acquisition_continues_once_after_restart_and_projects_after_reope
     drop(service);
     third.shutdown().await;
 }
+
+/// Start a login to GitHub on a server with this callback address.
+async fn begin_github_login(
+    callback_url: Option<&str>,
+) -> Result<CredentialCommandResult, CredentialControllerError> {
+    let provider = TlsFixture::success().await;
+    let directory = tempfile::tempdir().expect("temporary database directory");
+    let database = directory.path().join("credentials.db");
+    let database = database.to_str().expect("UTF-8 fixture path");
+    let actor = CredentialActor::user(UserId::new());
+    let scope = Scope::new("workspace", "organization");
+    let store = SqliteCredentialPersistence::connect(database)
+        .await
+        .expect("admitted file SQLite credential store");
+    // A pending login lives under a live workspace.
+    super::provision_file_owner(database, &CredentialOwner::from_scope(&scope)).await;
+    let mut runtime = compose_runtime_with(
+        CredentialRuntimeParts {
+            callback_url: callback_url.map(str::to_owned),
+            ..CredentialRuntimeParts::sqlite(
+                linked_credential_types(),
+                store,
+                encryption(super::DEVELOPMENT_KEY_BASE64),
+                Arc::new(MetricsRegistry::new()),
+            )
+        },
+        Arc::new(provider.transport(Vec::new())),
+        CredentialLifecyclePolicy::default(),
+    )
+    .expect("first-party runtime composes");
+    let command = CredentialCommand::Resolve {
+        credential_key: nebula_core::credential_key!("github.oauth2"),
+        properties: json!({"client_id": "app", "client_secret": CLIENT_SECRET}),
+        authentication_binding: authentication_binding('A'),
+    };
+    let result = controller(&runtime, &actor, &scope)
+        .execute(&actor, &scope, command)
+        .await;
+    runtime.shutdown().await;
+    result
+}
+
+#[tokio::test]
+async fn a_login_to_a_named_service_comes_back_to_the_deployment() {
+    let result = begin_github_login(Some(REDIRECT_URI))
+        .await
+        .expect("the login starts");
+    let CredentialCommandResult::Acquisition(Acquisition::Pending {
+        interaction: InteractionRequest::Redirect { url },
+        ..
+    }) = result
+    else {
+        panic!("the user has to go to GitHub");
+    };
+    let url = url::Url::parse(&url).expect("valid authorization URL");
+    assert_eq!(url.host_str(), Some("github.com"));
+    assert!(
+        url.query_pairs()
+            .any(|(name, value)| name == "redirect_uri" && value == REDIRECT_URI)
+    );
+
+    let refused = begin_github_login(None)
+        .await
+        .expect_err("there is no address to come back to");
+    let CredentialControllerError::Service(CredentialServiceError::ValidationFailed { report }) =
+        refused
+    else {
+        panic!("the reason must reach the caller, got {refused:?}");
+    };
+    assert_eq!(
+        report
+            .issues()
+            .map(nebula_credential::CredentialValidationIssue::code)
+            .collect::<Vec<_>>(),
+        ["oauth.callback_url_not_configured"]
+    );
+}

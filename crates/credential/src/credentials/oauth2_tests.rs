@@ -3,12 +3,20 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use chrono::{DateTime, Utc};
 use nebula_storage_port::SecretBytes;
 
 use super::*;
+use crate::{
+    RefreshDiagnosticCode, RetryAdvice,
+    error::{ProviderErrorKind, RefreshErrorKind},
+    oauth2::{MAX_AUTHORIZATION_CODE_BYTES, MAX_CALLBACK_BYTES, MAX_CALLBACK_PARAMETERS},
+    resolve::InteractionRequest,
+    runtime::TokenPostRequest,
+};
 // Only the tests name these traits: `#[credential]` generates the impls via
 // absolute paths.
 use crate::{
@@ -139,7 +147,7 @@ fn pending() -> OAuth2Pending {
         client_id: "cid".to_owned(),
         client_secret: SecretString::new("client-secret-canary"),
         auth_style: AuthStyle::Header,
-        pkce_verifier: SecretString::new("verifier"),
+        pkce_verifier: Some(SecretString::new("verifier")),
         state: PENDING_STATE.to_owned(),
         redirect_uri: CALLBACK.to_owned(),
     }
@@ -254,18 +262,24 @@ fn an_action_gets_the_token_and_nothing_that_renews_it() {
 
 // ── Start of a login ───────────────────────────────────────────────────
 
+async fn begin(
+    form: OAuth2AuthorizationCodeProperties,
+) -> Result<(OAuth2Pending, String), CredentialError> {
+    let form = OAuth2Properties::AuthorizationCode(form);
+    match OAuth2Credential::begin(&form, &context()).await? {
+        ResolveResult::Pending {
+            state,
+            interaction: InteractionRequest::Redirect { url },
+        } => Ok((state, url)),
+        _ => panic!("a login must wait for the browser"),
+    }
+}
+
 #[tokio::test]
 async fn a_login_starts_with_an_address_and_what_finishes_it() {
-    let properties = OAuth2Properties::AuthorizationCode(login_properties());
-    let ResolveResult::Pending {
-        state: pending,
-        interaction: InteractionRequest::Redirect { url },
-    } = OAuth2Credential::begin(&properties, &context())
+    let (pending, url) = begin(login_properties())
         .await
-        .expect("a valid form starts a login")
-    else {
-        panic!("a login must wait for the browser");
-    };
+        .expect("a valid form starts a login");
 
     let url = url::Url::parse(&url).expect("an absolute URL");
     let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
@@ -277,7 +291,7 @@ async fn a_login_starts_with_an_address_and_what_finishes_it() {
     assert_eq!(query["code_challenge_method"], "S256");
     assert_eq!(
         query["code_challenge"],
-        crate::generate_code_challenge(pending.pkce_verifier.expose_secret())
+        crate::generate_code_challenge(verifier(&pending))
     );
     assert!(!url.as_str().contains("client-secret-canary"));
     assert_eq!(pending.redirect_uri, CALLBACK);
@@ -285,17 +299,23 @@ async fn a_login_starts_with_an_address_and_what_finishes_it() {
     // 128 bits in base64 take 22 characters.
     assert!(pending.state.len() >= 22);
 
-    let (again, _) = begin_login(&login_properties()).expect("a second login starts");
+    let (again, _) = begin(login_properties())
+        .await
+        .expect("a second login starts");
     assert_ne!(pending.state, again.state);
-    assert_ne!(
-        pending.pkce_verifier.expose_secret(),
-        again.pkce_verifier.expose_secret()
-    );
+    assert_ne!(verifier(&pending), verifier(&again));
+}
+
+fn verifier(pending: &OAuth2Pending) -> &str {
+    let verifier = pending.pkce_verifier.as_ref();
+    verifier
+        .expect("this type always uses PKCE")
+        .expose_secret()
 }
 
 /// The user must not learn about these after they came back from the provider.
-#[test]
-fn a_login_that_cannot_finish_does_not_start() {
+#[tokio::test]
+async fn a_login_that_cannot_finish_does_not_start() {
     let valid = login_properties;
     let no_secret = OAuth2ClientProperties {
         client_secret: SecretString::new(""),
@@ -331,7 +351,7 @@ fn a_login_that_cannot_finish_does_not_start() {
             "oauth.invalid_scopes",
         ),
     ] {
-        let Err(error) = begin_login(&properties) else {
+        let Err(error) = begin(properties).await else {
             panic!("{code} must stop the login");
         };
         assert_code(&error, code);
@@ -414,10 +434,13 @@ async fn a_callback_of_another_login_is_refused_unasked() {
     let mut empty = pending();
     empty.state.clear();
     let input = callback(&[("code", "the-code"), ("state", "")]);
+    let provider = TokenEndpoint::answers(200, r#"{"access_token":"at"}"#);
+    let context = context().for_acquisition(Arc::clone(&provider) as Arc<dyn AcquisitionTransport>);
     assert!(matches!(
-        callback_code(&empty, &input),
+        OAuth2Credential::continue_resolve(&empty, &input, &context).await,
         Err(CredentialError::InvalidInput)
     ));
+    provider.assert_not_asked();
 }
 
 #[tokio::test]
