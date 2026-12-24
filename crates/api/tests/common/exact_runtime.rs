@@ -41,6 +41,43 @@ impl StatelessAction for Echo {
     }
 }
 
+/// The settings of an action with a secret field.
+#[derive(serde::Deserialize, nebula_schema::Schema)]
+#[expect(dead_code, reason = "only the schema of the settings is read")]
+struct LoginInput {
+    user: String,
+    #[property(input(secret))]
+    password: Option<nebula_credential::SecretString>,
+}
+
+#[derive(Debug)]
+struct Login;
+
+impl Action for Login {
+    const KEY: &'static str = "core.login";
+    type Input = LoginInput;
+    type Output = ();
+
+    fn metadata() -> ActionMetadata {
+        ActionMetadata::new(nebula_action::metadata_name!("Login"), "HTTP fixture login")
+            .with_effect_contract(nebula_action::effect::ActionEffectContract::ReadOnly)
+    }
+
+    fn dependencies() -> &'static nebula_core::Dependencies {
+        Echo::dependencies()
+    }
+}
+
+impl StatelessAction for Login {
+    async fn execute(
+        &self,
+        _input: Self::Input,
+        _context: &(impl nebula_action::ActionContext + ?Sized),
+    ) -> Result<ActionResult<Self::Output>, nebula_action::ActionError> {
+        Ok(ActionResult::success(()))
+    }
+}
+
 #[derive(Debug)]
 struct FixturePlugin {
     manifest: PluginManifest,
@@ -55,6 +92,7 @@ impl Plugin for FixturePlugin {
     fn actions(&self) -> Vec<Arc<dyn nebula_action::ActionFactory>> {
         vec![
             Arc::new(InstanceFactory::new(Echo).expect("valid test catalog definition")),
+            Arc::new(InstanceFactory::new(Login).expect("valid test catalog definition")),
             Arc::new(
                 InstanceFactory::new(super::engine_seam::SlowAction {
                     started: Arc::clone(&self.slow_started),

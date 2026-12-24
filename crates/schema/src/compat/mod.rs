@@ -256,7 +256,8 @@ pub fn explain_field_assignable(
 /// This is the compatibility operation for a root [`crate::ValuePath`]
 /// returned as [`crate::PathWalk::ResolvedRoot`]. Record roots compare against
 /// object fields by width subtyping, while scalar roots compare against the
-/// corresponding scalar field kind. Consumer field rules must either be
+/// corresponding scalar field kind. A `json` field takes any root that declares
+/// no secret. Consumer field rules must either be
 /// context-free value rules already present on the producer root or the result
 /// is [`Assignability::Unknown`]. Callers must retain the reference walk's
 /// fail-open handling for `Any`, unions, and opaque consumer fields.
@@ -275,6 +276,7 @@ pub fn explain_root_field_assignable(
     }
     let mut findings = Explain::default();
     match producer_schema.root_shape() {
+        _ if takes_as_json(consumer_field, producer_schema.properties()) => {},
         RootShape::Any | RootShape::Union(_) => {
             return Assignability::Unknown(vec![UnknownReason::OpaqueProducer]);
         },
@@ -304,6 +306,12 @@ pub fn explain_root_field_assignable(
         findings.unknown.push(UnknownReason::UnprovenRootRules);
     }
     findings.into_verdict()
+}
+
+/// Whether the consumer takes the value as it is. Any value is JSON, but a secret
+/// would lose its protection in a plain one.
+fn takes_as_json(consumer: &Property, producer: &[Property]) -> bool {
+    matches!(consumer, Property::Json(_)) && !producer.iter().any(field_subtree_has_secret)
 }
 
 fn collect_root_scalar_field(producer: &ScalarSchema, consumer: &Property, findings: &mut Explain) {
@@ -685,10 +693,8 @@ fn collect_pair(
     strict: bool,
     acc: &mut Explain,
 ) {
-    // Any value is JSON, but a secret would lose its protection in a plain one.
-    if matches!(consumer_field, Property::Json(_))
-        && !matches!(producer_field, Property::Unknown(_))
-        && !field_subtree_has_secret(producer_field)
+    if !matches!(producer_field, Property::Unknown(_))
+        && takes_as_json(consumer_field, std::slice::from_ref(producer_field))
     {
         return;
     }

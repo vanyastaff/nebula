@@ -727,6 +727,17 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **A workflow does not store a secret as plain text.** Activation refused a text in
+  a secret field of a node or a trigger, but a draft with one was saved, and stayed
+  readable in the database and in every answer with the workflow. Creating or
+  changing a workflow now answers `422` and names the field
+  (`secret.plain_text`). A draft that already holds one can be opened and renamed;
+  its next save with nodes has to leave the text out.
+
+- **A field for any JSON takes the whole output of a node.** Activation refused a
+  reference to it, and only an expression worked. A field for a text, a number or a
+  boolean now takes the whole output of a node that returns just that.
+
 - **The form of an API key no longer asks for a server URL.** The address was
   accepted and then lost: nothing stored or used it. Where a key is sent is set
   in the resource, such as the base URL of `http.api`. A request that still

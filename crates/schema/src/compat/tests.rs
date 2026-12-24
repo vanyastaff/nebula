@@ -1333,6 +1333,32 @@ fn scalar_root_uses_concrete_scalar_kind() {
     ));
 }
 
+#[test]
+fn json_field_takes_a_whole_root_without_a_secret() {
+    let json: Property = Property::json(fk("body")).into();
+    let of = |field: Property| crate::Schema::builder().property(field).build().unwrap();
+    for producer in [
+        required_record("name"),
+        ValidSchema::empty(),
+        ValidSchema::any(),
+        ValidSchema::scalar(ScalarSchema::string()).unwrap(),
+    ] {
+        assert_eq!(
+            explain_root_field_assignable(&OutputSchema::new(producer), &json),
+            Assignability::Yes
+        );
+    }
+    let nested: Property = Property::object(fk("login"))
+        .property(Property::secret(fk("token")))
+        .into();
+    for secret in [Property::secret(fk("token")).into(), nested] {
+        assert_matches!(
+            explain_root_field_assignable(&OutputSchema::new(of(secret)), &json),
+            Assignability::No(_)
+        );
+    }
+}
+
 /// Nothing shows statically that a text is a link, and nothing refutes it.
 #[test]
 fn a_file_takes_a_whole_file_and_perhaps_a_text() {

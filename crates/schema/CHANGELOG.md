@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: A Whole Output in a JSON Field
+
+- `explain_root_field_assignable` answers `Yes` for a `json` field and a root that
+  declares no secret, as `explain_field_assignable` did for a field. Before, a
+  record and a scalar were a type mismatch.
+
 ### Added: Checks Before a Run
 
 - `ValidSchema::validate` checks a rule over the paths of an object even when one

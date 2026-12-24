@@ -729,6 +729,11 @@ it, and activation refuses a workflow with the same list `errors`:
 - A field with an expression, a template or a reference has no value yet. Its
   value is checked when the node runs.
 
+A draft is saved with all of these mistakes but one. Creating or changing a
+workflow answers `422` with such entries, and saves nothing, when a `secret` field
+of a node or a trigger holds a text (`secret.plain_text`). A secret comes from a
+credential.
+
 A refused credential or resource names its fields by a `pointer` into the
 request, `/data/api_key` or `/config/retry/delay_ms`. The rule is then the
 `code`. `detail` never quotes what was submitted, so it has no numbers either:

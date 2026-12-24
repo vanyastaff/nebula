@@ -169,6 +169,18 @@ impl WorkflowActivationService {
             .map(drop)
     }
 
+    /// Refuse a workflow document, also an unfinished one, that writes a secret
+    /// down. The secret fields are those of the frozen compiler snapshot.
+    ///
+    /// # Errors
+    /// Returns one payload-free diagnostic for each secret.
+    pub fn refuse_plain_secrets(
+        &self,
+        document: &serde_json::Value,
+    ) -> Result<(), PlanCompilationError> {
+        self.registry.refuse_plain_secrets(document)
+    }
+
     /// Publish a compiled definition using the expected aggregate version.
     ///
     /// # Errors

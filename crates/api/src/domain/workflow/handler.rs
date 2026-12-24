@@ -224,6 +224,7 @@ pub async fn get_workflow(
         (status = 400, description = "Validation error (e.g. blank name).", body = ProblemDetails),
         (status = 401, description = "Authentication required.", body = ProblemDetails),
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
+        (status = 422, description = "Request body does not match the request schema, or the definition holds a secret as plain text; `errors` name the fields.", body = ProblemDetails),
         (status = 500, description = "Workflow repository unavailable.", body = ProblemDetails),
     ),
 )]
@@ -270,6 +271,7 @@ pub async fn create_workflow(
         nebula_workflow::upgrade_document(&mut definition)?;
     }
     nebula_workflow::check_document_parameters(&definition)?;
+    refuse_plain_secrets(&state, &definition)?;
     let Some(obj) = definition.as_object_mut() else {
         return Err(ApiError::validation_message(
             "Workflow definition must be a JSON object",
@@ -322,6 +324,17 @@ pub async fn create_workflow(
     Ok((StatusCode::CREATED, Json(response)))
 }
 
+/// A draft is stored as it is written, so it must not have a secret in it. Only
+/// the catalog of an activation knows which fields are secret.
+fn refuse_plain_secrets(state: &AppState, definition: &Value) -> ApiResult<()> {
+    let Some(service) = &state.workflow_activation else {
+        return Ok(());
+    };
+    service
+        .refuse_plain_secrets(definition)
+        .map_err(ApiError::WorkflowPlainSecret)
+}
+
 /// Update workflow
 /// PUT /api/v1/orgs/{org}/workspaces/{ws}/workflows/{wf}
 #[utoipa::path(
@@ -342,6 +355,7 @@ pub async fn create_workflow(
         (status = 403, description = "Caller does not have access to this workspace.", body = ProblemDetails),
         (status = 404, description = "Workflow does not exist.", body = ProblemDetails),
         (status = 409, description = "Concurrent modification detected (optimistic concurrency).", body = ProblemDetails),
+        (status = 422, description = "Request body does not match the request schema, or the definition holds a secret as plain text; `errors` name the fields.", body = ProblemDetails),
         (status = 500, description = "Workflow repository unavailable.", body = ProblemDetails),
     ),
 )]
@@ -384,6 +398,7 @@ pub async fn update_workflow(
 
     if let Some(replacement) = &payload.definition {
         nebula_workflow::check_document_parameters(replacement)?;
+        refuse_plain_secrets(&state, replacement)?;
         // New nodes are in the current format. A stored document that could not
         // be moved there because of its old nodes can be now.
         if replacement.get("nodes").is_some()
