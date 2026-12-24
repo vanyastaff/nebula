@@ -142,6 +142,16 @@ fn credential_denied(slot: &str, reason: CredentialUnavailableReason) -> Resourc
     ResourceStatusFailure::new(reason, message).in_slot(slot)
 }
 
+/// The service behind a registered row did not answer the last calls, so new
+/// ones are held back. It stays so until a call is answered, and without a
+/// call nobody finds out.
+pub(crate) fn service_silent() -> ResourceStatusFailure {
+    ResourceStatusFailure::new(
+        ResourceFailureReason::Temporary,
+        "the service did not answer the last calls; one call at a time tries it until it does",
+    )
+}
+
 /// The worker declared a registered row failed. It does so only when a
 /// shutdown gives up on work that still holds the row.
 pub(crate) fn abandoned_in_shutdown() -> ResourceStatusFailure {

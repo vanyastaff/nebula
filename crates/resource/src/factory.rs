@@ -213,7 +213,8 @@ pub struct RegisterRequest<'a> {
     pub slot_installs: Vec<CredentialSlotInstall>,
     /// Registration scope.
     pub scope: ScopeLevel,
-    /// Optional recovery gate shared across a recovery group.
+    /// A recovery gate shared by the rows of one backend. `None` gives the row
+    /// a gate of its own, as [`Provider::resilience`] declares it.
     pub recovery_gate: Option<Arc<RecoveryGate>>,
     /// Operator topology settings (pool size, timeouts, concurrency mode),
     /// kept separate from the resource [`config`](Self::config). `None` uses

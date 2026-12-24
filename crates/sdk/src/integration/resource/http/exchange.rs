@@ -27,8 +27,12 @@ pub(super) enum Head {
     Answer,
     /// The provider asked to slow down (`429`, or `503` with `Retry-After`).
     Throttled(Option<Duration>),
-    /// A failure worth another attempt (`408`, `425`, `5xx`).
+    /// A failure of the service itself, worth another attempt (`408`, `425`,
+    /// `5xx`).
     Transient(&'static str),
+    /// Nobody behind the address served the request (`502`, `503`, `504` and
+    /// what a proxy adds to them).
+    Unavailable(&'static str),
     /// The credential was refused (`401`).
     Unauthorized,
     /// A failure another attempt repeats (other `4xx`).
@@ -42,7 +46,11 @@ impl Head {
         match self {
             Self::Answer => None,
             Self::Throttled(after) => Some((OperationError::throttled(after), SentState::Sent)),
-            Self::Transient(detail) => {
+            Self::Transient(detail) => Some((
+                OperationError::interrupted(detail).answered(),
+                SentState::MaybeSent,
+            )),
+            Self::Unavailable(detail) => {
                 Some((OperationError::interrupted(detail), SentState::MaybeSent))
             },
             Self::Unauthorized => Some((
@@ -122,8 +130,13 @@ pub(super) fn classify(status: StatusCode, headers: &HeaderMap, accepted: bool) 
         429 => Head::Throttled(retry_after.flatten()),
         503 => match retry_after {
             Some(after) => Head::Throttled(after),
-            None => Head::Transient("503 Service Unavailable"),
+            None => Head::Unavailable("503 Service Unavailable"),
         },
+        // `521` to `524`: how a proxy in front says that the service refused
+        // it, timed out or cannot be reached.
+        code @ (502 | 504 | 521..=524) => Head::Unavailable(
+            status_line(code).unwrap_or("the provider's proxy got no answer from it"),
+        ),
         code @ (408 | 425 | 500..=599) => {
             Head::Transient(status_line(code).unwrap_or("provider failed the request"))
         },
@@ -321,7 +334,7 @@ where
                 return Err(failed(
                     span,
                     SentState::MaybeSent,
-                    OperationError::interrupted("reading the response body failed"),
+                    OperationError::interrupted("reading the response body failed").answered(),
                 ));
             },
         }
@@ -352,11 +365,17 @@ where
 /// | failed after connecting, before the head | `interrupted` | `MaybeSent` | `Transient` |
 /// | `2xx`, `3xx`, an accepted status | success | `Sent` | — (a [`Response`]) |
 /// | `429`, or `503` with `Retry-After` | `throttled` (the quota pauses) | `Sent` | `Exhausted { retry_after }` |
-/// | `408`, `425`, other `5xx` | `interrupted` | `MaybeSent` | `Transient` |
+/// | `408`, `425`, other `5xx` | `interrupted`, the service `answered` | `MaybeSent` | `Transient` |
+/// | other `503`, `502`, `504`, `521` to `524` | `interrupted` | `MaybeSent` | `Transient` |
 /// | `401`, unless [`Request::accept_rejections`] | `credential_refused` | `Sent` | `CredentialUnavailable` when the credential can be renewed (retryable: the next unit runs on the new material), else as other `4xx` |
 /// | other `4xx` (`403` included), unless [`Request::accept_rejections`] | `rejected` | `Sent` | `Permanent`, detail the status and its reason phrase |
 /// | body over its budget | success: the provider applied the request, and an execution journal records it without output | `Sent` | `Permanent` |
-/// | body read failed | `interrupted` | `MaybeSent` | `Transient` |
+/// | body read failed | `interrupted`, the service `answered` | `MaybeSent` | `Transient` |
+///
+/// A failed connection and an `interrupted` exchange that the service did not
+/// answer are silence: enough of them in a row pause the resource's calls (see
+/// [`RecoveryGate`](nebula_resource::RecoveryGate)). A `500` is not, since one
+/// broken endpoint says nothing about the others.
 ///
 /// The unit's deadline drops an exchange still waiting (`MaybeSent`). A
 /// request timeout that fires while the connection is still being
@@ -501,17 +520,29 @@ mod tests {
             head(503, Some("7")),
             Head::Throttled(Some(after)) if after == Duration::from_secs(7)
         ));
-        assert!(matches!(head(503, None), Head::Transient(_)));
+        assert!(matches!(head(503, None), Head::Unavailable(_)));
     }
 
     #[rstest]
     #[case(408)]
     #[case(425)]
     #[case(500)]
-    #[case(502)]
-    #[case(504)]
-    fn timeouts_and_server_errors_are_transient(#[case] status: u16) {
+    #[case(501)]
+    #[case(505)]
+    #[case(520)]
+    #[case(525)]
+    fn a_failure_of_the_service_is_its_answer(#[case] status: u16) {
         assert!(matches!(head(status, None), Head::Transient(_)));
+    }
+
+    #[rstest]
+    #[case(502, "502 Bad Gateway")]
+    #[case(503, "503 Service Unavailable")]
+    #[case(504, "504 Gateway Timeout")]
+    #[case(521, "the provider's proxy got no answer from it")]
+    #[case(524, "the provider's proxy got no answer from it")]
+    fn a_proxy_without_the_service_behind_it_is_silence(#[case] status: u16, #[case] line: &str) {
+        assert!(matches!(head(status, None), Head::Unavailable(detail) if detail == line));
     }
 
     #[rstest]
@@ -566,7 +597,7 @@ mod tests {
         );
         assert_eq!(classified(429, Some("2")), throttled);
         assert_eq!(classified(503, Some("2")), throttled);
-        for status in [408, 425, 500, 503] {
+        for status in [408, 425, 500, 502, 503, 504, 522] {
             assert_eq!(
                 classified(status, None),
                 (ErrorKind::Transient, SentState::MaybeSent),

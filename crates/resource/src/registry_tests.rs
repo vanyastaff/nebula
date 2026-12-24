@@ -40,6 +40,10 @@ macro_rules! impl_fake_handle {
             fn revoked_slot(&self) -> Option<&str> {
                 None
             }
+
+            fn gate_state(&self) -> Option<crate::GateState> {
+                None
+            }
             fn is_tainted(&self) -> bool {
                 false
             }

@@ -1,10 +1,8 @@
-//! Recovery layer — CAS-based gate.
-//!
-//! The recovery layer prevents thundering herd on dead backends by
-//! serializing recovery attempts through [`RecoveryGate`] instances.
+//! What a row does when its service stops answering: its [`RecoveryGate`]
+//! holds the calls back and lets one at a time try the service again.
 
 pub mod gate;
 
 pub use gate::{
-    GateState, RecoveryGate, RecoveryGateConfig, RecoveryTicket, RecoveryWaiter, TryBeginError,
+    GateState, MAX_GATE_WAIT, RecoveryGate, RecoveryGateConfig, RecoveryTicket, TryBeginError,
 };

@@ -19,26 +19,33 @@
 //!    hand-out refusal does; a
 //!    suspended row is `CredentialUnavailable`; a row whose phase refuses
 //!    acquires is `Backpressure`.
-//! 3. **Quota**, nothing held — the attempt's [`Cost`] is booked on the
-//!    row's limit (a [`Cost::FREE`] attempt only waits out a pause), raced
-//!    against the unit's generation, the manager's shutdown and
-//!    [`Submission::cancel`](super::Submission::cancel).
+//! 3. **Recovery gate and quota**, nothing held — when the service stopped
+//!    answering, the attempt waits for a moment and is refused `Exhausted`
+//!    after it, or it is the one that tries the service again (see
+//!    [`RecoveryGate`](crate::RecoveryGate)). Then its [`Cost`] is booked on
+//!    the row's limit (a [`Cost::FREE`] attempt, and the one that tries a
+//!    silent service, only wait out a pause). When the service stops answering
+//!    during the wait for the slot, the attempt starts this step again. Both
+//!    waits are raced against the unit's generation, the manager's shutdown
+//!    and [`Submission::cancel`](super::Submission::cancel).
 //! 4. **Row gate** — one permit per checkout, FIFO, sized to the leases the
 //!    topology admits at once: attempts queue here instead of failing on a
 //!    full pool or a taken seat.
 //!    Still full at the unit's deadline: `Backpressure`. The row was replaced
 //!    during this wait or the one for the quota: `Backpressure` too, since a
-//!    retry finds the successor. The provider asked to slow down during this
-//!    wait: back to step 3, the permit returned.
+//!    retry finds the successor. The provider asked to slow down or stopped
+//!    answering during this wait: back to step 3, the permit returned.
 //! 5. **Credential read R1**, outside every lock — on a strict manager and
 //!    a row with bound slots (zero reads otherwise).
 //! 6. **Pin** — a unit's slots are pinned on its first attempt, after R1.
 //! 7. **Lock #1 and dispatch** — the acquire pipeline's own admission
 //!    ([`AcquireLink::acquire_admitted`]): the in-flight count, the taint
 //!    and shutdown re-check, R1 applied, suspension, phase and the capture
-//!    of the checkout's admission generation under `Manager.admission`, the
-//!    recovery gate, then the checkout itself outside every lock, bounded by
-//!    the unit's deadline, and the hand-out check.
+//!    of the checkout's admission generation under `Manager.admission`, then
+//!    the checkout itself outside every lock, bounded by the unit's deadline,
+//!    and the hand-out check. The attempt that tries a silent service again
+//!    has every other time a new instance created for it: old connections may
+//!    outlive a service that takes no new ones, and the other way round.
 //! 8. **Credential read R2** — only for a checkout that *created* its
 //!    instance on a strict row: the instance was built after R1, so a
 //!    join-next re-read decides; an idle hit is served by R1.
@@ -81,8 +88,9 @@ use crate::{
     error::{Error, ErrorKind},
     guard::ResourceGuard,
     hook_guard::DEFAULT_AUTHOR_HOOK_CEILING,
-    manager::AcquireLink,
+    manager::{AcquireLink, Arrival},
     options::AcquireOptions,
+    recovery::gate::Pass,
     registry::ManagedHandle as _,
     resource::Provider,
     runtime::{
@@ -416,9 +424,11 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
         let managed = &row.managed;
         let cancel = self.shared.cancel_before_grant();
         let shutdown = row.link.admission().cancel();
+        let mut pass = None;
         let slot = loop {
-            // 1–3: budget, the row pre-check and the quota, nothing held.
-            self.admit_local(cost).await?;
+            // 1–3: budget, the row pre-check, the recovery gate and the quota,
+            // nothing held.
+            self.admit_local(cost, &mut pass).await?;
 
             // 4. The row gate, still holding nothing.
             let Some(gate) = &row.gate else {
@@ -445,9 +455,10 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
             };
             // The provider may have asked to slow down while the attempt was
             // queued, typically in answer to the very call that held the
-            // permit. Its slot is then spent, and it books another one after
-            // the pause.
-            if !managed.rate_limiter.is_paused(cost.key()) {
+            // permit, or have stopped answering. Its slot is then spent, and it
+            // books another one after the pause.
+            let paused = managed.rate_limiter.is_paused(cost.key());
+            if !paused && pass.as_ref().is_some_and(Pass::holds) {
                 break Some(permit);
             }
         };
@@ -474,8 +485,8 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
             self.pin = Some(capture_pin(managed));
         }
 
-        // 7. Lock #1, the recovery gate, the checkout and the hand-out check,
-        //    raced against the unit's cancel only: a generation that closes
+        // 7. Lock #1, the checkout and the hand-out check, raced against the
+        //    unit's cancel only: a generation that closes
         //    meanwhile is the hand-out check's to refuse, so a created
         //    instance still reaches the pool. The gate permit rides on the
         //    checkout from the moment it exists.
@@ -487,8 +498,9 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
         );
         let mut slot = slot;
         let (options_ref, ctx) = (&options, &row.ctx);
-        let dispatch = || {
+        let dispatch = |new_instance| {
             let slot = slot.take();
+            let options = options_ref.wanting_new_instance(new_instance);
             async move {
                 let guard = loop {
                     let hook_timeout = deadline
@@ -496,7 +508,7 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                         .min(DEFAULT_AUTHOR_HOOK_CEILING);
                     let mut guard = row
                         .link
-                        .dispatch_checkout(managed, ctx, options_ref, hook_timeout)
+                        .dispatch_checkout(managed, ctx, &options, hook_timeout)
                         .await?;
                     match fit {
                         Some(fits) if !fits(&guard, pinned_epoch) => {
@@ -521,12 +533,15 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
                 Arc::clone(managed),
                 ctx,
                 options_ref,
-                first.as_ref(),
-                started,
+                Arrival {
+                    reading: first.as_ref(),
+                    started,
+                    pass: pass.unwrap_or_else(Pass::ungated),
+                },
                 dispatch,
             ) => admitted.map_err(checkout_refusal),
         };
-        let guard = admitted?;
+        let (guard, pass) = admitted?;
 
         // 8. R2: a created instance was built after R1.
         let second = if strict && guard.created() {
@@ -598,7 +613,7 @@ impl<'u, R: Provider + PinSlots> OperationCx<'u, R> {
             created = guard.created(),
             "managed row attempt granted a checkout"
         );
-        Ok((Checkout::new(guard), pin))
+        Ok((Checkout::new(guard, pass), pin))
     }
 }
 

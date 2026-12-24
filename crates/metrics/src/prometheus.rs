@@ -120,10 +120,10 @@ fn counter_help(name: &str) -> &'static str {
         },
         NEBULA_RESOURCE_SESSIONS_TOTAL => "Total managed sessions ended (labeled by outcome).",
         NEBULA_RESOURCE_CIRCUIT_BREAKER_OPENED_TOTAL => {
-            "Total circuit-breaker open transitions per resource pool."
+            "Total times a resource began to hold calls back from a silent service."
         },
         NEBULA_RESOURCE_CIRCUIT_BREAKER_CLOSED_TOTAL => {
-            "Total circuit-breaker close (recovery) transitions per resource pool."
+            "Total times a resource stopped holding calls back."
         },
         NEBULA_RESOURCE_CREDENTIAL_ROTATION_SKIPPED_TOTAL => {
             "Total per-resource credential rotation dispatches skipped \

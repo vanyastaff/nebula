@@ -42,6 +42,9 @@ pub struct AcquireOptions {
     /// `Some(threshold)` here always wins over the manager default,
     /// regardless of which is larger.
     pub acquire_slow_threshold: Option<Duration>,
+    /// Leaves the idle instances alone and builds one, on a topology that may
+    /// have several.
+    pub(crate) new_instance: bool,
 }
 
 impl AcquireOptions {
@@ -59,6 +62,15 @@ impl AcquireOptions {
     pub fn with_acquire_slow_threshold(mut self, threshold: Duration) -> Self {
         self.acquire_slow_threshold = Some(threshold);
         self
+    }
+
+    /// These options, asking for an instance built for this acquire if
+    /// `new_instance`.
+    pub(crate) fn wanting_new_instance(&self, new_instance: bool) -> Self {
+        Self {
+            new_instance,
+            ..self.clone()
+        }
     }
 
     /// Returns the remaining time until the deadline, if set.

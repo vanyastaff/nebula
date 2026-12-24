@@ -806,6 +806,44 @@ async fn a_key_pause_reaches_its_sleeping_caller_past_many_paused_keys() {
     );
 }
 
+/// The caller that tries a silent service again passes the queue, but waits
+/// where the service itself asked for a pause.
+#[tokio::test(start_paused = true)]
+async fn the_try_of_a_silent_service_waits_for_pauses_only() {
+    let (limits, _) = chat_limiter(per_second(1, 1));
+    let queue: Vec<_> = (0..5)
+        .map(|chat| keyed_caller(&limits, chat, Instant::now()))
+        .collect();
+    tokio::task::yield_now().await;
+    let tried = async |chat: &str, deadline: Option<Duration>| {
+        let asked = Instant::now();
+        let deadline = deadline.map(|left| (asked + left).into_std());
+        let key = Some(("chat_id", chat));
+        let outcome = limits.ready_to_try(key, deadline).await;
+        outcome.map(|()| asked.elapsed().as_secs())
+    };
+    assert_eq!(tried("7", None).await.unwrap(), 0, "five are ahead");
+
+    limits
+        .penalize_for("chat_id", 7, Duration::from_secs(20))
+        .await
+        .unwrap();
+    assert_eq!(tried("8", None).await.unwrap(), 0, "another chat");
+    let soon = Some(Duration::from_secs(5));
+    let refused = tried("7", soon).await.expect_err("ends too late");
+    assert!(
+        matches!(refused.kind(), ErrorKind::Exhausted { .. }),
+        "{refused}"
+    );
+    assert_eq!(tried("7", None).await.unwrap(), 20, "the chat's pause");
+
+    limits.penalize(Duration::from_secs(30)).await.unwrap();
+    assert_eq!(tried("8", None).await.unwrap(), 30, "the account's pause");
+    for caller in queue {
+        caller.await.unwrap();
+    }
+}
+
 /// Every key keeps its own run of refusals, however many keys there are.
 #[tokio::test(start_paused = true)]
 async fn refusal_runs_are_exact_per_key() {

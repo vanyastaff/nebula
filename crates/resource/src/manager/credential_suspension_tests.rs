@@ -611,8 +611,8 @@ async fn suspension_closes_the_held_lease_and_older_benign_generations() {
 async fn a_suspension_denial_does_not_trip_the_recovery_gate() {
     let manager = Manager::new();
     let gate = Arc::new(RecoveryGate::new(RecoveryGateConfig {
-        max_attempts: 3,
-        base_backoff: Duration::from_secs(1),
+        failures: std::num::NonZeroU32::MIN,
+        ..RecoveryGateConfig::DEFAULT
     }));
     manager
         .register(RegistrationSpec {

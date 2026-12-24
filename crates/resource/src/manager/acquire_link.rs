@@ -4,8 +4,8 @@
 //! [`Manager::run_acquire`](super::Manager) waits for the row's rate limit,
 //! reads the row's bound credentials outside every lock, then hands the
 //! rest to [`AcquireLink::acquire_admitted`]: the in-flight count, the
-//! admission checks under `Manager.admission` (lock #1), the recovery gate,
-//! the dispatch and the hand-out check. A managed row facade
+//! admission checks under `Manager.admission` (lock #1), the dispatch, the
+//! hand-out check and the word to the recovery gate. A managed row facade
 //! ([`ResourceHandle`](crate::call::ResourceHandle)) checks out one instance per
 //! attempt long after it was built, after its own quota and row-gate waits,
 //! through the same function — so an acquire and a row attempt are admitted
@@ -20,10 +20,7 @@ use std::{sync::Arc, time::Duration, time::Instant};
 
 use nebula_core::{ResourceKey, context::Context as _};
 
-use super::{
-    AdmissionLink, InFlightCounter, Manager, StrictReading,
-    gate::{GateAdmission, admit_through_gate, settle_gate_admission},
-};
+use super::{AdmissionLink, InFlightCounter, Manager, StrictReading, gate::settle_failed_checkout};
 use crate::{
     context::ResourceContext,
     error::Error,
@@ -32,6 +29,7 @@ use crate::{
     hook_guard::{HookFault, guard_author_hook},
     metrics::ResourceOpsMetrics,
     options::AcquireOptions,
+    recovery::gate::Pass,
     registry::ManagedHandle as _,
     resource::Provider,
     runtime::{admission::AdmissionGeneration, managed::ManagedResource},
@@ -57,6 +55,18 @@ impl std::fmt::Debug for AcquireLink {
             .field("slow_threshold", &self.slow_threshold)
             .finish_non_exhaustive()
     }
+}
+
+/// What a caller brings to its admission from the waits before it.
+pub(crate) struct Arrival<'a> {
+    /// The strict read of the row's credentials; `None` for a row that reads
+    /// nothing.
+    pub(crate) reading: Option<&'a StrictReading>,
+    /// When the caller's acquire (or row attempt) began, before any wait: the
+    /// wait metrics and the slow-acquire log measure what the caller waited.
+    pub(crate) started: Instant,
+    /// The caller's pass from the row's recovery gate.
+    pub(crate) pass: Pass,
 }
 
 impl AcquireLink {
@@ -89,19 +99,20 @@ impl AcquireLink {
         self.slow_threshold
     }
 
-    /// Admits an acquire whose rate-limit wait and strict read (`reading`,
-    /// `None` for a row that reads nothing) are done, then dispatches it.
+    /// Admits an acquire whose waits and strict read are done (`arrival`), then
+    /// dispatches it.
     ///
     /// Pre-counts the acquire on the manager-wide and per-resource drain
     /// trackers, then, under `Manager.admission` (lock #1): the post-count
     /// taint and shutdown re-check, the reading applied to the row's gate,
     /// the row's suspension and phase, and the capture of the admission
-    /// generation. Then the recovery gate, `dispatch` outside every lock,
-    /// and the hand-out check against the captured generation (I1–I3, I7 in
-    /// the [`manager`](crate::manager) module docs). `started` is when the
-    /// caller's acquire (or row attempt) began, before any wait for a rate
-    /// limit or a free lease: the wait metrics and the slow-acquire log
-    /// measure what the caller waited.
+    /// generation. Then `dispatch`, outside every lock, and the hand-out check
+    /// against the captured generation (I1–I3, I7 in the
+    /// [`manager`](crate::manager) module docs). `dispatch` is told whether the
+    /// checkout has to build an instance of its own.
+    ///
+    /// A failed checkout settles the caller's pass; with an instance it comes
+    /// back, for the caller to settle with how the call on that instance ends.
     ///
     /// # Errors
     ///
@@ -110,50 +121,46 @@ impl AcquireLink {
     /// # Cancel safety
     ///
     /// As [`Manager::acquire`]: dropping the future releases the in-flight
-    /// count and the recovery-gate ticket; an instance in flight is
+    /// count and gives the pass back unsettled; an instance in flight is
     /// destroyed through the release queue.
     pub(crate) async fn acquire_admitted<R, F, Fut>(
         &self,
         managed: Arc<ManagedResource<R>>,
         ctx: &ResourceContext,
         options: &AcquireOptions,
-        reading: Option<&StrictReading>,
-        started: Instant,
+        arrival: Arrival<'_>,
         mut dispatch: F,
-    ) -> Result<ResourceGuard<R>, Error>
+    ) -> Result<(ResourceGuard<R>, Pass), Error>
     where
         R: Provider,
-        F: FnMut() -> Fut,
+        F: FnMut(bool) -> Fut,
         Fut: Future<Output = Result<ResourceGuard<R>, Error>> + Send,
     {
-        let (in_flight, admission, gate_admission) = self
+        let Arrival {
+            reading,
+            started,
+            pass,
+        } = arrival;
+        let (in_flight, admission) = self
             .admit::<R>(&managed, reading)
             .inspect_err(|refusal| self.record_refusal::<R>(refusal))?;
 
-        // Publish a `RetryAttempt` event when this acquire is the recovery
-        // probe (the CAS-claimed single-probe slot that follows a transient
-        // backend failure). `backoff_on_fail` carries the delay the gate
-        // would impose *if this probe fails again* — the next caller's wait,
-        // not a wait this acquire incurs. Emitted **before** `dispatch()` so
-        // observers see the attempt go out rather than only the result. The
-        // error field carries the prior failure message snapshotted in
-        // `admit_through_gate` before the CAS rotated the gate.
-        if let GateAdmission::Probe {
-            attempt,
-            backoff_on_fail,
-            last_failure,
-            ..
-        } = &gate_admission
-        {
+        // Publish a `RetryAttempt` event when this caller tries a service that
+        // did not answer. `backoff` is how long the gate stays closed *if this
+        // attempt fails too*, not a wait of this caller, and `error` is what
+        // failed before it. Emitted before the dispatch, so observers see the
+        // attempt go out rather than only its result.
+        if let Some((attempt, backoff, previous)) = pass.probe() {
             self.admission.emit(ResourceEvent::RetryAttempt {
                 key: crate::key_of::<R>(),
-                attempt: *attempt,
-                backoff: *backoff_on_fail,
-                error: last_failure.clone().unwrap_or_default(),
+                attempt,
+                backoff,
+                error: previous.to_owned(),
             });
         }
 
-        let result = match dispatch().await {
+        let dispatched = tokio::time::Instant::now();
+        let result = match dispatch(pass.wants_new_instance()).await {
             // Hand-out check: the generation this acquire was admitted under
             // closed while it was in flight (a taint, removal or shutdown
             // straddled the create). The caller never receives the lease.
@@ -178,22 +185,22 @@ impl AcquireLink {
             Err(error) => Err(error),
         };
 
-        // Settle the gate ticket based on the acquire result. #322: this
-        // makes the ticket ownership end-to-end — on success we `resolve`,
-        // on retryable error we `fail_transient`, on permanent error we
-        // `fail_permanent`. The `Drop` impl of `RecoveryTicket` covers
-        // cancellation/panic paths. A hand-out refusal is `Revoked` or
-        // `Cancelled`, neither of which is a backend-health signal.
-        settle_gate_admission(gate_admission, &result);
         self.record_acquire_result(&result, started, ctx, options);
+        let guard = match result {
+            Ok(guard) => guard,
+            Err(error) => {
+                settle_failed_checkout(pass, &error, dispatched.elapsed());
+                return Err(error);
+            },
+        };
         // Attach the manager's event bus so the guard's `Drop` emits
         // `ResourceEvent::Released`. Done here, on the success path only,
         // because failed acquires never minted a guard to begin with —
         // there is nothing to release.
-        result.map(|h| {
-            h.with_event_bus(Arc::clone(self.admission.events()))
-                .with_hold_watchdog(R::max_hold_duration(), ctx, self.metrics.clone())
-        })
+        let guard = guard
+            .with_event_bus(Arc::clone(self.admission.events()))
+            .with_hold_watchdog(R::max_hold_duration(), ctx, self.metrics.clone());
+        Ok((guard, pass))
     }
 
     /// The checks an acquire passes before its checkout starts: see
@@ -206,7 +213,7 @@ impl AcquireLink {
         &self,
         managed: &ManagedResource<R>,
         reading: Option<&StrictReading>,
-    ) -> Result<(InFlightCounter, Arc<AdmissionGeneration>, GateAdmission), Error> {
+    ) -> Result<(InFlightCounter, Arc<AdmissionGeneration>), Error> {
         // Pre-count this acquire on both the manager-wide and per-resource
         // in-flight trackers, from the moment `lookup()` succeeds. RAII
         // decrements + notifies on every failure / cancel / panic path; on
@@ -214,7 +221,7 @@ impl AcquireLink {
         // held continuously until the guard drops. The `AcqRel` increment here
         // is strictly before the post-taint re-check below. Two-phase-revoke
         // invariant: see the `manager` module documentation.
-        let (in_flight, admission) = {
+        {
             // Serialize readiness admission with credential demotion and
             // promotion. Once this counter is installed under the same gate,
             // a later replacement may demote the row but cannot retroactively
@@ -241,8 +248,7 @@ impl AcquireLink {
                 )?;
             }
             // A bound credential denying use suspends the row: refuse before
-            // the phase check (a suspended row keeps its phase) and before
-            // the recovery gate (suspension is not backend ill health).
+            // the phase check (a suspended row keeps its phase).
             if let Some(suspension) = managed.admission.suspension() {
                 return Err(Manager::credential_unavailable_error(
                     &crate::key_of::<R>(),
@@ -266,10 +272,8 @@ impl AcquireLink {
                 .admission
                 .current()
                 .ok_or_else(|| Manager::closed_admission_error::<R>(managed, None))?;
-            (in_flight, admission)
-        };
-        let gate_admission = admit_through_gate(&managed.recovery_gate)?;
-        Ok((in_flight, admission, gate_admission))
+            Ok((in_flight, admission))
+        }
     }
 
     /// Counts an acquire refused before its checkout started.
@@ -277,7 +281,7 @@ impl AcquireLink {
     /// Only the error counter: a refusal takes no time worth a wait sample
     /// (thousands of them would pull the histogram down exactly when the
     /// resource is in trouble), and one event per refused acquire would push
-    /// the event of its cause (a suspension, an opened recovery gate, a paused
+    /// the event of its cause (a suspension, a closed recovery gate, a paused
     /// key) out of the bounded event bus.
     pub(crate) fn record_refusal<R: Provider>(&self, refusal: &Error) {
         if let Some(metrics) = &self.metrics {

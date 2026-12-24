@@ -796,10 +796,15 @@ pub const NEBULA_RESOURCE_CONFIG_RELOADED_TOTAL: &str = "nebula_resource_config_
 /// Counter: credential rotations applied to a resource pool.
 pub const NEBULA_RESOURCE_CREDENTIAL_ROTATED_TOTAL: &str =
     "nebula_resource_credential_rotated_total";
-/// Counter: circuit breaker transitioned to open state.
+/// Counter: a resource began to hold its calls back because its service did
+/// not answer the last ones (its recovery gate closed).
+///
+/// Less [`NEBULA_RESOURCE_CIRCUIT_BREAKER_CLOSED_TOTAL`], it says how many
+/// resources hold calls back now. No `resource_key` label.
 pub const NEBULA_RESOURCE_CIRCUIT_BREAKER_OPENED_TOTAL: &str =
     "nebula_resource_circuit_breaker_opened_total";
-/// Counter: circuit breaker transitioned to closed state (recovered).
+/// Counter: such a resource let its calls through again, since the service
+/// answered, or was replaced or removed while it held them back.
 pub const NEBULA_RESOURCE_CIRCUIT_BREAKER_CLOSED_TOTAL: &str =
     "nebula_resource_circuit_breaker_closed_total";
 /// Counter: per-resource credential refresh dispatch attempts.

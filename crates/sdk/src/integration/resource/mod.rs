@@ -89,6 +89,7 @@ pub use nebula_resource::{
     Bounded, BoundedMode, BoundedProvider, CheckCost, ClassifyError, ConfigFingerprint,
     ConfigFingerprintError, CredentialRefresh, CredentialSlot, CredentialUnavailableReason, Error,
     ErrorKind, HasCredentialSlots, LeaseClosing, PoolConfig, PoolProvider, Pooled, Provider,
-    Resident, ResidentConfig, ResidentProvider, Resource, ResourceConfig, ResourceContext,
-    SlotCell, TeardownCx, TeardownReason, TopologyTag, key_of, no_credential_slots,
+    RecoveryGateConfig, Resident, ResidentConfig, ResidentProvider, Resource, ResourceConfig,
+    ResourceContext, SlotCell, TeardownCx, TeardownReason, TopologyTag, key_of,
+    no_credential_slots,
 };

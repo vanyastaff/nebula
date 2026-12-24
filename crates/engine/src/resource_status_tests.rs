@@ -1,4 +1,4 @@
-use nebula_resource::state::ResourcePhase;
+use nebula_resource::{GateState, RecoveryGate, RecoveryGateConfig, state::ResourcePhase};
 use nebula_storage_port::dto::ResourceFailureReason;
 
 use super::*;
@@ -114,7 +114,8 @@ fn projection_matches_canonical_display_and_phase_predicates() {
         ResourcePhase::ShuttingDown,
         ResourcePhase::Failed,
     ] {
-        let status = project(phase, None);
+        let status = project(phase, None, Some(&GateState::Idle));
+        assert_eq!(status, project(phase, None, None), "a row without a gate");
         assert_eq!(
             status.phase.as_str(),
             phase.to_string(),
@@ -129,7 +130,7 @@ fn projection_matches_canonical_display_and_phase_predicates() {
         );
 
         assert_eq!(
-            project(phase, Some(needs_a_login())),
+            project(phase, Some(needs_a_login()), Some(&closed_gate())),
             RowStatus {
                 phase: ResourceStatusPhase::Failed,
                 healthy: false,
@@ -138,6 +139,37 @@ fn projection_matches_canonical_display_and_phase_predicates() {
             },
             "a row its credential keeps from serving is neither ready nor healthy ({phase:?})"
         );
+    }
+}
+
+fn closed_gate() -> GateState {
+    let gate = RecoveryGate::new(RecoveryGateConfig::default());
+    gate.try_begin()
+        .expect("an open gate")
+        .fail_transient("no route to db.internal");
+    gate.state()
+}
+
+/// A row whose service does not answer holds its calls back, though its
+/// lifecycle goes on. One that goes away says so instead.
+#[test]
+fn a_silent_service_makes_a_serving_row_fail() {
+    let trying = GateState::InProgress { attempt: 2 };
+    for gate in [closed_gate(), trying] {
+        for phase in [ResourcePhase::Ready, ResourcePhase::Reloading] {
+            let status = project(phase, None, Some(&gate));
+            assert_eq!(status.phase, ResourceStatusPhase::Failed);
+            assert!(!status.healthy && !status.accepting);
+            let failure = status.failure.expect("says why");
+            assert_eq!(failure.reason(), ResourceFailureReason::Temporary);
+            assert_eq!(failure.slot(), None);
+            assert!(failure.message().starts_with("the service did not answer"));
+            assert!(!failure.message().contains("db.internal"));
+        }
+        for phase in [ResourcePhase::Initializing, ResourcePhase::Draining] {
+            let status = project(phase, None, Some(&gate));
+            assert_eq!(status, project(phase, None, None));
+        }
     }
 }
 

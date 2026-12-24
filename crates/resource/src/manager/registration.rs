@@ -13,7 +13,7 @@ use crate::{
     error::Error,
     events::{ResourceEvent, RetirementOrigin},
     factory::{RegistrationBindings, ResourceConfigInput, ResourceConfigSource},
-    recovery::gate::RecoveryGate,
+    recovery::gate::{GateReports, RecoveryGate},
     reload::ReloadOutcome,
     resource::Provider,
     runtime::managed::ManagedResource,
@@ -309,14 +309,24 @@ impl Manager {
 
         let key = crate::key_of::<R>();
 
-        // Wire the manager's event bus into the optional recovery gate so its
-        // state transitions emit `ResourceEvent::RecoveryGateChanged`.
+        // The host's gate, if it shares one between rows of one backend,
+        // otherwise a gate of the row's own, as its author declared it.
+        let recovery_gate = recovery_gate.or_else(|| {
+            R::resilience()
+                .recovery_config()
+                .map(|config| Arc::new(RecoveryGate::new(config)))
+        });
+        // Wire the manager's event bus and counters into the recovery gate, so
+        // its state transitions emit `ResourceEvent::RecoveryGateChanged`.
         // Idempotent at the `RecoveryGate` end: a gate handed to a second
-        // manager (test composition, scoped registry) keeps its first sink
-        // and ignores this call. Cheap and lock-free — `OnceLock::set` is one
-        // CAS over a cloned `Arc`.
+        // manager (test composition, scoped registry) keeps its first ones and
+        // ignores this call.
         if let Some(gate) = recovery_gate.as_deref() {
-            gate.set_event_sink(Arc::clone(&self.event_bus), key.clone());
+            gate.report_to(GateReports {
+                bus: Arc::clone(&self.event_bus),
+                key: key.clone(),
+                metrics: self.metrics.clone(),
+            });
         }
 
         // The framework-owned idle store the acquire loop fences. Its capacity
@@ -1149,6 +1159,12 @@ impl Manager {
 
             // Atomically swap the config.
             managed.config.store(Arc::new(new_config));
+
+            // The new configuration may name another address, and nothing is
+            // known of that one.
+            if let Some(gate) = &managed.recovery_gate {
+                gate.reset();
+            }
 
             // Update the topology fingerprint so stale idle instances are
             // evicted on the next acquire / sweep (a no-op for topologies that

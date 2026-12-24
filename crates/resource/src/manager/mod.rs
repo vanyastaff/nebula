@@ -22,7 +22,7 @@
 //! # Submodule layout
 //!
 //! - `options` — `ManagerConfig`, `RegisterOptions`, `ShutdownConfig`, `DrainTimeoutPolicy`
-//! - `gate` — `GateAdmission` + `admit_through_gate` + `settle_gate_admission`
+//! - `gate` — how a caller gets past the row's `RecoveryGate`, and what a failed checkout tells it
 //! - `execute` — resilience pipeline + register-time pool config validation
 //! - `shutdown` — `graceful_shutdown` + drain helpers + `set_phase_all*`
 //!
@@ -199,7 +199,7 @@
 //!   ones still held by leases — and leaves the row with no current
 //!   generation. While suspended, `run_acquire` refuses with
 //!   `CredentialUnavailable` after the post-count re-check and before the
-//!   phase check and the recovery gate; `until_accepting` fails fast; the
+//!   phase check; `until_accepting` fails fast; the
 //!   hand-out check (I3) reports the captured generation's close cause;
 //!   nothing is built (`accepts_new_instances`) and idle entries are not
 //!   probed, but owners are kept. Every suspension advances the gate
@@ -234,7 +234,8 @@
 //!   acquire through `run_acquire` (including `acquire_any`), each create of
 //!   an explicit `warmup_pool`, each background create — reads every bound slot's
 //!   availability before it runs (`strict_admission`). The read runs after
-//!   the rate-limit wait and **outside every lock**: the row's gate ticket is
+//!   the waits for the recovery gate and the rate limit and **outside every
+//!   lock**: the row's gate ticket is
 //!   captured first, then all slots are read concurrently (one read per
 //!   credential lane, shared by the slots bound to it) through the
 //!   manager's join-next `CredentialReads` (a caller only takes a read issued
@@ -245,7 +246,7 @@
 //!   installed material reopens or readmits (I5/I6, with the ticket — a
 //!   suspension recorded after it supersedes the reopen), a slot read
 //!   blocked suspends the row (I5), and any refusal denies the acquire
-//!   before the suspension check, the phase check and the recovery gate. A
+//!   before the suspension check and the phase check. A
 //!   refusal that is not a denial at the current material (`Rebinding`,
 //!   `RefreshInFlight`, `CheckUnavailable`, `Absent`) changes no gate state.
 //!   Background creates only read and skip; every create reads just before
@@ -504,7 +505,7 @@ mod strict_profile_tests;
 #[cfg(all(test, feature = "rotation"))]
 mod strict_rebinding_tests;
 
-pub(crate) use acquire_link::AcquireLink;
+pub(crate) use acquire_link::{AcquireLink, Arrival};
 pub(crate) use admission_link::AdmissionLink;
 pub use credential_gate::{
     CredentialAdmissionProfile, CredentialGateTicket, CredentialObservedAt,
@@ -532,7 +533,9 @@ pub struct ResourceHealthSnapshot {
     pub key: ResourceKey,
     /// Current lifecycle phase.
     pub phase: crate::state::ResourcePhase,
-    /// Recovery gate state (if a gate is attached).
+    /// State of the row's recovery gate; `None` for a resource whose author
+    /// opted out of one. Any state but [`GateState::Idle`] means that the
+    /// service did not answer the last calls and new ones are held back.
     pub gate_state: Option<GateState>,
     /// Aggregate operation counters (present when a metrics registry is configured).
     pub metrics: Option<ResourceOpsSnapshot>,
