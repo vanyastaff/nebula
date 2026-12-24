@@ -3,6 +3,8 @@
 
 use std::env::VarError;
 
+use nebula_plugin_postgres::AddressPolicy as DatabaseAddressPolicy;
+
 pub use nebula_plugin_http::AddressPolicy;
 
 /// The setting for `http.api` resources.
@@ -22,14 +24,14 @@ pub struct ResourceAddresses {
     /// For `http.api`.
     pub http: AddressPolicy,
     /// For `postgres.database`.
-    pub postgres: AddressPolicy,
+    pub postgres: DatabaseAddressPolicy,
 }
 
 impl Default for ResourceAddresses {
     fn default() -> Self {
         Self {
             http: AddressPolicy::PublicOnly,
-            postgres: AddressPolicy::PublicOnly,
+            postgres: DatabaseAddressPolicy::PublicOnly,
         }
     }
 }
@@ -53,15 +55,19 @@ impl ResourceAddresses {
     pub fn read(
         variable: impl Fn(&'static str) -> Result<String, VarError>,
     ) -> Result<Self, InvalidPrivateNetwork> {
-        let policy = |name| match variable(name).as_deref().map(str::trim) {
-            Ok("allow") => Ok(AddressPolicy::Any),
-            Ok("deny") | Err(VarError::NotPresent) => Ok(AddressPolicy::PublicOnly),
+        let allowed = |name| match variable(name).as_deref().map(str::trim) {
+            Ok("allow") => Ok(true),
+            Ok("deny") | Err(VarError::NotPresent) => Ok(false),
             Ok(_) | Err(VarError::NotUnicode(_)) => Err(InvalidPrivateNetwork { variable: name }),
         };
-        Ok(Self {
-            http: policy(HTTP_PRIVATE_NETWORK_ENV)?,
-            postgres: policy(POSTGRES_PRIVATE_NETWORK_ENV)?,
-        })
+        let mut addresses = Self::default();
+        if allowed(HTTP_PRIVATE_NETWORK_ENV)? {
+            addresses.http = AddressPolicy::Any;
+        }
+        if allowed(POSTGRES_PRIVATE_NETWORK_ENV)? {
+            addresses.postgres = DatabaseAddressPolicy::Any;
+        }
+        Ok(addresses)
     }
 }
 
@@ -91,7 +97,7 @@ mod tests {
         assert_eq!(
             read(POSTGRES_PRIVATE_NETWORK_ENV, "allow"),
             Ok(ResourceAddresses {
-                postgres: AddressPolicy::Any,
+                postgres: DatabaseAddressPolicy::Any,
                 ..closed
             })
         );

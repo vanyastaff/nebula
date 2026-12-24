@@ -58,10 +58,10 @@ mod request;
 mod response;
 mod stream;
 
+pub use address::AddressPolicy;
 pub use auth::{Authorize, BearerMaterial, HttpApi};
 pub use config::{HttpConfig, HttpTransport};
 pub use exchange::send;
-pub use nebula_resource::AddressPolicy;
 pub use request::{AsWrite, Delete, Get, Head, Keyed, Method, Options, Patch, Post, Put, Request};
 pub use response::Response;
 pub use stream::{ResponseStream, open_stream, open_stream_until};

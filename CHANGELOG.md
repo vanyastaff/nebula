@@ -552,8 +552,8 @@ changes are expected between minor releases — call them out here.
     `NEBULA_HTTP_PRIVATE_NETWORK`.
 
 - `PoolProvider::pool_defaults`: a kind of resource sets the pool settings that a
-  row starts from. `nebula_resource::AddressPolicy` moved there from the SDK, which
-  re-exports it, and `resolve_host` looks a host up under the policy.
+  row starts from. `nebula_resource::resolve_host` looks a host up under an
+  `AddressPolicy`, for a resource that opens its own connections.
 
 - **A workflow can be edited while it runs.** Every save turned it off until
   somebody activated it again, so its schedule and its webhooks stood still while

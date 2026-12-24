@@ -2,11 +2,47 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use nebula_resource::{AddressError, AddressPolicy};
+use nebula_resource::AddressError;
 use reqwest::{
     Url,
     dns::{Addrs, Name, Resolve, Resolving},
 };
+
+/// Which addresses an [`HttpTransport`](super::HttpTransport) may connect to
+/// ([`HttpTransport::with_address_policy`](super::HttpTransport::with_address_policy)).
+///
+/// The base URL of a stored resource is written by a workspace user, and the
+/// request leaves from the machine that runs the workflow. That machine
+/// reaches services the user does not: a database on `10.0.0.5`, the metadata
+/// endpoint of its cloud on `169.254.169.254`. A deployment that does not
+/// trust its users with those takes [`PublicOnly`](Self::PublicOnly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum AddressPolicy {
+    /// Every address: for a base URL the deployment's own operator writes.
+    #[default]
+    Any,
+    /// Globally routable addresses only: no loopback, private, link-local,
+    /// shared, documentation, multicast or reserved address, and no IPv6
+    /// address that stands for an IPv4 one.
+    ///
+    /// A host name is checked on every address it resolves to, at each
+    /// connection, and the connection uses those same addresses. So a name
+    /// that is pointed elsewhere later gains nothing.
+    PublicOnly,
+}
+
+impl AddressPolicy {
+    /// Whether a transport under this policy may connect to `address`.
+    #[must_use]
+    pub fn allows(self, address: IpAddr) -> bool {
+        let policy = match self {
+            Self::Any => nebula_resource::AddressPolicy::Any,
+            Self::PublicOnly => nebula_resource::AddressPolicy::PublicOnly,
+        };
+        policy.allows(address)
+    }
+}
 
 /// The address `url` names literally, if its host is one. The client connects
 /// to such a host without asking a resolver.
@@ -32,8 +68,11 @@ pub(super) struct PublicResolver;
 impl Resolve for PublicResolver {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
-            let addresses =
-                nebula_resource::resolve_host(name.as_str(), AddressPolicy::PublicOnly).await?;
+            let addresses = nebula_resource::resolve_host(
+                name.as_str(),
+                nebula_resource::AddressPolicy::PublicOnly,
+            )
+            .await?;
             let addresses = addresses.into_iter().map(|ip| SocketAddr::new(ip, 0));
             Ok(Box::new(addresses) as Addrs)
         })
@@ -45,6 +84,25 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case::private("10.0.0.5", false)]
+    #[case::loopback("127.0.0.1", false)]
+    #[case::cloud_metadata("169.254.169.254", false)]
+    #[case::shared("100.64.0.1", false)]
+    #[case::v6_loopback("::1", false)]
+    #[case::v6_unique_local("fd00:ec2::254", false)]
+    #[case::mapped("::ffff:10.0.0.5", false)]
+    #[case::public("1.1.1.1", true)]
+    #[case::v6_public("2606:4700:4700::1111", true)]
+    fn public_only_refuses_the_deployments_own_network(
+        #[case] address: &str,
+        #[case] public: bool,
+    ) {
+        let address = address.parse().expect("an address");
+        assert_eq!(AddressPolicy::PublicOnly.allows(address), public);
+        assert!(AddressPolicy::Any.allows(address));
+    }
 
     #[rstest]
     #[case::name("https://api.example.com", None)]
