@@ -149,6 +149,32 @@ fn unsupported_tagging(key: &FieldKey) -> ValidationReport {
         .into()
 }
 
+/// The field as a change to a stored value: an optional mode whose variant `set`
+/// carries the value and `clear` nothing, which is what
+/// [`Patch`](crate::Patch) reads.
+///
+/// # Errors
+///
+/// Returns `schema.condition.rebase` when a moved condition no longer fits the
+/// rule text budget.
+#[tracing::instrument(name = "schema.embed.patch", level = "trace", skip_all, fields(key = %value.key()))]
+pub fn patch_field(mut value: Property) -> Result<Property, ValidationReport> {
+    let key = value.key().clone();
+    let set = FieldKey::new("set")?;
+    let mut mode = Property::mode(key.clone()).placeholder("Keep as is");
+    // Its own conditions name neighbours in the record and stay where they are.
+    value.hand_place_to(&mut mode, set.clone(), "New value");
+    Relocation {
+        from: Location::member(&key),
+        to: Location::payload(&key, &set),
+    }
+    .apply(vec![&mut value])?;
+    Ok(mode
+        .variant(set.as_str(), "Set", value)
+        .variant_empty("clear", "Clear")
+        .into())
+}
+
 /// The text input of a member whose type is a text with rules of its own, such
 /// as a date.
 ///

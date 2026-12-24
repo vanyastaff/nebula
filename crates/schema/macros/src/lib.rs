@@ -90,6 +90,12 @@ pub fn field_key(input: TokenStream) -> TokenStream {
 ///   `eq(field(mode), "custom")`, `set(field(address))` or `condition(name)`.
 /// - A field whose type derives `EnumSelect` is a select, and a `Vec` of that type
 ///   is a select with several answers; neither needs an attribute.
+/// - A `Patch<T>` field is a change to a stored value: an optional choice between
+///   a new value and none. The attribute describes the new value as it does for a
+///   `T`; `label`, `description`, `group`, `hidden`, `required` and the conditions
+///   describe the choice. A condition or an ordering rule over such a field reads
+///   the new value, and `set`, `empty` and the counting rules ask if there is a
+///   change.
 /// - `#[schema(...)]` — struct-level options: `reserved("a", "b")` → keys that may not be used by any field (reusing a removed field's key would
 ///   misread older documents), rejected at expansion if a field's resolved key or
 ///   a `#[serde(alias = ..)]` collides.

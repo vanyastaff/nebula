@@ -21,12 +21,38 @@ pub(crate) fn relation_kind(name: &syn::Ident) -> Option<syn::Ident> {
     Some(syn::Ident::new(kind, proc_macro2::Span::call_site()))
 }
 
+/// Whether the predicate or relation of this name asks only if there is a value.
+fn asks_presence(name: &str) -> bool {
+    matches!(
+        name,
+        "set" | "empty" | "at_least_one" | "exactly_one" | "at_most_one"
+    )
+}
+
+/// An inbound field of the record.
+struct Inbound {
+    key: String,
+    is_patch: bool,
+}
+
+impl Inbound {
+    /// JSON Pointer to what `reader` reads: the new value of a `Patch`, or the
+    /// field itself where the reader only asks if there is a change.
+    fn pointer(&self, reader: &str) -> String {
+        if self.is_patch && !asks_presence(reader) {
+            format!("/{}/value", self.key)
+        } else {
+            format!("/{}", self.key)
+        }
+    }
+}
+
 /// Names a field-level condition can refer to: the record's own inbound fields
 /// and its named conditions.
 #[derive(Default)]
 pub(crate) struct FieldConditionScope<'a> {
     definitions: BTreeMap<String, &'a Expr>,
-    keys: BTreeMap<String, String>,
+    fields: BTreeMap<String, Inbound>,
 }
 
 impl<'a> FieldConditionScope<'a> {
@@ -37,22 +63,25 @@ impl<'a> FieldConditionScope<'a> {
                 .iter()
                 .map(|(name, expression)| (name.unraw().to_string(), expression))
                 .collect(),
-            keys: BTreeMap::new(),
+            fields: BTreeMap::new(),
         }
     }
 
-    pub(crate) fn declare(&mut self, field: &syn::Ident, key: &str) {
-        self.keys.insert(field.unraw().to_string(), key.to_owned());
+    pub(crate) fn declare(&mut self, field: &syn::Ident, key: &str, is_patch: bool) {
+        let key = key.to_owned();
+        self.fields
+            .insert(field.unraw().to_string(), Inbound { key, is_patch });
     }
 
     /// The wire key of the record's own field `name`.
     pub(crate) fn key(&self, name: &syn::Ident) -> syn::Result<&str> {
-        self.keys
-            .get(&name.unraw().to_string())
-            .map(String::as_str)
-            .ok_or_else(|| {
-                syn::Error::new_spanned(name, "the record has no inbound field with this name")
-            })
+        self.inbound(name).map(|field| field.key.as_str())
+    }
+
+    fn inbound(&self, name: &syn::Ident) -> syn::Result<&Inbound> {
+        self.fields.get(&name.unraw().to_string()).ok_or_else(|| {
+            syn::Error::new_spanned(name, "the record has no inbound field with this name")
+        })
     }
 
     /// Check the named conditions that no field uses, so that a mistake in one
@@ -71,7 +100,7 @@ impl<'a> FieldConditionScope<'a> {
     pub(crate) fn lower(&self, expression: &Expr) -> syn::Result<TokenStream> {
         Expansion {
             definitions: &self.definitions,
-            keys: &self.keys,
+            fields: &self.fields,
             active: BTreeSet::new(),
             nodes: 0,
         }
@@ -102,14 +131,15 @@ impl<'a> FieldConditionScope<'a> {
             } => {
                 let kind = relation_kind(name)
                     .ok_or_else(|| syn::Error::new_spanned(name, "unknown relation"))?;
-                let keys = fields
+                let reader = name.to_string();
+                let paths = fields
                     .iter()
-                    .map(|field| self.key(field))
+                    .map(|field| Ok(data_path(&self.inbound(field)?.pointer(&reader))))
                     .collect::<syn::Result<Vec<_>>>()?;
                 let relation = quote! {
                     #validator::Relation::new(
                         #validator::RelationKind::#kind,
-                        [#(#validator::foundation::FieldPath::single(#keys)),*],
+                        [#(#paths),*],
                     )#invalid
                 };
                 (
@@ -127,7 +157,7 @@ impl<'a> FieldConditionScope<'a> {
 
 struct Expansion<'a> {
     definitions: &'a BTreeMap<String, &'a Expr>,
-    keys: &'a BTreeMap<String, String>,
+    fields: &'a BTreeMap<String, Inbound>,
     active: BTreeSet<String>,
     nodes: usize,
 }
@@ -184,9 +214,7 @@ impl Expansion<'_> {
                 quote!(#schema::__private::validator::Rule::not(#child))
             },
             _ => {
-                let pointer = self.reference(argument(call, 0)?)?;
-                let path = quote!(#schema::__private::validator::foundation::FieldPath::from_pointer(#pointer)
-                    .map_err(|_| #schema::ValidationError::builder("schema.condition.invalid_pointer").build())?);
+                let path = data_path(&self.reference(argument(call, 0)?, &name)?);
                 let variant = match name.as_str() {
                     "eq" => "Eq",
                     "ne" => "Ne",
@@ -240,7 +268,8 @@ impl Expansion<'_> {
         )
     }
 
-    fn reference(&self, expression: &Expr) -> syn::Result<String> {
+    /// JSON Pointer to what the predicate `reader` reads at `expression`.
+    fn reference(&self, expression: &Expr, reader: &str) -> syn::Result<String> {
         let (name, call) = invocation(expression)?;
         match (name.as_str(), argument(call, 0)?) {
             ("field", Expr::Path(path)) => {
@@ -252,9 +281,9 @@ impl Expansion<'_> {
                     })?
                     .unraw()
                     .to_string();
-                self.keys
+                self.fields
                     .get(&name)
-                    .map(|key| format!("/{key}"))
+                    .map(|field| field.pointer(reader))
                     .ok_or_else(|| {
                         syn::Error::new_spanned(
                             path,
@@ -271,6 +300,15 @@ impl Expansion<'_> {
                 "expected checked field reference",
             )),
         }
+    }
+}
+
+/// The path at a pointer that the macro has made itself.
+fn data_path(pointer: &str) -> TokenStream {
+    let schema = crate::crate_path();
+    quote! {
+        #schema::__private::validator::foundation::FieldPath::from_pointer(#pointer)
+            .map_err(|_| #schema::ValidationError::builder("schema.condition.invalid_pointer").build())?
     }
 }
 

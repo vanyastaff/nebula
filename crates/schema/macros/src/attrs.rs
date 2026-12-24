@@ -1632,11 +1632,11 @@ impl SerdeAttrs {
                         out.default = Some(SerdeDefault::Provider(provider));
                     },
                     Meta::NameValue(nv) if nv.path.is_ident("skip_serializing_if") => {
-                        if !is_option_is_none(&expr_str(&nv.value, "skip_serializing_if")?) {
+                        if !asks_for_absence(&expr_str(&nv.value, "skip_serializing_if")?) {
                             out.refuse(
                                 nv,
-                                "skip_serializing_if takes only Option::is_none here: with another \
-                                 function a required field can be missing from the output",
+                                "skip_serializing_if takes only Option::is_none or Patch::is_keep here: \
+                                 with another function a required field can be missing from the output",
                             );
                         }
                     },
@@ -1667,12 +1667,16 @@ impl SerdeAttrs {
     }
 }
 
-/// Whether the path names `Option::is_none`, in short or in full.
-fn is_option_is_none(path: &str) -> bool {
+/// Whether the path names `Option::is_none` or `Patch::is_keep`, in short or in
+/// full.
+fn asks_for_absence(path: &str) -> bool {
+    let path = path.replace(' ', "");
+    let path = path.trim_start_matches("::");
     matches!(
-        path.replace(' ', "").trim_start_matches("::"),
+        path,
         "Option::is_none" | "std::option::Option::is_none" | "core::option::Option::is_none"
-    )
+    ) || path == "Patch::is_keep"
+        || path.ends_with("::Patch::is_keep")
 }
 
 /// Extract a string literal from a `name = "value"` serde meta.

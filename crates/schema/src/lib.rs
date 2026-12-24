@@ -276,6 +276,7 @@ pub mod loader;
 pub mod mode;
 /// Select-option models.
 pub mod option;
+mod patch;
 /// Typed references to schema declarations.
 pub mod path;
 /// Common imports for schema-definition code.
@@ -379,6 +380,7 @@ pub use nebula_schema_macros::{EnumSelect, Schema, field_key};
 /// [`Rule`] / [`Predicate`] without importing `nebula-validator` directly.
 pub use nebula_validator::{DeferredReason, Predicate, Rule, TextFormat};
 pub use option::SelectOption;
+pub use patch::Patch;
 pub use path::{FieldPath, PathSegment};
 pub use schema::{Schema, SchemaBuilder};
 pub use secret::{
@@ -421,7 +423,7 @@ pub mod __private {
     //! unrenamed `serde_json` dependency of its own.
     pub use crate::embed::{
         embedded_record, embedded_text, embedded_union, list_item_record, list_item_union,
-        union_payload,
+        patch_field, union_payload,
     };
     pub use crate::has_schema::choice_schema;
     pub use crate::key::LiteralFieldKey;

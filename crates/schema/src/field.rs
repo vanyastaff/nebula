@@ -1633,6 +1633,28 @@ impl Property {
         )
     }
 
+    /// Let `frame` stand in the record in place of this property, which becomes the
+    /// required value `key` inside it, labelled `label`.
+    pub(crate) fn hand_place_to(&mut self, frame: &mut ModeField, key: FieldKey, label: &str) {
+        with_known_field!(
+            self,
+            |f| {
+                frame.label = f.label.replace(label.to_owned());
+                frame.description = f.description.take();
+                frame.group = f.group.take();
+                frame.read_aliases = std::mem::take(&mut f.read_aliases);
+                frame.emit_as = f.emit_as.take();
+                frame.visible = std::mem::take(&mut f.visible);
+                frame.required = std::mem::replace(&mut f.required, RequiredMode::Always);
+                if f.expression == ExpressionMode::Forbidden {
+                    frame.expression = ExpressionMode::Forbidden;
+                }
+                f.key = key;
+            },
+            ()
+        );
+    }
+
     /// The loader that offers the property's options or fields.
     pub(crate) fn loader_key(&self) -> Option<&str> {
         match self {

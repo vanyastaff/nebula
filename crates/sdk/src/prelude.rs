@@ -170,7 +170,7 @@ pub use nebula_schema::{
     AuthoredValue, BooleanField, CodeField, DynamicField, EnumSelect, Expression, ExpressionMode,
     FieldKey, FieldPath, FieldSource, File, FileField, HasSchema, HasSelectOptions, InputHint,
     JsonField, ListField, LoaderContext, LoaderRegistry, LoaderResult, ModeField, NoticeField,
-    NumberField, ObjectField, OptionSource, Predicate, ProgramSyntax, Property, RecordShape,
+    NumberField, ObjectField, OptionSource, Patch, Predicate, ProgramSyntax, Property, RecordShape,
     RequiredMode, RootShape, Rule, ScalarKind, ScalarSchema, ScalarValue, SchemaBuilder,
     SchemaKind, SecretField, SelectField, SelectOption, SerdeTagging, Severity, SourceField,
     StringField, TextFormat, Transformer, UnionShape, UnknownField, ValidSchema, ValidationError,

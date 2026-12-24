@@ -1,4 +1,4 @@
-error: `visible_when(..)` and `required_when(..)` require an `Option<T>` field: the value is absent while the condition does not hold
+error: `visible_when(..)` and `required_when(..)` require an `Option<T>` or `Patch<T>` field: the value is absent while the condition does not hold
  --> tests/compile_fail/derive_visible_when_required.rs:7:5
   |
 7 |     body: String,

@@ -1,0 +1,53 @@
+error: a `Patch<T>` that is left out keeps the old value, so it needs no `Option` around it
+ --> tests/compile_fail/derive_patch_misuse.rs:8:12
+  |
+8 |     title: Option<Patch<String>>,
+  |            ^^^^^^^^^^^^^^^^^^^^^
+
+error: `Patch<T>` clears a value by itself; name the type of the value: `Patch<String>`, not `Patch<Option<String>>`
+  --> tests/compile_fail/derive_patch_misuse.rs:13:12
+   |
+13 |     title: Patch<Option<String>>,
+   |            ^^^^^^^^^^^^^^^^^^^^^
+
+error: an item of a list has no old value to keep; replace the whole list with `Patch<Vec<T>>`
+  --> tests/compile_fail/derive_patch_misuse.rs:18:11
+   |
+18 |     tags: Vec<Patch<String>>,
+   |           ^^^^^^^^^^^^^^^^^^
+
+error: a schema describes a record, an enum or one value, so a newtype over Option, Patch or Vec has none; put the member into a struct with named fields
+  --> tests/compile_fail/derive_patch_misuse.rs:22:14
+   |
+22 | struct Whole(Patch<String>);
+   |              ^^^^^^^^^^^^^
+
+error: a `Patch<T>` that is left out keeps the old value, so it takes no serde default
+  --> tests/compile_fail/derive_patch_misuse.rs:26:13
+   |
+26 |     #[serde(default)]
+   |             ^^^^^^^
+
+error: null default requires an Option<T> field
+  --> tests/compile_fail/derive_patch_misuse.rs:33:5
+   |
+33 |     title: Patch<String>,
+   |     ^^^^^
+
+error[E0308]: mismatched types
+  --> tests/compile_fail/derive_patch_misuse.rs:42:12
+   |
+42 |     title: other::Patch<String>,
+   |            ^^^^^ expected `Patch<String>`, found `other::Patch<std::string::String>`
+   |
+   = note: `other::Patch<std::string::String>` and `Patch<String>` have similar names, but are actually distinct types
+note: `other::Patch<std::string::String>` is defined in the current crate
+  --> tests/compile_fail/derive_patch_misuse.rs:37:5
+   |
+37 |     pub struct Patch<T>(pub T);
+   |     ^^^^^^^^^^^^^^^^^^^
+note: `Patch<String>` is defined in crate `nebula_schema`
+  --> src/patch.rs
+   |
+   | pub enum Patch<T> {
+   | ^^^^^^^^^^^^^^^^^
