@@ -20,6 +20,7 @@ use nebula_credential::{
     resolve::{InteractionRequest, ResolveResult, StaticResolveResult, UserInput},
     scheme::SecretToken,
 };
+use nebula_schema::Schema;
 use nebula_storage::credential::EnvKeyProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -84,10 +85,70 @@ impl InteractiveCredential {
     }
 }
 
+/// What a person fills in before they log in.
+#[derive(Schema, Deserialize)]
+#[expect(dead_code, reason = "the login only shows the form")]
+struct LoginForm {
+    account: String,
+    #[property(input(secret))]
+    client_secret: Option<SecretString>,
+}
+
+/// A login that takes two steps after the form.
+struct TwoStepLogin;
+
+#[nebula_credential::credential(key = "two_step_login", name = "Two Steps")]
+impl TwoStepLogin {
+    type Config = LoginForm;
+    type Scheme = SecretToken;
+    type State = SecretToken;
+    type Pending = AuthorizationPending;
+    fn project(state: &SecretToken) -> SecretToken {
+        state.clone()
+    }
+    async fn resolve(
+        _properties: &LoginForm,
+        _ctx: &CredentialContext,
+    ) -> Result<StaticResolveResult<SecretToken>, CredentialError> {
+        Err(CredentialError::InteractiveRequired)
+    }
+    async fn begin(
+        _properties: &LoginForm,
+        _ctx: &CredentialContext,
+    ) -> Result<ResolveResult<SecretToken, AuthorizationPending>, CredentialError> {
+        Ok(next_step("first"))
+    }
+    async fn continue_resolve(
+        pending: &AuthorizationPending,
+        _input: &UserInput,
+        _ctx: &CredentialContext,
+    ) -> Result<ResolveResult<SecretToken, AuthorizationPending>, CredentialError> {
+        Ok(match pending.secret.as_str() {
+            "first" => next_step("second"),
+            _ => ResolveResult::Complete {
+                state: SecretToken::new(SecretString::new("token")),
+                account: None,
+            },
+        })
+    }
+}
+
+fn next_step(step: &str) -> ResolveResult<SecretToken, AuthorizationPending> {
+    ResolveResult::Pending {
+        state: AuthorizationPending {
+            secret: step.to_owned(),
+        },
+        interaction: InteractionRequest::Redirect {
+            url: "https://provider.example/authorize".to_owned(),
+        },
+    }
+}
+
 async fn router() -> Router {
     let (state, _) = create_state_with_queue().await;
     let mut registry = CredentialRegistry::new();
     registry.register(&InteractiveCredential).expect("register");
+    registry.register(&TwoStepLogin).expect("register");
     let key = Arc::new(
         EnvKeyProvider::from_base64("QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=").expect("key"),
     );
@@ -178,6 +239,65 @@ async fn reauthorization_keeps_existing_id_and_does_not_create_another_row() {
         complete(&router, &pending).await.0,
         StatusCode::UNAUTHORIZED
     );
+}
+
+/// What a login turns into does not tell what was filled in. The form of the
+/// next login shows it all the same, without the secret.
+#[tokio::test]
+async fn a_login_leaves_what_its_form_needs_the_next_time() {
+    let router = router().await;
+    let log_in = async |path: &str, mut body: Value, data: Value| {
+        body["data"] = data;
+        let (_, mut answer) = send(&router, "POST", path, body).await;
+        for _ in ["first", "second"] {
+            assert_eq!(answer["status"], "pending", "{answer}");
+            let step = json!({
+                "credential_key": "two_step_login",
+                "pending_token": answer["pending_token"],
+                "user_input": "Poll",
+            });
+            (_, answer) = send(&router, "POST", "/credentials/resolve/continue", step).await;
+        }
+        assert_eq!(answer["status"], "complete", "{answer}");
+        answer["credential_id"].as_str().expect("id").to_owned()
+    };
+    let form = async |id: &str| {
+        let path = ws_path(&format!("/credentials/{id}/data"));
+        let request = auth_get_csrf(&path, auth_token());
+        let response = router.clone().oneshot(request).await.expect("answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_string(response).await;
+        assert!(!body.contains("secret-canary"), "{body}");
+        serde_json::from_str::<Value>(&body).expect("JSON")
+    };
+
+    let id = log_in(
+        "/credentials/resolve",
+        json!({"credential_key": "two_step_login"}),
+        json!({"account": "ada", "client_secret": "secret-canary"}),
+    )
+    .await;
+    let first = form(&id).await;
+    assert_eq!(first["data"], json!({"account": "ada"}));
+    assert_eq!(
+        first["withheld"],
+        json!([{"path": "/client_secret", "reason": "secret"}])
+    );
+
+    let again = log_in(
+        &format!("/credentials/{id}/reauthorize"),
+        json!({}),
+        json!({"account": "grace"}),
+    )
+    .await;
+    assert_eq!(again, id);
+    let second = form(&id).await;
+    assert_eq!(second["data"], json!({"account": "grace"}));
+    assert_eq!(second["withheld"], json!([]));
+
+    // The type takes any JSON, so nothing tells a secret from the rest.
+    let untyped = create(&router, "Untyped").await;
+    assert_eq!(form(&untyped).await["data"], Value::Null);
 }
 
 #[tokio::test]

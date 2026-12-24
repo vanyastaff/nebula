@@ -229,10 +229,11 @@ pub use service::{
     Acquisition, AuthorizationDecision, CredentialActor, CredentialAuthorizationError,
     CredentialCommand, CredentialCommandResult, CredentialController, CredentialControllerError,
     CredentialDisplayPatch, CredentialHead, CredentialHosts, CredentialObserver,
-    CredentialOperation, CredentialService, CredentialServiceError, CredentialTenantAuthority,
-    CredentialTypeInfo, CredentialValidationIssue, CredentialValidationReport, EventMetricObserver,
-    ManagementRefreshReport, NoopObserver, TenantFingerprint, TypeCapabilities,
-    ValidatedCredentialBinding, ValidatedCredentialBindingError,
+    CredentialOperation, CredentialProperties, CredentialService, CredentialServiceError,
+    CredentialTenantAuthority, CredentialTypeInfo, CredentialValidationIssue,
+    CredentialValidationReport, EventMetricObserver, ManagementRefreshReport, NoopObserver,
+    TenantFingerprint, TypeCapabilities, ValidatedCredentialBinding,
+    ValidatedCredentialBindingError,
 };
 
 // Execution consumers receive projected guards here and report refused ones.

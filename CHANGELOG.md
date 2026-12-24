@@ -645,6 +645,12 @@ changes are expected between minor releases — call them out here.
   `.../resource-types/{key}/options`. A load may take 10 seconds, and a workspace
   runs at most 8 at once. An action, resource or credential whose form names a
   source that is not available to it fails admission.
+- **The form of a stored credential can be filled in.** An update takes the whole
+  `data`, but nothing told what was in it. `GET .../credentials/{cred}/data` returns
+  it without the secrets and names their places, which have to be entered again. It
+  is kept in the encrypted payload from the next save on: until then `data` is
+  `null`. An older server reads such a credential and drops the settings when it
+  renews it.
 - **A refused credential or resource names its fields.** Both answers said only
   that the data as a whole was wrong. `errors` now has a pointer for each refused
   field, such as `/data/api_key` or `/config/retry/delay_ms`, with the code of the

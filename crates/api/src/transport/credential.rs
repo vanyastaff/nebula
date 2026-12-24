@@ -48,14 +48,15 @@ use crate::{
     domain::catalog::dto::ComponentFormResponse,
     domain::credential::dto::{
         ContinueResolveRequest, ContinueResolveResponse, CreateCredentialRequest,
-        CredentialCapabilities, CredentialHostsResponse, CredentialResponse, CredentialSummary,
-        CredentialTestFailureCodeV1, CredentialTypeInfo, ListCredentialTypesResponse,
-        ListCredentialsQuery, ListCredentialsResponse, ReauthorizeCredentialRequest,
-        ReauthorizeCredentialResponse, ReconcileCredentialRequest, ReconcileCredentialResponse,
-        RefreshCredentialResponse, ResolveCredentialRequest, ResolveCredentialResponse,
-        RevokeCredentialResponse, SetCredentialHostsRequest, TestCredentialResponse,
-        UpdateCredentialRequest,
+        CredentialCapabilities, CredentialDataResponse, CredentialHostsResponse,
+        CredentialResponse, CredentialSummary, CredentialTestFailureCodeV1, CredentialTypeInfo,
+        ListCredentialTypesResponse, ListCredentialsQuery, ListCredentialsResponse,
+        ReauthorizeCredentialRequest, ReauthorizeCredentialResponse, ReconcileCredentialRequest,
+        ReconcileCredentialResponse, RefreshCredentialResponse, ResolveCredentialRequest,
+        ResolveCredentialResponse, RevokeCredentialResponse, SetCredentialHostsRequest,
+        TestCredentialResponse, UpdateCredentialRequest,
     },
+    domain::resource::dto::withheld_values,
     error::{ApiError, ApiResult},
     middleware::auth::AuthenticatedPrincipal,
     ports::credential_command::{
@@ -670,6 +671,32 @@ pub async fn revoke_credential(
         revoked: true,
         message: "credential revoked at the provider and tombstoned".to_owned(),
     })
+}
+
+// ── Properties ──────────────────────────────────────────────────────────────
+
+/// The properties a credential was made from, without its secrets.
+#[tracing::instrument(skip_all, fields(cred.id = %cred))]
+pub async fn get_credential_data(
+    state: &AppState,
+    principal: &AuthenticatedPrincipal,
+    scope: &Scope,
+    cred: &str,
+) -> ApiResult<CredentialDataResponse> {
+    let command = CredentialGatewayCommand::GetProperties {
+        credential_id: cred.to_owned(),
+    };
+    match execute_gateway_command(state, principal, scope, command, cred).await? {
+        CredentialGatewayResult::Properties(properties) => Ok(CredentialDataResponse {
+            credential_key: properties.credential_key,
+            data: properties.data,
+            withheld: withheld_values(properties.withheld),
+            version: properties.version,
+        }),
+        _ => Err(ApiError::Internal(
+            "credential gateway returned another result than properties".to_owned(),
+        )),
+    }
 }
 
 // ── Hosts ───────────────────────────────────────────────────────────────────

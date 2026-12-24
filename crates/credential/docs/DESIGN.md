@@ -248,6 +248,15 @@ it learns of new material. Four rules keep it there:
 - The payload of a limited credential carries a changed schema fingerprint, so a build from before the
   list refuses the row. It would have ignored the list and sent the secret anywhere.
 
+The open part of the submitted properties lies there too, since a name or an address of a system says
+enough about it to be encrypted. It follows the first rule and has no mark: no use of a credential
+depends on it. A build from before it reads the row, and its next refresh drops the properties. For the
+same reason a row whose properties cannot be read is no refused row, and properties that would push the
+payload over the size a reader accepts are left out.
+
+An interactive acquisition carries them from the form to the end of the login in its encrypted pending
+state.
+
 ## Validation boundary
 
 Runtime registration admits the schema-free `Credential::metadata()` value with the

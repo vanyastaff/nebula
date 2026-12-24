@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::service::acquisition_intent::{
-    AcquisitionExpectation, AcquisitionIntent, AcquisitionPending,
+    AcquisitionExpectation, AcquisitionIntent, AcquisitionPending, StartedAcquisition,
 };
 use crate::{
     AccountName, Credential, CredentialContext, Interactive, PendingToken,
@@ -130,21 +130,21 @@ where
     C: Interactive,
     S: PendingStateStore,
 {
-    execute_begin_with_intent::<C, S>(
+    execute_begin_as::<C, S>(
         properties,
         ctx,
         pending_store,
-        AcquisitionIntent::create_for_key(C::KEY),
+        AcquisitionIntent::create_for_key(C::KEY).into(),
     )
     .await
 }
 
 #[tracing::instrument(name = "credential.execute.begin", skip_all, fields(credential_key = C::KEY))]
-pub(crate) async fn execute_begin_with_intent<C, S>(
+pub(crate) async fn execute_begin_as<C, S>(
     properties: &C::Config,
     ctx: &CredentialContext,
     pending_store: &S,
-    intent: AcquisitionIntent,
+    started: StartedAcquisition,
 ) -> Result<ResolveResponse<C::State>, ExecutorError>
 where
     C: Interactive,
@@ -166,7 +166,7 @@ where
                     C::KEY,
                     ctx.owner_id(),
                     session_id,
-                    AcquisitionPending::new(intent, state),
+                    AcquisitionPending::new(started, state),
                 )
                 .await
                 .map_err(ExecutorError::PostProviderPendingFinalization)?;
@@ -273,7 +273,7 @@ where
             Ok(ResolveResponse::Complete { state, account })
         },
         ResolveResult::Pending { state, interaction } => {
-            let intent = pending.intent_for_next(&expected_intent).ok_or_else(|| {
+            let started = pending.started_for_next(&expected_intent).ok_or_else(|| {
                 ExecutorError::PostProviderPendingFinalization(
                     PendingStoreError::ValidationFailed {
                         reason: "legacy pending state cannot represent reauthorization".to_owned(),
@@ -285,7 +285,7 @@ where
                     C::KEY,
                     ctx.owner_id(),
                     session_id,
-                    AcquisitionPending::new(intent, state),
+                    AcquisitionPending::new(started, state),
                 )
                 .await
                 .map_err(ExecutorError::PostProviderPendingFinalization)?;

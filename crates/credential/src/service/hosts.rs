@@ -10,7 +10,7 @@ use nebula_core::CredentialKey;
 use super::error::CredentialServiceError;
 use super::facade::CredentialService;
 use super::ops::StoredState;
-use crate::state_envelope::allowed_hosts;
+use crate::state_envelope::Extras;
 use crate::{
     AllowedHosts, CredentialMaterial, CredentialMaterialTransition, CredentialReplacement,
     StoredLiveCredential, TenantScope,
@@ -44,12 +44,12 @@ fn widens(now: Option<&AllowedHosts>, next: Option<&AllowedHosts>) -> bool {
 }
 
 impl CredentialService {
-    /// The list of a loaded row. A row whose list cannot be read is refused, so
-    /// that no write drops it.
-    pub(crate) fn stored_hosts(
+    /// What a loaded row says beside the state. A row whose list of hosts cannot
+    /// be read is refused, so that no write drops it.
+    pub(crate) fn stored_extras(
         stored: &StoredLiveCredential,
-    ) -> Result<Option<AllowedHosts>, CredentialServiceError> {
-        allowed_hosts(stored.data()).map_err(CredentialServiceError::StateEnvelopeRefused)
+    ) -> Result<Extras, CredentialServiceError> {
+        Extras::read(stored.data()).map_err(CredentialServiceError::StateEnvelopeRefused)
     }
 
     /// The hosts the credential may be sent to.
@@ -60,7 +60,7 @@ impl CredentialService {
     ) -> Result<CredentialHosts, CredentialServiceError> {
         let stored = self.load_owned(scope, id).await?;
         Ok(CredentialHosts {
-            hosts: Self::stored_hosts(&stored)?,
+            hosts: Self::stored_extras(&stored)?.hosts,
             version: stored.version().get() as u64,
         })
     }
@@ -92,7 +92,10 @@ impl CredentialService {
         self.ensure_operation_open(&selector).await?;
         let expected = Self::fence_version(id, &existing, expected_version)?;
 
-        let now = Self::stored_hosts(&existing)?;
+        let Extras {
+            hosts: now,
+            properties,
+        } = Self::stored_extras(&existing)?;
         if change == HostsChange::Narrow && widens(now.as_ref(), hosts.as_ref()) {
             return Err(CredentialServiceError::HostsWidened);
         }
@@ -103,6 +106,7 @@ impl CredentialService {
             });
         }
 
+        let extras = Extras { hosts, properties };
         let registered = self.registered(existing.credential_key())?;
         let state = (registered.operations.rewrap)(StoredState::from(&existing))?;
         let replacement = CredentialReplacement::new(
@@ -112,7 +116,7 @@ impl CredentialService {
             existing.metadata().clone(),
             CredentialMaterialTransition::Rewrite {
                 material: CredentialMaterial::new(
-                    state.limited_to(hosts.as_ref()).into(),
+                    state.payload(&extras).into(),
                     existing.state_kind().to_owned(),
                     existing.state_version(),
                     existing.expires_at(),
@@ -125,6 +129,7 @@ impl CredentialService {
             .await
             .map_err(|error| Self::map_store_err_for(id, error))?;
 
+        let hosts = extras.hosts;
         let key: &CredentialKey = registered.definition.base().key();
         self.observer
             .on_material_replaced(scope, &existing.credential_id(), key);

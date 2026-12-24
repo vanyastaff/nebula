@@ -16,10 +16,7 @@ use nebula_storage_port::{
     CredentialReplacementFence, CredentialSelector, StoredCredential, StoredLiveCredential,
 };
 
-use crate::{
-    AllowedHosts,
-    state_envelope::{allowed_hosts, same_state},
-};
+use crate::state_envelope::{Extras, same_state};
 
 /// How many races one write-back absorbs before giving up.
 ///
@@ -50,9 +47,9 @@ pub(super) fn same_refresh_authority(
 /// Returns the commit together with the row it was based on, whose display
 /// fields are the ones now on record.
 ///
-/// `build` receives the live row the replacement is based on with the hosts that
-/// row allows, and must copy its display fields (name, metadata), its version
-/// and that list. The replacement is fenced on the material epoch and
+/// `build` receives the live row the replacement is based on with what that row
+/// says beside the state, and must copy its display fields (name, metadata), its
+/// version and those extras. The replacement is fenced on the material epoch and
 /// credential key of that row, so a concurrent change of the state still fails
 /// closed. When the row moved but its state is the one the refresh started from,
 /// the row is re-read and the replacement rebuilt on it: the change was one of
@@ -72,18 +69,18 @@ pub(crate) async fn write_refreshed<S, F>(
 ) -> Result<(CredentialCommit, StoredLiveCredential), CredentialPersistenceError>
 where
     S: CredentialPersistence + ?Sized,
-    F: Fn(&StoredLiveCredential, Option<&AllowedHosts>) -> CredentialReplacement,
+    F: Fn(&StoredLiveCredential, &Extras) -> CredentialReplacement,
 {
     let mut base = stored.clone();
     let mut rebases = 0;
     loop {
-        let hosts =
-            allowed_hosts(base.data()).map_err(|_| CredentialPersistenceError::CorruptRecord)?;
+        let extras =
+            Extras::read(base.data()).map_err(|_| CredentialPersistenceError::CorruptRecord)?;
         let fence = CredentialReplacementFence::new(
             base.material_epoch(),
             base.credential_key().to_owned(),
         );
-        let replacement = build(&base, hosts.as_ref()).with_fence(fence);
+        let replacement = build(&base, &extras).with_fence(fence);
         let error = match store.replace(selector, replacement).await {
             Ok(commit) => return Ok((commit, base)),
             Err(error @ CredentialPersistenceError::VersionConflict { .. }) => error,

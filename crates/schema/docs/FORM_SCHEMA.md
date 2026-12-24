@@ -594,6 +594,23 @@ A credential of a resource is not a field of its form.
 the stored credentials whose `credential_key` is the one of the slot, and submit
 the choice in `credential_bindings` under the slot's `name`.
 
+## Editing a stored credential
+
+`GET /orgs/{org}/workspaces/{ws}/credentials/{cred}/data` returns the `data` the
+credential was made from, without its secrets, to whoever may change it. Lay it
+over the form of its `credential_key`:
+
+1. Fill in the values as for a stored resource. If `data` is `null`, the server
+   does not know them: start with an empty form and say so.
+2. `withheld` names the places of the secrets that were given, as JSON Pointers
+   into `data`. A saved secret cannot be shown or kept: ask for it again, also
+   where it is optional, or saving drops it.
+3. Submit the whole `data` with `version` in a `PUT` of the credential, or in
+   `POST .../reauthorize` if the type has a login. Both replace all of it.
+
+To change only the name, the description or the tags, leave `data` out of the
+`PUT`: the credential then stays as it is.
+
 ## Client rules
 
 1. Keep the order of `fields` and `variants`.

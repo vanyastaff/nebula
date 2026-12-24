@@ -601,6 +601,23 @@ a routing hint checked against the bound pending record; it cannot choose a targ
 convert a create intent into replacement. Continuation stays bound to the initiating
 authentication session. Neither endpoint advertises automatic replay or HTTP idempotency.
 
+### Editing a credential
+
+`GET …/credentials/{cred}/data` returns the `data` a credential was made from, for the form that edits
+it. It needs `credentials:write`, like the `PUT` and the `reauthorize` that take the whole `data` again.
+
+```json
+{
+  "credential_key": "basic_auth",
+  "data": {"username": "ada"},
+  "withheld": [{"path": "/password", "reason": "secret"}],
+  "version": 3
+}
+```
+
+No secret is in it: `withheld` names the place of each, and it has to be submitted again. `data` is
+`null` for a credential that was saved before the server kept it.
+
 ### Limiting the hosts of a credential
 
 `GET`, `PUT` and `DELETE …/credentials/{cred}/hosts` read, set and drop the list of hosts a credential
@@ -1131,6 +1148,7 @@ above for the enforcement guarantee.
 | `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}`                   | Get credential metadata                                                    |
 | `PUT`    | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}`                   | Update credential                                                          |
 | `DELETE` | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}`                   | Delete credential                                                          |
+| `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/data`              | What it was made from, without the secrets, to edit it                     |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/test`              | Test credential (capability-gated dispatch)                                |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/refresh`           | Refresh credential token; integration reconnect is a typed 409, not user-auth 401 |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/credentials/{cred}/revoke`            | Revoke credential (capability-gated dispatch)                              |

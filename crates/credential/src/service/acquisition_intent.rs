@@ -1,16 +1,18 @@
 //! Service-owned identity and fencing context for interactive continuations.
 //!
 //! Version 1 readers accept the legacy raw protocol payload as a Create
-//! continuation. Create also continues to serialize as that raw payload, so
-//! old and new readers remain bidirectionally compatible during a rolling
-//! deploy. Only the ReauthorizeExisting path emits
-//! the versioned service envelope and therefore requires upgraded readers.
+//! continuation, and a Create that has nothing to add still serializes as that
+//! raw payload. ReauthorizeExisting, and a Create with the open part of the
+//! submitted properties, emit the versioned service envelope and therefore
+//! require version 1 readers. A reader from before the properties ignores them:
+//! the credential then has none for its edit form.
 
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroize;
 
+use super::properties::OpenProperties;
 use crate::PendingState;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,15 +101,35 @@ pub(crate) enum AcquisitionExpectation {
     },
 }
 
+/// What an acquisition was started for, and from what.
+pub(crate) struct StartedAcquisition {
+    pub(crate) intent: AcquisitionIntent,
+    /// The open part of the submitted properties. The credential gets them when
+    /// the login ends.
+    pub(crate) properties: Option<OpenProperties>,
+}
+
+impl From<AcquisitionIntent> for StartedAcquisition {
+    fn from(intent: AcquisitionIntent) -> Self {
+        Self {
+            intent,
+            properties: None,
+        }
+    }
+}
+
 pub(crate) struct AcquisitionPending<P: Zeroize> {
     intent: Option<AcquisitionIntent>,
+    properties: Option<OpenProperties>,
     protocol: P,
 }
 
 impl<P: Zeroize> AcquisitionPending<P> {
-    pub(crate) fn new(intent: AcquisitionIntent, protocol: P) -> Self {
+    pub(crate) fn new(started: impl Into<StartedAcquisition>, protocol: P) -> Self {
+        let StartedAcquisition { intent, properties } = started.into();
         Self {
             intent: Some(intent),
+            properties,
             protocol,
         }
     }
@@ -119,25 +141,34 @@ impl<P: Zeroize> AcquisitionPending<P> {
         }
     }
 
-    pub(crate) fn service_intent(&self, credential_key: &str) -> AcquisitionIntent {
-        self.intent
-            .clone()
-            .unwrap_or_else(|| AcquisitionIntent::create_for_key(credential_key))
+    pub(crate) fn started(&self, credential_key: &str) -> StartedAcquisition {
+        StartedAcquisition {
+            intent: self
+                .intent
+                .clone()
+                .unwrap_or_else(|| AcquisitionIntent::create_for_key(credential_key)),
+            properties: self.properties.clone(),
+        }
     }
 
     pub(crate) fn protocol(&self) -> &P {
         &self.protocol
     }
 
-    pub(crate) fn intent_for_next(
+    /// The same for the next step of the login.
+    pub(crate) fn started_for_next(
         &self,
         expected: &AcquisitionExpectation,
-    ) -> Option<AcquisitionIntent> {
-        self.intent.clone().or_else(|| match expected {
+    ) -> Option<StartedAcquisition> {
+        let intent = self.intent.clone().or_else(|| match expected {
             AcquisitionExpectation::Create { credential_key } => {
                 Some(AcquisitionIntent::create_for_key(credential_key))
             },
             AcquisitionExpectation::ReauthorizeExisting { .. } => None,
+        })?;
+        Some(StartedAcquisition {
+            intent,
+            properties: self.properties.clone(),
         })
     }
 }
@@ -145,6 +176,7 @@ impl<P: Zeroize> AcquisitionPending<P> {
 impl<P: Zeroize> Zeroize for AcquisitionPending<P> {
     fn zeroize(&mut self) {
         self.intent.zeroize();
+        self.properties = None;
         self.protocol.zeroize();
     }
 }
@@ -178,6 +210,8 @@ impl<P: Zeroize> std::fmt::Debug for AcquisitionPending<P> {
 struct VersionedPending<P> {
     version: u8,
     intent: AcquisitionIntent,
+    #[serde(default)]
+    properties: Option<OpenProperties>,
     protocol: P,
 }
 
@@ -185,6 +219,8 @@ struct VersionedPending<P> {
 struct VersionedPendingRef<'a, P> {
     version: u8,
     intent: &'a AcquisitionIntent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties: Option<&'a OpenProperties>,
     protocol: &'a P,
 }
 
@@ -203,14 +239,19 @@ where
     where
         S: Serializer,
     {
-        match self.intent.as_ref() {
-            Some(intent @ AcquisitionIntent::ReauthorizeExisting { .. }) => VersionedPendingRef {
+        let intent = match &self.intent {
+            Some(AcquisitionIntent::Create { .. }) if self.properties.is_none() => None,
+            intent => intent.as_ref(),
+        };
+        match intent {
+            Some(intent) => VersionedPendingRef {
                 version: 1,
                 intent,
+                properties: self.properties.as_ref(),
                 protocol: &self.protocol,
             }
             .serialize(serializer),
-            Some(AcquisitionIntent::Create { .. }) | None => self.protocol.serialize(serializer),
+            None => self.protocol.serialize(serializer),
         }
     }
 }
@@ -226,6 +267,7 @@ where
         match PendingWire::<P>::deserialize(deserializer)? {
             PendingWire::Versioned(versioned) if versioned.version == 1 => Ok(Self {
                 intent: Some(versioned.intent),
+                properties: versioned.properties,
                 protocol: versioned.protocol,
             }),
             PendingWire::Versioned(_) => Err(serde::de::Error::custom(
@@ -233,6 +275,7 @@ where
             )),
             PendingWire::Legacy(protocol) => Ok(Self {
                 intent: None,
+                properties: None,
                 protocol,
             }),
         }
@@ -243,7 +286,10 @@ where
 mod tests {
     use zeroize::Zeroize;
 
-    use super::{AcquisitionExpectation, AcquisitionIntent, AcquisitionPending};
+    use super::{
+        AcquisitionExpectation, AcquisitionIntent, AcquisitionPending, OpenProperties,
+        StartedAcquisition,
+    };
 
     #[derive(serde::Serialize, serde::Deserialize)]
     struct ProtocolPending(String);
@@ -280,11 +326,11 @@ mod tests {
         };
         let pending =
             AcquisitionPending::new(intent.clone(), ProtocolPending("protocol".to_owned()));
-        assert_eq!(pending.service_intent("untrusted-key"), intent);
+        assert_eq!(pending.started("untrusted-key").intent, intent);
         let legacy: AcquisitionPending<ProtocolPending> =
             serde_json::from_str(r#""legacy""#).expect("legacy");
         assert_eq!(
-            legacy.service_intent("routing-key"),
+            legacy.started("routing-key").intent,
             AcquisitionIntent::create_for_key("routing-key")
         );
     }
@@ -307,7 +353,7 @@ mod tests {
         );
         let next_create = AcquisitionPending::new(
             legacy
-                .intent_for_next(&create)
+                .started_for_next(&create)
                 .expect("legacy create intent promotes for the next step"),
             ProtocolPending("next-protocol-secret".to_owned()),
         );
@@ -340,6 +386,61 @@ mod tests {
         .expect("reauthorization payload serializes");
         assert_eq!(reauthorization_wire["version"], 1);
         assert_eq!(reauthorization_wire["protocol"], "protocol-secret");
+    }
+
+    /// The open properties wait with the login, through each of its steps. A
+    /// reader from before them takes the same payload and ignores them.
+    #[test]
+    fn a_login_keeps_what_it_was_started_from() {
+        let properties: OpenProperties = serde_json::from_value(serde_json::json!({
+            "data": {"account": "ada"},
+            "secrets": ["/password"],
+        }))
+        .expect("stored properties");
+        let store = |pending: &AcquisitionPending<ProtocolPending>| {
+            crate::serde_secret::expose_for_serialization(|| serde_json::to_value(pending))
+                .expect("the payload serializes")
+        };
+        let read = |stored: serde_json::Value| {
+            serde_json::from_value::<AcquisitionPending<ProtocolPending>>(stored)
+                .expect("the payload is readable")
+        };
+        for intent in [
+            AcquisitionIntent::create_for_key("provider.test"),
+            AcquisitionIntent::ReauthorizeExisting {
+                credential_id: "credential".to_owned(),
+                observed_version: 1,
+                observed_material_epoch: 1,
+                credential_key: "provider.test".to_owned(),
+            },
+        ] {
+            let started = StartedAcquisition {
+                intent: intent.clone(),
+                properties: Some(properties.clone()),
+            };
+            let first = read(store(&AcquisitionPending::new(
+                started,
+                ProtocolPending("first".to_owned()),
+            )));
+            let next = first
+                .started_for_next(&intent.expectation())
+                .expect("the same login goes on");
+            let mut stored = store(&AcquisitionPending::new(
+                next,
+                ProtocolPending("second".to_owned()),
+            ));
+            let started = read(stored.clone()).started("untrusted-key");
+            assert_eq!(started.intent, intent);
+            assert!(started.properties.as_ref() == Some(&properties));
+
+            stored
+                .as_object_mut()
+                .expect("versioned")
+                .remove("properties");
+            let older = read(stored);
+            assert!(older.intent_matches(&intent.expectation()));
+            assert_eq!(older.protocol().0, "second");
+        }
     }
 
     #[test]

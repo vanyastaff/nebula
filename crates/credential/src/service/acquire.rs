@@ -25,6 +25,7 @@ use nebula_storage_port::{CredentialPersistenceError, CredentialReplacementFence
 use super::error::CredentialServiceError;
 use super::facade::{Acquisition, CredentialService};
 use crate::TenantScope;
+use crate::state_envelope::Extras;
 
 /// How long a finished login waits for the name of its account.
 const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -39,7 +40,7 @@ async fn ask_account(
     ctx: &CredentialContext,
 ) -> Option<AccountName> {
     let test = registered.test().ok()?;
-    let data = resolved.data.limited_to(None);
+    let data = resolved.data.payload(&Extras::default());
     let state = StoredState {
         data: &data,
         kind: &resolved.state_kind,
@@ -164,7 +165,8 @@ impl CredentialService {
         })?;
         let interactive = registered.interactive()?;
         let ctx = self.owner_context(scope);
-        let intent = (interactive.pending_intent)(&token, &ctx, &self.pending).await?;
+        let started = (interactive.started)(&token, &ctx, &self.pending).await?;
+        let intent = started.intent;
         let hosts = match self
             .validate_acquisition_intent(scope, credential_key, &intent)
             .await?
@@ -175,7 +177,7 @@ impl CredentialService {
             },
             None => None,
         };
-        let outcome = (interactive.resume)(
+        let mut outcome = (interactive.resume)(
             &token,
             &user_input,
             &ctx,
@@ -183,6 +185,9 @@ impl CredentialService {
             intent.expectation(),
         )
         .await?;
+        if let super::ops::AcquireOutcome::Complete(resolved) = &mut outcome {
+            resolved.properties = started.properties;
+        }
         self.finish_acquire(scope, registered, &ctx, outcome, &intent, hosts)
             .await
     }
@@ -213,13 +218,7 @@ impl CredentialService {
                 let evidence = resolved.completion_evidence;
                 if matches!(intent, AcquisitionIntent::ReauthorizeExisting { .. }) {
                     let head = self
-                        .replace_reauthorized(
-                            scope,
-                            credential_key,
-                            intent,
-                            resolved,
-                            hosts.as_ref(),
-                        )
+                        .replace_reauthorized(scope, credential_key, intent, resolved, hosts)
                         .await
                         .map_err(|error| map_acquisition_finalization_error(evidence, error))?;
                     return Ok(Acquisition::Complete { head });
@@ -305,7 +304,7 @@ impl CredentialService {
         key: &str,
         intent: &AcquisitionIntent,
         resolved: ResolvedState,
-        hosts: Option<&AllowedHosts>,
+        hosts: Option<AllowedHosts>,
     ) -> Result<CredentialHead, CredentialServiceError> {
         let existing = self
             .validate_acquisition_intent(scope, key, intent)
@@ -325,6 +324,10 @@ impl CredentialService {
             Value::String(now.to_rfc3339()),
         );
         Self::set_account(&mut metadata, resolved.account.as_ref());
+        let extras = Extras {
+            hosts,
+            properties: resolved.properties,
+        };
         let replacement = CredentialReplacement::new(
             existing.version(),
             display.display_name.clone(),
@@ -332,7 +335,7 @@ impl CredentialService {
             metadata,
             CredentialMaterialTransition::advance(crate::MaterialUpdate::Replace(
                 crate::CredentialMaterial::new(
-                    resolved.data.limited_to(hosts).into(),
+                    resolved.data.payload(&extras).into(),
                     resolved.state_kind,
                     resolved.state_version,
                     resolved.expires_at,

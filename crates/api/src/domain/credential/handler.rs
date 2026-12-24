@@ -12,12 +12,12 @@ use nebula_core::{Permission, TenantContext};
 
 use super::dto::{
     ContinueResolveRequest, ContinueResolveResponse, CreateCredentialRequest,
-    CredentialHostsResponse, CredentialResponse, CredentialTypeInfo, ListCredentialTypesResponse,
-    ListCredentialsQuery, ListCredentialsResponse, ReauthorizeCredentialRequest,
-    ReauthorizeCredentialResponse, ReconcileCredentialRequest, ReconcileCredentialResponse,
-    RefreshCredentialResponse, ResolveCredentialRequest, ResolveCredentialResponse,
-    RevokeCredentialResponse, SetCredentialHostsRequest, TestCredentialResponse,
-    UpdateCredentialRequest,
+    CredentialDataResponse, CredentialHostsResponse, CredentialResponse, CredentialTypeInfo,
+    ListCredentialTypesResponse, ListCredentialsQuery, ListCredentialsResponse,
+    ReauthorizeCredentialRequest, ReauthorizeCredentialResponse, ReconcileCredentialRequest,
+    ReconcileCredentialResponse, RefreshCredentialResponse, ResolveCredentialRequest,
+    ResolveCredentialResponse, RevokeCredentialResponse, SetCredentialHostsRequest,
+    TestCredentialResponse, UpdateCredentialRequest,
 };
 use crate::{
     domain::{catalog::dto::ComponentFormResponse, shared::AckResponse},
@@ -440,6 +440,51 @@ pub async fn reconcile_credential(
         &state, &principal, &scope, &cred, &request,
     )
     .await?;
+    Ok(Json(response))
+}
+
+// --- Data ---
+
+/// GET /orgs/{org}/workspaces/{ws}/credentials/{cred}/data — what a credential was made from, to edit it.
+///
+/// An update of `data` replaces all of it, and so does a new login, so a client
+/// needs the other settings to change one. The answer has them as they were
+/// submitted, without the secrets: `withheld` says where one was, and it has to
+/// be entered again. Whoever may change the credential gets it.
+///
+/// `data` is `null` if the server does not know the settings, because it saved
+/// the credential before it kept them. The form then starts empty.
+#[utoipa::path(
+    get,
+    path = "/orgs/{org}/workspaces/{ws}/credentials/{cred}/data",
+    tag = "workspaces.credentials",
+    security(("bearer" = [])),
+    params(
+        ("org" = String, Path, description = "Organisation slug or `org_<ULID>`."),
+        ("ws" = String, Path, description = "Workspace slug or `ws_<ULID>`."),
+        ("cred" = String, Path, description = "Credential identifier (`cred_<ULID>`)."),
+    ),
+    responses(
+        (status = 200, description = "The submitted settings without their secrets, or `null` if they are not known.", body = CredentialDataResponse),
+        (status = 400, description = "Invalid credential identifier, or the type of the credential is not registered on this instance.", body = ProblemDetails),
+        (status = 401, description = "Authentication required.", body = ProblemDetails),
+        (status = 403, description = "Caller cannot change credentials in this workspace.", body = ProblemDetails),
+        (status = 404, description = "Credential does not exist in this workspace.", body = ProblemDetails),
+        (status = 503, description = "Credential authority or persistence is temporarily unavailable.", body = ProblemDetails),
+    ),
+)]
+pub async fn get_credential_data(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthenticatedPrincipal>,
+    Extension(tenant): Extension<TenantContext>,
+    Path((_org, _ws, cred)): Path<(String, String, String)>,
+) -> ApiResult<Json<CredentialDataResponse>> {
+    validate_credential_id(&cred)?;
+
+    let scope = crate::middleware::tenancy::request_scope(&tenant)?;
+    let response =
+        crate::transport::credential::get_credential_data(&state, &principal, &scope, &cred)
+            .await?;
     Ok(Json(response))
 }
 

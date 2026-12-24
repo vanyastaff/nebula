@@ -293,6 +293,11 @@ impl ServerCredentialGateway {
                 decision,
                 evidence,
             },
+            CredentialGatewayCommand::GetProperties { credential_id } => {
+                CredentialCommand::GetProperties {
+                    credential_id: Self::credential_id(&credential_id)?,
+                }
+            },
             CredentialGatewayCommand::GetHosts { credential_id } => CredentialCommand::GetHosts {
                 credential_id: Self::credential_id(&credential_id)?,
             },
@@ -345,6 +350,9 @@ impl ServerCredentialGateway {
                     changed: adjudication.changed,
                     evidence_digest: adjudication.evidence_digest,
                 }
+            },
+            CredentialCommandResult::Properties(properties) => {
+                CredentialGatewayResult::Properties(properties)
             },
             CredentialCommandResult::Hosts(hosts) => CredentialGatewayResult::Hosts {
                 hosts: hosts.hosts,

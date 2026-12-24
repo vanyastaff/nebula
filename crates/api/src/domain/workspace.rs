@@ -252,6 +252,10 @@ pub fn router() -> OpenApiRouter<AppState> {
             routes!(credential::reconcile_credential),
         ))
         .routes(access::protected(
+            Permission::CredentialWrite,
+            routes!(credential::get_credential_data),
+        ))
+        .routes(access::protected(
             Permission::CredentialRead,
             routes!(credential::get_credential_hosts),
         ))

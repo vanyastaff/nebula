@@ -19,8 +19,9 @@ use crate::runtime::refresh::{
     persist_retry_gate,
 };
 use crate::runtime::{RefreshDisposition, RefreshError, RefreshRecheck, RefreshRecheckError};
+use crate::state_envelope::Extras;
 use crate::{
-    AllowedHosts, CredentialMaterialTransition, CredentialPersistenceError, CredentialReplacement,
+    CredentialMaterialTransition, CredentialPersistenceError, CredentialReplacement,
     LAST_VALIDATED_AT_METADATA_KEY, RefreshRetryAdmission, StoredCredential,
 };
 
@@ -474,7 +475,7 @@ impl CredentialService {
                         );
                         metadata
                     };
-                    let build = |base: &StoredLiveCredential, hosts: Option<&AllowedHosts>| {
+                    let build = |base: &StoredLiveCredential, extras: &Extras| {
                         CredentialReplacement::new(
                             base.version(),
                             base.name().map(str::to_owned),
@@ -482,7 +483,7 @@ impl CredentialService {
                             validated(base),
                             CredentialMaterialTransition::advance(
                                 crate::MaterialUpdate::Replace(crate::CredentialMaterial::new(
-                                    refreshed.limited_to(hosts).into(),
+                                    refreshed.payload(extras).into(),
                                     base.state_kind().to_owned(),
                                     // The row axis advances to the writing build's
                                     // state version (the erased refresh closure
