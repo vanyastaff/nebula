@@ -511,6 +511,7 @@ fn the_form_says_what_fits() {
 }
 
 #[test]
+#[cfg(feature = "schemars")]
 fn the_json_schema_describes_data_without_the_choice() {
     let exported = Copy::schema()
         .unwrap()
@@ -564,9 +565,12 @@ fn rows_that_differ_in_the_component_are_different_rows() {
         [("/rows/1".to_owned(), "items.unique".to_owned())]
     );
 
-    let exported = schema.json_schema().expect("export").to_value();
-    let validator = jsonschema::draft202012::new(&exported).expect("a valid document");
-    assert!(validator.is_valid(&data), "the data alone cannot tell");
+    #[cfg(feature = "schemars")]
+    {
+        let exported = schema.json_schema().expect("export").to_value();
+        let validator = jsonschema::draft202012::new(&exported).expect("a valid document");
+        assert!(validator.is_valid(&data), "the data alone cannot tell");
+    }
 }
 
 #[test]
