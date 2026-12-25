@@ -7,7 +7,10 @@
 
 #![cfg(feature = "runtime-repair-red")]
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use nebula_core::{NodeKey, id::ExecutionId};
 use nebula_server::runtime_repair_red::{
@@ -347,6 +350,15 @@ async fn startkey_scenario(backend: Backend) {
             running.shutdown().await;
             panic!("SETUP: lifecycle observer failed before the keyed start parked: {error}");
         },
+    }
+    // The run then gives its place back, and only after that its status rests.
+    let deadline = Instant::now() + RUNTIME_COMMAND_BOUND;
+    while running.http.get_execution(&first_execution).await["status"] != "paused" {
+        assert!(
+            Instant::now() < deadline,
+            "SETUP: the parked run must become paused"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
     let replay = running
