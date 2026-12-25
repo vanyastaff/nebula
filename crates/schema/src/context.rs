@@ -151,6 +151,7 @@ pub(crate) fn field_subtree_has_secret(field: &Property) -> bool {
 }
 
 /// Whether a component is chosen in `field` or in anything it declares.
+#[cfg(feature = "schemars")]
 pub(crate) fn field_subtree_takes_component(field: &Property) -> bool {
     subtree_has(field, |field| matches!(field, Property::Use(_)))
 }
