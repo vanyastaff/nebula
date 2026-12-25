@@ -38,8 +38,8 @@ cannot activate a workflow without explicitly handling the result.
   `RateLimit`, `RetryConfig`, position.
 - `NodeParameters` — the parameters of a node: plain `data`, and `sources` that say, by
   address, which of its values are computed and from what.
-- `ValueSource` — one such source: an expression, a template or a reference to the output
-  of another node.
+- `ValueSource` — one such source: an expression, a template, a reference to the output
+  of another node, or the saved component that a person chose for the place.
 - `VersionLine` — the versions of an action that keep one promise: `2.x`, before 1.0 `0.4.x`.
   `NodeDefinition::interface_version` is a wish of the author and stands for its line;
   `NodeDefinition::form_version` says for which version the parameters were filled in.
@@ -91,7 +91,10 @@ cannot activate a workflow without explicitly handling the result.
   ```
 
   `path` and `output` are JSON Pointers. An `expression` is written without `{{ }}` and
-  keeps the type of its result; a `template` always gives text. A source without a place
+  keeps the type of its result; a `template` always gives text. A chosen component is
+  `{"kind": "use", "path": "/db", "id": "main", "of": "postgres.database"}`, where `of` is
+  its type; compiling a plan refuses it with `use.unsupported` until the runtime opens
+  one. A source without a place
   in `data`, with a value already there, or for a place that has another source is
   refused, also when the record is read from JSON. Without parameters a node receives
   what the previous one sent.

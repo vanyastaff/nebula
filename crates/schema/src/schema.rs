@@ -542,6 +542,9 @@ fn normalize_property_for_runtime(property: &mut Property) {
             dedupe_rules_and_transformers(&mut dynamic.rules, &mut dynamic.transformers);
             dedupe_depends_on_paths(&mut dynamic.depends_on);
         },
+        Property::Use(place) => {
+            dedupe_rules_and_transformers(&mut place.rules, &mut place.transformers);
+        },
         Property::Notice(notice) => {
             dedupe_rules_and_transformers(&mut notice.rules, &mut notice.transformers);
         },

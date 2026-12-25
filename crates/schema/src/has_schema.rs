@@ -15,6 +15,7 @@ use nebula_validator::{Rule, TextFormat};
 use serde_json::Number;
 
 use crate::{
+    component_use::UseTarget,
     error::{ValidationError, ValidationReport},
     loader::LoaderRegistry,
     option::SelectOption,
@@ -39,6 +40,13 @@ pub trait HasSchema {
     /// [`HasSelectOptions::select_options`]. A field of such a type is a select, and
     /// a list of them a select with several answers.
     const CHOICES: Option<fn() -> Vec<SelectOption>> = None;
+
+    /// What a member of this type takes, if it is the place of a saved component
+    /// and not data.
+    ///
+    /// Such a type reads its value as a [`ComponentRef`](crate::ComponentRef). It
+    /// is a field of a form and never a whole one.
+    const TAKES: Option<UseTarget> = None;
 
     /// The keys of a record that derives [`Schema`](derive@crate::Schema), which
     /// `#[serde(flatten)]` compares with those around it and `within(..)` looks a

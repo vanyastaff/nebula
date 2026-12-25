@@ -10,8 +10,8 @@ fn assert_data_only(value: &AuthoredValue) {
             ValueTree::Literal(_) => {},
             ValueTree::Object(properties) => pending.extend(properties.values()),
             ValueTree::List(items) => pending.extend(items),
-            ValueTree::Expression(_) | ValueTree::Secret(_) => {
-                panic!("wire data must not acquire expression or secret syntax")
+            ValueTree::Expression(_) | ValueTree::Secret(_) | ValueTree::Use(_) => {
+                panic!("wire data must not acquire expression, secret or component syntax")
             },
         }
     }

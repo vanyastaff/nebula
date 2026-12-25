@@ -580,6 +580,11 @@ pub const STANDARD_CODES: &[&str] = &[
     "derive.unsupported_nested_tagging",
     // output admission
     "schema.output.protected_domain",
+    // components
+    "use.no_target",
+    "use.value_given",
+    "use.no_place",
+    "use.other_component",
     "schema.output.unprojected_key",
     // conditions
     "schema.condition.invalid_number",

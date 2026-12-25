@@ -52,6 +52,13 @@ pub enum SchemaIncompat {
         /// Type name reported by the consumer field.
         consumer: &'static str,
     },
+    /// The consumer field takes a saved component. It is chosen in the form, so
+    /// no producer supplies it, whatever its own field is.
+    #[error("field `{key}` takes a chosen component, which no producer supplies")]
+    ChosenComponent {
+        /// Key of the consumer field.
+        key: FieldKey,
+    },
     /// A field present on both sides has the same structural variant (e.g. both
     /// are `Object` or both are `List`), but the nested fields are themselves
     /// incompatible. The `key` is the outer field; `inner` carries the first
@@ -228,6 +235,9 @@ pub fn explain_field_assignable(
     producer_leaf: &Property,
     consumer_leaf: &Property,
 ) -> Assignability {
+    if let Some(refused) = refused_as_choice(consumer_leaf) {
+        return Assignability::No(vec![refused]);
+    }
     // `Property::Unknown` is opaque on either side (mirrors `collect_pair`'s own
     // same-key `Property::Unknown` handling a few lines below) — decide this
     // before building any synthetic schema, since the re-key that machinery
@@ -274,6 +284,9 @@ pub fn explain_root_field_assignable(
     if !producer_schema.has_current_policy() {
         return Assignability::Unknown(vec![UnknownReason::UnsupportedPolicy]);
     }
+    if let Some(refused) = refused_as_choice(consumer_field) {
+        return Assignability::No(vec![refused]);
+    }
     let mut findings = Explain::default();
     match producer_schema.root_shape() {
         _ if takes_as_json(consumer_field, producer_schema.properties()) => {},
@@ -306,6 +319,14 @@ pub fn explain_root_field_assignable(
         findings.unknown.push(UnknownReason::UnprovenRootRules);
     }
     findings.into_verdict()
+}
+
+/// Why `consumer` takes nothing from a producer, when it is the place of a chosen
+/// component.
+fn refused_as_choice(consumer: &Property) -> Option<SchemaIncompat> {
+    matches!(consumer, Property::Use(_)).then(|| SchemaIncompat::ChosenComponent {
+        key: consumer.key().clone(),
+    })
 }
 
 /// Whether the consumer takes the value as it is. Any value is JSON, but a secret
@@ -693,6 +714,10 @@ fn collect_pair(
     strict: bool,
     acc: &mut Explain,
 ) {
+    if let Some(refused) = refused_as_choice(consumer_field) {
+        acc.incompat.push(refused);
+        return;
+    }
     if !matches!(producer_field, Property::Unknown(_))
         && takes_as_json(consumer_field, std::slice::from_ref(producer_field))
     {

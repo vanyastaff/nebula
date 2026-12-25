@@ -240,6 +240,7 @@ pub mod builder;
 pub mod commitment;
 /// Schema-compatibility check: structural width-subtyping (TypeDAG T1).
 pub mod compat;
+mod component_use;
 /// Builds the validator predicate context (visibility/required) from schema fields + values.
 pub mod context;
 /// Directional schema newtypes (`InputSchema`/`OutputSchema`) — polarity-typed.
@@ -308,6 +309,7 @@ pub use compat::{
     explain_root_field_assignable,
 };
 mod source_request;
+pub use component_use::{ComponentRef, UseTarget};
 pub use directed::{DirectedSchema, Input, InputSchema, Output, OutputSchema, Polarity};
 pub use error::{
     STANDARD_CODES, Severity, ValidationError, ValidationErrorBuilder, ValidationReport,
@@ -353,7 +355,7 @@ pub use field::ModeField;
 pub use field::{
     BooleanField, CodeField, DynamicField, FileField, JsonField, ListField, ModeVariant,
     NoticeField, NoticeSeverity, NumberField, ObjectField, Property, SecretField, SelectField,
-    StringField, UnknownField,
+    StringField, UnknownField, UseField,
 };
 pub use file::{File, FileError, FileSource, MAX_INLINE_FILE_BYTES};
 pub use form::{
@@ -409,8 +411,8 @@ pub use widget::{
 /// Historical definitions retain their original bytes when reserialized.
 ///
 /// Version 3 adds the `json` field kind and the value type of a select, and
-/// drops the `computed` field kind.
-pub const SCHEMA_WIRE_VERSION: u16 = 3;
+/// drops the `computed` field kind. Version 4 adds the `use` field kind.
+pub const SCHEMA_WIRE_VERSION: u16 = 4;
 
 #[doc(hidden)]
 pub mod __private {

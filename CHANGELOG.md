@@ -552,6 +552,17 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A form can ask for a saved component at any place.** `nebula-schema` has the
+  field `use`: it takes a connection or a login of one type, or of every type that
+  offers an ability, also inside a group, a list row or a chosen variant
+  ([contract](crates/schema/docs/FORM_SCHEMA.md#document)). The parameters of a node
+  keep the choice in `sources`, as `{"kind": "use", "path": .., "id": .., "of": ..}`.
+  It never stands in `data`, and no expression can make one. This is the first step
+  towards components without separate slots. Nothing opens such a component yet, so
+  `/validate` and an activation refuse a node that chooses one, with
+  `use.unsupported`; a node still binds a slot. The wire version of a schema is now
+  4, and an older build refuses the plan of an action that has such a field.
+
 - **A node can be moved to a new version of its action.** After an update of the
   server that brought another major version of an action (before 1.0 another
   minor one), a workflow with it had to be activated again, and where the

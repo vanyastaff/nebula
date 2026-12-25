@@ -19,7 +19,8 @@
 //!
 //! All phases serialize through this format, but only authored values deserialize.
 //! Sources are retained without compilation, evaluation, or proof construction.
-//! Secret-bearing trees fail serialization before writing any envelope content.
+//! Trees with a secret or a chosen component fail serialization before writing
+//! any envelope content.
 //! Borrowing deserializers such as `serde_json::Deserializer` let this module
 //! reject unescaped strings and keys before making schema-owned clones. Inputs
 //! that require unescaping, and generic deserializers that yield owned strings,
@@ -48,6 +49,9 @@ use super::{
 use crate::{Expression, ValidationError};
 
 const AUTHORED_WIRE_VERSION: u16 = 2;
+
+/// The owner of the values keeps the choice beside their data.
+const CHOICE_IS_NOT_DATA: &str = "a chosen component cannot be serialized as authored data";
 
 #[derive(Serialize)]
 struct ExpressionSlot<'a> {
@@ -247,6 +251,7 @@ impl<E> Serialize for DataView<'_, E> {
             ValueTree::Secret(_) => Err(serde::ser::Error::custom(
                 "secret-bearing values cannot be serialized as authored data",
             )),
+            ValueTree::Use(_) => Err(serde::ser::Error::custom(CHOICE_IS_NOT_DATA)),
         }
     }
 }
@@ -325,6 +330,7 @@ fn collect_sources<'a, E>(
                 "secret-bearing values cannot be serialized as authored data",
             ));
         },
+        ValueTree::Use(_) => return Err(invalid_wire(&path, CHOICE_IS_NOT_DATA)),
         ValueTree::Literal(value) => {
             if let Value::String(value) = value.as_json() {
                 budget.charge_data_text(value.len(), &path)?;

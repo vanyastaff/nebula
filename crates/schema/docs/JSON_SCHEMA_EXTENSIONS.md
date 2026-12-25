@@ -20,8 +20,8 @@ because they are roots; a scalar root's rules have the separate annotation below
 
 | Extension | Exact emitted location and condition | JSON value | Current meaning and enforcement |
 |---|---|---|---|
-| `x-nebula-schema-version` | Every document root: record, scalar, Any, external union, and adjacent union. Not copied onto nested field schemas. | JSON integer `3`, from `SCHEMA_WIRE_VERSION`. | Identifies the definition/export writer contract. Nebula-aware consumers must reject missing, malformed, or unsupported versions before interpreting extensions. Generic validators do not enforce this marker; it is neither schema-policy admission nor runtime authority. |
-| `x-nebula-field-kind` | Every property schema. | String: `"string"`, `"secret"`, `"number"`, `"boolean"`, `"select"`, `"object"`, `"list"`, `"mode"`, `"code"`, `"file"`, `"json"`, `"dynamic"`, or `"notice"`. | Identifies the declared family. Unknown property kinds are rejected before export, including nested declarations and inactive variants. A recognized family name alone grants no admission authority. |
+| `x-nebula-schema-version` | Every document root: record, scalar, Any, external union, and adjacent union. Not copied onto nested field schemas. | JSON integer `4`, from `SCHEMA_WIRE_VERSION`. | Identifies the definition/export writer contract. Nebula-aware consumers must reject missing, malformed, or unsupported versions before interpreting extensions. Generic validators do not enforce this marker; it is neither schema-policy admission nor runtime authority. |
+| `x-nebula-field-kind` | Every property schema. | String: `"string"`, `"secret"`, `"number"`, `"boolean"`, `"select"`, `"object"`, `"list"`, `"mode"`, `"code"`, `"file"`, `"json"`, `"use"`, `"dynamic"`, or `"notice"`. | Identifies the declared family. Unknown property kinds are rejected before export, including nested declarations and inactive variants. A recognized family name alone grants no admission authority. |
 | `x-nebula-expression-mode` | Every property schema. | String: `"forbidden"`, `"allowed"`, or `"required"`. | Runtime expression policy at this declaration. Standard keywords describe a literal shape and/or `$expr` wrapper; they do not compile or authorize a program. |
 | `x-nebula-resolved-value-schema` | Every property schema, including expression-forbidden properties. | JSON Schema object; may be `{}` or contain nested property extensions. | The projected literal shape before the outer expression wrapper and common annotations. This is not proof that resolution or all runtime constraints succeed. |
 | `x-nebula-required-mode` | Every property schema. | String: `"never"`, `"always"`, or `"when"`. | Requiredness mode. `"when"` omits the predicate. Current runtime also rejects required null/empty values; static presence constraints no longer depend on visibility under policy v2. |
@@ -31,6 +31,7 @@ because they are roots; a scalar root's rules have the separate annotation below
 | `x-nebula-emit-as` | Property schema with an output alias. | String. | Output projection key for `to_wire_json`; it does not rename input properties or make that name an input alias. |
 | `x-nebula-file-accept` | File property schema with `accept: Some(...)`. | String, preserved verbatim. | File types as in the `accept` attribute of an HTML file input. Runtime refuses a file with another name or type (`file.type`) and a file that does not begin like the common format it passes as (`file.content`). No JSON Schema keyword says that, so a generic validator accepts such a file. |
 | `x-nebula-file-max-size` | File property schema with `max_size: Some(...)`, including zero. | Nonnegative JSON integer from `u64`, intended byte unit. | Most bytes that inline content may have. Runtime checks it (`file.max_size`), and `maxLength` of `data` and `maximum` of `size` state it. Inline content is limited to 512 KiB regardless of it; nothing measures the content behind a URL. |
+| `x-nebula-use` | Every property schema of a field that takes a saved component. | Object: `{"kind": "component", "key": "postgres.database"}` or `{"kind": "ability", "key": "http.sign", "version": 1}`. | What may be chosen. The choice is stored beside the data, so the standard keywords allow only `null` or no key, also for a required field. Runtime refuses data in that place (`use.value_given`), a missing choice (`required`) and a component of another type (`use.other_component`). |
 | `x-nebula-max-bytes` | Property schema with a `max_bytes` rule. | Nonnegative JSON integer from `usize`. | Most bytes that the string may take in UTF-8 (`max_bytes`). `maxLength` states the same number in characters, so a generic validator accepts some strings that runtime refuses. |
 | `x-nebula-select-dynamic` | Every select property schema, including when false. | Boolean. | Records dynamic-option intent. It does not perform loader calls or certify that a loader is available. Options from a loader never restrict the value, with or without this flag. |
 | `x-nebula-select-multiple` | Every select property schema, including when false. | Boolean. | Mirrors single-value versus array selection. Standard shape keywords and runtime enforce the declared container shape. |
@@ -62,6 +63,10 @@ or CPU deadline**. Original input allocations and caller serialization/validatio
 of a successful export remain outside this guard. Successful projection shapes
 and their writer version are unchanged; resource rejection grants no validation
 authority and invokes no loaders, expression engines, or other runtime callbacks.
+
+A list with `unique` items becomes `uniqueItems`, except when a component is chosen
+inside its items. Two such rows may have the same data and differ only in the
+component; runtime compares both.
 
 A text format becomes the standard `format`, by its name in JSON Schema or in the
 OpenAPI format registry: `date`, `time-local`, `date-time`, `duration`, `decimal`,

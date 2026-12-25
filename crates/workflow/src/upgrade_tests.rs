@@ -740,11 +740,12 @@ fn an_empty_list_of_steps_changes_nothing() {
 fn every_kind_of_source_moves_as_it_is() {
     let wire = |place: &str| {
         json!({
-            "data": {place: {"a": null, "b": null, "c": null}},
+            "data": {place: {"a": null, "b": null, "c": null, "d": null}},
             "sources": [
                 {"kind": "template", "path": format!("/{place}/a"), "text": "{{ 1 }}"},
                 {"kind": "reference", "path": format!("/{place}/b"), "node": "load", "output": "/body/id"},
-                {"kind": "expression", "path": format!("/{place}/c"), "text": "$input"}
+                {"kind": "expression", "path": format!("/{place}/c"), "text": "$input"},
+                {"kind": "use", "path": format!("/{place}/d"), "id": "main", "of": "postgres.database"}
             ]
         })
     };
@@ -752,6 +753,36 @@ fn every_kind_of_source_moves_as_it_is() {
     let steps = [step(moved("/old", "/new"))];
     let after = before.upgrade(&steps, &ValidSchema::any()).unwrap();
     assert_eq!(serde_json::to_value(after.parameters).unwrap(), wire("new"));
+}
+
+/// A step moves what a person chose. It never writes over it and never reads it
+/// as the text it could replace.
+#[test]
+fn a_chosen_component_stays_the_choice_of_the_person() {
+    let wire = |field: &str| {
+        let row = |table: &str| json!({field: null, "table": table});
+        json!({
+            "data": {"targets": [row("a"), row("b")]},
+            "sources": [
+                {"kind": "use", "path": format!("/targets/0/{field}"), "id": "main", "of": "postgres.database"},
+                {"kind": "use", "path": format!("/targets/1/{field}"), "id": "copy", "of": "postgres.database"}
+            ]
+        })
+    };
+    let before: NodeParameters = serde_json::from_value(wire("db")).unwrap();
+    let steps = [
+        step(moved("/targets/*/db", "/targets/*/connection")),
+        step(json!({"op": "set_missing", "path": "/targets/*/connection", "value": "none"})),
+        step(json!({
+            "op": "replace_value", "path": "/targets/*/connection",
+            "values": [{"from": "main", "to": "copy"}]
+        })),
+    ];
+    let after = before.upgrade(&steps, &ValidSchema::any()).unwrap();
+    assert_eq!(
+        serde_json::to_value(after.parameters).unwrap(),
+        wire("connection")
+    );
 }
 
 /// The keys of open data may hold any text.

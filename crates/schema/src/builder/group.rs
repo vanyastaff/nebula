@@ -136,6 +136,9 @@ macro_rules! for_each_field {
             Property::Dynamic(inner) => {
                 $mutation(&mut inner.group, &mut inner.visible, &mut inner.required)
             },
+            Property::Use(inner) => {
+                $mutation(&mut inner.group, &mut inner.visible, &mut inner.required)
+            },
             Property::Notice(inner) => {
                 $mutation(&mut inner.group, &mut inner.visible, &mut inner.required)
             },
