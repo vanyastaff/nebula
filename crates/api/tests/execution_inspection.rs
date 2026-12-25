@@ -5,7 +5,8 @@ use common::{http_helpers::auth_get, *};
 use nebula_api::{ApiConfig, AppState, app};
 use nebula_core::{ExecutionId, WorkflowId, node_key};
 use nebula_execution::{
-    ExecutionOutput, ExecutionState, ExecutionStatus, NodeCheckpoint, state::AttemptOutcome,
+    ExecutionOutput, ExecutionState, ExecutionStatus, NodeCheckpoint,
+    state::{AttemptOutcome, WaitSignal, WaitWake},
 };
 use nebula_workflow::NodeState;
 use serde_json::{Value, json};
@@ -96,6 +97,47 @@ async fn created_execution_does_not_claim_to_have_started() {
     );
     assert_eq!(body["status"], "created");
     assert_eq!(body["nodes"]["fetch"]["status"], "pending");
+}
+
+/// How a node waits: the signal, what its timer does, and whether it has one.
+type Wait = (Option<WaitSignal>, Option<WaitWake>, bool);
+
+fn webhook() -> Option<WaitSignal> {
+    Some(WaitSignal::Webhook {
+        callback_id: "private-callback".to_owned(),
+    })
+}
+
+#[rstest::rstest]
+#[case::timer((None, Some(WaitWake::Completion), true), Some("timer"))]
+#[case::webhook((webhook(), None, false), Some("webhook"))]
+#[case::webhook_until((webhook(), Some(WaitWake::Timeout), true), Some("webhook"))]
+#[case::webhook_that_came((webhook(), Some(WaitWake::Completion), true), None)]
+#[tokio::test]
+async fn a_node_says_what_it_waits_for(#[case] wait: Wait, #[case] kind: Option<&str>) {
+    for status in [ExecutionStatus::Paused, ExecutionStatus::TimedOut] {
+        let (state, _) = create_state_with_port_handles().await;
+        let mut snapshot = snapshot();
+        snapshot.status = status;
+        snapshot.started_at = Some(snapshot.created_at);
+        snapshot.completed_at = status.is_terminal().then_some(snapshot.updated_at);
+        let node = snapshot.node_states.get_mut(&node_key!("fetch")).unwrap();
+        node.state = NodeState::Waiting;
+        (node.wait_signal, node.wait_wake) = (wait.0.clone(), wait.1);
+        node.next_attempt_at = wait.2.then_some(snapshot.updated_at);
+        persist_execution_snapshot(state.execution_store.as_ref(), &snapshot).await;
+
+        let (code, body) = inspect(state, snapshot.execution_id).await;
+
+        assert_eq!(code, StatusCode::OK, "{status}: {body}");
+        let node = &body["nodes"]["fetch"];
+        let shown = kind.filter(|_| !status.is_terminal());
+        assert_eq!(node["wait"].get("kind").and_then(Value::as_str), shown);
+        if shown.is_some() {
+            assert_eq!(node["wait"].get("until"), node.get("next_attempt_at"));
+        }
+        assert!(!body.to_string().contains("private-callback"));
+    }
 }
 
 #[tokio::test]

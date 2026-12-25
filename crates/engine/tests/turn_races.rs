@@ -1,5 +1,8 @@
-//! A `Cancel` that arrives while a turn starts or ends is neither lost nor
-//! left to the next lease heartbeat.
+//! A command or a second owner that arrives while a turn starts or ends.
+//!
+//! A `Cancel` is neither lost nor left to the next lease heartbeat, a `Resume`
+//! is given back at once, and nobody goes on from a state that another turn has
+//! left behind.
 //!
 //! The worker that drains a `Cancel` and the turn it is meant for usually
 //! share a process, and the consumer finds the turn in the engine's registry
@@ -27,10 +30,10 @@ use nebula_action::{
 use nebula_core::{Dependencies, ExecutionId, id::WorkflowId, node_key};
 use nebula_engine::{
     ActionRegistry, ActionRuntime, ClaimedControlDispatchOutcome, ControlDispatch,
-    ControlDispatchError, DataPassingPolicy, EngineControlDispatch, InProcessRunner,
+    ControlDispatchError, DataPassingPolicy, EngineControlDispatch, EngineError, InProcessRunner,
     WorkflowEngine, store_seam::single_tenant_scope,
 };
-use nebula_metrics::MetricsRegistry;
+use nebula_metrics::{MetricsRegistry, naming::NEBULA_WORKFLOW_EXECUTIONS_FAILED_TOTAL};
 use nebula_storage::{
     InMemoryControlQueue, InMemoryExecutionStore,
     inmem::{InMemoryStartAcceptanceStore, InMemoryTurnHandoff},
@@ -39,9 +42,9 @@ use nebula_storage_port::{
     ExecutionListingStatus, FencingToken, Scope, StorageError, TransitionBatch, TransitionOutcome,
     dto::{ControlCommand, ControlMsg, ExecutionRecord},
     store::{
-        ControlFlavorRefusal, ControlFlavorRefusalOutcome, ControlQueue, ControlStartAcceptance,
-        ControlStartHandoff, ControlTurnCommit, ControlTurnCommitOutcome, ExecutionStore,
-        ExecutionTurnHandoff,
+        ControlClaimToken, ControlFlavorRefusal, ControlFlavorRefusalOutcome, ControlQueue,
+        ControlStartAcceptance, ControlStartHandoff, ControlTurnCommit, ControlTurnCommitOutcome,
+        ExecutionStore, ExecutionTurnHandoff,
     },
 };
 use nebula_workflow::{
@@ -109,6 +112,8 @@ const FINAL_WRITE: usize = 2;
 #[derive(Debug)]
 struct StoppableStore {
     inner: Arc<InMemoryExecutionStore>,
+    /// After an execution was read, before the reader learns the answer.
+    loaded: Stop,
     /// After a lease was granted, before the turn learns of it.
     lease_granted: Stop,
     /// Before a cancel request is recorded.
@@ -116,6 +121,9 @@ struct StoppableStore {
     /// After a turn committed the execution as `Paused`. A turn that parks
     /// does so twice: [`PARK_CHECKPOINT`], then [`FINAL_WRITE`].
     paused: Stop,
+    /// Fails the commit of the execution as `Paused` that has this number,
+    /// counted like the stops of `paused`.
+    refuse_pause: AtomicUsize,
     /// Signalled once a turn has read whether a cancel was recorded.
     cancel_read: Notify,
     /// After that read, before the turn learns the answer.
@@ -128,9 +136,11 @@ impl StoppableStore {
     fn new(inner: Arc<InMemoryExecutionStore>) -> Self {
         Self {
             inner,
+            loaded: Stop::default(),
             lease_granted: Stop::default(),
             cancel_recorded: Stop::default(),
             paused: Stop::default(),
+            refuse_pause: AtomicUsize::new(0),
             cancel_read: Notify::new(),
             cancel_answered: Stop::default(),
             refuse_record: AtomicBool::new(false),
@@ -164,11 +174,21 @@ impl ExecutionStore for StoppableStore {
     }
 
     async fn get(&self, scope: &Scope, id: &str) -> Result<Option<ExecutionRecord>, StorageError> {
-        self.inner.get(scope, id).await
+        let record = self.inner.get(scope, id).await;
+        self.loaded.pass().await;
+        record
     }
 
     async fn commit(&self, batch: TransitionBatch) -> Result<TransitionOutcome, StorageError> {
         let pauses = batch.new_state()["status"] == "paused";
+        if pauses
+            && self
+                .refuse_pause
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |nth| nth.checked_sub(1))
+                == Ok(1)
+        {
+            return Err(StorageError::Connection("injected failure".to_owned()));
+        }
         let outcome = self.inner.commit(batch).await?;
         if pauses {
             self.paused.pass().await;
@@ -348,6 +368,8 @@ struct Worker {
     store: Arc<StoppableStore>,
     handoff: Arc<StoppableHandoff>,
     frozen: Arc<nebula_plugin::FrozenPluginRegistry>,
+    engine: Arc<WorkflowEngine>,
+    metrics: MetricsRegistry,
     dispatch: Arc<EngineControlDispatch>,
     scope: Scope,
 }
@@ -384,7 +406,7 @@ impl Worker {
             metrics.clone(),
         )
         .expect("action runtime");
-        let engine = WorkflowEngine::new(Arc::new(runtime), metrics)
+        let engine = WorkflowEngine::new(Arc::new(runtime), metrics.clone())
             .expect("engine")
             .with_execution_stores(nebula_engine::ExecutionStores {
                 execution: Arc::clone(&store) as _,
@@ -404,8 +426,9 @@ impl Worker {
                 Arc::clone(&frozen),
                 Arc::new(InMemoryStartAcceptanceStore::new(&backing)),
             );
+        let engine = Arc::new(engine);
         let dispatch = EngineControlDispatch::new(
-            Arc::new(engine),
+            Arc::clone(&engine),
             Arc::clone(&store) as _,
             Arc::clone(&handoff) as _,
             "cancel-race-control".to_owned(),
@@ -417,6 +440,8 @@ impl Worker {
             store,
             handoff,
             frozen,
+            engine,
+            metrics,
             dispatch: Arc::new(dispatch),
             scope: single_tenant_scope(),
         }
@@ -491,21 +516,64 @@ impl Worker {
         turn
     }
 
-    async fn status(&self, execution_id: ExecutionId) -> ExecutionListingStatus {
+    /// Send a `Resume` and let this worker claim it, as its consumer does.
+    async fn claim_resume(&self, execution_id: ExecutionId) -> ControlClaimToken {
+        let queue = InMemoryControlQueue::new(&self.backing);
+        queue
+            .enqueue(&ControlMsg {
+                id: ExecutionId::new().as_bytes(),
+                execution_id: execution_id.to_string(),
+                scope: self.scope.clone(),
+                command: ControlCommand::Resume,
+                resume_target: None,
+                w3c_traceparent: None,
+                reclaim_count: 0,
+            })
+            .await
+            .unwrap();
+        queue
+            .claim_pending_for_flavor(&[7; 16], 1, self.frozen.revision().id())
+            .await
+            .unwrap()
+            .remove(0)
+            .token
+    }
+
+    fn spawn_resume(
+        &self,
+        execution_id: ExecutionId,
+        claim: ControlClaimToken,
+    ) -> tokio::task::JoinHandle<ClaimedControlDispatchOutcome> {
+        let (dispatch, scope) = (Arc::clone(&self.dispatch), self.scope.clone());
+        tokio::spawn(async move {
+            dispatch
+                .dispatch_claimed_resume(&scope, execution_id, None, claim)
+                .await
+        })
+    }
+
+    async fn row(&self, execution_id: ExecutionId) -> ExecutionRecord {
         self.backing
             .get(&self.scope, &execution_id.to_string())
             .await
             .unwrap()
             .expect("the execution exists")
-            .status
+    }
+
+    async fn status(&self, execution_id: ExecutionId) -> ExecutionListingStatus {
+        self.row(execution_id).await.status
+    }
+
+    async fn state(&self, execution_id: ExecutionId) -> serde_json::Value {
+        self.row(execution_id).await.state
     }
 }
 
-async fn ends_promptly(turn: tokio::task::JoinHandle<()>, why: &str) {
+async fn ends_promptly<T>(turn: tokio::task::JoinHandle<T>, why: &str) -> T {
     tokio::time::timeout(PROMPTLY, turn)
         .await
         .expect(why)
-        .expect("the turn does not panic");
+        .expect("the turn does not panic")
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -568,39 +636,9 @@ async fn a_cancel_that_races_the_commit_of_a_resume_reaches_the_turn_at_once() {
         ExecutionListingStatus::Paused
     );
 
-    let queue = InMemoryControlQueue::new(&worker.backing);
-    queue
-        .enqueue(&ControlMsg {
-            id: ExecutionId::new().as_bytes(),
-            execution_id: execution_id.to_string(),
-            scope: worker.scope.clone(),
-            command: ControlCommand::Resume,
-            resume_target: None,
-            w3c_traceparent: None,
-            reclaim_count: 0,
-        })
-        .await
-        .unwrap();
-    let claim = queue
-        .claim_pending_for_flavor(&[7; 16], 1, worker.frozen.revision().id())
-        .await
-        .unwrap()
-        .remove(0)
-        .token;
-
+    let claim = worker.claim_resume(execution_id).await;
     worker.handoff.command_commit.arm();
-    let turn = {
-        let (dispatch, scope) = (Arc::clone(&worker.dispatch), worker.scope.clone());
-        tokio::spawn(async move {
-            let outcome = dispatch
-                .dispatch_claimed_resume(&scope, execution_id, None, claim)
-                .await;
-            assert!(
-                matches!(outcome, ClaimedControlDispatchOutcome::Accepted(Ok(()))),
-                "the resume must be accepted"
-            );
-        })
-    };
+    let turn = worker.spawn_resume(execution_id, claim);
     worker.handoff.command_commit.wait_until_reached().await;
     // Let a heartbeat that looks for a cancel as soon as it starts do so.
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -611,7 +649,11 @@ async fn a_cancel_that_races_the_commit_of_a_resume_reaches_the_turn_at_once() {
         .expect("a cancel recorded for the lease holder is acked");
     worker.handoff.command_commit.release();
 
-    ends_promptly(turn, "the cancel must not wait for a lease heartbeat").await;
+    let outcome = ends_promptly(turn, "the cancel must not wait for a lease heartbeat").await;
+    assert!(
+        matches!(outcome, ClaimedControlDispatchOutcome::Accepted(Ok(()))),
+        "the resume must be accepted, got {outcome:?}"
+    );
     assert_eq!(
         worker.status(execution_id).await,
         ExecutionListingStatus::Cancelled
@@ -745,4 +787,112 @@ async fn a_cancel_that_was_signalled_but_not_recorded_is_redelivered() {
         worker.status(execution_id).await,
         ExecutionListingStatus::Cancelled
     );
+}
+
+/// The consumer finds the turn in the registry, and the turn does not look at
+/// its commands any more. The sender has to learn that nothing was done.
+///
+/// **Falsifiability**: drop the commands with the turn instead of refusing them
+/// → the outcome is unknown, and the command waits minutes until its claim is
+/// taken back → RED.
+#[rstest::rstest]
+#[case::before_the_decision(PARK_CHECKPOINT)]
+#[case::after_the_decision(FINAL_WRITE)]
+#[tokio::test]
+async fn a_resume_that_lands_while_the_turn_parks_is_given_back(#[case] commit: usize) {
+    let worker = Worker::new();
+    let execution_id = worker.admit(&["core.await_webhook"]).await;
+    let turn = worker.spawn_start_until_paused(execution_id, commit).await;
+
+    let claim = worker.claim_resume(execution_id).await;
+    let resume = worker.spawn_resume(execution_id, claim);
+    // Let the command reach the turn. One that comes later finds no turn, and
+    // drives the execution itself.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    worker.store.paused.release();
+
+    ends_promptly(turn, "the turn must end").await;
+    let outcome = ends_promptly(resume, "the resume must be answered").await;
+    assert!(
+        matches!(
+            outcome,
+            ClaimedControlDispatchOutcome::NotAccepted(Err(ControlDispatchError::Deferred(_)))
+                | ClaimedControlDispatchOutcome::Accepted(Ok(()))
+        ),
+        "the sender must know what became of its command, got {outcome:?}"
+    );
+}
+
+/// A turn that cannot store its pause has not ended the execution.
+///
+/// **Falsifiability**: report the turn as `Failed` like one whose final status
+/// was not stored → the execution counts as failed, and completes later → RED.
+#[tokio::test]
+async fn a_pause_that_is_not_stored_is_no_failure() {
+    let worker = Worker::new();
+    let execution_id = worker.admit(&["core.await_webhook"]).await;
+    worker
+        .store
+        .refuse_pause
+        .store(FINAL_WRITE, Ordering::SeqCst);
+
+    let started = worker
+        .dispatch
+        .dispatch_start(&worker.scope, execution_id)
+        .await;
+
+    assert!(started.is_err(), "the turn has not stored how it ended");
+    let failed = worker
+        .metrics
+        .counter(NEBULA_WORKFLOW_EXECUTIONS_FAILED_TOTAL)
+        .unwrap();
+    assert_eq!(failed.get(), 0);
+    let claim = worker.claim_resume(execution_id).await;
+    let outcome = ends_promptly(
+        worker.spawn_resume(execution_id, claim),
+        "the lease must be free",
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        ClaimedControlDispatchOutcome::Accepted(Ok(()))
+    ));
+    assert_eq!(
+        worker.status(execution_id).await,
+        ExecutionListingStatus::Completed
+    );
+}
+
+/// Between the read of an execution and its lease, a whole turn of somebody
+/// else fits in.
+///
+/// **Falsifiability**: drive the state that was read before the lease → the
+/// first node waits again, and its completed wait is overwritten → RED.
+#[tokio::test]
+async fn a_state_read_before_another_turn_is_not_driven() {
+    let worker = Worker::new();
+    let execution_id = worker
+        .admit(&["core.await_webhook", "core.await_webhook"])
+        .await;
+    ends_promptly(worker.spawn_start(execution_id), "the start must pause").await;
+
+    worker.store.loaded.arm();
+    let late = {
+        let (engine, scope) = (Arc::clone(&worker.engine), worker.scope.clone());
+        tokio::spawn(async move { engine.resume_execution(&scope, execution_id).await })
+    };
+    worker.store.loaded.wait_until_reached().await;
+    let claim = worker.claim_resume(execution_id).await;
+    let resumed = worker.spawn_resume(execution_id, claim);
+    ends_promptly(resumed, "the resume must pause again").await;
+    let progress = worker.state(execution_id).await;
+    assert_eq!(progress["node_states"]["first"]["state"], "completed");
+    worker.store.loaded.release();
+
+    let late = ends_promptly(late, "the late turn must end").await;
+    assert!(
+        matches!(late, Err(EngineError::Leased { .. })),
+        "somebody else has driven the execution, got {late:?}"
+    );
+    assert_eq!(worker.state(execution_id).await, progress);
 }

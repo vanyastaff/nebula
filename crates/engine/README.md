@@ -36,6 +36,27 @@ Recovery checks the exact snapshot and obtains a fresh owner fence; unarmed
 paused waits remain parked. Resume and Restart still use their existing
 delivery lifecycle.
 
+## Waiting
+
+A turn is the time in which one engine holds the lease of an execution and runs its
+nodes. When the execution only waits, for a timer, for the next attempt of a failed
+node or for a signal, its turn ends: the row becomes `paused`, the lease and the
+worker slot are free, and an `ExecutionPaused` event says when it goes on. The row
+keeps that instant as `next_wake_at`: the earliest timer, or the end of
+`ExecutionBudget::max_duration` if that comes first.
+
+- **Who starts the next turn.** The recovery of accepted turns looks every second and
+  lists a paused execution only once its time has come, so waiting executions cost it
+  nothing. The timer scanner is the safety net for executions without an accepted
+  turn. A Resume, Cancel or Terminate needs no timer.
+- **Which waits stay with their turn.** A wait shorter than
+  `WorkflowEngine::with_wait_release` does, because a new turn starts up to a second
+  late. The server and the worker set 5 seconds. Without the option an engine keeps
+  its turn until the last timer: use that only where nothing would start the next one.
+- **What a turn does not report.** `ExecutionFinished` and the counters of completed
+  and failed executions belong to the final status. `workflow_executions_started_total`
+  counts the first turn only, and the duration includes the waits.
+
 ## Input Admission
 
 The parameters of a node are schema-internal authored fields: the `data` of its
@@ -477,7 +498,7 @@ rewriting the stored plan or selecting a replacement revision.
   loop through the per-instance cancel registry
   (`WorkflowEngine::cancel_execution`; ADR-0016), and a loop the registry does
   not list, on another worker or just starting or ending, through the request
-  recorded on the execution row (`tests/cancel_races.rs`,
+  recorded on the execution row (`tests/turn_races.rs`,
   `tests/lease_takeover.rs`); `Terminate` currently shares the
   cooperative-cancel body.
 

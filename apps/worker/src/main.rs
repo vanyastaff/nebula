@@ -22,7 +22,7 @@
 //! | `NEBULA_WORKER_DB_MAX_CONNECTIONS` | `8` | Postgres pool size for this process, 1 to 1000 (ignored on SQLite) |
 //! | `NEBULA_WORKER_CONTROL_POLL_INTERVAL_MS` | `100` | Control-queue poll delay after a claim that found work, 1 to 60000 ms; the first step of the idle backoff |
 //! | `NEBULA_WORKER_CONTROL_IDLE_POLL_MAX_MS` | 10 × the poll interval | Ceiling an idle worker doubles its control-queue poll delay to, from the poll interval to 300000 ms. Claimed work resets it; on Postgres an enqueue wakes the worker at once through `LISTEN`/`NOTIFY` (one extra connection), and the poll still finds a command whose notification was lost |
-//! | `NEBULA_WORKER_CONTROL_BATCH_SIZE` | `32` | Control commands per claim, which is also the number of regular dispatch slots, 1 to 1000 |
+//! | `NEBULA_WORKER_CONTROL_BATCH_SIZE` | `32` | Control commands per claim, which is also the number of regular dispatch slots, 1 to 1000. Runs that go on after a wait have as many slots of their own |
 //! | `NEBULA_WORKER_PROCESSOR_ID` | random UUID v4 per boot | 32 hex chars (16 bytes); set explicitly for stable fence identity |
 //! | `NEBULA_HTTP_PRIVATE_NETWORK` | `deny` | `allow` lets an `http.api` resource connect to private, loopback and link-local addresses, so everyone who may create a resource reaches the network this process runs in |
 //! | `NEBULA_POSTGRES_PRIVATE_NETWORK` | `deny` | The same for a `postgres.database` resource |

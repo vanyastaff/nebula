@@ -19,10 +19,10 @@ use std::{
 
 use nebula_action::ActionResult;
 use nebula_core::NodeKey;
-use nebula_execution::context::ExecutionBudget;
+use nebula_execution::{ExecutionStatus, context::ExecutionBudget};
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::{ResumeRequest, WorkflowEngine};
+use crate::engine::{ResumeRequest, WorkflowEngine, listing};
 use crate::error::EngineError;
 
 use super::FrontierCtx;
@@ -57,6 +57,49 @@ pub(super) enum WakeReason {
 }
 
 impl WorkflowEngine {
+    /// Whether this turn ends here because the execution has nothing to do for
+    /// as long as [`WorkflowEngine::with_wait_release`] says.
+    ///
+    /// If so the execution is `Paused`, which tells the final-status decision
+    /// that the timers were left on purpose. The instant to go on is the one
+    /// that the stored row gets, so the next turn starts exactly for it. Only
+    /// a turn with a lease can end here: nobody could find the execution of
+    /// another one.
+    pub(super) fn leaves_timers_to_next_turn(
+        &self,
+        ctx: &mut FrontierCtx<'_>,
+        fencing: Option<nebula_storage_port::FencingToken>,
+    ) -> bool {
+        let (Some(min_wait), Some(_)) = (self.wait_release, fencing) else {
+            return false;
+        };
+        if !ctx.join_set.is_empty() || !ctx.ready_queue.is_empty() {
+            return false;
+        }
+        let Some(wake_at) = listing::next_wake_at(ctx.exec_state) else {
+            return false;
+        };
+        let is_far = wake_at
+            .signed_duration_since(self.clock.now())
+            .to_std()
+            .is_ok_and(|idle| idle >= min_wait);
+        if !is_far
+            || ctx
+                .exec_state
+                .transition_status(ExecutionStatus::Paused)
+                .is_err()
+        {
+            return false;
+        }
+        tracing::debug!(
+            target = "engine::wait",
+            execution_id = %ctx.exec_state.execution_id,
+            %wake_at,
+            "nothing to do before a later timer; ending the turn"
+        );
+        true
+    }
+
     /// Build this iteration's sleep futures and wait until exactly one
     /// frontier wake source fires.
     ///

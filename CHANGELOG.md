@@ -11,6 +11,22 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **A run that waits is `paused`.** That was so for a run that waits for a signal
+  without a deadline. It is now the same for a timer, for the next attempt of a
+  failed node and for a signal with a deadline, if the run has nothing to do for 5
+  seconds or longer. Code that waits for the end of a run by asking whether it is
+  still `running` has to take `paused` for "not over" too. Why is under Fixed.
+
+  | Before | After |
+  |---|---|
+  | `ExecutionEvent::ExecutionFinished` at the end of each turn, also for a paused run | only for a final status; `ExecutionPaused { execution_id, wake_at }` for a pause |
+  | `nebula_workflow_executions_started_total` counts a run again after a pause | counts it once; `nebula_workflow_executions_paused_total` counts the pauses |
+  | `nebula_workflow_execution_duration_seconds` of the last turn | from the start of the run, with its waits |
+  | `ExecutionFinished` of a cancelled run without a turn: no reason, zero time | `ExecutionTerminationReason::Cancelled` and the time since its start |
+  | `WorkflowEngine` of your own | nothing changes; `with_wait_release(min_wait)` ends the turns that only wait |
+  | `spawn_timer_scanner(interval, shutdown)` | `spawn_timer_scanner(interval, max_turns, shutdown)` |
+  | `ExecutionNode { .. }` of `nebula-api-contract` | has one more field, `wait` |
+
 - **A node says for which version of its action it was filled in.** An activation
   now adds `form_version` to the nodes of the workflow that it publishes. Code that
   compares the nodes it has sent with the ones it reads back has to ignore that
@@ -552,6 +568,9 @@ changes are expected between minor releases — call them out here.
 
 ### Added
 
+- **A run says what it waits for.** In `GET .../executions/{exec}` a node that is
+  `waiting` has `wait`: its `kind` (`timer`, `webhook`, `approval` or `execution`),
+  and `until` if the wait ends by itself.
 - **A node can be moved to a new version of its action.** After an update of the
   server that brought another major version of an action (before 1.0 another
   minor one), a workflow with it had to be activated again, and where the
@@ -970,6 +989,21 @@ changes are expected between minor releases — call them out here.
 - **An event is not lost while the database does not answer.** A start that could
   not look up the resources and credentials of its workflow counted as refused for
   good. The event is tried again now.
+
+- **Runs that wait do not hold up the others.** A server works on 32 runs at a time,
+  and a run that waited kept its place until it was over. So 32 runs with a delay of
+  a day stopped every other run for a day. A run gives its place back now while it
+  waits, and goes on within a second once its time has come, however many others
+  wait. Its limit of time ends it also while it waits for a signal; a run that
+  waits for one since before the update gets its limit with its next turn. The runs
+  that go on have as many places as `NEBULA_WORKER_CONTROL_BATCH_SIZE` says, apart
+  from those of the runs that start.
+- **A timer does not repeat finished work.** Two workers could start the same due run
+  one after the other, the second from a state that the first had already left
+  behind. A worker looks at the version of the run again once it owns it.
+- **A command that reaches a run at the end of its turn is not late.** It was taken
+  for perhaps carried out and delivered again two and a half minutes later. Now the
+  run says that it has not taken it, and the next delivery follows at once.
 
 - **A workflow does not store a secret as plain text.** Activation refused a text in
   a secret field of a node or a trigger, but a draft with one was saved, and stayed

@@ -1,6 +1,7 @@
 //! Real owner adapters and pure action fixtures for worker restart tests.
 use nebula_action::{
-    Action, ActionError, ActionFactory, ActionResult, RemoteEffectInstanceFactory, StatelessAction,
+    Action, ActionError, ActionFactory, ActionOutput, ActionResult, RemoteEffectInstanceFactory,
+    StatelessAction, WaitCondition,
     effect::{
         ActionEffectContract, EffectFailureCode, EffectInvocationContext, EffectInvocationOutcome,
         EffectPreparationContext, EffectPreparationError, PreparedEffectAdapter,
@@ -33,7 +34,7 @@ use nebula_storage_port::{
 };
 use nebula_workflow::{Connection, NodeDefinition, WorkflowDefinition};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU32, Ordering},
@@ -155,6 +156,17 @@ pub(super) struct Calls {
     pub predecessor: AtomicU32,
     pub successor: AtomicU32,
     pub entered: tokio::sync::Notify,
+    /// What the predecessor of an execution does instead of passing its input
+    /// on, the first time that it is called.
+    pub first: Mutex<HashMap<ExecutionId, FirstCall>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FirstCall {
+    WaitFor(Duration),
+    WaitForSignal,
+    /// Fails, and is tried again after this time.
+    Fail(Duration),
 }
 struct Echo {
     calls: Arc<Calls>,
@@ -184,12 +196,28 @@ impl StatelessAction for Echo {
     ) -> Result<ActionResult<serde_json::Value>, ActionError> {
         if context.node_key() == &node_key!("predecessor") {
             self.calls.predecessor.fetch_add(1, Ordering::SeqCst);
-        } else {
-            self.calls.successor.fetch_add(1, Ordering::SeqCst);
-            if self.block_successor {
-                self.calls.entered.notify_one();
-                std::future::pending::<()>().await;
-            }
+            let execution_id = context.scope().execution_id.unwrap();
+            let first = self.calls.first.lock().unwrap().remove(&execution_id);
+            let condition = match first {
+                None => return Ok(ActionResult::success(input)),
+                Some(FirstCall::Fail(_)) => {
+                    return Err(ActionError::retryable("not yet"));
+                },
+                Some(FirstCall::WaitFor(duration)) => WaitCondition::Duration { duration },
+                Some(FirstCall::WaitForSignal) => WaitCondition::Webhook {
+                    callback_id: "never".to_owned(),
+                },
+            };
+            return Ok(ActionResult::Wait {
+                condition,
+                timeout: None,
+                partial_output: Some(ActionOutput::Value(input)),
+            });
+        }
+        self.calls.successor.fetch_add(1, Ordering::SeqCst);
+        if self.block_successor {
+            self.calls.entered.notify_one();
+            std::future::pending::<()>().await;
         }
         Ok(ActionResult::success(input))
     }
@@ -544,6 +572,15 @@ async fn materialize(
     frozen: Arc<FrozenPluginRegistry>,
     workflow: WorkflowDefinition,
 ) -> Admitted {
+    materialize_within(ports, frozen, workflow, ExecutionBudget::default()).await
+}
+
+async fn materialize_within(
+    ports: Ports,
+    frozen: Arc<FrozenPluginRegistry>,
+    workflow: WorkflowDefinition,
+    budget: ExecutionBudget,
+) -> Admitted {
     let plan = frozen
         .compile_graph_v1(nebula_core::WorkflowVersionId::new(), &workflow)
         .unwrap();
@@ -562,7 +599,7 @@ async fn materialize(
     let mut state = ExecutionState::new(id, workflow.id, &[]);
     state.set_revision_ids(plan.id(), frozen.revision().id());
     state.set_workflow_version_number(1);
-    state.set_budget(ExecutionBudget::default());
+    state.set_budget(budget);
     state.set_workflow_input(input.clone());
     let bundle = ExecutionContractBundle::new_graph_v1(
         nebula_core::ExecutionContractBundleId::new(),
@@ -629,7 +666,35 @@ async fn materialize(
 
 pub(super) async fn admit(ports: Ports, calls: &Arc<Calls>) -> Admitted {
     let (_, frozen) = registry(calls, false, BUILD);
-    let workflow = WorkflowDefinition {
+    materialize(ports, frozen, two_echoes()).await
+}
+
+/// An execution whose predecessor does `first`, and that may take `limit`.
+pub(super) async fn admit_with(
+    ports: Ports,
+    calls: &Arc<Calls>,
+    first: Option<FirstCall>,
+    limit: Option<Duration>,
+) -> Admitted {
+    let (_, frozen) = registry(calls, false, BUILD);
+    let mut workflow = two_echoes();
+    if let Some(FirstCall::Fail(delay)) = first {
+        let delay = u64::try_from(delay.as_millis()).unwrap();
+        workflow.nodes[0].retry_policy = Some(nebula_workflow::RetryConfig::fixed(2, delay));
+    }
+    let budget = ExecutionBudget {
+        max_duration: limit,
+        ..ExecutionBudget::default()
+    };
+    let admitted = materialize_within(ports, frozen, workflow, budget).await;
+    if let Some(first) = first {
+        calls.first.lock().unwrap().insert(admitted.id, first);
+    }
+    admitted
+}
+
+fn two_echoes() -> WorkflowDefinition {
+    WorkflowDefinition {
         id: WorkflowId::new(),
         name: "Worker recovery".to_owned(),
         description: None,
@@ -643,7 +708,7 @@ pub(super) async fn admit(ports: Ports, calls: &Arc<Calls>) -> Admitted {
             node_key!("predecessor"),
             node_key!("successor"),
         )],
-        variables: std::collections::HashMap::new(),
+        variables: HashMap::new(),
         config: nebula_workflow::WorkflowConfig::default(),
         trigger_bindings: vec![],
         tags: vec![],
@@ -652,8 +717,7 @@ pub(super) async fn admit(ports: Ports, calls: &Arc<Calls>) -> Admitted {
         owner_id: None,
         ui_metadata: None,
         schema_version: nebula_workflow::CURRENT_SCHEMA_VERSION,
-    };
-    materialize(ports, frozen, workflow).await
+    }
 }
 
 pub(super) async fn admit_remote_effect(
@@ -670,7 +734,7 @@ pub(super) async fn admit_remote_effect(
             NodeDefinition::new(node_key!("effect"), "Effect", "recovery", "send").unwrap(),
         ],
         connections: vec![],
-        variables: std::collections::HashMap::new(),
+        variables: HashMap::new(),
         config: nebula_workflow::WorkflowConfig::default(),
         trigger_bindings: vec![],
         tags: vec![],
@@ -693,6 +757,27 @@ pub(super) fn worker(
 ) {
     let (registry, frozen) = registry(calls, blocked, BUILD);
     build_worker(ports, registry, frozen, None)
+}
+
+/// How many executions a [`small_worker`] starts at the same time.
+pub(super) const SMALL_WORKER_SLOTS: u32 = 2;
+
+/// The shortest wait for which an execution of a [`small_worker`] gives its
+/// slot back.
+pub(super) const SMALL_WORKER_LONG_WAIT: Duration = Duration::from_millis(300);
+
+/// A worker with two slots, whose executions give them back when they have
+/// nothing to do for a while.
+pub(super) fn small_worker(ports: Ports, calls: &Arc<Calls>) -> nebula_worker::WorkerRuntime {
+    let (registry, frozen) = registry(calls, false, BUILD);
+    let (engine, builder) = wire_worker(ports, registry, frozen, |engine| {
+        engine.with_wait_release(SMALL_WORKER_LONG_WAIT)
+    });
+    drop(engine);
+    builder
+        .with_control_batch_size(SMALL_WORKER_SLOTS)
+        .build()
+        .unwrap()
 }
 
 /// The one version that the executions of a test were started from. They are
@@ -780,6 +865,23 @@ fn build_worker(
     nebula_worker::WorkerRuntime,
     std::sync::Weak<WorkflowEngine>,
 ) {
+    let (weak, worker) = wire_worker(ports, registry, frozen, |engine| engine);
+    let worker = match carry_over {
+        Some(service) => worker.with_execution_carry_over(service, Duration::ZERO),
+        None => worker,
+    };
+    (worker.build().unwrap(), weak)
+}
+
+fn wire_worker(
+    ports: Ports,
+    registry: Arc<ActionRegistry>,
+    frozen: Arc<FrozenPluginRegistry>,
+    configure: impl FnOnce(WorkflowEngine) -> WorkflowEngine,
+) -> (
+    std::sync::Weak<WorkflowEngine>,
+    nebula_worker::WorkerRuntimeBuilder,
+) {
     let resource_fanout = test_resource_fanout(Arc::clone(&frozen));
     let metrics = MetricsRegistry::new();
     let runtime = Arc::new(
@@ -791,7 +893,7 @@ fn build_worker(
         )
         .unwrap(),
     );
-    let engine = Arc::new(
+    let engine = Arc::new(configure(
         WorkflowEngine::new(runtime, metrics)
             .unwrap()
             .with_lease_ttl(Duration::from_secs(1))
@@ -801,7 +903,7 @@ fn build_worker(
                 frozen,
                 ports.bundles,
             ),
-    );
+    ));
     let weak = Arc::downgrade(&engine);
     let worker =
         nebula_worker::WorkerRuntimeBuilder::from_wired_engine(engine, ports.stores, [0x79; 16])
@@ -810,11 +912,7 @@ fn build_worker(
             .with_turn_recovery(ports.recovery)
             .with_resource_fanout(resource_fanout)
             .with_handoff_lease_ttl(Duration::from_secs(1));
-    let worker = match carry_over {
-        Some(service) => worker.with_execution_carry_over(service, Duration::ZERO),
-        None => worker,
-    };
-    (worker.build().unwrap(), weak)
+    (weak, worker)
 }
 
 fn test_resource_fanout(frozen: Arc<FrozenPluginRegistry>) -> Arc<ResourceFanoutCoordinator> {

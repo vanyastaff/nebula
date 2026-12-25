@@ -140,7 +140,36 @@ impl WorkflowEngine {
         execution_id: ExecutionId,
     ) -> Result<ExecutionResult, EngineError> {
         let result = self
-            .drive_exact_execution(scope, execution_id, ResumeLeaseSource::Acquire)
+            .acquire_and_drive(scope, execution_id, ResumeLeaseSource::Acquire)
+            .await;
+        if let Err(error) = &result {
+            tracing::warn!(%execution_id, %error, "durable execution turn rejected");
+        }
+        result
+    }
+
+    /// Resume an execution that was listed as due, unless it is not any more.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::resume_execution`]. [`EngineError::Leased`] says that
+    /// somebody else drives the execution or has just done so.
+    pub(super) async fn resume_due_execution(
+        &self,
+        scope: &Scope,
+        execution_id: ExecutionId,
+    ) -> Result<ExecutionResult, EngineError> {
+        self.acquire_and_drive(scope, execution_id, ResumeLeaseSource::AcquireDue)
+            .await
+    }
+
+    async fn acquire_and_drive(
+        &self,
+        scope: &Scope,
+        execution_id: ExecutionId,
+        source: ResumeLeaseSource<'_>,
+    ) -> Result<ExecutionResult, EngineError> {
+        self.drive_exact_execution(scope, execution_id, source)
             .await
             .map_err(|failure| match failure {
                 ExactTurnFailure::BeforeLease(error)
@@ -152,11 +181,7 @@ impl WorkflowEngine {
                     execution_id,
                     holder: self.instance_id.to_string(),
                 },
-            });
-        if let Err(error) = &result {
-            tracing::warn!(%execution_id, %error, "durable execution turn rejected");
-        }
-        result
+            })
     }
 
     async fn load_exact_execution(
@@ -200,20 +225,18 @@ impl WorkflowEngine {
         }
         let original_status = state.status;
 
-        if matches!(lease_source, ResumeLeaseSource::Recovery(_)) {
-            let is_ready_for_recovery = match state.status {
-                ExecutionStatus::Created | ExecutionStatus::Running => true,
-                ExecutionStatus::Paused => state.node_states.values().any(|node| {
-                    matches!(node.state, NodeState::Waiting | NodeState::WaitingRetry)
-                        && node
-                            .next_attempt_at
-                            .is_some_and(|wake| wake <= turn_started_at)
-                }),
-                _ => false,
-            };
-            if !is_ready_for_recovery {
-                return Err(ExactTurnFailure::NotReady);
-            }
+        let is_ready = match (lease_source, state.status) {
+            (
+                ResumeLeaseSource::Recovery(_),
+                ExecutionStatus::Created | ExecutionStatus::Running,
+            ) => true,
+            (ResumeLeaseSource::Recovery(_), ExecutionStatus::Paused)
+            | (ResumeLeaseSource::AcquireDue, _) => listing::is_due(&state, turn_started_at),
+            (ResumeLeaseSource::Recovery(_), _) => false,
+            _ => true,
+        };
+        if !is_ready {
+            return Err(ExactTurnFailure::NotReady);
         }
 
         if state.status.is_terminal() {
@@ -352,8 +375,17 @@ impl WorkflowEngine {
             (Some(admitted), Some(recorded)) => Some(admitted.min(recorded)),
             (admitted, recorded) => admitted.or(recorded),
         };
+        // A paused execution has to end when its time is up, so the stored
+        // state needs the limit that holds.
+        if let Some(recorded) = &mut state.budget {
+            recorded.max_duration = budget.max_duration;
+        }
         let semaphore = Arc::new(Semaphore::new(budget.max_concurrent_nodes));
+        // An abandoned turn whose execution only waits is taken over to pause
+        // it, so that discovery does not find it again before it is due.
+        let can_pause = self.wait_release.is_some() && state.status == ExecutionStatus::Running;
         if matches!(lease_source, ResumeLeaseSource::Recovery(_))
+            && !can_pause
             && only_waits(&state, &seed_nodes, turn_started_at)
         {
             return Err(ExactTurnFailure::NotReady);
@@ -415,12 +447,14 @@ impl WorkflowEngine {
 
         // Command arming preserves the original stored status. Enter Running
         // only after the command and its intent have durably committed.
+        if state.status == ExecutionStatus::Created {
+            self.workflow_executions_started.inc();
+        }
         if !state.status.is_terminal() && state.status != ExecutionStatus::Running {
             let _ = state.transition_status(ExecutionStatus::Running);
         }
         let fencing = lease.as_ref().and_then(LeaseGuard::fencing_token);
 
-        self.workflow_executions_started.inc();
         let error_strategy = workflow.config().error_strategy;
         let workflow_retry_policy = workflow.config().retry_policy.clone();
         let workflow_input = if let Some(input) = state.workflow_input.clone() {
@@ -475,6 +509,8 @@ impl WorkflowEngine {
                 }
             }
         };
+        self.refuse_late_commands(execution_id, &mut resume_rx)
+            .await;
         let Some(failed_node) = landed else {
             tracing::warn!(
                 %execution_id,
@@ -499,7 +535,7 @@ impl WorkflowEngine {
                 return Err(error);
             },
         };
-        let elapsed = started.elapsed();
+        let elapsed = elapsed_before_turn.saturating_add(started.elapsed());
         let heartbeat_lost = lease.as_ref().is_some_and(LeaseGuard::heartbeat_lost);
         let FinalStatusDecision {
             status: final_status,
@@ -507,7 +543,7 @@ impl WorkflowEngine {
             integrity_violation,
         } = settle_final_status(&failed_node, &cancel_token, &mut state);
 
-        let reported_status = if heartbeat_lost {
+        if heartbeat_lost {
             tracing::error!(
                 %execution_id,
                 "resume: final state persistence skipped: heartbeat lost this runner's lease; \
@@ -520,71 +556,28 @@ impl WorkflowEngine {
                 execution_id,
                 holder: self.instance_id.to_string(),
             });
-        } else {
-            match self
-                .persist_final_state(
-                    scope,
-                    execution_id,
-                    &state,
-                    &mut repository_version,
-                    fencing,
-                )
-                .await
-            {
-                Ok(None) => final_status,
-                Ok(Some(external_status)) => external_status,
-                Err(EngineError::CasConflict {
-                    expected_version,
-                    observed_version,
-                    observed_status,
-                    ..
-                }) => {
-                    tracing::error!(
-                        %execution_id,
-                        expected_version,
-                        observed_version,
-                        %observed_status,
-                        "resume: final state CAS conflict could not be reconciled; \
-                         reporting Failed instead of silently completing"
-                    );
-                    ExecutionStatus::Failed
-                },
-                Err(error) => {
-                    tracing::error!(
-                        %execution_id,
-                        %error,
-                        "resume: final state persist failed; \
-                         reporting Failed instead of silently completing"
-                    );
-                    ExecutionStatus::Failed
-                },
-            }
-        };
-
-        self.release_turn_lease(
-            scope,
-            execution_id,
-            Some(registration),
-            lease,
-            reported_status,
-        )
-        .await;
-        self.emit_final_event(execution_id, reported_status, elapsed, &failed_node);
+        }
+        let saved = self
+            .save_turn_end(
+                scope,
+                &state,
+                &mut repository_version,
+                fencing,
+                final_status,
+            )
+            .await;
         self.emit_frontier_integrity_if_violated(execution_id, integrity_violation);
-        tracing::info!(
-            target = "engine",
-            %execution_id,
-            ?reported_status,
-            ?termination_reason,
-            ?elapsed,
-            "execution_finished"
-        );
-        self.emit_event(ExecutionEvent::ExecutionFinished {
-            execution_id,
-            success: reported_status == ExecutionStatus::Completed,
-            elapsed,
-            termination_reason: termination_reason.clone(),
-        });
+        let (reported_status, termination_reason) = self
+            .end_turn(
+                scope,
+                &state,
+                registration,
+                lease,
+                saved,
+                elapsed,
+                termination_reason,
+            )
+            .await?;
 
         let node_outputs = outputs
             .iter()
@@ -1588,16 +1581,19 @@ impl WorkflowEngine {
                 // finishing. Now that this *is* the cancel, a subscriber that
                 // missed the event would see a parked execution simply stop
                 // existing.
-                self.emit_event(ExecutionEvent::ExecutionFinished {
-                    execution_id,
-                    success: false,
-                    // The engine never ran a frontier here — there is no
-                    // measured span to report, and inventing one would put a
-                    // fabricated duration into the same stream that carries
-                    // real ones.
-                    elapsed: Duration::ZERO,
-                    termination_reason: None,
+                let elapsed = exec_state.started_at.map(|started_at| {
+                    self.clock
+                        .now()
+                        .signed_duration_since(started_at)
+                        .to_std()
+                        .unwrap_or_default()
                 });
+                self.report_finished(
+                    execution_id,
+                    ExecutionStatus::Cancelled,
+                    elapsed,
+                    Some(&ExecutionTerminationReason::Cancelled),
+                );
                 Ok(CancelDanglingOutcome::Cancelled(count))
             },
             Ok(nebula_storage_port::TransitionOutcome::FencedOut) => {

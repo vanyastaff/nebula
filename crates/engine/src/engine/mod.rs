@@ -38,7 +38,8 @@ use nebula_expression::ExpressionEngine;
 use nebula_metrics::naming::{
     NEBULA_ENGINE_LEASE_CONTENTION_TOTAL, NEBULA_WORKFLOW_EXECUTION_DURATION_SECONDS,
     NEBULA_WORKFLOW_EXECUTIONS_COMPLETED_TOTAL, NEBULA_WORKFLOW_EXECUTIONS_FAILED_TOTAL,
-    NEBULA_WORKFLOW_EXECUTIONS_STARTED_TOTAL, engine_lease_contention_reason,
+    NEBULA_WORKFLOW_EXECUTIONS_PAUSED_TOTAL, NEBULA_WORKFLOW_EXECUTIONS_STARTED_TOTAL,
+    engine_lease_contention_reason,
 };
 use nebula_metrics::{Counter, Histogram, MetricsRegistry};
 use nebula_plugin::{FrozenPluginRegistry, PluginRegistry};
@@ -289,6 +290,7 @@ pub struct WorkflowEngine {
     workflow_executions_started: Counter,
     workflow_executions_completed: Counter,
     workflow_executions_failed: Counter,
+    workflow_executions_paused: Counter,
     workflow_execution_duration_seconds: Histogram,
     /// Node registry for node-level metadata and versioning.
     plugin_registry: PluginRegistry,
@@ -453,6 +455,9 @@ pub struct WorkflowEngine {
     /// Defaults to [`DEFAULT_EXECUTION_LEASE_HEARTBEAT_INTERVAL`]. Tuned
     /// down only in tests via [`WorkflowEngine::with_lease_heartbeat_interval`].
     lease_heartbeat_interval: Duration,
+    /// The shortest wait that a turn leaves to the next one, see
+    /// [`WorkflowEngine::with_wait_release`]. `None` never does.
+    wait_release: Option<Duration>,
     /// Volatile index of in-flight executions this runner owns.
     ///
     /// Published **after** `acquire_and_heartbeat_lease` succeeds — the lease
@@ -588,9 +593,8 @@ pub(crate) enum ResumeDelivery {
 ///
 /// `resume_tx` is the live-frontier resume channel (ADR-0099 W-S2b): a
 /// bounded [`mpsc::Sender<ResumeRequest>`] the running loop selects on. A
-/// `Resume` command for a still-`Running` execution (a signal wait parked
-/// with a `timeout`, so the row never reached `Paused`) cannot use the
-/// durable satisfy-CAS — that path acquires the lease the live loop already
+/// `Resume` command for a still-`Running` execution (its turn goes on beside
+/// the signal wait) cannot use the durable satisfy-CAS — that path acquires the lease the live loop already
 /// holds (two-writers-one-row). Instead [`WorkflowEngine::resume_live`] sends
 /// a [`ResumeRequest`] here; the loop wakes, self-arms the parked signal
 /// node(s) under its OWN lease, durably checkpoints the arm, then replies on
@@ -666,6 +670,8 @@ impl WorkflowEngine {
             metrics.counter(NEBULA_WORKFLOW_EXECUTIONS_COMPLETED_TOTAL)?;
         let workflow_executions_failed =
             metrics.counter(NEBULA_WORKFLOW_EXECUTIONS_FAILED_TOTAL)?;
+        let workflow_executions_paused =
+            metrics.counter(NEBULA_WORKFLOW_EXECUTIONS_PAUSED_TOTAL)?;
         let workflow_execution_duration_seconds =
             metrics.histogram(NEBULA_WORKFLOW_EXECUTION_DURATION_SECONDS)?;
 
@@ -681,6 +687,7 @@ impl WorkflowEngine {
             workflow_executions_started,
             workflow_executions_completed,
             workflow_executions_failed,
+            workflow_executions_paused,
             workflow_execution_duration_seconds,
             plugin_registry: PluginRegistry::new(),
             resource_registrars: ResourceActivatorRegistry::new(),
@@ -710,6 +717,7 @@ impl WorkflowEngine {
             shutdown: CancellationToken::new(),
             lease_ttl: DEFAULT_EXECUTION_LEASE_TTL,
             lease_heartbeat_interval: DEFAULT_EXECUTION_LEASE_HEARTBEAT_INTERVAL,
+            wait_release: None,
             running: Arc::new(DashMap::new()),
             credential_reclaim_sweep: None,
         })
@@ -924,6 +932,24 @@ impl WorkflowEngine {
     #[must_use = "builder methods must be chained or built"]
     pub fn with_lease_heartbeat_interval(mut self, interval: Duration) -> Self {
         self.lease_heartbeat_interval = interval;
+        self
+    }
+
+    /// End a turn whose execution has nothing to do for `min_wait` or longer.
+    ///
+    /// Without it a turn holds its worker slot and its lease until the last
+    /// timer of the execution, so a few executions that wait for a day keep a
+    /// server from starting others. With it the execution becomes `Paused`,
+    /// and the stored row says when it goes on. A shorter wait stays with its
+    /// turn, so that it ends on time.
+    ///
+    /// Set it only where something else starts the next turn once the timer is
+    /// due: the recovery of accepted turns, or
+    /// [`spawn_timer_scanner`](Self::spawn_timer_scanner). The run method then
+    /// returns with [`ExecutionStatus::Paused`].
+    #[must_use = "builder methods must be chained or built"]
+    pub const fn with_wait_release(mut self, min_wait: Duration) -> Self {
+        self.wait_release = Some(min_wait);
         self
     }
 
@@ -2307,6 +2333,8 @@ impl WorkflowEngine {
     /// closes that window: either it sees the request and cancels here, or
     /// the request was recorded after it, and then the consumer finds neither
     /// a live run nor a held lease and cancels there.
+    ///
+    /// Returns whether it was cancelled here.
     async fn release_turn_lease(
         &self,
         scope: &Scope,
@@ -2314,16 +2342,16 @@ impl WorkflowEngine {
         registration: Option<RunningRegistration>,
         lease: Option<LeaseGuard>,
         status: ExecutionStatus,
-    ) {
+    ) -> bool {
         drop(registration);
         let Some(guard) = lease else {
-            return;
+            return false;
         };
         if !guard.shutdown().await || status.is_terminal() {
-            return;
+            return false;
         }
         let Some(stores) = &self.stores else {
-            return;
+            return false;
         };
         match stores
             .execution
@@ -2332,11 +2360,14 @@ impl WorkflowEngine {
         {
             Ok(false) => {},
             Ok(true) => match self.cancel_dangling_nodes(scope, execution_id).await {
-                Ok(outcome) => tracing::info!(
-                    %execution_id,
-                    ?outcome,
-                    "applied a cancel recorded while this turn held the lease"
-                ),
+                Ok(outcome) => {
+                    tracing::info!(
+                        %execution_id,
+                        ?outcome,
+                        "applied a cancel recorded while this turn held the lease"
+                    );
+                    return matches!(outcome, CancelDanglingOutcome::Cancelled(_));
+                },
                 // Another runner holds the lease: the consumer finishing this
                 // cancel itself, or a new turn that observes the request on
                 // acquire.
@@ -2355,6 +2386,7 @@ impl WorkflowEngine {
                  the next lease holder applies it"
             ),
         }
+        false
     }
 
     fn execution_lease_policy(&self) -> (Duration, Duration) {
@@ -2930,6 +2962,8 @@ impl WorkflowEngine {
                 }
             }
         };
+        self.refuse_late_commands(execution_id, &mut resume_rx)
+            .await;
         let Some(failed_node) = landed else {
             tracing::warn!(
                 %execution_id,
@@ -2972,7 +3006,7 @@ impl WorkflowEngine {
         // now owns the canonical state. We MUST NOT persist the final
         // state or emit ExecutionFinished from this runner — the new
         // holder will drive completion — control-queue lease handoff.
-        let reported_status = if heartbeat_lost {
+        if heartbeat_lost {
             tracing::error!(
                 %execution_id,
                 "final state persistence skipped: heartbeat lost this runner's lease; \
@@ -2989,85 +3023,22 @@ impl WorkflowEngine {
                 execution_id,
                 holder: self.instance_id.to_string(),
             });
-        } else if self.stores.is_some() {
-            // Persist final execution state with CAS-conflict
-            // reconciliation (issue #333). The pre-fix branch was
-            // log-and-continue on CAS mismatch, which let the engine
-            // report `Completed` on an un-persisted row and silently
-            // overwrite concurrent external transitions. `persist_final_state`
-            // now reloads the persisted state on mismatch, honors
-            // external terminal transitions, and retries once on
-            // non-terminal conflicts before surfacing a typed
-            // `CasConflict` error.
-            match self
-                .persist_final_state(scope, execution_id, &exec_state, &mut repo_version, fencing)
-                .await
-            {
-                Ok(None) => final_status,
-                Ok(Some(external_status)) => {
-                    // External actor drove the row into a terminal
-                    // state we may not overwrite — surface it.
-                    external_status
-                },
-                Err(EngineError::CasConflict {
-                    expected_version,
-                    observed_version,
-                    observed_status,
-                    ..
-                }) => {
-                    tracing::error!(
-                        %execution_id,
-                        expected_version,
-                        observed_version,
-                        %observed_status,
-                        "final state CAS conflict could not be reconciled; \
-                         reporting Failed instead of silently completing (§11.5, #333)"
-                    );
-                    ExecutionStatus::Failed
-                },
-                Err(e) => {
-                    tracing::error!(
-                        %execution_id,
-                        error = %e,
-                        "final state persist failed; \
-                         reporting Failed instead of silently completing (§11.5, #333)"
-                    );
-                    ExecutionStatus::Failed
-                },
-            }
-        } else {
-            final_status
-        };
-
-        // Release the lease after final-state persistence. Release
-        // strictly after persist is load-bearing: a sibling runner
-        // must not observe an available lease while our terminal
-        // write is still in flight.
-        self.release_turn_lease(
-            scope,
-            execution_id,
-            Some(registration),
-            lease,
-            reported_status,
-        )
-        .await;
-
-        self.emit_final_event(execution_id, reported_status, elapsed, &failed_node);
+        }
+        let saved = self
+            .save_turn_end(scope, &exec_state, &mut repo_version, fencing, final_status)
+            .await;
         self.emit_frontier_integrity_if_violated(execution_id, integrity_violation);
-        tracing::info!(
-            target = "engine",
-            %execution_id,
-            ?reported_status,
-            ?termination_reason,
-            ?elapsed,
-            "execution_finished"
-        );
-        self.emit_event(ExecutionEvent::ExecutionFinished {
-            execution_id,
-            success: reported_status == ExecutionStatus::Completed,
-            elapsed,
-            termination_reason: termination_reason.clone(),
-        });
+        let (reported_status, termination_reason) = self
+            .end_turn(
+                scope,
+                &exec_state,
+                registration,
+                lease,
+                saved,
+                elapsed,
+                termination_reason,
+            )
+            .await?;
 
         // 11. Collect outputs and errors
         let node_outputs: HashMap<NodeKey, serde_json::Value> = outputs
@@ -3093,7 +3064,7 @@ impl WorkflowEngine {
             node_outputs,
             node_errors,
             duration: elapsed,
-            termination_reason: termination_reason.clone(),
+            termination_reason,
         })
     }
 
@@ -4105,9 +4076,9 @@ fn deserialize_stored_result(
 /// `Resume` can satisfy, as opposed to a pure timer wait that only a timer can.
 ///
 /// Two shapes:
-/// - signal-only: `next_attempt_at == None` (case-a; the row went `Paused`).
-/// - signal + timeout: `wait_wake == Some(Timeout)` (W-S2b; the row stays
-///   `Running` with the timeout deadline in `next_attempt_at`).
+/// - signal-only: `next_attempt_at == None`.
+/// - signal + timeout: `wait_wake == Some(Timeout)`, with the deadline in
+///   `next_attempt_at`.
 ///
 /// A timer-driven completion wait (`Until` / `Duration`) carries
 /// `wait_wake == Some(Completion)` with a `next_attempt_at` — that is NOT a
@@ -4614,7 +4585,8 @@ impl Drop for LeaseGuard {
 
 /// Decide how a finished frontier ended ([`determine_final_status`]) and move
 /// `exec_state` there, so the row the caller persists and the result it
-/// reports agree.
+/// reports agree. A cancel can come after the frontier last looked for one, so
+/// the nodes that still wait are cancelled here.
 ///
 /// The state machine refuses no decision a frontier can reach. If it ever
 /// does, the row would keep a status the result contradicts, so that is
@@ -4625,6 +4597,16 @@ fn settle_final_status(
     exec_state: &mut ExecutionState,
 ) -> FinalStatusDecision {
     let decision = determine_final_status(failed_node, cancel_token, exec_state);
+    if decision.status == ExecutionStatus::Cancelled
+        && let Err(error) = exec_state.cancel_nonterminal_nodes()
+    {
+        tracing::error!(
+            target = "engine::final_status",
+            execution_id = %exec_state.execution_id,
+            %error,
+            "the state machine refused to cancel the nodes of a cancelled execution"
+        );
+    }
     if let Err(error) = move_to_final_status(exec_state, decision.status) {
         tracing::error!(
             target = "engine::final_status",
@@ -4766,8 +4748,13 @@ fn determine_final_status(
         };
     }
 
-    // Priority 4a — at least one signal-driven `Waiting` node exists and no
-    // non-terminal node is actively in-flight (`Running` / `WaitingRetry`).
+    // Priority 4a — the execution waits, and no node is in flight.
+    //
+    // Two ways lead here. The frontier ended the turn on purpose because
+    // nothing is due for long enough (`with_wait_release`): it set `Paused`
+    // before it left, and the earliest timer goes to the stored row, so the
+    // next turn starts from there. Or the frontier drained with signal-driven
+    // waits left, which the rest of this comment is about.
     //
     // A signal-driven wait has `next_attempt_at == None`; the node holds no
     // worker and will not be driven by the timer arm. The frontier exits
@@ -4776,27 +4763,22 @@ fn determine_final_status(
     // `FrontierIntegrityViolation`. The correct status is `Paused`: the
     // execution is durably suspended awaiting an external signal, not broken.
     //
-    // Guards that must BOTH hold:
+    // Guards that must all hold:
     //   1. `!non_terminal_signal_waits.is_empty()` — an all-terminal run
     //      must still fall through to Priority-5 `Completed`, never `Paused`.
-    //   2. No non-terminal node is `Running`, `Ready`, or `WaitingRetry` —
-    //      those states indicate a genuine frontier bug, not a benign park:
+    //   2. No non-terminal node is `Running` or `Ready` — those states
+    //      indicate a genuine frontier bug, not a benign park:
     //        - `Running`: the frontier exited while a worker was still live.
     //        - `Ready`: the node was activated and queued for dispatch but the
     //          frontier exited without spawning it — runnable work was
     //          stranded. (A node merely *blocked behind* a signal wait stays
     //          `Pending`: its wait predecessor is non-terminal, so it is never
     //          activated/enqueued and never reaches `Ready`.)
-    //        - `WaitingRetry`: the frontier exit condition requires
-    //          `retry_heap.is_empty()`; a `WaitingRetry` node present at
-    //          exit means its heap entry was lost — an anomaly that must
-    //          surface as a `FrontierIntegrityViolation`, not be masked as
-    //          `Paused`.
-    //        - timer `Waiting{next_attempt_at: Some(_)}`: the loop only exits
-    //          once `wait_heap.is_empty()`, and every timer wait is drained to
-    //          `Completed` by Phase-0b before that. A timer wait still present
-    //          at exit means its `wait_heap` entry was lost — same lost-entry
-    //          anomaly as `WaitingRetry`.
+    //   3. No node holds a timer (`WaitingRetry`, or `Waiting` with
+    //      `next_attempt_at`), unless the turn ended for that timer. A drained
+    //      frontier has no timers left, so such a node lost its heap entry —
+    //      an anomaly that must surface as a `FrontierIntegrityViolation`,
+    //      not be masked as `Paused`.
     //      Only genuinely-blocked `Pending` nodes are expected alongside a
     //      signal wait (they activate once the wait is satisfied via
     //      `dispatch_resume`).
@@ -4808,23 +4790,24 @@ fn determine_final_status(
             .filter(|(_, ns)| ns.state == NodeState::Waiting && ns.next_attempt_at.is_none())
             .map(|(id, _)| id.clone())
             .collect();
-        let has_non_benign_non_terminal_node = exec_state
-            .node_states
-            .values()
-            .filter(|ns| !ns.state.is_terminal())
-            .any(|ns| {
-                matches!(
-                    ns.state,
-                    NodeState::Running | NodeState::Ready | NodeState::WaitingRetry
-                ) || (ns.state == NodeState::Waiting && ns.next_attempt_at.is_some())
-            });
-        if !non_terminal_signal_waits.is_empty() && !has_non_benign_non_terminal_node {
+        let has_node_in_flight = exec_state.node_states.values().any(|ns| {
+            matches!(ns.state, NodeState::Running | NodeState::Ready)
+                || (ns.state == NodeState::WaitingRetry && ns.next_attempt_at.is_none())
+        });
+        let holds_timer = listing::node_timers(exec_state).next().is_some();
+        let waits = if holds_timer {
+            exec_state.status == ExecutionStatus::Paused
+        } else {
+            !non_terminal_signal_waits.is_empty()
+        };
+        if waits && !has_node_in_flight {
             tracing::info!(
                 target = "engine::final_status",
                 execution_id = %exec_state.execution_id,
-                parked_node_count = non_terminal_signal_waits.len(),
-                "final_status_decided (priority 4a: signal-driven waits present, \
-                 no in-flight nodes — execution paused awaiting external signal)"
+                signal_wait_count = non_terminal_signal_waits.len(),
+                holds_timer,
+                "final_status_decided (priority 4a: nothing in flight — execution \
+                 paused until a signal or its next timer)"
             );
             return FinalStatusDecision {
                 status: ExecutionStatus::Paused,
