@@ -55,6 +55,11 @@
 //! tenant provisioning. The in-memory implementation remains the process-local
 //! reference adapter used by tests and embedded composition.
 
+#![expect(
+    clippy::deprecated_attributes_without_since,
+    reason = "`#[deprecated]` here marks a planned 501 stub for the OpenAPI spec (Stub Endpoint Policy), not a crate deprecation, so there is no version to name"
+)]
+
 use axum::{
     Extension, Json,
     extract::{Path, State},

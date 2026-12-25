@@ -1,6 +1,6 @@
 //! Checked catalog display names, including compile-time literal construction.
 
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, fmt, str::FromStr};
 
 use nebula_core::{ActionKey, CredentialKey, ResourceKey};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
@@ -67,12 +67,20 @@ impl TryFrom<String> for MetadataName {
     }
 }
 
+impl FromStr for MetadataName {
+    type Err = MetadataError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        validate_name(name)?;
+        Ok(Self(Cow::Owned(name.to_owned())))
+    }
+}
+
 impl TryFrom<&str> for MetadataName {
     type Error = MetadataError;
 
     fn try_from(name: &str) -> Result<Self, Self::Error> {
-        validate_name(name)?;
-        Ok(Self(Cow::Owned(name.to_owned())))
+        name.parse()
     }
 }
 
