@@ -1447,6 +1447,12 @@ changes are expected between minor releases — call them out here.
 
 ### Changed
 
+- **New dependency versions wait 7 days.** `.cargo/config.toml` sets
+  `registry.global-min-publish-age = "7 days"` (stable since Cargo 1.101), so
+  `cargo add` and `cargo update` skip versions published in the last week;
+  Dependabot gets the same `cooldown`. A hijacked release is usually yanked
+  within that window. Pin an urgent fix with `cargo update -p <crate> --precise`.
+
 - **Rust 1.101 is the toolchain and the MSRV.** `rust-toolchain.toml`,
   `rust-version`, clippy's `msrv` and every CI pin move from 1.100 to 1.101.
   Release builds set `trim-paths = "object"`, so binaries and panic messages

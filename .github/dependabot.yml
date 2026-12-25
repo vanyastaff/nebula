@@ -10,6 +10,9 @@ updates:
     assignees:
       - "vanyastaff"
     open-pull-requests-limit: 5
+    # Same 7-day supply-chain cooldown as `.cargo/config.toml`.
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
     commit-message:
@@ -31,6 +34,8 @@ updates:
     assignees:
       - "vanyastaff"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
     commit-message:
