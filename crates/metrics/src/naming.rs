@@ -1418,3 +1418,11 @@ pub const NEBULA_EXECUTION_CONTROL_OUTCOMES_TOTAL: &str = "nebula_execution_cont
 /// journal under-reports operator outcomes.
 pub const NEBULA_EXECUTION_CONTROL_OBSERVATIONS_UNRECORDED_TOTAL: &str =
     "nebula_execution_control_observations_unrecorded_total";
+
+/// Counter: panics in this process, from any thread or task.
+///
+/// Release builds unwind, so the engine turns a panicking action, effect or
+/// form source into a failed node and the process keeps running; any rise is
+/// still a bug in the code that panicked. No label: the panic payload may
+/// carry secrets and its location is logged instead.
+pub const NEBULA_PROCESS_PANICS_TOTAL: &str = "nebula_process_panics_total";

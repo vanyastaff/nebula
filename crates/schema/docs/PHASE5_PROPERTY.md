@@ -552,8 +552,9 @@ Default providers must be deterministic, bounded, pure and free of I/O, clocks,
 randomness or mutable process state. Rust macros cannot prove this: review and
 determinism fixtures enforce the author contract. A provider panic is a fatal
 author-contract violation, not a recoverable default/admission error. Release
-uses panic=abort; catch_unwind cannot recover it. Even under unwinding a panic
-hook may print its payload before a catch. Do not promise hook redaction or
+builds unwind, but schema code must not rely on catch_unwind to recover it. The
+first-party binaries' hook withholds the payload, yet an embedder's hook may
+print it before a catch. Do not promise hook redaction or
 install process-global hooks from schema code. Trusted default providers must
 not panic or include secrets in panic payloads. Ordinary encoding/validation
 errors still use the owned payload-free admission boundary.

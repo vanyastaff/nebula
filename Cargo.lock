@@ -4368,7 +4368,9 @@ dependencies = [
  "nebula-worker",
  "thiserror 2.0.21",
  "tokio-util",
+ "toml",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

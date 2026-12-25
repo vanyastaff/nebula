@@ -962,6 +962,15 @@ changes are expected between minor releases — call them out here.
 
 ### Fixed
 
+- **A panic in an action no longer stops the server or the worker.** Release
+  builds used `panic = "abort"`, so the engine's panic boundaries (around
+  effects, recovery queries, form sources and node tasks) never ran in
+  production: one panicking plugin ended the process and every execution in
+  it. Release builds now unwind, and the panic fails its node as in tests.
+  Both binaries install a panic hook that counts `nebula_process_panics_total`
+  and logs the thread and location; the panic message is withheld because it
+  may carry secrets. Binaries are slightly larger (unwind tables).
+
 - **The name of a slot finds only what the slot takes.** A slot that the workflow
   leaves alone gets the resource or the credential with its name. One of another
   type with that name stopped the start, also for an optional slot. It is ignored

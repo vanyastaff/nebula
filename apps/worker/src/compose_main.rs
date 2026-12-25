@@ -48,6 +48,11 @@ pub(crate) enum WorkerRunError {
     #[error("worker runtime ended abnormally: {0}")]
     RuntimeStopped(#[from] nebula_worker::WorkerRuntimeError),
 
+    /// The panic counter could not be registered, so the panic hook was not
+    /// installed and panics would reach stderr with their payload.
+    #[error("panic hook could not be installed: {0}")]
+    PanicHook(#[source] nebula_metrics::MetricsError),
+
     /// The Tokio task hosting the supervised runtime panicked or was cancelled.
     #[error("worker runtime task ended abnormally: {0}")]
     RuntimeTask(#[source] tokio::task::JoinError),
@@ -439,6 +444,7 @@ pub(crate) async fn run() -> Result<(), WorkerRunError> {
 
     // Build the store bundle — SQLite or Postgres depending on config.
     let metrics = nebula_metrics::MetricsRegistry::new();
+    nebula_deployment::install_panic_hook(&metrics).map_err(WorkerRunError::PanicHook)?;
     let (
         execution_stores,
         control_queue,
