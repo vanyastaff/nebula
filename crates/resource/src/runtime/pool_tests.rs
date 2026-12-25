@@ -39,7 +39,7 @@ struct MockPool {
     fail_refresh: Arc<AtomicBool>,
     /// Panic-isolation fixture: `on_credential_revoke` panics when
     /// called with this instance id (`None` = never panics).
-    panic_revoke_for: Arc<std::sync::Mutex<Option<u64>>>,
+    panic_revoke_for: Arc<parking_lot::Mutex<Option<u64>>>,
 }
 
 impl MockPool {
@@ -54,7 +54,7 @@ impl MockPool {
             slot_epoch: Arc::new(AtomicU64::new(0)),
             refresh_calls: Arc::new(AtomicU64::new(0)),
             fail_refresh: Arc::new(AtomicBool::new(false)),
-            panic_revoke_for: Arc::new(std::sync::Mutex::new(None)),
+            panic_revoke_for: Arc::new(parking_lot::Mutex::new(None)),
         }
     }
 }
@@ -94,7 +94,7 @@ impl Provider for MockPool {
 
     async fn on_credential_revoke(&self, _slot: &str, runtime: &u64) -> Result<(), Error> {
         assert!(
-            *self.panic_revoke_for.lock().unwrap() != Some(*runtime),
+            *self.panic_revoke_for.lock() != Some(*runtime),
             "MockPool::on_credential_revoke: forced panic fixture"
         );
         self.revoke_calls.fetch_add(1, Ordering::SeqCst);
@@ -631,7 +631,7 @@ async fn dispatch_credential_hook_isolates_a_panicking_entry_and_continues() {
         let _ = store.return_entry(entry, epoch).await;
     }
     // Force the FIRST entry's hook to panic.
-    *resource.panic_revoke_for.lock().unwrap() = Some(0);
+    *resource.panic_revoke_for.lock() = Some(0);
 
     let outcome = topo
         .dispatch_credential_hook(

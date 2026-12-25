@@ -22,6 +22,7 @@ default = []
 rotation = ["smallvec"]
 
 [dependencies]
+parking_lot = { workspace = true }
 # Nebula ecosystem
 nebula-core = { path = "../core" }
 nebula-credential = { path = "../credential" }

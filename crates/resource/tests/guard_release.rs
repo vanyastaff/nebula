@@ -13,13 +13,13 @@ mod common;
 #[derive(Clone)]
 struct NestedCleanupResource {
     next_id: Arc<AtomicU64>,
-    children: Arc<std::sync::Mutex<std::collections::HashMap<u64, ResourceGuard<Self>>>>,
+    children: Arc<parking_lot::Mutex<std::collections::HashMap<u64, ResourceGuard<Self>>>>,
     completed: Arc<AtomicU64>,
     deferred: Arc<AtomicU64>,
     pause_child: Arc<AtomicBool>,
     child_entered: Arc<tokio::sync::Notify>,
     child_continue: Arc<tokio::sync::Notify>,
-    root_barrier: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>>,
+    root_barrier: Arc<parking_lot::Mutex<Option<Arc<tokio::sync::Barrier>>>>,
 }
 
 impl nebula_resource::Component for NestedCleanupResource {
@@ -44,7 +44,7 @@ impl Provider for NestedCleanupResource {
 
     async fn destroy(&self, instance: u64, _: nebula_resource::TeardownCx) -> Result<(), Error> {
         if instance == 0 {
-            let barrier = self.root_barrier.lock().unwrap().clone();
+            let barrier = self.root_barrier.lock().clone();
             if let Some(barrier) = barrier {
                 barrier.wait().await;
             }
@@ -53,7 +53,7 @@ impl Provider for NestedCleanupResource {
             self.child_entered.notify_one();
             self.child_continue.notified().await;
         }
-        let child = self.children.lock().unwrap().remove(&instance);
+        let child = self.children.lock().remove(&instance);
         if let Some(child) = child
             && child.release().await? == ReleaseOutcome::Deferred
         {
@@ -106,7 +106,7 @@ async fn nested_release_on_one_worker_completes_parent_and_child() {
         .acquire::<NestedCleanupResource>(&test_ctx(), &AcquireOptions::default())
         .await
         .unwrap();
-    resource.children.lock().unwrap().insert(*parent, child);
+    resource.children.lock().insert(*parent, child);
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(1), parent.release())
         .await
         .expect("nested release must progress without waiting for the parent's worker")
@@ -132,7 +132,7 @@ async fn cancelling_nested_release_waiter_keeps_child_hook_queue_owned() {
     let (manager, resource) = nested_cleanup_manager();
     let parent = nested_lease(&manager).await;
     let child = nested_lease(&manager).await;
-    resource.children.lock().unwrap().insert(*parent, child);
+    resource.children.lock().insert(*parent, child);
     resource.pause_child.store(true, Ordering::SeqCst);
     let caller = tokio::spawn(parent.release());
     tokio::time::timeout(
@@ -160,7 +160,7 @@ async fn cross_queue_nested_release_defers_only_accepted_child_cleanup() {
     let (second, child_resource) = nested_cleanup_manager();
     let parent = nested_lease(&first).await;
     let child = nested_lease(&second).await;
-    resource.children.lock().unwrap().insert(*parent, child);
+    resource.children.lock().insert(*parent, child);
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(1), parent.release())
         .await
         .unwrap()
@@ -188,17 +188,15 @@ async fn cross_queue_cleanup_cycle_defers_both_edges_without_deadlock() {
     let second_parent = nested_lease(&second).await;
     let second_child = nested_lease(&second).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
-    *first_resource.root_barrier.lock().unwrap() = Some(Arc::clone(&barrier));
-    *second_resource.root_barrier.lock().unwrap() = Some(barrier);
+    *first_resource.root_barrier.lock() = Some(Arc::clone(&barrier));
+    *second_resource.root_barrier.lock() = Some(barrier);
     first_resource
         .children
         .lock()
-        .unwrap()
         .insert(*first_parent, second_child);
     second_resource
         .children
         .lock()
-        .unwrap()
         .insert(*second_parent, first_child);
     let outcomes = tokio::time::timeout(std::time::Duration::from_secs(1), async {
         tokio::join!(first_parent.release(), second_parent.release())
@@ -242,7 +240,7 @@ use nebula_resource::{
 #[derive(Clone)]
 struct ResidentLifecycleResource {
     next_id: Arc<AtomicU64>,
-    destroyed: Arc<std::sync::Mutex<Vec<u64>>>,
+    destroyed: Arc<parking_lot::Mutex<Vec<u64>>>,
     alive: Arc<AtomicBool>,
     fail_create: Arc<AtomicBool>,
     fail_destroy: Arc<AtomicBool>,
@@ -282,7 +280,7 @@ impl Provider for ResidentLifecycleResource {
         instance: UniqueResident,
         _: nebula_resource::TeardownCx,
     ) -> Result<(), Error> {
-        self.destroyed.lock().unwrap().push(instance.0);
+        self.destroyed.lock().push(instance.0);
         if self.fail_destroy.load(Ordering::SeqCst) {
             return Err(Error::permanent("intentional retained teardown failure"));
         }
@@ -301,7 +299,7 @@ nebula_resource::no_credential_slots!(ResidentLifecycleResource);
 fn resident_lifecycle_manager() -> (Manager, ResidentLifecycleResource) {
     let resource = ResidentLifecycleResource {
         next_id: Arc::new(AtomicU64::new(0)),
-        destroyed: Arc::new(std::sync::Mutex::new(Vec::new())),
+        destroyed: Arc::new(parking_lot::Mutex::new(Vec::new())),
         alive: Arc::new(AtomicBool::new(true)),
         fail_create: Arc::new(AtomicBool::new(false)),
         fail_destroy: Arc::new(AtomicBool::new(false)),
@@ -383,9 +381,9 @@ async fn graceful_shutdown_reports_terminal_failure_and_finishes_sibling_rows() 
         },
         other => panic!("expected typed terminal failure, got {other:?}"),
     }
-    assert_eq!(*failing.destroyed.lock().unwrap(), vec![0]);
+    assert_eq!(*failing.destroyed.lock(), vec![0]);
     assert_eq!(
-        *sibling.destroyed.lock().unwrap(),
+        *sibling.destroyed.lock(),
         vec![0],
         "one failing row must not discard sibling teardown"
     );
@@ -405,12 +403,12 @@ async fn resident_lease_release_does_not_destroy_retained_master() {
     assert_eq!(first.0, second.0);
     assert_eq!(first.release().await.unwrap(), ReleaseOutcome::Completed);
     assert_eq!(second.release().await.unwrap(), ReleaseOutcome::Completed);
-    assert!(resource.destroyed.lock().unwrap().is_empty());
+    assert!(resource.destroyed.lock().is_empty());
     manager
         .graceful_shutdown(ShutdownConfig::default())
         .await
         .unwrap();
-    assert_eq!(*resource.destroyed.lock().unwrap(), vec![0]);
+    assert_eq!(*resource.destroyed.lock(), vec![0]);
 }
 
 #[tokio::test]
@@ -427,16 +425,16 @@ async fn resident_replacement_destroys_old_master_only_after_last_lease() {
         .unwrap();
     assert_eq!(old.0, 0);
     assert_eq!(new.0, 1);
-    assert!(resource.destroyed.lock().unwrap().is_empty());
+    assert!(resource.destroyed.lock().is_empty());
     assert_eq!(old.release().await.unwrap(), ReleaseOutcome::Completed);
-    assert_eq!(*resource.destroyed.lock().unwrap(), vec![0]);
+    assert_eq!(*resource.destroyed.lock(), vec![0]);
     assert_eq!(new.release().await.unwrap(), ReleaseOutcome::Completed);
-    assert_eq!(*resource.destroyed.lock().unwrap(), vec![0]);
+    assert_eq!(*resource.destroyed.lock(), vec![0]);
     manager
         .graceful_shutdown(ShutdownConfig::default())
         .await
         .unwrap();
-    assert_eq!(*resource.destroyed.lock().unwrap(), vec![0, 1]);
+    assert_eq!(*resource.destroyed.lock(), vec![0, 1]);
 }
 
 #[tokio::test]
@@ -458,7 +456,7 @@ async fn resident_predecessor_teardown_failure_does_not_cancel_healthy_replaceme
 
     assert_eq!(replacement.0, 1);
     assert_eq!(
-        *resource.destroyed.lock().unwrap(),
+        *resource.destroyed.lock(),
         vec![0],
         "failed predecessor teardown is attempted exactly once"
     );
@@ -468,7 +466,7 @@ async fn resident_predecessor_teardown_failure_does_not_cancel_healthy_replaceme
         ReleaseOutcome::Completed
     );
     assert_eq!(
-        *resource.destroyed.lock().unwrap(),
+        *resource.destroyed.lock(),
         vec![0],
         "the usable replacement remains retained after the acquire succeeds"
     );
@@ -477,7 +475,7 @@ async fn resident_predecessor_teardown_failure_does_not_cancel_healthy_replaceme
         .graceful_shutdown(ShutdownConfig::default())
         .await
         .unwrap();
-    assert_eq!(*resource.destroyed.lock().unwrap(), vec![0, 1]);
+    assert_eq!(*resource.destroyed.lock(), vec![0, 1]);
 }
 
 #[tokio::test]
@@ -496,12 +494,12 @@ async fn resident_failed_recreation_preserves_master_for_terminal_teardown() {
             .is_err()
     );
     assert_eq!(old.release().await.unwrap(), ReleaseOutcome::Completed);
-    assert!(resource.destroyed.lock().unwrap().is_empty());
+    assert!(resource.destroyed.lock().is_empty());
     manager
         .graceful_shutdown(ShutdownConfig::default())
         .await
         .unwrap();
-    assert_eq!(*resource.destroyed.lock().unwrap(), vec![0]);
+    assert_eq!(*resource.destroyed.lock(), vec![0]);
 }
 
 // ---------------------------------------------------------------------------

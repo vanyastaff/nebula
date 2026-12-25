@@ -8,11 +8,8 @@
 //! and only the first of them books, once the key is nearly free (see
 //! [`ResourceLimiter::aligned_slots`](super::ResourceLimiter)).
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
-};
+use parking_lot::{Mutex, MutexGuard};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use tokio::{sync::OwnedMutexGuard, time::Instant};
 
@@ -126,7 +123,7 @@ impl KeyLines {
     }
 
     fn lock(&self) -> MutexGuard<'_, Lines> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock()
     }
 
     /// Registers one caller of `key` for as long as the result lives, so a

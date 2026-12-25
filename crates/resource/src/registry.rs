@@ -243,7 +243,7 @@ pub(crate) trait ManagedHandle: Send + Sync + 'static {
     /// Serializes projected installation with synchronous hook admission.
     fn pending_projection_hooks(
         &self,
-    ) -> &std::sync::Mutex<std::collections::HashMap<String, ProjectionHookState>>;
+    ) -> &parking_lot::Mutex<std::collections::HashMap<String, ProjectionHookState>>;
 
     /// Whether the row's settings send the credential of `slot` only where
     /// `credential` may go. An install of new material asks first.
@@ -560,7 +560,7 @@ where
 
     fn pending_projection_hooks(
         &self,
-    ) -> &std::sync::Mutex<std::collections::HashMap<String, ProjectionHookState>> {
+    ) -> &parking_lot::Mutex<std::collections::HashMap<String, ProjectionHookState>> {
         &self.pending_projection_hooks
     }
 

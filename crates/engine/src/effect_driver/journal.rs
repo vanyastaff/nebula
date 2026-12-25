@@ -437,12 +437,13 @@
 //! tell what happened: a crossed call with no recorded outcome that is
 //! opaque, or that a later applied effect is ordered after.
 
+use parking_lot::Mutex;
 use std::{
     collections::{HashMap, HashSet},
     fmt,
     num::NonZeroU32,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -2465,11 +2466,8 @@ impl NodeEffectJournal {
         }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, JournalState> {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> parking_lot::MutexGuard<'_, JournalState> {
+        self.inner.state.lock()
     }
 
     /// Records a failure of the node's verdict: the first one wins, except

@@ -4,10 +4,11 @@
 //! The service is a script: its [`Mode`] says how a call ends, and it counts
 //! the calls that reach it.
 
+use parking_lot::Mutex;
 use std::{
     num::NonZeroU32,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU32, Ordering},
     },
     time::Duration,
@@ -82,11 +83,11 @@ impl Service {
     }
 
     fn turn(&self, mode: Mode) {
-        *self.mode.lock().unwrap() = mode;
+        *self.mode.lock() = mode;
     }
 
     fn mode(&self) -> Mode {
-        *self.mode.lock().unwrap()
+        *self.mode.lock()
     }
 
     /// Calls that reached the service since the last look.
@@ -100,7 +101,7 @@ impl Service {
     }
 
     fn connect(&self) -> Result<u32, Error> {
-        if self.mode() == Mode::Unreachable || !*self.connects.lock().unwrap() {
+        if self.mode() == Mode::Unreachable || !*self.connects.lock() {
             self.refused.fetch_add(1, Ordering::SeqCst);
             return Err(Error::transient("connection refused"));
         }
@@ -866,7 +867,7 @@ async fn the_second_attempt_takes_a_connection_that_is_there() {
     let service = Service::new();
     let (manager, handle) = database(&service, 20);
     fill(&service, &manager, 1).await;
-    *service.connects.lock().unwrap() = false;
+    *service.connects.lock() = false;
 
     // Its one connection is taken: everybody else has to open one.
     let lease = manager

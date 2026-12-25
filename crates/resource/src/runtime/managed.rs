@@ -79,7 +79,7 @@ impl<C> AdmittedConfig<C> {
 #[derive(Default)]
 pub(crate) struct Maintenance {
     cancellation: CancellationToken,
-    task: std::sync::Mutex<Option<MaintenanceTask>>,
+    task: parking_lot::Mutex<Option<MaintenanceTask>>,
     /// Held for a whole warmup, so two warmups of one row (the background
     /// one and an explicit `warmup_pool`) never count headroom apart.
     pub(crate) warmup: tokio::sync::Mutex<()>,
@@ -114,7 +114,7 @@ impl Maintenance {
     pub(crate) fn new(cancellation: CancellationToken) -> Self {
         Self {
             cancellation,
-            task: std::sync::Mutex::new(None),
+            task: parking_lot::Mutex::new(None),
             warmup: tokio::sync::Mutex::new(()),
         }
     }
@@ -124,10 +124,7 @@ impl Maintenance {
     }
 
     pub(crate) fn set_task(&self, task: tokio::task::JoinHandle<()>) {
-        let mut owner = self
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut owner = self.task.lock();
         debug_assert!(
             owner.is_none(),
             "registration installs maintenance only once"
@@ -138,11 +135,7 @@ impl Maintenance {
     fn abort(&self) {
         // An unpolled/rejected retirement must break a sweep's Arc<row>
         // self-retention even when it cannot await graceful completion.
-        let task = self
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let task = self.task.lock().take();
         if let Some(task) = task {
             tracing::debug!("aborting maintenance after terminal cleanup abandonment");
             drop(task);
@@ -150,11 +143,7 @@ impl Maintenance {
     }
 
     async fn join(&self) -> Result<(), crate::Error> {
-        let task = self
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let task = self.task.lock().take();
         if let Some(mut task) = task {
             if let Ok(joined) =
                 tokio::time::timeout(crate::hook_guard::MAX_TEARDOWN_CEILING, &mut task.0).await
@@ -196,7 +185,7 @@ pub struct ManagedResource<R: Provider> {
     pub(crate) resource: R,
     /// Pending hook admissions keyed by slot: (material epoch, installed slot generation).
     pub(crate) pending_projection_hooks:
-        std::sync::Mutex<std::collections::HashMap<String, crate::registry::ProjectionHookState>>,
+        parking_lot::Mutex<std::collections::HashMap<String, crate::registry::ProjectionHookState>>,
     /// Hot-swappable operational configuration, with the fingerprint
     /// computed when it was admitted.
     pub(crate) config: ArcSwap<AdmittedConfig<R::Config>>,

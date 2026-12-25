@@ -631,14 +631,14 @@ async fn a_tainted_row_stops_its_warmup() {
 #[derive(Clone)]
 struct SlowTeardown {
     budget: Duration,
-    last_reason: Arc<std::sync::Mutex<Option<TeardownReason>>>,
+    last_reason: Arc<parking_lot::Mutex<Option<TeardownReason>>>,
 }
 
 impl SlowTeardown {
     fn new(budget: Duration) -> Self {
         Self {
             budget,
-            last_reason: Arc::new(std::sync::Mutex::new(None)),
+            last_reason: Arc::new(parking_lot::Mutex::new(None)),
         }
     }
 }
@@ -668,9 +668,7 @@ impl Provider for SlowTeardown {
     }
 
     async fn destroy(&self, _runtime: u64, cx: TeardownCx) -> Result<(), Error> {
-        if let Ok(mut slot) = self.last_reason.lock() {
-            *slot = Some(cx.reason);
-        }
+        *self.last_reason.lock() = Some(cx.reason);
         // Hang forever: the framework's per-resource deadline must abandon
         // this — the test proves the bound bites, not the body.
         std::future::pending::<()>().await;
@@ -753,7 +751,7 @@ async fn destroy_observes_teardown_reason() {
     // recorded synchronously on entry before the hang.
     let _ = destroy_within(&resource, 0u64, TeardownReason::Shutdown).await;
 
-    let observed = recorder.lock().ok().and_then(|g| *g);
+    let observed = *recorder.lock();
     assert_eq!(
         observed,
         Some(TeardownReason::Shutdown),

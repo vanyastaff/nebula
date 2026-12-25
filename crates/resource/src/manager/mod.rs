@@ -599,7 +599,7 @@ pub struct Manager {
     /// Serializes registry commits, credential admission/revoke and terminal snapshots.
     /// Never held across await. Shared with [`AdmissionLink`] so a managed
     /// attempt applies its strict reading under the same lock.
-    pub(super) admission: Arc<std::sync::Mutex<()>>,
+    pub(super) admission: Arc<parking_lot::Mutex<()>>,
     pub(super) cancel: CancellationToken,
     pub(super) metrics: Option<ResourceOpsMetrics>,
     /// Shared lifecycle-event sink. Held behind `Arc` so the same
@@ -672,7 +672,7 @@ impl Manager {
     /// The admission lock, for tests that hold it across an attempt's
     /// registration.
     #[cfg(test)]
-    pub(crate) fn admission_lock_for_tests(&self) -> Arc<std::sync::Mutex<()>> {
+    pub(crate) fn admission_lock_for_tests(&self) -> Arc<parking_lot::Mutex<()>> {
         Arc::clone(&self.admission)
     }
 
@@ -696,7 +696,7 @@ impl Manager {
                         None
                     },
                 });
-        let admission = Arc::new(std::sync::Mutex::new(()));
+        let admission = Arc::new(parking_lot::Mutex::new(()));
         let shutting_down = Arc::new(AtomicBool::new(false));
         let link = AdmissionLink::new(
             Arc::clone(&admission),
@@ -918,10 +918,7 @@ impl Manager {
     /// For a shutdown that waits for in-flight work to drain, use
     /// [`graceful_shutdown`](Self::graceful_shutdown).
     pub fn shutdown(&self) {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         tracing::info!("resource manager shutting down");
         self.cancel.cancel();
         for managed in self.registry.all_managed() {

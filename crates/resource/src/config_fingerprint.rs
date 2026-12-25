@@ -506,10 +506,8 @@ mod tests {
 
     /// A minimal subscriber recording each event's fields as text.
     mod capture {
-        use std::{
-            fmt,
-            sync::{Arc, Mutex},
-        };
+        use parking_lot::Mutex;
+        use std::{fmt, sync::Arc};
 
         use tracing::{
             Event, Metadata, Subscriber,
@@ -522,7 +520,7 @@ mod tests {
 
         impl Events {
             pub(super) fn take(&self) -> Vec<String> {
-                std::mem::take(&mut *self.0.lock().expect("events"))
+                std::mem::take(&mut *self.0.lock())
             }
         }
 
@@ -554,7 +552,7 @@ mod tests {
             fn event(&self, event: &Event<'_>) {
                 let mut text = Text(String::new());
                 event.record(&mut text);
-                self.0.lock().expect("events").push(text.0);
+                self.0.lock().push(text.0);
             }
 
             fn enter(&self, _: &span::Id) {}

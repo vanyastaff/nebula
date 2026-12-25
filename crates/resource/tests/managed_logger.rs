@@ -10,12 +10,13 @@
 //! flushes the buffer within the teardown deadline. It deliberately uses no
 //! `tracing-appender`: the sink is the resource's own instance.
 
+use parking_lot::Mutex;
 use std::{
     any::Any,
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -80,10 +81,7 @@ impl Logger {
     }
 
     fn written(&self) -> Vec<String> {
-        self.lines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.lines.lock().clone()
     }
 }
 
@@ -123,10 +121,7 @@ impl LogSink {
                     return;
                 };
                 permit.forget();
-                lines
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(line);
+                lines.lock().push(line);
                 watermark.send_modify(|through| *through += 1);
             }
         });
@@ -140,11 +135,11 @@ impl LogSink {
 
     /// Enqueues without waiting: a full buffer is the caller's backpressure.
     fn enqueue(&self, line: String) -> Result<u64, Rejected> {
-        let buffer = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
+        let buffer = self.buffer.lock();
         let Some(sender) = buffer.as_ref() else {
             return Err(Rejected::Closed);
         };
-        let mut enqueued = self.enqueued.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut enqueued = self.enqueued.lock();
         sender.try_send(line).map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => Rejected::Full,
             mpsc::error::TrySendError::Closed(_) => Rejected::Closed,
@@ -154,7 +149,7 @@ impl LogSink {
     }
 
     fn enqueued(&self) -> u64 {
-        *self.enqueued.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.enqueued.lock()
     }
 
     /// Waits until the worker wrote every line up to `through`.
@@ -169,17 +164,8 @@ impl LogSink {
 
     /// Closes the buffer and joins the worker, which drains what is left.
     async fn close(&self) -> Option<tokio::task::JoinHandle<()>> {
-        drop(
-            self.buffer
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
-        self.worker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
-            .take()
+        drop(self.buffer.lock().take());
+        self.worker.lock().0.take()
     }
 }
 

@@ -23,10 +23,11 @@
 //! next try. A gate never gives up on a service: nobody would be there to
 //! reset it.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::{
     num::NonZeroU32,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -416,7 +417,7 @@ struct Inner {
 
 impl Inner {
     fn core(&self) -> MutexGuard<'_, Core> {
-        self.core.lock().unwrap_or_else(PoisonError::into_inner)
+        self.core.lock()
     }
 
     fn is_open(&self) -> bool {

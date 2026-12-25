@@ -73,9 +73,9 @@ pub(crate) struct Probe {
     pub(crate) release_create: Notify,
     opens: AtomicUsize,
     fail_next_open: AtomicBool,
-    next_close: std::sync::Mutex<Option<SessionClosed>>,
+    next_close: parking_lot::Mutex<Option<SessionClosed>>,
     /// What each opened session saw: the instance and the pinned slots.
-    opened: std::sync::Mutex<Vec<(u64, PinnedEpochs)>>,
+    opened: parking_lot::Mutex<Vec<(u64, PinnedEpochs)>>,
 }
 
 /// A transaction over a pooled fixture's `u64` instance: adds `pending` to
@@ -93,10 +93,7 @@ impl Probe {
 
     /// The instance and pinned slots each successful open saw, in order.
     pub(crate) fn opened(&self) -> Vec<(u64, PinnedEpochs)> {
-        self.opened
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.opened.lock().clone()
     }
 
     /// The next open fails.
@@ -106,10 +103,7 @@ impl Probe {
 
     /// The next close reports `closed` whatever it was asked.
     pub(crate) fn close_next_with(&self, closed: SessionClosed) {
-        *self
-            .next_close
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(closed);
+        *self.next_close.lock() = Some(closed);
     }
 
     fn open<'c>(
@@ -121,10 +115,7 @@ impl Probe {
         if self.fail_next_open.swap(false, Ordering::SeqCst) {
             return Err(OperationError::new(ErrorKind::Transient, "open refused"));
         }
-        self.opened
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((*instance, slots.clone()));
+        self.opened.lock().push((*instance, slots.clone()));
         Ok(Tx {
             instance,
             pending: 0,
@@ -132,11 +123,7 @@ impl Probe {
     }
 
     fn close(&self, session: Tx<'_>, end: SessionEnd) -> SessionClosed {
-        let scripted = self
-            .next_close
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let scripted = self.next_close.lock().take();
         if let Some(scripted) = scripted {
             return scripted;
         }

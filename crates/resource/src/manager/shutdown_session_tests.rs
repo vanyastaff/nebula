@@ -594,7 +594,7 @@ async fn zero_drain_budget_still_observes_an_already_released_lease() {
 
 #[derive(Clone)]
 struct ParentResource {
-    child: Arc<std::sync::Mutex<Option<ResourceGuard<LeasedResource>>>>,
+    child: Arc<parking_lot::Mutex<Option<ResourceGuard<LeasedResource>>>>,
     destroyed: Arc<AtomicUsize>,
 }
 crate::no_credential_slots!(ParentResource);
@@ -617,7 +617,6 @@ impl Provider for ParentResource {
     async fn create(&self, _: &Config, _: &ResourceContext) -> Result<Self::Instance, Error> {
         self.child
             .lock()
-            .unwrap()
             .take()
             .ok_or_else(|| Error::permanent("test parent requires an installed child"))
     }
@@ -657,7 +656,7 @@ async fn external_parent_and_child_stay_live_after_both_roots_retire() {
     manager
         .register(RegistrationSpec {
             resource: ParentResource {
-                child: Arc::new(std::sync::Mutex::new(Some(internal_child))),
+                child: Arc::new(parking_lot::Mutex::new(Some(internal_child))),
                 destroyed: Arc::clone(&parent_destroyed),
             },
             config: Config,

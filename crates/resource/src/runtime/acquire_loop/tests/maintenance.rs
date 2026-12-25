@@ -88,7 +88,7 @@ async fn one_sweep_probes_every_idle_entry_once_and_keeps_the_order() {
 
         assert!(managed.probe_idle_entries().await.is_empty());
 
-        let mut probed = managed.resource.checked.lock().unwrap().clone();
+        let mut probed = managed.resource.checked.lock().clone();
         probed.sort_unstable();
         assert_eq!(
             probed,
@@ -129,7 +129,7 @@ async fn a_sweep_does_not_check_an_entry_twice_when_leases_take_the_rest() {
         assert!(probe.await.is_empty());
 
         assert_eq!(
-            managed.resource.checked.lock().unwrap().len(),
+            managed.resource.checked.lock().len(),
             PROBE_CONCURRENCY,
             "{strategy:?}"
         );
@@ -208,7 +208,7 @@ async fn retiring_maintenance_check_can_await_same_queue_guard_release() {
     child.taint();
     let _release_outcome = parent.release().await.unwrap();
     let row = manager.lookup::<Mock>(&crate::ScopeLevel::Global).unwrap();
-    *resource.dependent_release.lock().unwrap() = Some(child);
+    *resource.dependent_release.lock() = Some(child);
     resource
         .release_dependency_in_check
         .store(true, Ordering::SeqCst);
@@ -249,7 +249,7 @@ async fn retirement_waiting_for_maintenance_does_not_block_dependent_release() {
         .await
         .unwrap();
     child.taint();
-    *managed.resource.dependent_release.lock().unwrap() = Some(child);
+    *managed.resource.dependent_release.lock() = Some(child);
     assert!(matches!(
         managed.store.deposit_fresh(parent, 0).await,
         ReturnOutcome::Recycled

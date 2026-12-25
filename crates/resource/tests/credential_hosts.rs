@@ -472,7 +472,7 @@ mod fan_out {
                     + 'a,
             >,
         > {
-            let (epoch, hosts) = self.0.lock().expect("store").clone();
+            let (epoch, hosts) = self.0.lock().clone();
             Box::pin(async move { Ok(material(credential_id, epoch, &hosts)) })
         }
     }
@@ -509,7 +509,7 @@ mod fan_out {
             (2, vec!["other.example.com"], HOST_NOT_ALLOWED),
             (3, vec!["imap.example.com"], Ok(3)),
         ] {
-            *store.0.lock().expect("store") = (epoch, hosts);
+            *store.0.lock() = (epoch, hosts);
             bus.emit(CredentialEvent::MaterialReplaced {
                 credential_id: row.credential,
                 scope: owner(),

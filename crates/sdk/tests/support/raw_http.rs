@@ -4,10 +4,11 @@
 //! requests until its reply ends the connection, so keep-alive reuse is
 //! observable through [`Server::accepts`].
 
+use parking_lot::Mutex;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -101,10 +102,7 @@ impl Server {
 
     /// Requests read so far, raw.
     pub(crate) fn seen(&self) -> Vec<String> {
-        self.requests
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.requests.lock().clone()
     }
 
     /// Connections accepted so far.
@@ -135,15 +133,11 @@ impl Server {
 }
 
 fn next_reply(replies: &Replies) -> Reply {
-    replies
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .pop_front()
-        .unwrap_or(Reply::Disconnect)
+    replies.lock().pop_front().unwrap_or(Reply::Disconnect)
 }
 
 fn next_closes_on_accept(replies: &Replies) -> bool {
-    let mut replies = replies.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut replies = replies.lock();
     if matches!(replies.front(), Some(Reply::AcceptThenClose)) {
         replies.pop_front();
         return true;
@@ -164,10 +158,7 @@ async fn serve(
         let Some(request) = read_request(&mut stream).await else {
             return;
         };
-        requests
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(request);
+        requests.lock().push(request);
         match next_reply(&replies) {
             Reply::Bytes(bytes) => {
                 if stream.write_all(bytes.as_bytes()).await.is_err() {

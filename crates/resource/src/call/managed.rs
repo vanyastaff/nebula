@@ -2,6 +2,7 @@
 //! ([`Submission`]) and the per-unit runtime: spawn, deadline, attempt
 //! admission and the settled outcome.
 
+use parking_lot::Mutex;
 use std::{
     fmt,
     future::Future,
@@ -9,7 +10,7 @@ use std::{
     panic::AssertUnwindSafe,
     pin::Pin,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
     },
     task::{Context, Poll},
@@ -536,14 +537,14 @@ impl UnitShared {
     }
 
     fn deadline(&self) -> tokio::time::Instant {
-        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.deadline.lock()
     }
 
     /// Shrinks the deadline of the running unit to `deadline` (never
     /// extends it): the unit is stopped there, as at its own deadline.
     pub(super) fn shrink_deadline(&self, deadline: tokio::time::Instant) {
         {
-            let mut current = self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut current = self.deadline.lock();
             if deadline >= *current {
                 return;
             }
@@ -667,17 +668,11 @@ impl UnitShared {
     }
 
     fn set_reporting(&self, refusal: Option<OperationError>) {
-        *self
-            .reporting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = refusal;
+        *self.reporting.lock() = refusal;
     }
 
     fn set_awaiting_material(&self, reason: Option<CredentialUnavailableReason>) {
-        *self
-            .awaiting_material
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = reason;
+        *self.awaiting_material.lock() = reason;
     }
 
     /// The `error` the unit ends with. The refusal of a credential that gets
@@ -693,10 +688,7 @@ impl UnitShared {
         if applied_before && !effect.is_replay_safe() {
             return error;
         }
-        let reason = *self
-            .awaiting_material
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let reason = *self.awaiting_material.lock();
         let Some(reason) = reason else {
             return error;
         };
@@ -709,10 +701,7 @@ impl UnitShared {
     /// The refusal of a finished attempt whose report the unit deadline
     /// cut off, if that is where the unit was.
     fn take_reporting(&self) -> Option<OperationError> {
-        self.reporting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        self.reporting.lock().take()
     }
 
     /// The unit's sent state: `NotSent` when no attempt was granted, however
@@ -769,11 +758,7 @@ impl<T> Submission<T> {
     pub fn with_deadline(self, deadline: Instant) -> Self {
         {
             let requested = tokio::time::Instant::from_std(deadline);
-            let mut current = self
-                .shared
-                .deadline
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut current = self.shared.deadline.lock();
             *current = (*current).min(requested);
         }
         self

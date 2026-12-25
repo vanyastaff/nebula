@@ -1099,7 +1099,7 @@ fn bounded(manager: &Manager, deadline: std::time::Instant) -> ResourceHandle<St
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Deadline {
     #[serde(skip)]
-    seen: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    seen: Arc<parking_lot::Mutex<Option<std::time::Instant>>>,
 }
 
 impl<R: Provider + PinSlots> Operation<R> for Deadline {
@@ -1108,7 +1108,7 @@ impl<R: Provider + PinSlots> Operation<R> for Deadline {
     const EFFECT: Effect = Effect::Read;
 
     async fn run(self, cx: &mut OperationCx<'_, R>) -> Result<(), OperationError> {
-        *self.seen.lock().expect("deadline cell") = Some(cx.deadline());
+        *self.seen.lock() = Some(cx.deadline());
         Ok(())
     }
 }
@@ -1126,7 +1126,7 @@ async fn deadline_of(
         None => unit,
     };
     unit.await.expect("deadline");
-    cell.lock().expect("deadline cell").expect("the unit ran")
+    cell.lock().expect("the unit ran")
 }
 
 /// Records that it ran, then asks for one free attempt.

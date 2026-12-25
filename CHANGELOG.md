@@ -1447,6 +1447,12 @@ changes are expected between minor releases — call them out here.
 
 ### Changed
 
+- **Locks in nebula-resource, the engine, metrics and plugin-postgres use
+  `parking_lot`.** About 170 `std::sync::Mutex` call sites recovered from
+  poisoning with `unwrap_or_else(PoisonError::into_inner)`; `parking_lot`
+  locks do not poison, so the recovery code is gone and the behaviour is the
+  same. Locks paired with a `std::sync::Condvar` in tests stay on `std`.
+
 - **New dependency versions wait 7 days.** `.cargo/config.toml` sets
   `registry.global-min-publish-age = "7 days"` (stable since Cargo 1.101), so
   `cargo add` and `cargo update` skip versions published in the last week;
