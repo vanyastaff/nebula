@@ -7,10 +7,7 @@
 
 #![cfg(feature = "runtime-repair-red")]
 
-use std::{
-    net::SocketAddr,
-    time::{Duration, Instant},
-};
+use std::{net::SocketAddr, time::Duration};
 
 use nebula_core::{NodeKey, id::ExecutionId};
 use nebula_server::runtime_repair_red::{
@@ -333,32 +330,22 @@ async fn startkey_scenario(backend: Backend) {
         .get("started_at")
         .and_then(Value::as_i64)
         .expect("SETUP: acceptance receipt carries a timestamp");
-    // Let the run reach its parked delay first. Until then its status and start
-    // time can move between the replay and the read below, and the
-    // comparison would race.
-    let parked_execution =
+    // Let the run reach its delay and give its place back first. Until then its
+    // status and start time can move between the replay and the read below, and
+    // the comparison would race.
+    let paused_execution =
         ExecutionId::parse(&first_execution).expect("SETUP: API returned a valid execution id");
-    let parked_node = NodeKey::new(DELAY_NODE).expect("SETUP: delay node key is valid");
     match harness
         .evidence_controls()
         .observations()
-        .await_node_parked(parked_execution, parked_node, OBSERVATION_BOUND)
+        .await_execution_paused(paused_execution, RUNTIME_COMMAND_BOUND)
         .await
     {
         Ok(()) | Err(EvidenceIntegrityError::ObservationTimedOut) => {},
         Err(error) => {
             running.shutdown().await;
-            panic!("SETUP: lifecycle observer failed before the keyed start parked: {error}");
+            panic!("SETUP: lifecycle observer failed before the keyed start paused: {error}");
         },
-    }
-    // The run then gives its place back, and only after that its status rests.
-    let deadline = Instant::now() + RUNTIME_COMMAND_BOUND;
-    while running.http.get_execution(&first_execution).await["status"] != "paused" {
-        assert!(
-            Instant::now() < deadline,
-            "SETUP: the parked run must become paused"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
     let replay = running

@@ -386,6 +386,7 @@ struct LifecycleObservationState {
     started: HashSet<NodeObservationIdentity>,
     parked: HashSet<NodeObservationIdentity>,
     wait_completed: HashSet<NodeObservationIdentity>,
+    paused: HashSet<ExecutionId>,
     finished: HashMap<ExecutionId, ExecutionObservationOutcome>,
     distinct_fact_count: usize,
 }
@@ -416,6 +417,8 @@ pub struct LifecycleObservationSnapshot {
     pub node_parked_count: usize,
     /// Distinct observed node-wait-completed facts.
     pub node_wait_completed_count: usize,
+    /// Distinct observed paused executions.
+    pub execution_paused_count: usize,
     /// Distinct observed terminal executions.
     pub execution_finished_count: usize,
 }
@@ -496,6 +499,15 @@ impl LifecycleObservationRegistry {
                 } else {
                     ensure_observation_capacity(&state, self.inner.maximum_distinct_facts)?;
                     added_distinct_fact = state.wait_completed.insert(identity);
+                    added_distinct_fact
+                }
+            },
+            ExecutionEvent::ExecutionPaused { execution_id, .. } => {
+                if state.paused.contains(&execution_id) {
+                    false
+                } else {
+                    ensure_observation_capacity(&state, self.inner.maximum_distinct_facts)?;
+                    added_distinct_fact = state.paused.insert(execution_id);
                     added_distinct_fact
                 }
             },
@@ -612,6 +624,26 @@ impl LifecycleObservationRegistry {
         .await
     }
 
+    /// Await the first pause of an execution without polling or sleeping.
+    ///
+    /// `ExecutionPaused` is emitted by the engine only after the paused status
+    /// has been committed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid timeout, timeout expiry, closed
+    /// observation control, or unavailable registry state.
+    pub async fn await_execution_paused(
+        &self,
+        execution_id: ExecutionId,
+        maximum_wait: Duration,
+    ) -> Result<(), EvidenceIntegrityError> {
+        self.await_state(maximum_wait, |state| {
+            state.paused.contains(&execution_id).then_some(())
+        })
+        .await
+    }
+
     /// Await an execution's terminal success/failure observation.
     ///
     /// # Errors
@@ -644,6 +676,7 @@ impl LifecycleObservationRegistry {
             node_started_count: state.started.len(),
             node_parked_count: state.parked.len(),
             node_wait_completed_count: state.wait_completed.len(),
+            execution_paused_count: state.paused.len(),
             execution_finished_count: state.finished.len(),
         })
     }
