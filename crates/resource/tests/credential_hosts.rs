@@ -444,7 +444,8 @@ async fn an_outdated_list_does_not_stop_a_row() {
 
 #[cfg(feature = "rotation")]
 mod fan_out {
-    use std::{future::Future, pin::Pin, sync::Mutex, time::Duration};
+    use parking_lot::Mutex;
+    use std::{future::Future, pin::Pin, time::Duration};
 
     use nebula_credential::{
         Capabilities, CredentialEvent, CredentialSlotResolveError, CredentialSlotResolver,
