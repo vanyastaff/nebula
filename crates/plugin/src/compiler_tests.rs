@@ -1107,6 +1107,75 @@ fn a_fault_of_a_form_names_the_field_and_the_rule() {
     );
 }
 
+/// A pin is a promise about the interface, and the versions of one line keep it.
+#[test]
+fn a_node_and_a_trigger_run_on_any_version_of_the_line_they_ask_for() {
+    let registry = frozen(vec![
+        action_factory(
+            "run",
+            ActionKind::Stateless,
+            ValidSchema::empty(),
+            ValidSchema::empty(),
+        ),
+        action_factory(
+            "start",
+            ActionKind::Trigger,
+            ValidSchema::empty(),
+            ValidSchema::empty(),
+        ),
+    ]);
+    let asking_for = |version: Option<Version>| {
+        let mut workflow = WorkflowBuilder::new("Pinned")
+            .id(WorkflowId::from_bytes([0x68; 16]))
+            .add_node(NodeDefinition::new(node_key!("run"), "Run", "demo", "run").unwrap())
+            .add_trigger(
+                node_key!("hook"),
+                "demo".parse().unwrap(),
+                "start".parse().unwrap(),
+                json!({}),
+            )
+            .build()
+            .unwrap();
+        workflow.nodes[0].interface_version = version.clone();
+        workflow.trigger_bindings[0].interface_version = version;
+        workflow
+    };
+    let version_id = WorkflowVersionId::from_bytes([0x69; 16]);
+    let unpinned = registry
+        .compile_graph_v1(version_id, &asking_for(None))
+        .unwrap();
+    for version in ["1.0.0", "1.7.3", "1.0.0-beta.1"] {
+        let workflow = asking_for(Some(version.parse().unwrap()));
+        let plan = registry.compile_graph_v1(version_id, &workflow).unwrap();
+        assert_eq!(
+            plan.id(),
+            unpinned.id(),
+            "the plan has the version of the build, whatever the author asked for"
+        );
+    }
+    for (version, line) in [("2.0.0", "2.x"), ("0.1.0", "0.1.x")] {
+        let workflow = asking_for(Some(version.parse().unwrap()));
+        let error = compile_error(&registry, &workflow);
+        let places = error
+            .diagnostics()
+            .iter()
+            .map(|it| [it.code(), it.path(), it.expected(), it.actual()]);
+        assert_eq!(
+            places.collect::<Vec<_>>(),
+            [
+                "/nodes/run/interface_version",
+                "/trigger_bindings/hook/interface_version"
+            ]
+            .map(|place| [
+                "PLUGIN_PLAN_GRAPH_V1:ACTION_VERSION_MISMATCH",
+                place,
+                line,
+                "1.0.0"
+            ])
+        );
+    }
+}
+
 #[test]
 fn trigger_secret_configuration_is_rejected_at_exact_path() {
     let trigger_schema = Schema::builder()

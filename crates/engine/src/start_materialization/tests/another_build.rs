@@ -22,7 +22,7 @@ pub(super) struct SharedCatalog {
     /// Why nothing can be inserted now.
     pub(super) refusal: Mutex<Option<RevisionCatalogError>>,
     /// A plan that is gone until somebody inserts it again.
-    lost: Mutex<Option<ExecutablePlanRevisionId>>,
+    pub(super) lost: Mutex<Option<ExecutablePlanRevisionId>>,
     /// What a build with another format writes differently into a plan.
     rewrite: fn(&mut Value),
 }
@@ -131,7 +131,7 @@ async fn check(
     Ok(places.iter().map(|it| it.path().to_owned()).collect())
 }
 
-async fn published(fixture: &Fixture) -> WorkflowVersionRecord {
+pub(super) async fn published(fixture: &Fixture) -> WorkflowVersionRecord {
     let id = fixture.definition.id.to_string();
     let version = fixture.versions.get_published(&fixture.scope, &id).await;
     version.unwrap().unwrap()

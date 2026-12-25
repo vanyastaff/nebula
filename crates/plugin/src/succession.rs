@@ -283,12 +283,17 @@ impl Change {
     }
 
     fn at(self, place: JsonPointer, reason: &str) -> Option<ActivationDiagnostic> {
+        let remediation = if reason == "ACTION_CHANGED" {
+            "move the node to this version if it is listed as outdated, check it and activate the workflow again"
+        } else {
+            "check what changed in the component and activate the workflow again"
+        };
         ActivationDiagnostic::new(
             format!("PLUGIN_PLAN_SUCCESSION:{reason}"),
             place.into_string(),
             self.expected,
             self.actual,
-            "check what changed in the component and activate the workflow again",
+            remediation,
         )
     }
 }
@@ -338,17 +343,7 @@ const fn resource_version(binding: &RecordedBindingV1) -> Option<&RecordedSemver
 }
 
 fn version_change(old: &RecordedSemverV1, new: &RecordedSemverV1) -> Option<Change> {
-    let same_line = new.major == old.major && (old.major > 0 || new.minor == old.minor);
-    (!same_line).then(|| {
-        Change::new(
-            if old.major > 0 {
-                format!("{}.x", old.major)
-            } else {
-                format!("0.{}.x", old.minor)
-            },
-            version_name(new),
-        )
-    })
+    (old.line() != new.line()).then(|| Change::new(old.line().to_string(), version_name(new)))
 }
 
 fn version_name(version: &RecordedSemverV1) -> String {

@@ -11,7 +11,7 @@ use nebula_execution::{
     ExecutionBindingManifestV2, ExecutionContractBundle, ExecutionContractBundleV2,
     ExecutionRevisions, ExecutionState, context::ExecutionBudget,
 };
-use nebula_plugin::{ExecutablePlanRevision, FrozenPluginRegistry};
+use nebula_plugin::{ExecutablePlanRevision, FrozenPluginRegistry, NodeActionVersions};
 use nebula_storage_port::{
     PlanFlavorRevisionIds, Scope,
     dto::{
@@ -33,10 +33,12 @@ use crate::{
 };
 
 mod carry_over;
+mod node_upgrade;
 
 pub use carry_over::BuildIncompatibility;
 use carry_over::Remembered;
 pub(crate) use carry_over::compile_on_this_build;
+pub use node_upgrade::NodeUpgradeFailure;
 
 /// How many places a log line about a workflow that does not start names.
 const MAX_LOGGED_PLACES: usize = 10;
@@ -253,6 +255,8 @@ pub struct WorkflowStartService {
     carried_plans: Remembered<PlanFlavorRevisionIds>,
     /// What keeps an activated version from starting on this build.
     checked_versions: Remembered<Arc<[ActivationDiagnostic]>>,
+    /// The versions of the actions in an activated plan.
+    node_versions: Remembered<Arc<NodeActionVersions>>,
 }
 
 impl WorkflowStartService {
@@ -296,6 +300,7 @@ impl WorkflowStartService {
             binding_resolver: None,
             carried_plans: Remembered::default(),
             checked_versions: Remembered::default(),
+            node_versions: Remembered::default(),
         })
     }
 

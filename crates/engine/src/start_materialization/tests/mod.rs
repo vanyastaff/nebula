@@ -28,6 +28,7 @@ use nebula_workflow::{NodeDefinition, WorkflowBuilder, WorkflowDefinition};
 use super::*;
 
 mod another_build;
+mod node_upgrade;
 mod slots;
 mod started_execution;
 
@@ -171,6 +172,8 @@ thread_local! {
     /// How long the help of an optional field is that `start.run` has in that
     /// build. Zero is no field.
     static RUN_HELP_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether that build moves `memo` of the versions 1.x to this field.
+    static RUN_KNOWS_MEMO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct FixtureAction;
@@ -207,6 +210,10 @@ impl Action for FixtureAction {
         }
         ActionMetadata::new(nebula_action::metadata_name!("Run"), "start fixture")
             .with_version(RUN_VERSION.get().parse().unwrap())
+            .with_upgrades(RUN_KNOWS_MEMO.get().then(|| {
+                nebula_action::ActionUpgrade::from_version(&semver::Version::new(1, 0, 0))
+                    .move_value("/memo", "/note")
+            }))
             .with_outputs(outputs)
             .with_effect_contract(nebula_action::effect::ActionEffectContract::ReadOnly)
     }

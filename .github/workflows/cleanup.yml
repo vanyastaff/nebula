@@ -34,9 +34,13 @@ jobs:
           BRANCH: ${{ github.event.ref }}
           REPO: ${{ github.repository }}
         run: |
+          # A branch can be back under the same name before this job starts, with
+          # the checks of a new pull request. Only what ran before the deletion
+          # goes: this run was created by it.
+          before=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
           deleted=0
           while :; do
-            ids=$(gh api "repos/$REPO/actions/runs?branch=$BRANCH&per_page=100" --jq '.workflow_runs[].id' 2>/dev/null)
+            ids=$(gh api "repos/$REPO/actions/runs?branch=$BRANCH&created=%3C$before&per_page=100" --jq '.workflow_runs[].id' 2>/dev/null)
             [ -z "$ids" ] && break
             for id in $ids; do
               gh api -X DELETE "repos/$REPO/actions/runs/$id" 2>/dev/null && deleted=$((deleted+1)) || true

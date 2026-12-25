@@ -71,8 +71,8 @@ the result. A workflow does need one in these cases:
 A workflow that no longer fits has to be changed before it is activated:
 
 - a component is gone, or no longer takes what the workflow gives it;
-- a node or trigger asks for an exact version (`interface_version`) that the build does
-  not have;
+- a node or trigger asks for a version (`interface_version`) and the build has another
+  major one (before 1.0, another minor one);
 - the workflow, saved together with the forms of its components, is too large.
 
 To find these workflows after an upgrade, read the list of workflows of each
@@ -88,6 +88,29 @@ workflow no longer fits, the answer names only those places, so look at the othe
 components that it uses too. A webhook answers 500, and most providers send such a
 call again. An event that arrives from a resource waits about a day for the
 activation.
+
+If an action has a new major version, the read of the workflow has its nodes in
+`outdated_nodes`. Where `can_upgrade` is `true`, the author of the action has said what
+became of the older parameters: `POST .../workflows/{wf}/nodes/{node}/upgrade` with
+`{"expected_revision": ..}` shows the new parameters and what is left to fill in, and saves them
+with `"apply": true`. A `to_version` beside it, taken from that answer, makes sure that the server
+is still the one that you asked. After that, activate the workflow.
+
+Move first: an activation does not change parameters, so a node that was not moved runs with the
+older ones, or is refused if they do not fit. It stays in `outdated_nodes` for as long as the
+steps would change it or have something for a person to look at. If you have filled in the new
+form by hand, say so with `"from_version"` set to the version of the server, `"apply": true`: the
+parameters stay as they are.
+
+The server knows the version of a node from the last activation in which it was enabled, also if
+the workflow was turned off after that, unless a server of version 0.46 or older turned it off.
+Other nodes are not in `outdated_nodes`, except those that have a `form_version` from their editor
+or ask for an `interface_version`. To move one, name the version for which it was filled in, for
+example `"from_version": "1.0.0"`.
+
+A server of version 0.46 or older does not have this and accepts an `interface_version` only if
+it has exactly that version, so a workflow that was activated with a newer one of the same major
+version is refused there.
 
 Version 0.45 and older do not know drafts. They show the activated version instead, and a
 save or an activation there replaces the draft, without a conflict. So do not edit

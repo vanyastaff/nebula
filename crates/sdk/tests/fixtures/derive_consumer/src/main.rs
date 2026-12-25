@@ -78,9 +78,18 @@ struct ValidatedPayload {
     name = "Contract action",
     version = "2.5.0-rc.7+build.009",
     input = Value,
-    output = Value
+    output = Value,
+    upgrades = upgrades_of_contract_action
 )]
 struct ContractAction;
+
+fn upgrades_of_contract_action() -> [ActionUpgrade; 1] {
+    [ActionUpgrade::from_version(&MetadataVersion::new(1, 0, 0))
+        .move_value("/people/*/email", "/people/*/address")
+        .replace_value("/format", [("markdown", "md")])
+        .set_missing("/priority", "normal")
+        .remove("/preview")]
+}
 
 #[derive(Debug, Plugin)]
 #[plugin(key = "contract", name = "Contract plugin")]

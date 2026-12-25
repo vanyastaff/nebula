@@ -2,9 +2,12 @@
 
 use std::collections::HashSet;
 
+use nebula_workflow::VersionLine;
+
 use crate::{
     metadata::ActionDefinition,
     port::{InputPort, OutputPort},
+    upgrade::UpgradeFault,
 };
 
 /// Validation error for action package integrity checks.
@@ -54,6 +57,14 @@ pub enum ActionPackageValidationError {
          is not supported"
     )]
     CapabilityGatedAgent,
+    /// An upgrade from an older version cannot lead to this one.
+    #[error("the upgrade from {from} is wrong: {fault}")]
+    InvalidUpgrade {
+        /// The older versions.
+        from: VersionLine,
+        /// What is wrong.
+        fault: UpgradeFault,
+    },
 }
 
 /// Collection of package validation failures.
@@ -70,6 +81,11 @@ pub struct ActionPackageValidationErrors {
 }
 
 impl ActionPackageValidationErrors {
+    /// `Err` if there is an error to tell.
+    pub(crate) fn check(errors: Vec<ActionPackageValidationError>) -> Result<(), Self> {
+        errors.is_empty().ok_or(Self { errors })
+    }
+
     /// Read-only access to the collected validation errors.
     #[must_use]
     pub fn errors(&self) -> &[ActionPackageValidationError] {
@@ -136,9 +152,7 @@ pub(crate) fn validate_action_package(
         }
     }
 
-    errors
-        .is_empty()
-        .ok_or(ActionPackageValidationErrors { errors })
+    ActionPackageValidationErrors::check(errors)
 }
 
 #[cfg(test)]

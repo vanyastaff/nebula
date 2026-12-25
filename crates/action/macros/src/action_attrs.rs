@@ -23,6 +23,8 @@ pub(crate) struct ActionAttrs {
     /// The author explicitly attests that the action performs no external
     /// business effects (`#[action(read_only)]`).
     pub read_only: bool,
+    /// The path of a function that returns the upgrades from older versions.
+    pub upgrades: Option<Type>,
 }
 
 /// The pre-0.22.0 spelling of the `read_only` flag, refused with a hint.
@@ -47,6 +49,7 @@ impl ActionAttrs {
             "input",
             "output",
             "read_only",
+            "upgrades",
         ];
         for item in &attr_args.items {
             let key = match item {
@@ -75,6 +78,12 @@ impl ActionAttrs {
                 return Err(syn::Error::new_spanned(
                     key,
                     "`read_only` is a flag; write it without `= ...`",
+                ));
+            }
+            if key == "upgrades" && !matches!(item, attrs::AttrItem::KeyValue { .. }) {
+                return Err(syn::Error::new_spanned(
+                    key,
+                    "`upgrades` names a function; write `upgrades = path::to::function`",
                 ));
             }
         }
@@ -119,6 +128,7 @@ impl ActionAttrs {
             input,
             output,
             read_only,
+            upgrades: attr_args.get_type("upgrades")?,
         })
     }
 
@@ -152,6 +162,11 @@ impl ActionAttrs {
             }
         });
 
+        let upgrades = self
+            .upgrades
+            .as_ref()
+            .map(|upgrades| quote! { .with_upgrades(#upgrades()) });
+
         quote! {
             ::nebula_action::ActionMetadata::new(
                 ::nebula_action::metadata_name!(#name),
@@ -159,6 +174,7 @@ impl ActionAttrs {
             )
                 .with_version_literal(#version)
                 #effect_contract
+                #upgrades
         }
     }
 }

@@ -150,6 +150,7 @@ pub async fn get_action_form(
 ) -> ApiResult<Json<ComponentFormResponse>> {
     let (meta, _) = registered_action(&state, &key)?;
     Ok(Json(ComponentFormResponse {
+        version: Some(meta.base().version().to_string()),
         form: form_document(&key, meta.base().schema().form()),
         topology_form: None,
     }))
@@ -278,6 +279,7 @@ pub async fn get_resource_type_form(
         .topology_schema()
         .map_err(|error| undefined_resource_type(&key, &error))?;
     Ok(Json(ComponentFormResponse {
+        version: None,
         // Stored configurations are activated as literal data.
         form: form_document(&key, base.schema().form().map(|form| form.literal_only())),
         topology_form: topology

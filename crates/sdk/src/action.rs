@@ -16,8 +16,8 @@
 //! ```
 
 pub use nebula_action::{
-    Action, ActionEffectContract, ActionMetadata, InputPort, IsolationLevel, JournalProtocol,
-    OutputPort, key_of,
+    Action, ActionEffectContract, ActionMetadata, ActionUpgrade, InputPort, IsolationLevel,
+    JournalProtocol, OutputPort, key_of,
 };
 pub use nebula_core::{ActionKey, Dependencies, action_key};
 pub use nebula_metadata::{

@@ -142,6 +142,11 @@ pub(super) fn decode(name: &str, value: Value) -> Option<bool> {
         "WorkflowDocumentResponse" => decode::<v1::workflow::WorkflowDocumentResponse>(value),
         "ListWorkflowsResponse" => decode::<v1::workflow::ListWorkflowsResponse>(value),
         "WorkflowValidateResponse" => decode::<v1::workflow::WorkflowValidateResponse>(value),
+        "OutdatedWorkflowNode" => decode::<v1::workflow::OutdatedWorkflowNode>(value),
+        "UpgradeWorkflowNodeRequest" => decode::<v1::workflow::UpgradeWorkflowNodeRequest>(value),
+        "UpgradeWorkflowNodeResponse" => decode::<v1::workflow::UpgradeWorkflowNodeResponse>(value),
+        "WorkflowNodeChange" => decode::<v1::workflow::WorkflowNodeChange>(value),
+        "KeptValueReason" => decode::<v1::workflow::KeptValueReason>(value),
         "WorkspaceMemberSummary" => {
             decode::<v1::workspace_membership::WorkspaceMemberSummary>(value)
         },

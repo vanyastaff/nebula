@@ -9,8 +9,8 @@ use nebula_api_contract::v1::{
     me::MeResponse,
     problem::ProblemDetails,
     workflow::{
-        ListWorkflowsResponse, UpdateWorkflowDocumentRequest, WorkflowDocumentResponse,
-        WorkflowResponse,
+        ListWorkflowsResponse, UpdateWorkflowDocumentRequest, UpgradeWorkflowNodeRequest,
+        UpgradeWorkflowNodeResponse, WorkflowDocumentResponse, WorkflowResponse,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -310,6 +310,56 @@ impl Connection {
             return Err(Failure::OutcomeUnknown);
         }
         Ok(document)
+    }
+    /// Move a node to the version of its action that the server has, or ask what
+    /// that would do.
+    pub(crate) async fn upgrade(
+        &self,
+        org: &str,
+        workspace: &str,
+        workflow: &str,
+        node: &str,
+        request: &UpgradeWorkflowNodeRequest,
+    ) -> Result<UpgradeWorkflowNodeResponse, Failure> {
+        let url = self.url(&[
+            "orgs",
+            org,
+            "workspaces",
+            workspace,
+            "workflows",
+            workflow,
+            "nodes",
+            node,
+            "upgrade",
+        ])?;
+        // A preview changes nothing, so it is a read that has a body.
+        let answer: UpgradeWorkflowNodeResponse = if request.apply {
+            self.write("POST", url, request, None, &[200]).await?
+        } else {
+            let body = serde_json::to_vec(request).map_err(|_| Failure::Configuration)?;
+            let response = self.exchange("POST", url, Some(&body), None).await;
+            let response = response.map_err(|failure| match failure {
+                Failure::OutcomeUnknown => Failure::ReadFailed,
+                other => other,
+            })?;
+            decode(&response, false, &[200])?
+        };
+        let is_saved = answer.document.as_ref().is_none_or(|document| {
+            document.workflow.id == workflow
+                && Some(document.revision) == request.expected_revision.checked_add(1)
+        });
+        if answer.node != node
+            || !is_saved
+            || answer.applied != answer.document.is_some()
+            || (answer.applied && !request.apply)
+        {
+            return Err(if request.apply {
+                Failure::OutcomeUnknown
+            } else {
+                Failure::InvalidResponse
+            });
+        }
+        Ok(answer)
     }
     /// The address of an operation on the revision that the operator sees.
     fn reviewed(
@@ -649,7 +699,7 @@ mod tests {
     use super::*;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{header, method, path, query_param},
+        matchers::{body_json, header, method, path, query_param},
     };
 
     /// Uses only an isolated, operator-enrolled test deployment; never a production account.
@@ -905,6 +955,61 @@ mod tests {
             discarded.discard("org", "ws", "wf", 7).await,
         ] {
             assert_eq!(answer.unwrap().revision, 8);
+        }
+    }
+    #[tokio::test]
+    async fn only_a_saved_upgrade_of_a_node_can_have_an_uncertain_outcome() {
+        let answer = |applied: bool| {
+            let mut answer = serde_json::json!({
+                "node": "send", "action_key": "mail.send",
+                "from_version": "1.0.0", "to_version": "2.0.0",
+                "parameters": { "data": {} }, "changes": [], "errors": [], "applied": applied,
+            });
+            if applied {
+                answer["document"] = serde_json::json!({
+                    "id": "wf", "name": "Test", "created_at": 0, "updated_at": 0,
+                    "revision": 8, "definition": { "id": "wf", "nodes": [] }
+                });
+            }
+            answer
+        };
+        let upgrade = async |apply: bool, status: u16, body: serde_json::Value| {
+            let server = MockServer::start().await;
+            let request = UpgradeWorkflowNodeRequest {
+                expected_revision: 7,
+                apply,
+                from_version: None,
+                to_version: None,
+            };
+            Mock::given(method("POST"))
+                .and(path(
+                    "/api/v1/orgs/org/workspaces/ws/workflows/wf/nodes/send/upgrade",
+                ))
+                .and(body_json(&request))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let connection = Connection::new(&server.uri()).unwrap();
+            let answer = connection
+                .upgrade("org", "ws", "wf", "send", &request)
+                .await;
+            answer.map(|it| it.document.map(|document| document.revision))
+        };
+        assert_eq!(upgrade(false, 200, answer(false)).await, Ok(None));
+        assert_eq!(upgrade(true, 200, answer(true)).await, Ok(Some(8)));
+        // There was nothing to save.
+        assert_eq!(upgrade(true, 200, answer(false)).await, Ok(None));
+        assert_eq!(
+            upgrade(false, 200, answer(true)).await,
+            Err(Failure::InvalidResponse)
+        );
+        for (apply, failure) in [
+            (false, Failure::InvalidResponse),
+            (true, Failure::OutcomeUnknown),
+        ] {
+            let broken = serde_json::json!("not an answer");
+            assert_eq!(upgrade(apply, 200, broken).await, Err(failure));
         }
     }
     #[tokio::test]

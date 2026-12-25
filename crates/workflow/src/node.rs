@@ -28,13 +28,24 @@ pub struct NodeDefinition {
     pub plugin_key: PluginKey,
     /// Which action/plugin this node runs (e.g. `"http_request"`, `"echo"`).
     pub action_key: ActionKey,
-    /// Optional pinned interface version for the action.
+    /// The version of the action that the author asks for, if any.
     ///
-    /// Uses `semver::Version` for exact-match dispatch. Flexible pinning
-    /// (`VersionReq`, e.g. `^1.0` / `~1.2`) is a future-work item — see
-    /// the `2026-04-17-replace-interfaceversion-with-semver` spec.
+    /// A workflow compiles with every version of the same
+    /// [`VersionLine`](crate::VersionLine), which keeps the promises of this
+    /// one. An engine that runs a definition from its own action registry can
+    /// hold several versions there and takes exactly this one.
     #[serde(default)]
     pub interface_version: Option<Version>,
+    /// The version of the action for whose form `parameters` were filled in.
+    ///
+    /// It asks for nothing and does not change what runs: when the action has a
+    /// newer form, it says which steps bring the parameters there. An activation
+    /// writes it into the enabled nodes, but leaves an older version for as long
+    /// as the steps from there would change something or have something for a
+    /// person to look at. An editor that builds a node writes the version of the
+    /// form it has shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_version: Option<Version>,
     /// Parameters passed to the action at runtime.
     #[serde(default)]
     pub parameters: NodeParameters,
@@ -126,6 +137,7 @@ impl NodeDefinition {
             plugin_key: parsed_plugin,
             action_key: parsed_key,
             interface_version: None,
+            form_version: None,
             parameters: NodeParameters::default(),
             retry_policy: None,
             timeout: None,

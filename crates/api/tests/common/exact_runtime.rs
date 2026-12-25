@@ -12,7 +12,8 @@ use nebula_storage::{InMemoryExecutionStore, InMemoryWorkflowStore};
 use nebula_storage_port::store::WorkflowVersionStore;
 
 thread_local! {
-    /// The version of `core.echo` in the build that a test puts together.
+    /// The version of `core.echo` and `core.letter` in the build that a test
+    /// puts together.
     static ECHO_VERSION: std::cell::Cell<&'static str> = const { std::cell::Cell::new("1.0.0") };
 }
 
@@ -84,6 +85,72 @@ impl StatelessAction for Login {
     }
 }
 
+/// The settings of `core.letter`. Version 2 has other names for them.
+#[derive(serde::Deserialize)]
+struct LetterInput;
+
+impl nebula_schema::HasSchema for LetterInput {
+    fn schema() -> Result<nebula_schema::ValidSchema, nebula_schema::ValidationReport> {
+        use nebula_schema::{Property, Schema, field_key};
+        let text = Property::string;
+        if ECHO_VERSION.get().starts_with("1.") {
+            return Schema::builder()
+                .property(text(field_key!("subject")).required())
+                .property(text(field_key!("format")))
+                .property(text(field_key!("password")))
+                .build();
+        }
+        Schema::builder()
+            .property(
+                Property::object(field_key!("message"))
+                    .property(text(field_key!("title")).required()),
+            )
+            .property(text(field_key!("format")).required())
+            .property(text(field_key!("channel")).required())
+            .property(Property::secret(field_key!("password")))
+            .build()
+    }
+}
+
+#[derive(Debug)]
+struct Letter;
+
+impl Action for Letter {
+    const KEY: &'static str = "core.letter";
+    type Input = LetterInput;
+    type Output = ();
+
+    fn metadata() -> ActionMetadata {
+        let is_newer = !ECHO_VERSION.get().starts_with("1.");
+        ActionMetadata::new(
+            nebula_action::metadata_name!("Letter"),
+            "HTTP fixture letter",
+        )
+        .with_version(ECHO_VERSION.get().parse().unwrap())
+        .with_upgrades(is_newer.then(|| {
+            nebula_action::ActionUpgrade::from_version(&semver::Version::new(1, 0, 0))
+                .move_value("/subject", "/message/title")
+                .replace_value("/format", [("markdown", "md")])
+                .set_missing("/format", "text")
+        }))
+        .with_effect_contract(nebula_action::effect::ActionEffectContract::ReadOnly)
+    }
+
+    fn dependencies() -> &'static nebula_core::Dependencies {
+        Echo::dependencies()
+    }
+}
+
+impl StatelessAction for Letter {
+    async fn execute(
+        &self,
+        _input: Self::Input,
+        _context: &(impl nebula_action::ActionContext + ?Sized),
+    ) -> Result<ActionResult<Self::Output>, nebula_action::ActionError> {
+        Ok(ActionResult::success(()))
+    }
+}
+
 #[derive(Debug)]
 struct FixturePlugin {
     manifest: PluginManifest,
@@ -99,6 +166,7 @@ impl Plugin for FixturePlugin {
         vec![
             Arc::new(InstanceFactory::new(Echo).expect("valid test catalog definition")),
             Arc::new(InstanceFactory::new(Login).expect("valid test catalog definition")),
+            Arc::new(InstanceFactory::new(Letter).expect("valid test catalog definition")),
             Arc::new(
                 InstanceFactory::new(super::engine_seam::SlowAction {
                     started: Arc::clone(&self.slow_started),
@@ -158,6 +226,20 @@ pub(super) fn services_of(
     (activation, start)
 }
 
+/// Activates and starts workflows on the same stores as [`services`], from a
+/// build that has the versioned actions in another version.
+pub(super) fn another_build(
+    workflows: &InMemoryWorkflowStore,
+    versions: Arc<dyn WorkflowVersionStore>,
+    executions: &InMemoryExecutionStore,
+    echo_version: &'static str,
+) -> (Arc<WorkflowActivationService>, Arc<WorkflowStartService>) {
+    ECHO_VERSION.set(echo_version);
+    let registry = build(0x64, Arc::new(tokio::sync::Notify::new()));
+    let (activation, start) = services_of(registry, workflows, versions, executions);
+    (Arc::new(activation), Arc::new(start))
+}
+
 /// Starts workflows on the same stores as [`services`], from a build that has
 /// `core.echo` in another version.
 pub(super) fn start_on_another_build(
@@ -166,9 +248,7 @@ pub(super) fn start_on_another_build(
     executions: &InMemoryExecutionStore,
     echo_version: &'static str,
 ) -> Arc<WorkflowStartService> {
-    ECHO_VERSION.set(echo_version);
-    let registry = build(0x64, Arc::new(tokio::sync::Notify::new()));
-    Arc::new(start_service(workflows, versions, executions, registry))
+    another_build(workflows, versions, executions, echo_version).1
 }
 
 /// Says what a build that has `core.echo` in another version thinks of the
@@ -225,6 +305,21 @@ fn build(
             )
             .unwrap(),
     )
+}
+
+fn activation_service(
+    workflows: &InMemoryWorkflowStore,
+    versions: Arc<dyn WorkflowVersionStore>,
+    executions: &InMemoryExecutionStore,
+    registry: Arc<nebula_plugin::FrozenPluginRegistry>,
+) -> Arc<WorkflowActivationService> {
+    Arc::new(WorkflowActivationService::new(
+        Arc::new(workflows.clone()),
+        versions,
+        registry,
+        PlanFlavorRevisionInstaller::new(Arc::new(executions.plan_flavor_catalog())),
+        Arc::new(nebula_core::accessor::SystemClock),
+    ))
 }
 
 fn start_service(

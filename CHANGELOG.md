@@ -11,6 +11,21 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **A node says for which version of its action it was filled in.** An activation
+  now adds `form_version` to the nodes of the workflow that it publishes. Code that
+  compares the nodes it has sent with the ones it reads back has to ignore that
+  field. The desktop client of version 0.46 does not: it reports a conflict after
+  a publication that went through, so update it together with the server. An
+  editor that saves nodes sends `form_version` back as it has read it, or gives
+  `expected_revision`: then the server keeps a version that was left out. Other
+  code needs no change. The Rust types below have a new field,
+  and code that builds them adds it. What the fields are for is under Added.
+
+  | Before | After |
+  |---|---|
+  | `WorkflowDocumentResponse { .., revision }` | also `outdated_nodes: Vec<OutdatedWorkflowNode>`; empty if there is none, or if the server cannot tell |
+  | `ComponentFormResponse { form, topology_form }` | also `version: Option<String>`; `Some` for an action |
+
 - **A workflow with an empty slot is not activated.** A node could leave a slot
   without the resource or the credential it needs, or name a deleted one. Such a
   workflow passed `/validate` and was activated, and only its start failed, with a
@@ -536,6 +551,48 @@ changes are expected between minor releases — call them out here.
   written earlier keep their copies and still resume.
 
 ### Added
+
+- **A node can be moved to a new version of its action.** After an update of the
+  server that brought another major version of an action (before 1.0 another
+  minor one), a workflow with it had to be activated again, and where the
+  parameters were called or grouped in another way, somebody typed them in anew.
+  Now the author of the action says what became of the older parameters, and the
+  server does it.
+  - An action says it next to its version: `ActionMetadata::with_upgrade` or
+    `#[action(upgrades = ..)]` with an `ActionUpgrade::from_version(..)` for each
+    older version. The steps move a value, give it its new name, write one that is
+    missing, or remove one. Expressions, templates and references move along, and
+    the rows of a list are addressed with `*`. The steps are checked against
+    the form of the action when the plugin is loaded, and
+    `nebula_action::testing::upgrade_parameters` runs them in a test of the plugin. See
+    [A new version of an action](crates/action/README.md#a-new-version-of-an-action).
+  - `outdated_nodes` in the read of a workflow names the nodes that were filled in
+    for another version, and whether their action says how to move them.
+  - `POST .../workflows/{wf}/nodes/{node}/upgrade` answers with the new parameters,
+    what was done and what is left to fill in. Nothing is saved unless the request
+    says `apply`; then the result is a draft beside the activated version, with the
+    new `form_version`, and an `interface_version` of another line becomes the new
+    version too. With `to_version` of the preview, a server that was updated in
+    between refuses the request. A value that no step can decide about stays, and
+    the answer says so.
+  - An activation writes the version into every enabled node as `form_version`. A
+    node of an older version keeps the older one for as long as the steps would
+    change it or have something for a person to look at, so it can be moved after
+    the activation too. For a workflow that an older server activated, the server
+    reads the versions from the activated plan. A node that has no version there
+    either, because it was never activated, and asks for no `interface_version` is
+    not listed, and the request has to name `from_version`. An editor
+    that fills in a node with the form of `GET /actions/{key}/form` can write the
+    `version` of that answer.
+  - The desktop client shows the outdated nodes, what will change and what is left,
+    and saves after that.
+  - Slots, ports and connections are not moved, and neither are triggers.
+
+- **A version that a node or a trigger asks for stands for its line.** With
+  `interface_version` 1.2.0 a workflow could only be activated on a server that had
+  exactly 1.2.0. Now any 1.x will do (before 1.0, any 0.2.x for 0.2.1), as for the
+  start of a workflow that another build activated. A server of version 0.46 or
+  older refuses such a workflow if its own version is not the exact one.
 
 - **PostgreSQL in a workflow.** The new plugin
   [`postgres`](crates/plugin-postgres/README.md) has the resource

@@ -18,6 +18,8 @@
 //! let workflow = fixtures::workflow_id();
 //! ```
 
+pub use nebula_action::testing::upgrade_parameters;
+
 /// Returns `true` when the action result is `Ok(ActionResult::Success { .. })`.
 pub fn is_success<T>(
     result: &Result<nebula_action::ActionResult<T>, nebula_action::ActionError>,

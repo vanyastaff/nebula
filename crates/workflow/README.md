@@ -40,6 +40,13 @@ cannot activate a workflow without explicitly handling the result.
   address, which of its values are computed and from what.
 - `ValueSource` — one such source: an expression, a template or a reference to the output
   of another node.
+- `VersionLine` — the versions of an action that keep one promise: `2.x`, before 1.0 `0.4.x`.
+  `NodeDefinition::interface_version` is a wish of the author and stands for its line;
+  `NodeDefinition::form_version` says for which version the parameters were filled in.
+- `ParameterUpgrade`, `ParameterStep` — what became of the parameters of an older version line.
+  `NodeParameters::upgrade` does it and names each `ParameterChange`. It asks the form only for
+  the other names of a field and the chosen variant of a mode, so the caller checks the result
+  against the form.
 - `WorkflowDefinition::from_document`, `upgrade_document` — read a stored document, also one
   of the previous format. `check_document_parameters` checks the parameters of a draft.
 - `Connection` — directed wire `(from_node, to_node, from_port, to_port)`. Edges carry no

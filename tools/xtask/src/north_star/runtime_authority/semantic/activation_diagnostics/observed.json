@@ -252,9 +252,9 @@
           "http_status": null,
           "code": "PLUGIN_PLAN_GRAPH_V1:ACTION_VERSION_MISMATCH",
           "path": "/nodes/step_a/interface_version",
-          "expected": "99.0.0",
+          "expected": "99.x",
           "actual": "1.0.0",
-          "remediation": "pin the exact interface version present in the frozen registry"
+          "remediation": "remove the pin or pin a full version of the line in the frozen registry"
         },
         {
           "sequence": 1,
@@ -263,9 +263,9 @@
           "http_status": 422,
           "code": "PLUGIN_PLAN_GRAPH_V1:ACTION_VERSION_MISMATCH",
           "path": "/nodes/step_a/interface_version",
-          "expected": "99.0.0",
+          "expected": "99.x",
           "actual": "1.0.0",
-          "remediation": "pin the exact interface version present in the frozen registry"
+          "remediation": "remove the pin or pin a full version of the line in the frozen registry"
         }
       ]
     },

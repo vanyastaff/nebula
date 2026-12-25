@@ -395,6 +395,26 @@ async fn workflow_activation_compiles_installs_and_returns_exact_publication() {
     assert!(!format!("{receipt:?}").contains("secret-definition-canary"));
 }
 
+/// A later build with another version of the action has to know for which form
+/// the parameters were filled in.
+#[tokio::test]
+async fn an_activation_writes_the_version_of_the_action_into_its_nodes() {
+    let fixture = Fixture::new().await;
+    let mut definition = fixture.definition.clone();
+    let mut disabled = definition.nodes[0].clone().disabled();
+    disabled.id = node_key!("off");
+    definition.nodes.push(disabled);
+    let service = fixture.service();
+    let receipt = service
+        .activate(&fixture.scope, definition.id, 1, definition)
+        .await
+        .unwrap();
+    let nodes = &receipt.version().definition["nodes"];
+    assert_eq!(nodes[0]["form_version"], "1.0.0");
+    // Nothing has looked at the parameters of a disabled node.
+    assert_eq!(nodes[1].get("form_version"), None);
+}
+
 #[tokio::test]
 async fn workflow_activation_lost_ack_returns_original_even_after_later_activation() {
     for fault in [

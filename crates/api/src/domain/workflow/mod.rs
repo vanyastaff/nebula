@@ -6,7 +6,9 @@
 //! `OpenApiRouter` so served paths and the published OpenAPI spec share one
 //! source of truth (stub-endpoint policy). integration seam knife seam:
 //! [`handler::create_workflow`] / [`handler::activate_workflow`].
+//! [`node_upgrade`] moves a node to a new version of its action.
 
 pub mod dto;
 pub mod handler;
+pub mod node_upgrade;
 pub(crate) mod stored;

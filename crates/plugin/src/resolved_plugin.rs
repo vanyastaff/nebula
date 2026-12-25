@@ -26,7 +26,7 @@ pub(crate) struct ActionContractSnapshot {
 }
 
 impl ActionContractSnapshot {
-    pub(crate) fn definition(&self) -> &ActionDefinition {
+    pub(crate) const fn definition(&self) -> &Arc<ActionDefinition> {
         &self.metadata
     }
 

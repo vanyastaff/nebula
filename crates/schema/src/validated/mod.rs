@@ -59,6 +59,18 @@ pub enum Declaration<'a> {
     Open,
 }
 
+/// The answer of [`ValidSchema::declares`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Declared {
+    /// No value of the schema has such a place.
+    No,
+    /// A field, the key of a variant, a row, or a place inside a value of any
+    /// shape.
+    Data,
+    /// A field that holds a secret.
+    Secret,
+}
+
 /// Cursor into the field tree: breadcrumb of child indices starting from root.
 #[derive(Debug, Clone)]
 pub struct FieldHandle {
@@ -870,6 +882,90 @@ impl ValidSchema {
         ValuePath::from_segments(&segments[..depth])
     }
 
+    /// Whether some value of this schema has the places that `pattern` names.
+    ///
+    /// The pattern is written before any value is there, so `*` stands for every
+    /// row of a list, and a place inside a mode counts if one variant has it.
+    /// A field is named by its key; an alias is not a place.
+    #[must_use]
+    pub fn declares(&self, pattern: &ValuePath) -> Declared {
+        let segments: Vec<_> = pattern.segments().collect();
+        match self.kind() {
+            _ if segments.is_empty() => Declared::No,
+            SchemaKind::Any => Declared::Data,
+            _ => declared_in(self.properties(), &segments, &mut Vec::new()),
+        }
+    }
+
+    /// The first place in `value` that would not be plain data of a declared
+    /// field if `value` stood at the places that `pattern` names, and what the
+    /// schema says about it.
+    ///
+    /// Like [`declares`](Self::declares), except that a mode inside `value` is
+    /// read as the variant that `value` chooses. Whether a value has the right
+    /// type is a matter of validation.
+    #[must_use]
+    pub fn undeclared_in<E>(
+        &self,
+        pattern: &ValuePath,
+        value: &ValueTree<E>,
+    ) -> Option<(ValuePath, Declared)> {
+        match self.declares(pattern) {
+            Declared::Data => {},
+            other => return Some((pattern.clone(), other)),
+        }
+        let segments: Vec<_> = pattern.segments().collect();
+        let mut fields = Vec::new();
+        declared_in(self.properties(), &segments, &mut fields);
+        let mut first = None;
+        for field in fields {
+            // One variant that has all of it is enough.
+            first = Some(undeclared_part(field, value, pattern.clone())?);
+        }
+        first
+    }
+
+    /// Whether the value at `place` belongs to the fields that the variants
+    /// chosen in `values` have, with everything in it. A field may stand there
+    /// under a read alias.
+    #[must_use]
+    pub fn declares_value_at<E>(&self, values: &ValueTree<E>, place: &ValuePath) -> bool {
+        match preparation::scope_by_any_name(self, values, place) {
+            preparation::Scope::Property(field) => values
+                .get_path(place)
+                .is_none_or(|value| undeclared_part(field, value, place.clone()).is_none()),
+            preparation::Scope::Root(_)
+            | preparation::Scope::AnyRoot
+            | preparation::Scope::Open => true,
+            // The selector of a mode belongs to it and is not a field.
+            preparation::Scope::Opaque => place.parent().is_some_and(|around| {
+                let around = preparation::scope_by_any_name(self, values, &around).field();
+                matches!(around, Some(Property::Mode(_)))
+                    && place.last_segment().as_deref() == Some(MODE_SELECTOR_KEY)
+            }),
+        }
+    }
+
+    /// The place next to `place` where `values` have the same field under a read
+    /// alias.
+    ///
+    /// Validation takes the value under the key if both are there, and nobody
+    /// hears of the other one.
+    #[must_use]
+    pub fn alias_beside<E>(&self, values: &ValueTree<E>, place: &ValuePath) -> Option<ValuePath> {
+        let group = place.parent()?;
+        let ValueTree::Object(fields) = values.get_path(&group)? else {
+            return None;
+        };
+        let field = preparation::scope_by_any_name(self, values, place).field()?;
+        if place.last_segment()? != field.key().as_str() {
+            return None;
+        }
+        let mut names = field.read_aliases().iter();
+        let name = names.find(|name| fields.contains_key(name.as_str()))?;
+        Some(group.push(name.as_str()))
+    }
+
     /// Whether this schema is a concrete [`Record`](SchemaKind::Record), the
     /// gradual-typing [`Any`](SchemaKind::Any), or a tagged
     /// [`Union`](SchemaKind::Union).
@@ -1640,6 +1736,121 @@ fn declared_depth_in(field: &Property, segments: &[impl AsRef<str>]) -> usize {
                 .unwrap_or(0)
         },
         _ => 0,
+    }
+}
+
+/// What the fields of an object say about a place that begins with one of them.
+/// `found` gets the fields at the place itself, one for each variant of a mode
+/// that has it.
+fn declared_in<'a>(
+    fields: &'a [Property],
+    segments: &[impl AsRef<str>],
+    found: &mut Vec<&'a Property>,
+) -> Declared {
+    let Some((key, rest)) = segments.split_first() else {
+        return Declared::Data;
+    };
+    fields
+        .iter()
+        .find(|field| field.key().as_str() == key.as_ref())
+        .map_or(Declared::No, |field| declared_at(field, rest, found))
+}
+
+fn declared_at<'a>(
+    field: &'a Property,
+    segments: &[impl AsRef<str>],
+    found: &mut Vec<&'a Property>,
+) -> Declared {
+    let Some((segment, rest)) = segments.split_first() else {
+        found.push(field);
+        return match field {
+            Property::Secret(_) => Declared::Secret,
+            // It shows a text and has no value.
+            Property::Notice(_) => Declared::No,
+            _ => Declared::Data,
+        };
+    };
+    let segment = segment.as_ref();
+    match field {
+        Property::Json(_) | Property::Dynamic(_) => Declared::Data,
+        Property::Object(object) if object.fields.is_empty() => Declared::Data,
+        Property::Object(object) => declared_in(&object.fields, segments, found),
+        Property::List(list) if segment == ValuePath::SAME_ROW => match list.item.as_deref() {
+            Some(item) => declared_at(item, rest, found),
+            None if rest.is_empty() => Declared::Data,
+            None => Declared::No,
+        },
+        // The choices of a select and the files of a file field are a list too.
+        Property::Select(select) if select.multiple => row_without_fields(segment, rest),
+        Property::File(file) if file.multiple => row_without_fields(segment, rest),
+        Property::Mode(_) if segment == MODE_SELECTOR_KEY && rest.is_empty() => Declared::Data,
+        Property::Mode(mode) if segment == MODE_PAYLOAD_KEY => mode
+            .variants
+            .iter()
+            .map(|variant| &variant.field)
+            // A variant without a payload has a placeholder for one.
+            .filter(|payload| payload.key().as_str() != ModeField::EMPTY_PLACEHOLDER_KEY)
+            .map(|payload| declared_at(payload, rest, found))
+            .max()
+            .unwrap_or(Declared::No),
+        _ => Declared::No,
+    }
+}
+
+fn row_without_fields(segment: &str, rest: &[impl AsRef<str>]) -> Declared {
+    if segment == ValuePath::SAME_ROW && rest.is_empty() {
+        Declared::Data
+    } else {
+        Declared::No
+    }
+}
+
+/// The first place in `value`, the value of `field` at `place`, that is not plain
+/// data of a declared field.
+///
+/// A schema is not deeper than `MAX_SCHEMA_DEPTH`, and the walk ends where it
+/// declares nothing more.
+fn undeclared_part<E>(
+    field: &Property,
+    value: &ValueTree<E>,
+    place: ValuePath,
+) -> Option<(ValuePath, Declared)> {
+    match (field, value) {
+        (Property::Secret(_), _) => Some((place, Declared::Secret)),
+        (Property::Notice(_), _) => Some((place, Declared::No)),
+        (field, _) if field.key().as_str() == ModeField::EMPTY_PLACEHOLDER_KEY => {
+            Some((place, Declared::No))
+        },
+        (Property::Object(object), ValueTree::Object(values)) if !object.fields.is_empty() => {
+            values.iter().find_map(|(key, value)| {
+                let place = place.push(key);
+                let mut fields = object.fields.iter();
+                match fields.find(|field| field.key().as_str() == key) {
+                    Some(field) => undeclared_part(field, value, place),
+                    None => Some((place, Declared::No)),
+                }
+            })
+        },
+        (Property::List(list), ValueTree::List(rows)) => {
+            let item = list.item.as_deref()?;
+            let mut rows = rows.iter();
+            rows.find_map(|row| undeclared_part(item, row, place.push(ValuePath::SAME_ROW)))
+        },
+        (Property::Mode(mode), ValueTree::Object(values)) => {
+            values.iter().find_map(|(key, value)| {
+                if key == MODE_SELECTOR_KEY {
+                    return None;
+                }
+                let place = place.push(key);
+                match active_mode_variant_for_object(mode, values) {
+                    Some(variant) if key == MODE_PAYLOAD_KEY => {
+                        undeclared_part(&variant.field, value, place)
+                    },
+                    _ => Some((place, Declared::No)),
+                }
+            })
+        },
+        _ => None,
     }
 }
 

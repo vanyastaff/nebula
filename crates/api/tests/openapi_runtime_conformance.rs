@@ -784,6 +784,45 @@ async fn shared_contract_workflow_crud_activation_and_start_round_trip() {
 }
 
 #[tokio::test]
+async fn an_outdated_node_and_its_upgrade_match_the_contract() {
+    let (mut state, handles) = common::create_state_with_port_handles().await;
+    let id = nebula_core::WorkflowId::new();
+    let mut definition = make_valid_workflow_definition(&id);
+    definition["nodes"] = json!([{
+        "id": "letter", "name": "Letter", "plugin_key": "core", "action_key": "letter",
+        "form_version": "1.0.0",
+        "parameters": { "data": { "subject": "Hello", "format": "markdown", "password": "p" } },
+    }]);
+    handles.seed_workflow(id, definition).await;
+    handles.update_server(&mut state, "2.0.0");
+    let app = build_app(state, &config());
+    let spec = fetch_spec(&app).await;
+    let jwt = create_test_jwt();
+    let path = ws_path(&format!("/workflows/{id}"));
+    let read = request("GET", &path, Some(&jwt), None);
+    let (_, body) = exchange(&app, &spec, "get_workflow", read, 200).await;
+    let read: v1::workflow::WorkflowDocumentResponse = serde_json::from_value(body).unwrap();
+    assert!(read.outdated_nodes[0].can_upgrade);
+    for apply in [false, true] {
+        let upgrade = wire(v1::workflow::UpgradeWorkflowNodeRequest {
+            expected_revision: read.revision,
+            apply,
+            from_version: None,
+            to_version: apply.then(|| "2.0.0".to_owned()),
+        });
+        let path = format!("{path}/nodes/letter/upgrade");
+        let upgrade = request("POST", &path, Some(&jwt), Some(upgrade));
+        let (_, body) = exchange(&app, &spec, "upgrade_workflow_node", upgrade, 200).await;
+        let answer: v1::workflow::UpgradeWorkflowNodeResponse =
+            serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(answer.document.is_some(), apply);
+        assert_eq!(answer.changes.len(), 3);
+        assert!(!answer.errors.is_empty());
+        assert_eq!(wire(answer), body);
+    }
+}
+
+#[tokio::test]
 async fn catalog_read_models_return_their_contract_types() {
     let (actions, plugins) = common::catalog_registries();
     let state = common::build_me_state()
@@ -826,6 +865,7 @@ async fn catalog_read_models_return_their_contract_types() {
     .await;
     let form: v1::catalog::ComponentFormResponse = serde_json::from_value(form).unwrap();
     assert!(form.form.is_some(), "an action describes its input form");
+    assert_eq!(form.version.as_deref(), Some("1.0.0"));
     exchange(
         &app,
         &spec,

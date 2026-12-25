@@ -80,6 +80,11 @@ pub struct ListResourceTypesResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct ComponentFormResponse {
+    /// Version of the action whose form this is. An editor that fills in the
+    /// parameters of a node with it writes it into the `form_version` of the
+    /// node. Absent for other components.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// Description of the form that edits the component's input: ordered
     /// fields, labels, widgets, constraints and visibility conditions. Absent
     /// when the input has no form description; offer a JSON editor then.

@@ -24,7 +24,9 @@ mod field_slots;
 /// - `key = "..."` - Unique identifier for this action (required)
 /// - `name = "..."` - Human-readable name (required)
 /// - `description = "..."` - Short description (required)
-/// - `version = "..."` - Interface version, e.g., "1.0" (default: "1.0")
+/// - `version = "..."` - Interface version, e.g., "1.0" (default: "0.1.0")
+/// - `upgrades = path::to::function` - A function without arguments that returns the
+///   `ActionUpgrade`s from older versions, for example as an array
 /// - `input = Type` - Action input type (required)
 /// - `output = Type` - Action output type (required)
 /// - `read_only` - Explicit author attestation that the action performs no external business

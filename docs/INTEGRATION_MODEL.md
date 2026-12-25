@@ -545,6 +545,12 @@ inside an integration retries an outbound operation; engine redispatch uses
 operator-declared node/workflow `retry_policy` after a typed retryable failure.
 An action result or retry hint does not grant attempts or remote-effect authority.
 
+**Version contract:** workflows keep the parameters that people filled in. Within one
+major version (before 1.0, one minor version) an action reads them all. A new major
+version says with `ActionUpgrade` what became of the older ones, and a person moves the
+node after a look at the result. See
+[A new version of an action](../crates/action/README.md#a-new-version-of-an-action).
+
 **Where to read:** `crates/action/src/lib.rs` (module map; crate `README.md` may lag).
 
 ## `nebula-schema`

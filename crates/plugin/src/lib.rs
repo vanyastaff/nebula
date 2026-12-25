@@ -57,6 +57,7 @@ mod execution_graph;
 mod flavor;
 mod flavor_context;
 mod manifest;
+mod node_upgrade;
 mod plan;
 mod plan_effect;
 mod plugin;
@@ -83,6 +84,9 @@ pub use compatibility::PlanRegistryCompatibilityError;
 pub use nebula_core::PluginKey;
 pub use nebula_metadata::PluginDependency;
 pub use nebula_plugin_macros::Plugin;
+pub use node_upgrade::{
+    NodeActionVersions, NodeUpgrade, NodeUpgradeError, NodeUpgradeRefusal, OutdatedNode,
+};
 pub use plan::{
     ExecutablePlanIntegrityError, ExecutablePlanRevision, PlanActionEffectContract,
     PlanBindingContract, PlanBindingRequirement, PlanBindingSelectorProvenance, PlanBindingSite,
