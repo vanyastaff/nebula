@@ -1,9 +1,9 @@
 //! Default credential accessor stub.
 //!
-//! The [`CredentialAccessor`] trait
+//! The [`CredentialAccessor`](crate::CredentialAccessor) trait
 //! is defined in `nebula_core::accessor` and re-exported at the crate root.
 //! This module ships only the no-op stub used by
-//! [`CredentialContext`] when the runtime does not
+//! [`CredentialContext`](crate::CredentialContext) when the runtime does not
 //! inject a real accessor.
 //!
 //! The engine-runtime accessor that enforces per-action allowlists lives in

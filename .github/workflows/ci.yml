@@ -285,9 +285,9 @@ jobs:
     timeout-minutes: 25
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-04-20
-      NEBULA_NIGHTLY_FEATURES: bool_to_result,trim_prefix_suffix,vec_from_fn,result_option_map_or_default,string_from_utf8_lossy_owned,drop_guard,exclusive_wrapper,optimize_attribute
+      NEBULA_NIGHTLY_FEATURES: bool_to_result,trim_prefix_suffix,vec_from_fn,result_option_map_or_default,string_from_utf8_lossy_owned,drop_guard,exclusive_wrapper,optimize_attribute,strip_circumfix
       RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/external-types-rustc-wrapper.sh
-      RUSTDOCFLAGS: -Aunused_features -Zcrate-attr=feature(bool_to_result,trim_prefix_suffix,vec_from_fn,result_option_map_or_default,string_from_utf8_lossy_owned,drop_guard,exclusive_wrapper,optimize_attribute)
+      RUSTDOCFLAGS: -Aunused_features -Zcrate-attr=feature(bool_to_result,trim_prefix_suffix,vec_from_fn,result_option_map_or_default,string_from_utf8_lossy_owned,drop_guard,exclusive_wrapper,optimize_attribute,strip_circumfix)
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

@@ -219,11 +219,7 @@ pub(crate) fn parse_layers(agents: &str) -> Result<Vec<(String, BTreeSet<String>
         let (Some(name), Some(crates)) = (cells.next(), cells.next()) else {
             continue;
         };
-        let Some(name) = name
-            .trim()
-            .strip_prefix("**")
-            .and_then(|n| n.strip_suffix("**"))
-        else {
+        let Some(name) = name.trim().strip_circumfix("**", "**") else {
             continue;
         };
         let names = crates

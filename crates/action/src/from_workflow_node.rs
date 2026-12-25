@@ -2,7 +2,7 @@
 //! against a workflow node definition and an action context.
 //!
 //! Every concrete action implementing
-//! [`Action`] ALSO implements [`FromWorkflowNode`]. The engine
+//! [`Action`](crate::Action) ALSO implements [`FromWorkflowNode`]. The engine
 //! calls [`from_workflow_node`](FromWorkflowNode::from_workflow_node) once at
 //! dispatch time:
 //!
