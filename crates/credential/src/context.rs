@@ -1,8 +1,8 @@
 //! Credential operation context
 //!
 //! Provides request context for credential resolution, refresh, and testing.
-//! Embeds [`BaseContext`](nebula_core::BaseContext) for identity/scope/clock/cancellation and implements
-//! core capability traits ([`HasCredentials`](nebula_core::HasCredentials), [`HasResources`](nebula_core::HasResources)).
+//! Embeds [`BaseContext`] for identity/scope/clock/cancellation and implements
+//! core capability traits ([`HasCredentials`], [`HasResources`]).
 
 use std::{fmt, sync::Arc};
 

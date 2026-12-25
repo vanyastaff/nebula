@@ -2,13 +2,13 @@
 //!
 //! This module provides the fundamental building blocks for type-safe validation:
 //!
-//! - [`Validate`](crate::foundation::traits::Validate) - Core trait for validators, generic over
+//! - [`Validate`] - Core trait for validators, generic over
 //!   input type
-//! - [`Validatable`](crate::foundation::traits::Validatable) - Extension trait enabling
+//! - [`Validatable`] - Extension trait enabling
 //!   `value.validate(&validator)` syntax
-//! - [`ValidateExt`](crate::foundation::traits::ValidateExt) - Combinator methods (`.and()`,
+//! - [`ValidateExt`] - Combinator methods (`.and()`,
 //!   `.or()`, `.not()`)
-//! - [`ValidationError`](crate::foundation::error::ValidationError) - Structured validation errors
+//! - [`ValidationError`] - Structured validation errors
 //!
 //! # Two Ways to Validate
 //!

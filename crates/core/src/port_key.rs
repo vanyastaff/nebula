@@ -2,7 +2,7 @@
 //!
 //! A `PortKey` names a specific input or output connection point on an action
 //! (e.g. `"in"`, `"out"`, `"error"`, `"tools"`). It enforces the charset and
-//! structural rules shared with [`BranchKey`] at construction
+//! structural rules shared with [`BranchKey`](crate::BranchKey) at construction
 //! time, so an invalid port name can never reach the engine's routing tables.
 //!
 //! # Serde security contract
@@ -25,6 +25,7 @@
 
 use std::borrow::Borrow;
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -117,12 +118,20 @@ impl TryFrom<String> for PortKey {
     }
 }
 
+impl FromStr for PortKey {
+    type Err = KeyValidationError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        validate_key(s).map_err(|kind| KeyValidationError::new(s, kind))?;
+        Ok(Self(s.to_owned()))
+    }
+}
+
 impl TryFrom<&str> for PortKey {
     type Error = KeyValidationError;
 
     fn try_from(s: &str) -> Result<Self, Self::Error> {
-        validate_key(s).map_err(|kind| KeyValidationError::new(s, kind))?;
-        Ok(Self(s.to_owned()))
+        s.parse()
     }
 }
 

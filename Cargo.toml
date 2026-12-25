@@ -56,7 +56,7 @@ resolver = "3"
 # breaking API changes. Migration details belong in CHANGELOG.md.
 version = "0.47.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 keywords = ["workflow", "integrations", "no-code", "low-code", "automation"]
 authors = ["Vanya Stafford <vanya.john.stafford@gmail.com>"]
 description = "Workflow automation toolkit"
@@ -412,6 +412,8 @@ lto = "thin"       # Link-time optimization without ICE issues
 codegen-units = 16 # Parallel compilation, more stable than 1
 opt-level = 3      # Maximum optimization level
 strip = "symbols"  # Remove symbols for smaller binary
+trim-paths = "object" # No build-machine paths (home dir, registry cache) in
+# panic messages or the binary; also makes release builds more reproducible.
 panic = 'abort'    # No unwind tables to generate/store: smaller binary. NOTE:
 # panics abort the process instead of unwinding — no Drop
 # runs, and any crate's catch_unwind-based panic isolation
@@ -421,6 +423,7 @@ panic = 'abort'    # No unwind tables to generate/store: smaller binary. NOTE:
 inherits = "release"
 debug = 2
 strip = "none"
+trim-paths = "none" # Profilers resolve debuginfo to real source paths.
 
 [profile.bench]
 debug = 2

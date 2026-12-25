@@ -40,7 +40,7 @@
 //! [`record_unsent_failure`](EffectJournal::record_unsent_failure) whatever
 //! was sent. A plain `Read` never is.
 
-use std::{fmt, num::NonZeroU32, sync::Mutex, time::Duration};
+use std::{fmt, num::NonZeroU32, sync::SyncView, time::Duration};
 
 use nebula_core::ResourceKey;
 
@@ -572,7 +572,9 @@ impl fmt::Display for JournalRefusal {
 
 /// An in-flight unit, as its owner counts them: dropping it releases it.
 pub struct InFlight {
-    release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Only [`Drop`] touches it, through `&mut self`, so `SyncView` makes the
+    /// ticket `Sync` without a lock.
+    release: SyncView<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl InFlight {
@@ -580,19 +582,14 @@ impl InFlight {
     #[must_use]
     pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
         Self {
-            release: Mutex::new(Some(Box::new(release))),
+            release: SyncView::new(Some(Box::new(release))),
         }
     }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
-        let release = self
-            .release
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(release) = release {
+        if let Some(release) = self.release.as_mut().take() {
             release();
         }
     }

@@ -1,6 +1,6 @@
 //! Component kinds.
 //!
-//! A kind is a type, not a value: [`Component::Kind`]
+//! A kind is a type, not a value: [`Component::Kind`](crate::Component::Kind)
 //! names it, so code generic over components can choose behavior per kind at
 //! compile time. The set is closed; [`ComponentKind`] is sealed.
 

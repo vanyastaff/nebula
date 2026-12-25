@@ -2,8 +2,8 @@
 # RUSTC_WORKSPACE_WRAPPER for the `external-types` CI job only.
 #
 # `cargo-check-external-types` 0.5.0 reads rustdoc JSON format 57, which only
-# nightlies from before 1.98 emit, while the workspace targets Rust 1.100 and
-# uses std APIs stabilised in 1.98-1.100. On that older nightly those APIs are
+# nightlies from before 1.98 emit, while the workspace targets Rust 1.101 and
+# uses std APIs and attributes stabilised in 1.98-1.101. On that older nightly those APIs are
 # still behind feature gates, so this wrapper enables them. Cargo applies a
 # *workspace* wrapper to workspace members only, which matters: third-party
 # and `no_std` crates would reject features they cannot see. Rustdoc on the

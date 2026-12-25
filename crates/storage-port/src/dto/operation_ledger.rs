@@ -21,7 +21,7 @@
 //! from the destination's capability and the operation's current state, which
 //! is why both are persisted alongside it.
 
-use core::fmt;
+use core::{fmt, str::FromStr};
 
 use nebula_core::OperationId;
 
@@ -133,16 +133,24 @@ impl From<DestinationCapability> for &'static str {
     }
 }
 
-impl TryFrom<&str> for DestinationCapability {
-    type Error = DestinationCapabilityParseError;
+impl FromStr for DestinationCapability {
+    type Err = DestinationCapabilityParseError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "stable_key" => Ok(Self::StableKey),
             "reconcilable" => Ok(Self::Reconcilable),
             "opaque" => Ok(Self::Opaque),
             _ => Err(DestinationCapabilityParseError),
         }
+    }
+}
+
+impl TryFrom<&str> for DestinationCapability {
+    type Error = DestinationCapabilityParseError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 

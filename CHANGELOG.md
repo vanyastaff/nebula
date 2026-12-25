@@ -1438,6 +1438,17 @@ changes are expected between minor releases — call them out here.
 
 ### Changed
 
+- **Rust 1.101 is the toolchain and the MSRV.** `rust-toolchain.toml`,
+  `rust-version`, clippy's `msrv` and every CI pin move from 1.100 to 1.101.
+  Release builds set `trim-paths = "object"`, so binaries and panic messages
+  no longer carry the build machine's paths (the `profiling` profile keeps
+  them). `InFlight` holds its release hook in `std::sync::SyncView` instead of
+  a `Mutex`. `PortKey`, `BranchKey`, `MetadataName` and
+  `DestinationCapability` implement `FromStr` (so `"out".parse()` works);
+  `TryFrom<&str>` stays and delegates to it. Bracket and marker stripping
+  uses `str::strip_circumfix` (1.98). Module docs (`//!`) now resolve
+  intra-doc links in their own module, as rustdoc 1.101 does.
+
 - **Rust 1.100 is the toolchain and the MSRV.** `rust-toolchain.toml`,
   `rust-version`, clippy's `msrv` and every CI pin move from 1.97 to 1.100.
   Code adopts what 1.98–1.100 stabilised: `std::mem::DropGuard` replaces the

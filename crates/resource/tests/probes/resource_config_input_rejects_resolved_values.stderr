@@ -11,5 +11,7 @@ error[E0308]: mismatched types
 note: associated function defined here
  --> src/factory.rs
   |
+  | impl ResourceConfigInput {
+...
   |     pub fn authored(value: nebula_schema::AuthoredValue) -> Self {
   |            ^^^^^^^^

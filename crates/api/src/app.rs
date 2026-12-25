@@ -190,8 +190,8 @@ pub fn build_app(state: AppState, config: &ApiConfig) -> Router {
         // `RUST_LOG=info` filter would otherwise drop the per-request span before
         // `tracing_opentelemetry::OpenTelemetryLayer` can observe it, leaving every response
         // without a `traceparent` even though `init_api_telemetry` wired the layer correctly.
-        .layer(TraceLayer::new_for_http().make_span_with(
-            |request: &axum::http::Request<Body>| {
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<Body>| {
                 // Never record the raw URI: OAuth callbacks carry one-time `code` and
                 // `state` secrets in their query string. `MatchedPath` is the stable,
                 // low-cardinality route template. Unmatched paths are attacker-controlled
@@ -206,13 +206,15 @@ pub fn build_app(state: AppState, config: &ApiConfig) -> Router {
                     http.request.method = %request.method(),
                     http.route = route,
                 );
-                if let Some(w3c) = request.extensions().get::<crate::middleware::InboundW3cTraceContext>()
+                if let Some(w3c) = request
+                    .extensions()
+                    .get::<crate::middleware::InboundW3cTraceContext>()
                 {
                     crate::middleware::trace_w3c::attach_inbound_trace_parent(&span, &w3c.0);
                 }
                 span
-            },
-        ))
+            }),
+        )
         // 2. Response `traceparent` / `tracestate` (M3.5) — must stay **inside** `TraceLayer`'s
         // span scope on the async return path.
         .layer(middleware::from_fn(

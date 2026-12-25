@@ -2,7 +2,7 @@
 //!
 //! A `BranchKey` names a specific branch selected by an action (e.g. `"true"`,
 //! `"false"`, `"case_1"`). It shares the same validation rules as
-//! [`PortKey`] but is a **distinct type**: assigning a
+//! [`PortKey`](crate::PortKey) but is a **distinct type**: assigning a
 //! `BranchKey` where a `PortKey` is required (or vice-versa) is a compile-time
 //! type error.
 //!
@@ -24,6 +24,7 @@
 
 use std::borrow::Borrow;
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -115,12 +116,20 @@ impl TryFrom<String> for BranchKey {
     }
 }
 
+impl FromStr for BranchKey {
+    type Err = KeyValidationError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        validate_key(s).map_err(|kind| KeyValidationError::new(s, kind))?;
+        Ok(Self(s.to_owned()))
+    }
+}
+
 impl TryFrom<&str> for BranchKey {
     type Error = KeyValidationError;
 
     fn try_from(s: &str) -> Result<Self, Self::Error> {
-        validate_key(s).map_err(|kind| KeyValidationError::new(s, kind))?;
-        Ok(Self(s.to_owned()))
+        s.parse()
     }
 }
 
