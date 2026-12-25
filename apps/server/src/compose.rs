@@ -85,6 +85,10 @@ pub(crate) enum ServerRunError {
     /// startup log.
     #[error("OTLP metrics exporter failed to attach")]
     MetricsExporter(#[source] OtlpInitError),
+    /// The panic counter could not be registered, so the panic hook was not
+    /// installed and panics would reach stderr with their payload.
+    #[error("panic hook could not be installed")]
+    PanicHook(#[source] nebula_metrics::MetricsError),
     /// Telemetry bootstrap (`init_api_telemetry`) failed. Most likely cause is an
     /// unreachable / malformed `OTEL_EXPORTER_OTLP_ENDPOINT` that breaks the OTLP
     /// `SpanExporter` build. Same fail-closed reasoning as [`Self::MetricsExporter`]:
@@ -432,6 +436,8 @@ impl ServerRuntime {
         // conflict must not leave a worker consuming accepted commands.
         let listener = TcpListener::bind(bind_address).await?;
         let metrics_registry = Arc::new(MetricsRegistry::new());
+        nebula_deployment::install_panic_hook(&metrics_registry)
+            .map_err(ServerRunError::PanicHook)?;
         telemetry_guard
             .attach_metrics_exporter(Arc::clone(&metrics_registry))
             .map_err(ServerRunError::MetricsExporter)?;

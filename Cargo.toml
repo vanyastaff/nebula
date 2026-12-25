@@ -414,10 +414,12 @@ opt-level = 3      # Maximum optimization level
 strip = "symbols"  # Remove symbols for smaller binary
 trim-paths = "object" # No build-machine paths (home dir, registry cache) in
 # panic messages or the binary; also makes release builds more reproducible.
-panic = 'abort'    # No unwind tables to generate/store: smaller binary. NOTE:
-# panics abort the process instead of unwinding — no Drop
-# runs, and any crate's catch_unwind-based panic isolation
-# (e.g. nebula-resource's guard_author_hook) is inert here.
+panic = "unwind"   # Plugins run in-process (canon §12.6): a panicking action,
+# effect or form source must fail its node, not the whole server or worker. The
+# engine's catch_unwind / JoinError::is_panic boundaries and nebula-resource's
+# per-member destroy boundary only work when panics unwind. Binaries install
+# `nebula_deployment::install_panic_hook`, which counts and logs a panic
+# without its payload.
 
 [profile.profiling]
 inherits = "release"
