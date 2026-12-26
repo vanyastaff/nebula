@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use nebula_api::ApiConfig;
 use nebula_metrics::MetricsRegistry;
+use nebula_storage_port::store::RequestVault;
 
 #[cfg(feature = "runtime-repair-red")]
 use crate::compose::ProfileBackendLifecycle;
@@ -15,21 +16,27 @@ pub(crate) async fn build_execution_stores(
     api_config: &ApiConfig,
     explicit_postgres_dsn: Option<&str>,
     metrics: &MetricsRegistry,
+    request_vault: Arc<dyn RequestVault>,
 ) -> Result<ExecutionStoreBundle, TransportInitError> {
     let database = DeploymentDatabase::open(&api_config.execution, explicit_postgres_dsn).await?;
     Ok(match database {
-        DeploymentDatabase::Memory(pool) => build_memory_execution_stores(pool, metrics),
+        DeploymentDatabase::Memory(pool) => {
+            build_memory_execution_stores(pool, metrics, request_vault)
+        },
         DeploymentDatabase::Sqlite(deployment) => {
-            build_sqlite_execution_stores(deployment, metrics)
+            build_sqlite_execution_stores(deployment, metrics, request_vault)
         },
         #[cfg(feature = "postgres")]
-        DeploymentDatabase::Postgres(pool) => build_postgres_execution_stores(pool, metrics),
+        DeploymentDatabase::Postgres(pool) => {
+            build_postgres_execution_stores(pool, metrics, request_vault)
+        },
     })
 }
 
 fn build_memory_execution_stores(
     deployment_database: sqlx::SqlitePool,
     metrics: &MetricsRegistry,
+    request_vault: Arc<dyn RequestVault>,
 ) -> ExecutionStoreBundle {
     use nebula_storage::inmem::{
         InMemoryCheckpointStore, InMemoryIdempotencyGuard, InMemoryOperationLedger,
@@ -90,6 +97,7 @@ fn build_memory_execution_stores(
                 idempotency: Arc::new(idempotency),
                 resume_tokens: projected_resume_tokens,
                 operation_ledger: Arc::new(InMemoryOperationLedger::new(&execution_store)),
+                request_vault,
             },
             control_queue: Arc::clone(&shared_control_queue),
             turn_handoff: Arc::clone(&turn_handoff),
@@ -147,6 +155,7 @@ fn build_memory_execution_stores(
 fn build_sqlite_execution_stores(
     deployment: nebula_storage::sqlite::DeploymentPool,
     metrics: &MetricsRegistry,
+    request_vault: Arc<dyn RequestVault>,
 ) -> ExecutionStoreBundle {
     use nebula_storage::sqlite::{
         SqliteControlQueue, SqliteExecutionStore, SqliteJournalReader, SqliteNodeResultStore,
@@ -202,6 +211,7 @@ fn build_sqlite_execution_stores(
                 idempotency: Arc::new(SqliteIdempotencyGuard::new(pool.clone())),
                 resume_tokens: Arc::clone(&resume_token_store),
                 operation_ledger: Arc::new(SqliteOperationLedger::new(pool.clone())),
+                request_vault,
             },
             control_queue: Arc::clone(&control_queue),
             turn_handoff: Arc::clone(&turn_handoff),
@@ -266,6 +276,7 @@ fn build_sqlite_execution_stores(
 fn build_postgres_execution_stores(
     pool: sqlx::PgPool,
     metrics: &MetricsRegistry,
+    request_vault: Arc<dyn RequestVault>,
 ) -> ExecutionStoreBundle {
     use nebula_storage::postgres::{
         PgControlQueue, PgExecutionStore, PgJournalReader, PgNodeResultStore, PgResourceStore,
@@ -313,6 +324,7 @@ fn build_postgres_execution_stores(
                 idempotency: Arc::new(PgIdempotencyGuard::new(pool.clone())),
                 resume_tokens: Arc::clone(&resume_token_store),
                 operation_ledger: Arc::new(PgOperationLedger::new(pool.clone())),
+                request_vault,
             },
             control_queue: Arc::clone(&control_queue),
             turn_handoff: Arc::clone(&turn_handoff),

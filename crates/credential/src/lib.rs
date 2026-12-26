@@ -192,7 +192,7 @@ pub use scheme::{
 // AES-256-GCM primitives moved to `nebula-crypto` (ADR-0088); import them from
 // there. PKCE/state helpers + secret wrappers stay here.
 pub use secrets::{
-    CredentialGuard, ExposeSecret, ExposeSecretMut, SecretBox, SecretString,
+    CredentialGuard, ExposeSecret, ExposeSecretMut, REDACTED_SENTINEL, SecretBox, SecretString,
     generate_code_challenge, generate_pkce_verifier, generate_random_state,
 };
 // Public lifecycle status of a stored credential.

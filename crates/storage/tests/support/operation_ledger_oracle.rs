@@ -36,8 +36,9 @@ impl<T> LedgerUnderTest for T where T: OperationLedger + OperationLedgerAdjudica
 
 use nebula_core::OperationCallId;
 use nebula_storage_port::dto::{
-    FrozenOutcomeEvidence, OperationAdvance, OperationCommand, OutcomeEvidenceSource,
-    PreparedEffectContract, PreparedEffectPolicy,
+    DescribedEffect, EffectDescription, EffectPlace, FrozenOutcomeEvidence, OperationAdvance,
+    OperationCommand, OutcomeEvidenceSource, PreparedEffectContract, PreparedEffectPolicy,
+    SealedRequest,
 };
 
 pub(crate) fn contract(capability: DestinationCapability) -> &'static PreparedEffectContract {
@@ -218,6 +219,7 @@ fn binding<'a>(
         provider_key: None,
         concurrent_with: None,
         observation: false,
+        effect: None,
     }
 }
 
@@ -760,6 +762,12 @@ macro_rules! operation_ledger_conformance_suite {
             0x4b,
             $ledger
         );
+        $crate::operation_ledger_case!(
+            an_effect_is_described_by_its_first_preparation,
+            0x4c,
+            $ledger
+        );
+        $crate::operation_ledger_case!(a_known_answer_erases_the_open_request, 0x4d, $ledger);
     };
 }
 
@@ -1223,6 +1231,163 @@ pub(crate) async fn opaque_ambiguity_and_expiry_forbid_second_effect(
                 .is_err()
         );
     }
+}
+
+/// An effect whose sealed request is `request`, as an adapter sees it.
+pub(crate) fn described(request: &[u8]) -> DescribedEffect {
+    let place = EffectPlace::new(
+        "stripe",
+        [("key".to_owned(), "cred_1".to_owned())],
+        u64::MAX,
+    )
+    .unwrap();
+    DescribedEffect::new(
+        EffectDescription::new("charge.create", u32::MAX, place).unwrap(),
+        Some(SealedRequest::from_envelope(request.to_vec()).unwrap()),
+    )
+}
+
+/// Prepare one fresh slot that carries `effect`.
+pub(crate) async fn prepare_described(
+    ledger: &impl LedgerUnderTest,
+    scope: &Scope,
+    execution: &str,
+    occurrence: &str,
+    fence: FencingToken,
+    effect: &DescribedEffect,
+) -> EffectSlotId {
+    let mut binding = binding(
+        scope,
+        execution,
+        occurrence,
+        1,
+        0x11,
+        DestinationCapability::StableKey,
+    );
+    binding.effect = Some(effect);
+    let outcome = ledger.prepare(&binding, fence).await.unwrap();
+    assert!(matches!(outcome, PrepareOutcome::Prepared(_)));
+    outcome.operation().slot_id()
+}
+
+/// What an effect does is recorded once, with the first preparation, and is
+/// readable by its tenant alone.
+pub(crate) async fn an_effect_is_described_by_its_first_preparation(
+    ledger: &impl LedgerUnderTest,
+    executions: &dyn ExecutionStore,
+    seed: u8,
+) {
+    let scope = scope();
+    let (execution, undescribed, fence) = prepare_fresh(ledger, executions, seed).await;
+    assert_eq!(ledger.read_effect(&scope, undescribed).await, Ok(None));
+
+    // Every byte value, so no adapter passes the envelope through text.
+    let request: Vec<u8> = (0..=u8::MAX).collect();
+    let effect = described(&request);
+    let slot = prepare_described(ledger, &scope, &execution, "told", fence, &effect).await;
+    assert_eq!(
+        ledger.read_effect(&scope, slot).await,
+        Ok(Some(effect.clone()))
+    );
+
+    let other = described(b"another envelope");
+    for again in [Some(&other), None] {
+        let mut binding = binding(
+            &scope,
+            &execution,
+            "told",
+            2,
+            0x11,
+            DestinationCapability::StableKey,
+        );
+        binding.effect = again;
+        let outcome = ledger.prepare(&binding, fence).await.unwrap();
+        assert!(matches!(outcome, PrepareOutcome::Replayed(_)));
+        assert_eq!(
+            ledger.read_effect(&scope, slot).await,
+            Ok(Some(effect.clone())),
+            "a replayed slot keeps the description it was first prepared with"
+        );
+    }
+
+    assert_eq!(
+        ledger.read_effect(&other_scope(), slot).await,
+        Err(OperationLedgerError::SlotUnprepared { slot_id: slot }),
+        "a foreign slot must be indistinguishable from an absent one"
+    );
+    let absent = EffectSlotId::from_storage_bytes([seed; 16]);
+    assert_eq!(
+        ledger.read_effect(&scope, absent).await,
+        Err(OperationLedgerError::SlotUnprepared { slot_id: absent })
+    );
+}
+
+/// The sealed request stays while the effect has no known answer, through an
+/// ambiguous call and an unknown outcome, and goes with the write that
+/// records one, whoever records it. The description stays.
+pub(crate) async fn a_known_answer_erases_the_open_request(
+    ledger: &impl LedgerUnderTest,
+    executions: &dyn ExecutionStore,
+    seed: u8,
+) {
+    use nebula_storage_port::dto::InvocationDisposition;
+    let scope = scope();
+    let (execution, _slot, fence) = prepare_fresh(ledger, executions, seed).await;
+    let effect = described(b"sealed");
+    let closed = effect.clone().closed();
+
+    for (occurrence, outcome) in [
+        ("lands", KnownOutcome::Succeeded),
+        ("refused", KnownOutcome::Failed),
+    ] {
+        let slot = prepare_described(ledger, &scope, &execution, occurrence, fence, &effect).await;
+        let call = granted_call(grant_now(ledger, &scope, slot, fence).await.unwrap());
+        assert_eq!(
+            ledger.read_effect(&scope, slot).await,
+            Ok(Some(effect.clone())),
+            "a request that is on its way is still open"
+        );
+        explain(
+            ledger,
+            &scope,
+            slot,
+            fence,
+            call,
+            InvocationDisposition::Ambiguous,
+        )
+        .await;
+        assert_eq!(
+            ledger.read_effect(&scope, slot).await,
+            Ok(Some(effect.clone())),
+            "an ambiguous call may be sent again"
+        );
+        granted_call(grant_now(ledger, &scope, slot, fence).await.unwrap());
+        ledger
+            .record_known_outcome(&scope, slot, fence, outcome)
+            .await
+            .unwrap();
+        assert_eq!(
+            ledger.read_effect(&scope, slot).await,
+            Ok(Some(closed.clone())),
+            "{outcome:?} erases the request and keeps the description"
+        );
+    }
+
+    let slot = prepare_described(ledger, &scope, &execution, "unknown", fence, &effect).await;
+    ledger
+        .record_known_outcome(&scope, slot, fence, KnownOutcome::OutcomeUnknown)
+        .await
+        .unwrap();
+    assert_eq!(
+        ledger.read_effect(&scope, slot).await,
+        Ok(Some(effect)),
+        "an unknown outcome is not an answer: whoever settles it needs the request"
+    );
+    ledger
+        .adjudicate_known(&scope, slot, KnownOutcome::Succeeded, "provider confirmed")
+        .await
+        .unwrap();
+    assert_eq!(ledger.read_effect(&scope, slot).await, Ok(Some(closed)));
 }
 
 /// Bind one shared case to a `#[tokio::test]` in the including backend file.

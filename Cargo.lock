@@ -4343,9 +4343,11 @@ version = "0.47.0"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "hkdf",
  "nebula-error",
  "rand 0.10.4",
  "serde",
+ "sha2",
  "thiserror 2.0.21",
  "zeroize",
 ]

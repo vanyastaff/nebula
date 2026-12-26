@@ -382,6 +382,9 @@ impl RecoveryStores {
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &self.execution,
             )),
+            request_vault: Arc::new(
+                nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+            ),
         }
     }
 

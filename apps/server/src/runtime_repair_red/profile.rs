@@ -292,10 +292,14 @@ impl RuntimeRepairHarness {
         };
 
         let metrics_registry = Arc::new(nebula_metrics::MetricsRegistry::new());
-        let execution_bundle =
-            compose::build_execution_stores(&api_config, explicit_postgres_dsn, &metrics_registry)
-                .await
-                .map_err(ProfileErrorKind::Composition)?;
+        let execution_bundle = compose::build_execution_stores(
+            &api_config,
+            explicit_postgres_dsn,
+            &metrics_registry,
+            Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
+        )
+        .await
+        .map_err(ProfileErrorKind::Composition)?;
         provision_closed_tenant(execution_bundle.tenant_directory.provisioner().as_ref()).await?;
         let worker_projection = execution_bundle.worker_projection();
         let backend_lifecycle = execution_bundle.backend_lifecycle();

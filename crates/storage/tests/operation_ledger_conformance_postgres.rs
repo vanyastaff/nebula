@@ -76,6 +76,45 @@ async fn ledger() -> Option<(
 
 operation_ledger_conformance_suite!(ledger());
 
+/// The database itself refuses what the adapter never writes: an answered
+/// slot that still holds its request, and a request without a description.
+#[tokio::test]
+async fn the_database_refuses_a_request_out_of_place() {
+    let Some(pool) = pool().await else {
+        panic!(
+            "the_database_refuses_a_request_out_of_place: backend unreachable — the case cannot \
+             run and must fail rather than pass unchecked; reach the backend (set DATABASE_URL \
+             for postgres) or run without this feature"
+        );
+    };
+    let ledger = PgOperationLedger::new(pool.clone());
+    let executions = nebula_storage::postgres::PgExecutionStore::new(pool.clone());
+    let (execution, undescribed, fence) = oracle::prepare_fresh(&ledger, &executions, 0xA5).await;
+    let scope = oracle::scope();
+    let effect = oracle::described(b"sealed");
+    let slot = oracle::prepare_described(&ledger, &scope, &execution, "told", fence, &effect).await;
+
+    for (slot, change) in [
+        (slot, "state = 'succeeded'"),
+        (slot, "state = 'failed'"),
+        (slot, "effect_place = NULL"),
+        (slot, "open_request = ''"),
+        (undescribed, "open_request = '\\x01'"),
+        (undescribed, "effect_operation = 'charge.create'"),
+    ] {
+        let statement = format!("UPDATE operation_ledger SET {change} WHERE slot_id = $1");
+        let refused = sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(slot.as_bytes().as_slice())
+            .execute(&pool)
+            .await
+            .expect_err(change);
+        assert!(
+            refused.to_string().contains("ck_operation_ledger__"),
+            "{refused}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn exact_read_does_not_wait_for_a_concurrent_row_writer() {
     use nebula_storage_port::store::OperationLedger;
@@ -182,6 +221,7 @@ async fn terminal_evidence_commits_with_the_journal_and_survives_reopen() {
         provider_key: None,
         concurrent_with: None,
         observation: false,
+        effect: None,
     };
     let fresh_slot = ledger
         .prepare(&fresh, fence)

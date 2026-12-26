@@ -103,6 +103,19 @@
 //! unknown, and a retryable failure — never recorded as a rejection — may
 //! be granted again within the slot's budget.
 //!
+//! **Open requests.** A fresh slot is described: its operation and version,
+//! and its place — the resource, its credential ids and its configuration
+//! fingerprint. The canonical request of a write goes with it, encrypted by
+//! the [`RequestVault`] for that one slot, when
+//! [`JournalIntent::keepable_request`] allows it: a recorded read, a
+//! session, a request that carries a secret and one over the limit are
+//! digested only. The ledger erases the request with the write that records
+//! the answer, so what stays readable is exactly the requests of effects
+//! nobody knows the outcome of. A vault without its key refuses the prepare
+//! deferring, before anything is written or sent. Nothing sends an effect
+//! from its kept request: a resumed node still builds its own and is held to
+//! the digest.
+//!
 //! **Kinds** ([`JournalShape`]). Stateless actions are journaled with one
 //! flat occurrence sequence per node attempt; stateful actions per
 //! iteration; agents per turn. A control action decides flow and must not
@@ -470,12 +483,13 @@ use nebula_resource::{
     },
 };
 use nebula_storage_port::dto::{
-    CheckpointSaved, EffectOccurrenceRecord, EffectSlotId, IterationCheckpoint,
+    CheckpointSaved, DescribedEffect, EffectDescription, EffectOccurrenceKey,
+    EffectOccurrenceRecord, EffectPlace, EffectSlotId, IterationCheckpoint,
     IterationCheckpointError, IterationCheckpointKey, KnownOutcome, MAX_CHECKPOINT_ITERATION,
     MAX_ITERATION_CHECKPOINT_STATE_BYTES, OperationProtocolRecord, OperationState, PositionRange,
-    ProviderIdempotencyKey, UnsentFailureCode,
+    ProviderIdempotencyKey, RequestAddress, UnsentFailureCode,
 };
-use nebula_storage_port::store::CheckpointStore;
+use nebula_storage_port::store::{CheckpointStore, RequestVault};
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -802,6 +816,8 @@ pub(crate) enum Concluded {
 /// that runs the action.
 pub(crate) struct JournalAuthority {
     pub ledger: Arc<dyn OperationLedger>,
+    /// Encrypts the requests `ledger` keeps until their answer is known.
+    pub request_vault: Arc<dyn RequestVault>,
     pub scope: Scope,
     pub fencing: FencingToken,
     pub execution_id: ExecutionId,
@@ -2616,6 +2632,57 @@ impl NodeEffectJournal {
         })
     }
 
+    /// What the fresh effect of `intent` does and where, with its request
+    /// sealed for this slot alone when the intent lets an owner keep it.
+    fn describe(
+        &self,
+        intent: &JournalIntent<'_>,
+    ) -> Result<DescribedEffect, EffectExecutionError> {
+        let authority = &self.inner.authority;
+        let invalid = |_violation| EffectExecutionError::InvalidContract;
+        let credentials: &[(String, String)] = match intent.binding {
+            SlotIdentity::Unbound => &[],
+            SlotIdentity::Structural(pairs) => pairs,
+            _ => return Err(EffectExecutionError::InvalidContract),
+        };
+        let place = EffectPlace::new(
+            intent.resource_key.as_str(),
+            credentials.iter().cloned(),
+            intent.config_fingerprint,
+        )
+        .map_err(invalid)?;
+        let description =
+            EffectDescription::new(intent.operation, intent.version, place).map_err(invalid)?;
+        let open_request = match intent.keepable_request() {
+            Ok(request) => {
+                let occurrence = EffectOccurrenceKey::new(
+                    &authority.scope,
+                    &self.inner.execution,
+                    authority.node_key.as_str(),
+                    intent.occurrence,
+                );
+                let address = RequestAddress::new(occurrence, &description);
+                let sealed = authority
+                    .request_vault
+                    .seal(&address, request)
+                    .map_err(EffectExecutionError::RequestNotSealed)?;
+                Some(sealed)
+            },
+            Err(reason) => {
+                tracing::debug!(
+                    execution_id = %authority.execution_id,
+                    node_key = %authority.node_key,
+                    occurrence = intent.occurrence,
+                    operation = intent.operation,
+                    reason = reason.as_str(),
+                    "effect request digested, not kept"
+                );
+                None
+            },
+        };
+        Ok(DescribedEffect::new(description, open_request))
+    }
+
     /// Waits for every in-flight unit to finish, at most `limit`; `true`
     /// when none is left.
     async fn drain(&self, limit: Duration) -> bool {
@@ -3298,6 +3365,13 @@ impl EffectJournal for NodeEffectJournal {
                 },
             ));
         }
+        // Recorded with a fresh slot only; a recorded one keeps its own.
+        // Sealed before the cap is taken: a vault without its key refuses
+        // the prepare with nothing written, sent or counted.
+        let effect = fresh
+            .then(|| self.describe(intent))
+            .transpose()
+            .map_err(|error| self.refuse_prepare(intent.occurrence, error))?;
         if fresh {
             // Only a fresh slot counts against the cap — a recorded one
             // replays however many there are — and the cap is taken before
@@ -3337,6 +3411,7 @@ impl EffectJournal for NodeEffectJournal {
             // "unknown".
             concurrent_with: Some(&concurrent_with),
             observation: intent.recovery == Recovery::Observation,
+            effect: effect.as_ref(),
         };
         // From here until the ledger answers, a fresh row may be written
         // without this unit learning it: a prepare dropped mid-call (the

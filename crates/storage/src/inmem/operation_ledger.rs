@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 
 use nebula_core::{OperationCallId, OperationId};
+use nebula_storage_port::dto::DescribedEffect;
 use nebula_storage_port::store::{OperationLedger, OperationLedgerAdjudicator};
 use nebula_storage_port::{
     EffectOccurrenceKey, EffectOccurrenceRecord, EffectSlotBinding, EffectSlotId, FencingToken,
@@ -21,7 +22,7 @@ use nebula_storage_port::{
 
 use super::execution_fence::require_live_execution;
 use crate::operation_ledger::{
-    compose_record, decide_prepare, prepare_label, read_label, write_label,
+    compose_record, decide_prepare, effect_read_label, prepare_label, read_label, write_label,
 };
 
 /// The natural key a caller can rebuild without having seen the slot.
@@ -54,7 +55,18 @@ struct LedgerRow {
     scope: Scope,
     execution_id: String,
     record: OperationRecord,
+    effect: Option<DescribedEffect>,
     adjudication: Option<AdjudicationAudit>,
+}
+
+impl LedgerRow {
+    /// Replace the record, erasing the request together with a known answer.
+    fn record(&mut self, record: OperationRecord) {
+        if !crate::operation_ledger::keeps_open_request(record.state()) {
+            self.effect = self.effect.take().map(DescribedEffect::closed);
+        }
+        self.record = record;
+    }
 }
 
 #[derive(Clone)]
@@ -275,6 +287,7 @@ impl OperationLedger for InMemoryOperationLedger {
                         scope: binding.scope.clone(),
                         execution_id: binding.execution_id.to_owned(),
                         record,
+                        effect: binding.effect.cloned(),
                         adjudication: None,
                     },
                 );
@@ -307,6 +320,28 @@ impl OperationLedger for InMemoryOperationLedger {
         let outcome = read_label(&result);
         tracing::Span::current().record("outcome", outcome);
         tracing::debug!(target: "nebula_storage::inmem", outcome, "operation ledger read");
+        result
+    }
+
+    #[tracing::instrument(
+        level = "debug",
+        name = "operation_ledger.read_effect",
+        skip(self),
+        fields(backend = "in_memory", outcome = tracing::field::Empty)
+    )]
+    async fn read_effect(
+        &self,
+        scope: &Scope,
+        slot_id: EffectSlotId,
+    ) -> Result<Option<DescribedEffect>, OperationLedgerError> {
+        let result = {
+            let state = self.execution.inner.lock();
+            visible_row(&state.operation_ledger, scope, slot_id).map(|row| row.effect.clone())
+        };
+
+        let outcome = effect_read_label(&result);
+        tracing::Span::current().record("outcome", outcome);
+        tracing::debug!(target: "nebula_storage::inmem", outcome, "operation ledger effect read");
         result
     }
 
@@ -350,7 +385,7 @@ impl OperationLedger for InMemoryOperationLedger {
                     .rows
                     .get_mut(&slot_id)
                     .ok_or(OperationLedgerError::CorruptRecord { slot_id })?
-                    .record = decision.record;
+                    .record(decision.record);
                 if let Some(journal) = decision.journal {
                     state
                         .rows
@@ -418,7 +453,7 @@ impl OperationLedgerAdjudicator for InMemoryOperationLedger {
                     .rows
                     .get_mut(&slot_id)
                     .ok_or(OperationLedgerError::CorruptRecord { slot_id })?;
-                row.record = decision.record;
+                row.record(decision.record);
                 row.adjudication = Some(AdjudicationAudit {
                     evidence: evidence.to_owned(),
                     recorded_at: self.execution.clock.now(),
@@ -493,6 +528,7 @@ mod tests {
             provider_key: None,
             concurrent_with: None,
             observation: false,
+            effect: None,
         };
         let slot = ledger
             .prepare(&binding, fencing)

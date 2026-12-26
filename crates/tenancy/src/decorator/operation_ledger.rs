@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use nebula_storage_port::dto::{
-    EffectOccurrenceKey, EffectOccurrenceRecord, EffectSlotBinding, EffectSlotId,
+    DescribedEffect, EffectOccurrenceKey, EffectOccurrenceRecord, EffectSlotBinding, EffectSlotId,
     FrozenOutcomeEvidence, OperationAdvance, OperationCommand, OperationLedgerError,
     OperationRecord, PrepareOutcome,
 };
@@ -80,6 +80,7 @@ impl OperationLedger for ScopedOperationLedger {
             provider_key: binding.provider_key,
             concurrent_with: binding.concurrent_with,
             observation: binding.observation,
+            effect: binding.effect,
         };
         self.inner.prepare(&scoped_binding, fencing).await
     }
@@ -90,6 +91,14 @@ impl OperationLedger for ScopedOperationLedger {
         slot_id: EffectSlotId,
     ) -> Result<OperationRecord, OperationLedgerError> {
         self.inner.read_exact(&self.bound, slot_id).await
+    }
+
+    async fn read_effect(
+        &self,
+        _scope: &Scope,
+        slot_id: EffectSlotId,
+    ) -> Result<Option<DescribedEffect>, OperationLedgerError> {
+        self.inner.read_effect(&self.bound, slot_id).await
     }
 
     async fn advance(

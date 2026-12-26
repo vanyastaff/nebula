@@ -8,9 +8,9 @@ mod support;
 use nebula_storage_port::{
     FencingToken, Scope, StorageError,
     dto::{
-        EffectOccurrenceKey, EffectOccurrenceRecord, EffectPhase, EffectSlotBinding, EffectSlotId,
-        InvocationDisposition, OperationAdvance, OperationCommand, OperationLedgerError,
-        OperationRecord, PrepareOutcome,
+        DescribedEffect, EffectOccurrenceKey, EffectOccurrenceRecord, EffectPhase,
+        EffectSlotBinding, EffectSlotId, InvocationDisposition, OperationAdvance, OperationCommand,
+        OperationLedgerError, OperationRecord, PrepareOutcome,
     },
     store::{
         ControlStartAcceptance, ControlStartHandoff, ExecutionTurnHandoff, OperationLedger,
@@ -75,6 +75,14 @@ impl OperationLedger for PauseAfterBeforeBoundary {
         slot_id: EffectSlotId,
     ) -> Result<OperationRecord, OperationLedgerError> {
         self.owner.read_exact(scope, slot_id).await
+    }
+
+    async fn read_effect(
+        &self,
+        scope: &Scope,
+        slot_id: EffectSlotId,
+    ) -> Result<Option<DescribedEffect>, OperationLedgerError> {
+        self.owner.read_effect(scope, slot_id).await
     }
 
     async fn advance(

@@ -436,6 +436,10 @@ where
         self.key_part().map(str::to_owned)
     }
 
+    fn holds_secret(&self) -> bool {
+        self.is_secret()
+    }
+
     fn max_attempts(&self) -> std::num::NonZeroU32 {
         self.attempts()
     }

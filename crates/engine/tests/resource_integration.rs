@@ -581,6 +581,7 @@ async fn durable_turn_acquires_the_executions_workspace_row() {
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
             &execution,
         )),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
     let frozen = exact_fixture::freeze_registry(&registry, &[("core", "core.resource_probe")]);
     let runtime = Arc::new(

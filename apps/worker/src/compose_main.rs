@@ -23,7 +23,7 @@ use nebula_deployment::{
     worker::{ComposeError, ResourceFanoutInputs, build_core_flavor_runtime},
 };
 use nebula_engine::ExecutionStores;
-use nebula_storage_port::store::{ControlQueue, ExecutionTurnHandoff, TurnRecovery};
+use nebula_storage_port::store::{ControlQueue, ExecutionTurnHandoff, RequestVault, TurnRecovery};
 use nebula_worker_bin::config::{WorkerConfig, WorkerConfigError};
 use nebula_worker_bin::credential_projection::{
     CredentialProjectionCompositionError, CredentialProjectionConfig, DeploymentDatabase,
@@ -171,9 +171,10 @@ type WorkerStores = (
 async fn build_stores(
     config: &WorkerConfig,
     metrics: &nebula_metrics::MetricsRegistry,
+    request_vault: Arc<dyn RequestVault>,
 ) -> Result<WorkerStores, WorkerRunError> {
     if let Some(dsn) = config.database_url.as_deref() {
-        return build_pg_stores(dsn, config.db_max_connections, metrics).await;
+        return build_pg_stores(dsn, config.db_max_connections, metrics, request_vault).await;
     }
 
     // SQLite is the single-process default. One connection serializes writes;
@@ -232,6 +233,7 @@ async fn build_stores(
         idempotency,
         resume_tokens,
         operation_ledger: Arc::new(SqliteOperationLedger::new(pool.clone())),
+        request_vault,
     };
     Ok((
         execution_stores,
@@ -261,6 +263,7 @@ async fn build_pg_stores(
     dsn: &str,
     max_connections: u32,
     metrics: &nebula_metrics::MetricsRegistry,
+    request_vault: Arc<dyn RequestVault>,
 ) -> Result<WorkerStores, WorkerRunError> {
     use nebula_storage::postgres::{
         PgCheckpointStore, PgControlQueue, PgExecutionStore, PgIdempotencyGuard, PgJournalReader,
@@ -329,6 +332,7 @@ async fn build_pg_stores(
         idempotency,
         resume_tokens,
         operation_ledger: Arc::new(PgOperationLedger::new(pool.clone())),
+        request_vault,
     };
     Ok((
         execution_stores,
@@ -355,6 +359,7 @@ async fn build_pg_stores(
     _dsn: &str,
     _max_connections: u32,
     _metrics: &nebula_metrics::MetricsRegistry,
+    _request_vault: Arc<dyn RequestVault>,
 ) -> Result<WorkerStores, WorkerRunError> {
     Err(WorkerRunError::PostgresFeatureNotEnabled)
 }
@@ -455,7 +460,7 @@ pub(crate) async fn run() -> Result<(), WorkerRunError> {
         bundles,
         resource_fanout,
         deployment_database,
-    ) = build_stores(&config, &metrics).await?;
+    ) = build_stores(&config, &metrics, credential_config.request_vault()).await?;
     // Credentials live in the deployment database beside executions and
     // share its pool.
     let credential_resolver = credential_config
@@ -796,7 +801,12 @@ mod tests {
             processor_id: [0u8; 16],
         };
 
-        let result = build_stores(&config, &nebula_metrics::MetricsRegistry::new()).await;
+        let result = build_stores(
+            &config,
+            &nebula_metrics::MetricsRegistry::new(),
+            std::sync::Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
+        )
+        .await;
 
         assert!(
             matches!(result, Err(WorkerRunError::PostgresFeatureNotEnabled)),
@@ -830,9 +840,13 @@ mod tests {
             bundles,
             resource_fanout,
             deployment_database,
-        ) = build_stores(&config, &metrics)
-            .await
-            .expect("SQLite backend bootstrap must succeed");
+        ) = build_stores(
+            &config,
+            &metrics,
+            std::sync::Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
+        )
+        .await
+        .expect("SQLite backend bootstrap must succeed");
         // The SQLite backend hands its own pool to the credential projection.
         #[cfg_attr(
             not(feature = "postgres"),

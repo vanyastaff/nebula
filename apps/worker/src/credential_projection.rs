@@ -18,6 +18,8 @@ use nebula_storage::credential::{
     CredentialStoreStartupError, EncryptionLayer, EnvKeyProvider, KeyProvider, ProviderError,
     SqliteCredentialPersistence,
 };
+use nebula_storage::request_vault::KeyringRequestVault;
+use nebula_storage_port::store::RequestVault;
 use nebula_storage_port::{CredentialPersistence, CredentialPersistenceError};
 
 const DEVELOPMENT_KEY_BASE64: &str = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=";
@@ -94,6 +96,14 @@ impl CredentialProjectionConfig {
         Ok(Self {
             keyring: resolve_first_party_keyring()?,
         })
+    }
+
+    /// The vault of the requests this worker leaves in the operation ledger,
+    /// on the same keys as its credentials: a server or another worker with
+    /// this configuration opens what this one sealed.
+    #[must_use]
+    pub fn request_vault(&self) -> Arc<dyn RequestVault> {
+        Arc::new(KeyringRequestVault::from(&self.keyring))
     }
 
     /// Compose the projection on the admitted deployment pool, consuming the

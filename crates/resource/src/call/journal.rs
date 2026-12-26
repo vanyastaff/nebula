@@ -332,11 +332,95 @@ pub struct JournalIntent<'a> {
     /// effect under a recorded occurrence is a mismatch.
     pub occurrence: &'a str,
     /// The canonical request (canonicalization version 1: key-sorted
-    /// compact JSON), 1 byte to 1 MiB; digest it, never store it.
+    /// compact JSON), 1 byte to 1 MiB. Digest it; store, encrypted, only
+    /// what [`keepable_request`](Self::keepable_request) returns.
     pub canonical_request: &'a [u8],
+    /// The operation declared that its request carries a secret
+    /// ([`Operation::holds_secret`](super::Operation::holds_secret)).
+    pub holds_secret: bool,
     /// The developer part of the provider idempotency key: 1 to 256 bytes
     /// of visible ASCII.
     pub key_part: Option<&'a str>,
+}
+
+impl JournalIntent<'_> {
+    /// The request an owner may keep, encrypted, until the outcome of the
+    /// effect is known.
+    ///
+    /// Only a write of one operation is worth keeping, and only when its
+    /// bytes say everything the operation needs to be sent again and nothing
+    /// that must not be stored. A digest of
+    /// [`canonical_request`](Self::canonical_request) is taken either way.
+    ///
+    /// # Errors
+    ///
+    /// Why the request must not be kept.
+    pub fn keepable_request(&self) -> Result<&[u8], NotKept> {
+        if self.kind == UnitKind::Session {
+            Err(NotKept::Session)
+        } else if !matches!(self.effect, Effect::Idempotent | Effect::Write) {
+            Err(NotKept::Read)
+        } else if self.holds_secret {
+            Err(NotKept::Secret)
+        } else if self.canonical_request.len() > MAX_KEPT_REQUEST_LEN {
+            Err(NotKept::TooLong)
+        } else if holds_redacted(self.canonical_request) {
+            Err(NotKept::Secret)
+        } else {
+            Ok(self.canonical_request)
+        }
+    }
+}
+
+/// Largest canonical request an owner keeps, in bytes.
+pub const MAX_KEPT_REQUEST_LEN: usize = 64 * 1024;
+
+/// Why an owner digests a request and does not keep it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NotKept {
+    /// A read changes nothing outside: without an answer it is asked again
+    /// by the program that asked it.
+    Read,
+    /// A session runs a closure of its action: its request alone cannot
+    /// repeat it.
+    Session,
+    /// The request carries a secret: the operation said so, or a secret
+    /// value in it serialized redacted.
+    Secret,
+    /// The request is over [`MAX_KEPT_REQUEST_LEN`].
+    TooLong,
+}
+
+impl NotKept {
+    /// Stable lowercase name: `read`, `session`, `secret` or `too_long`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Session => "session",
+            Self::Secret => "secret",
+            Self::TooLong => "too_long",
+        }
+    }
+}
+
+/// Whether a value of `canonical` JSON is the text a secret type writes in
+/// place of itself. Such a request is not the one that was sent.
+fn holds_redacted(canonical: &[u8]) -> bool {
+    [
+        nebula_schema::SECRET_REDACTED,
+        nebula_credential::REDACTED_SENTINEL,
+    ]
+    .into_iter()
+    .any(|sentinel| {
+        canonical
+            .windows(sentinel.len() + 2)
+            .any(|window| match window {
+                [b'"', text @ .., b'"'] => text == sentinel.as_bytes(),
+                _ => false,
+            })
+    })
 }
 
 impl fmt::Debug for JournalIntent<'_> {
@@ -354,6 +438,7 @@ impl fmt::Debug for JournalIntent<'_> {
             .field("max_invocations", &self.max_invocations)
             .field("occurrence", &self.occurrence)
             .field("canonical_request_len", &self.canonical_request.len())
+            .field("holds_secret", &self.holds_secret)
             .field("key_part", &self.key_part.is_some())
             .finish_non_exhaustive()
     }

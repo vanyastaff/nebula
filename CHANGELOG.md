@@ -11,6 +11,20 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **The operation ledger keeps the request of an unanswered write.** Code that
+  embeds the engine or implements a storage port changes as below. Users of the SDK and
+  of the HTTP API change nothing. Migration 0019 adds four columns to `operation_ledger`.
+  Stop the workers of an older build before it runs: an older build does not erase a
+  kept request, so the database refuses its answer to an effect that a new build
+  prepared. What the ledger keeps is under Added.
+
+  | Before | After |
+  |---|---|
+  | `ExecutionStores { .., operation_ledger }` | also `request_vault: Arc<dyn RequestVault>`: `KeyringRequestVault::from(&keyring)`, or `KeyringRequestVault::ephemeral()` for stores in memory |
+  | `EffectSlotBinding { .., observation }` | also `effect: Option<&DescribedEffect>`; `None` describes nothing |
+  | `OperationLedger` | an implementation adds `read_effect` |
+  | `CredentialKeyring::identity_legacy()` | `legacy()` |
+
 - **A node says for which version of its action it was filled in.** An activation
   now adds `form_version` to the nodes of the workflow that it publishes. Code that
   compares the nodes it has sent with the ones it reads back has to ignore that
@@ -551,6 +565,26 @@ changes are expected between minor releases — call them out here.
   written earlier keep their copies and still resume.
 
 ### Added
+
+- **The operation ledger says what an effect without an answer was.** Until now a
+  write whose answer was lost left only a digest: enough to refuse another request in
+  its place, not enough to see what was asked. The journal of a node now records the
+  operation, its version and its place (the resource, its credential ids and the
+  fingerprint of its configuration), and keeps the request itself, encrypted, until
+  the answer is known. The write that records the answer erases the request.
+  - Each request has its own key, derived from `NEBULA_CRED_MASTER_KEY` and the
+    address of the ledger row, so an envelope copied to another row does not open.
+  - A recorded read, a session, a request over 64 KiB and a request with a secret are
+    only digested, as before. A field of a secret type is recognized by itself; an
+    operation that holds a secret elsewhere says so with `Operation::holds_secret`,
+    and an HTTP request with `Request::carries_secret`.
+  - If the key cannot be loaded, a new write waits for a later turn, and nothing is
+    recorded or sent.
+  - `OperationLedger::read_effect` reads the record and `RequestVault::open` decrypts
+    the request. Nothing sends a write from its kept request yet, and no screen or API
+    route shows it.
+  - `nebula-crypto` adds `EncryptionKey::derive_subkey` (HKDF-SHA256) and
+    `EncryptionKey::random`.
 
 - **A form can ask for a saved component at any place.** `nebula-schema` has the
   field `use`: it takes a connection or a login of one type, or of every type that

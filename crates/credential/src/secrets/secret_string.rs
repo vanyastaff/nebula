@@ -98,8 +98,11 @@ impl zeroize::ZeroizeOnDrop for SecretString {}
 
 impl nebula_schema::SecretInput for SecretString {}
 
-/// Sentinel written by the default `Serialize` impl.
-pub(crate) const REDACTED_SENTINEL: &str = "[REDACTED]";
+/// What a [`SecretString`] serializes as in place of its value.
+///
+/// Serialized data that holds this text is a redacted copy, not the value it
+/// was made from.
+pub const REDACTED_SENTINEL: &str = "[REDACTED]";
 
 /// # Serde contract (non-roundtrippable by design)
 ///

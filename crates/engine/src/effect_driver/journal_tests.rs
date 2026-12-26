@@ -6,9 +6,10 @@ use nebula_resource::{
     resource::{Metadata, Provider},
     topology::resident::ResidentProvider,
 };
+use nebula_storage::request_vault::KeyringRequestVault;
 use nebula_storage_port::{
-    dto::{EffectOccurrenceKey, PrepareOutcome},
-    store::ExecutionStore,
+    dto::{PrepareOutcome, SealedRequest, SecretBytes},
+    store::{ExecutionStore, RequestVaultError},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -17,6 +18,10 @@ use super::*;
 /// Iteration checkpoints: attestation, the barrier gate, resume integrity.
 #[path = "journal_checkpoint_tests.rs"]
 mod checkpoint;
+
+/// Kept requests: what a slot says about its effect, and for how long.
+#[path = "journal_request_tests.rs"]
+mod request;
 
 // ── the journal shape of each action kind ────────────────────────────────
 
@@ -422,6 +427,12 @@ fn ledger_failures_map_to_one_refusal_and_one_verdict() {
             EffectExecutionError::InvalidEvidence,
             effect_journal_verdict::INVALID_EVIDENCE,
         ),
+        (
+            EffectExecutionError::RequestNotSealed(RequestVaultError::KeyUnavailable),
+            JournalRefusal::Unavailable,
+            EffectExecutionError::RequestNotSealed(RequestVaultError::KeyUnavailable),
+            effect_journal_verdict::DEFERRED,
+        ),
     ];
     for (error, refusal, verdict, label) in cases {
         assert_eq!(classify_failure(error), (refusal, verdict), "{error:?}");
@@ -553,6 +564,14 @@ impl OperationLedger for CountingLedger {
         self.inner.read_exact(scope, slot_id).await
     }
 
+    async fn read_effect(
+        &self,
+        scope: &Scope,
+        slot_id: EffectSlotId,
+    ) -> Result<Option<DescribedEffect>, OperationLedgerError> {
+        self.inner.read_effect(scope, slot_id).await
+    }
+
     async fn advance(
         &self,
         scope: &Scope,
@@ -625,10 +644,48 @@ impl Clock for SteppingClock {
     }
 }
 
+/// A vault whose key can be taken away.
+#[derive(Debug)]
+struct SwitchedVault {
+    inner: KeyringRequestVault,
+    keyless: AtomicBool,
+}
+
+impl SwitchedVault {
+    fn admit(&self) -> Result<(), RequestVaultError> {
+        if self.keyless.load(Ordering::SeqCst) {
+            Err(RequestVaultError::KeyUnavailable)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl RequestVault for SwitchedVault {
+    fn seal(
+        &self,
+        address: &RequestAddress<'_>,
+        request: &[u8],
+    ) -> Result<SealedRequest, RequestVaultError> {
+        self.admit()?;
+        self.inner.seal(address, request)
+    }
+
+    fn open(
+        &self,
+        address: &RequestAddress<'_>,
+        sealed: &SealedRequest,
+    ) -> Result<SecretBytes, RequestVaultError> {
+        self.admit()?;
+        self.inner.open(address, sealed)
+    }
+}
+
 /// One leased execution over a counting in-memory ledger.
 struct Harness {
     executions: nebula_storage::InMemoryExecutionStore,
     ledger: Arc<CountingLedger>,
+    vault: Arc<SwitchedVault>,
     scope: Scope,
     execution_id: ExecutionId,
     fencing: FencingToken,
@@ -694,6 +751,10 @@ impl Harness {
         Self {
             executions,
             ledger,
+            vault: Arc::new(SwitchedVault {
+                inner: KeyringRequestVault::ephemeral(),
+                keyless: AtomicBool::new(false),
+            }),
             scope,
             execution_id,
             fencing,
@@ -752,6 +813,7 @@ impl Harness {
     ) -> JournalAuthority {
         JournalAuthority {
             ledger: Arc::clone(&self.ledger) as Arc<dyn OperationLedger>,
+            request_vault: Arc::clone(&self.vault) as Arc<dyn RequestVault>,
             scope: self.scope.clone(),
             fencing: self.fencing,
             execution_id: self.execution_id,
@@ -809,6 +871,15 @@ impl Harness {
 
     /// The gateway's handle on `manager` under `journal`.
     fn handle_on(manager: &Manager, journal: &NodeEffectJournal) -> ResourceHandle<Gateway> {
+        Self::handle_at(manager, journal, &SlotIdentity::Unbound)
+    }
+
+    /// The handle on `manager` of the gateway row bound as `identity`.
+    fn handle_at(
+        manager: &Manager,
+        journal: &NodeEffectJournal,
+        identity: &SlotIdentity,
+    ) -> ResourceHandle<Gateway> {
         *manager
             .handle_any_journaled(
                 &nebula_resource::key_of::<Gateway>(),
@@ -817,7 +888,7 @@ impl Harness {
                     CancellationToken::new(),
                 ),
                 &AcquireOptions::default(),
-                &SlotIdentity::Unbound,
+                identity,
                 Arc::new(journal.clone()),
             )
             .expect("journaled handle")
@@ -1084,6 +1155,7 @@ fn ordinals_are_one_node_wide_sequence_from_zero() {
         ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
             &executions,
         )),
+        request_vault: Arc::new(KeyringRequestVault::ephemeral()),
         scope: Scope::new("workspace-a", "org-a"),
         fencing: FencingToken::from_generation(1),
         execution_id: ExecutionId::new(),
@@ -1332,6 +1404,7 @@ fn admission_waits_for_the_rollover_it_races() {
         ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
             &executions,
         )),
+        request_vault: Arc::new(KeyringRequestVault::ephemeral()),
         scope: Scope::new("workspace-a", "org-a"),
         fencing: FencingToken::from_generation(1),
         execution_id: ExecutionId::new(),

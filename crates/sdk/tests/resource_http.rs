@@ -27,7 +27,7 @@ use nebula_resource::{
     ScopeLevel, ShutdownConfig, SlotIdentity,
     call::journal::{
         CallGrant, CallOutcome, Crossing, EffectJournal, InFlight, JournalIntent, JournalRefusal,
-        JournalSlot, SlotPhase,
+        JournalSlot, NotKept, SlotPhase,
     },
     rate_limit::RowLimit,
 };
@@ -1178,6 +1178,8 @@ async fn a_body_over_its_budget_is_permanent_and_errors_are_not_streamed() {
 struct Journal {
     next: AtomicU32,
     settled: Mutex<Vec<String>>,
+    /// The request of each prepared write that may be kept.
+    kept: Mutex<Vec<Result<serde_json::Value, NotKept>>>,
 }
 
 impl Journal {
@@ -1195,7 +1197,14 @@ impl EffectJournal for Journal {
         self.next.fetch_add(1, Ordering::SeqCst)
     }
 
-    async fn prepare(&self, _: &JournalIntent<'_>) -> Result<JournalSlot, JournalRefusal> {
+    async fn prepare(&self, intent: &JournalIntent<'_>) -> Result<JournalSlot, JournalRefusal> {
+        let kept = intent
+            .keepable_request()
+            .map(|request| serde_json::from_slice(request).expect("canonical JSON"));
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(kept);
         let key = IdempotencyKey::new("key-1").expect("key");
         Ok(JournalSlot::new([1; 16], key, 1, SlotPhase::Runnable))
     }
@@ -1233,6 +1242,49 @@ impl EffectJournal for Journal {
     }
 }
 
+/// The row under `journal`, as an action gets it.
+fn journaled(harness: &Harness, journal: &Arc<Journal>) -> ResourceHandle<Api> {
+    let context = ResourceContext::minimal(Default::default(), CancellationToken::new());
+    *harness
+        .manager
+        .handle_any_journaled(
+            &nebula_resource::key_of::<Api>(),
+            &context,
+            &AcquireOptions::default(),
+            &SlotIdentity::Unbound,
+            Arc::clone(journal) as Arc<dyn EffectJournal>,
+        )
+        .expect("handle")
+        .downcast::<ResourceHandle<Api>>()
+        .expect("the row's type")
+}
+
+/// What a journal may keep of a write is the request the author built: the
+/// credential of the row is applied later and is not in it. A request that
+/// declares a secret is not kept at all.
+#[tokio::test]
+async fn a_kept_write_holds_no_credential_and_a_secret_one_is_not_kept() {
+    let server = Server::start(vec![ok("{}"), ok("{}")]).await;
+    let harness = Harness::new(Auth::Bearer, HttpConfig::new(&server.base), None);
+    harness.api.token.store(token(TOKEN));
+    let journal = Arc::new(Journal::default());
+    let row = journaled(&harness, &journal);
+
+    let order = Request::post("/orders").expect("path").body("{}");
+    row.submit(order).await.expect("ordered");
+    let password = Request::post("/password")
+        .expect("path")
+        .body("hunter2")
+        .carries_secret();
+    row.submit(password).await.expect("changed");
+
+    let kept = journal.kept.lock().unwrap_or_else(PoisonError::into_inner);
+    let order = kept[0].as_ref().expect("a plain write is kept");
+    assert_eq!(order["path"], "/orders");
+    assert!(!order.to_string().contains(TOKEN));
+    assert_eq!(kept[1], Err(NotKept::Secret));
+}
+
 /// The provider took the write; only its answer is too large to read. A
 /// journal that recorded a rejection would tell a later run that nothing
 /// happened.
@@ -1250,19 +1302,7 @@ async fn a_write_answered_over_the_body_budget_is_recorded_as_applied() {
         );
         harness.api.token.store(token(TOKEN));
         let journal = Arc::new(Journal::default());
-        let context = ResourceContext::minimal(Default::default(), CancellationToken::new());
-        let row = harness
-            .manager
-            .handle_any_journaled(
-                &nebula_resource::key_of::<Api>(),
-                &context,
-                &AcquireOptions::default(),
-                &SlotIdentity::Unbound,
-                Arc::clone(&journal) as Arc<dyn EffectJournal>,
-            )
-            .expect("handle")
-            .downcast::<ResourceHandle<Api>>()
-            .expect("the row's type");
+        let row = journaled(&harness, &journal);
 
         let error = row
             .submit(Request::post("/orders").expect("path").body("{}"))

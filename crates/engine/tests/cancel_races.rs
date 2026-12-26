@@ -396,6 +396,9 @@ impl Worker {
                 operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                     &backing,
                 )),
+                request_vault: Arc::new(
+                    nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+                ),
             })
             .with_plan_flavor_runtime(
                 Arc::new(nebula_engine::PlanFlavorRevisionLoader::new(Arc::new(

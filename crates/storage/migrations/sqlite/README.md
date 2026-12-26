@@ -29,6 +29,7 @@ belongs to the executions and dispatch aggregates; it has no separate empty migr
 | `0016_execution_finished_retention.sql` | Partial index of terminal executions by `finished_at`, for the finished-execution retention sweep |
 | `0017_credential_refresh_unknown.sql` | When a credential refresh with an unknown outcome is sent again, and how many ended that way in a row |
 | `0018_resource_status_failure.sql` | Why a worker reports a stored resource as failed: reason, credential slot and text |
+| `0019_operation_ledger_effect.sql` | What the effect of an operation ledger slot does and where, with its encrypted request until the answer is known |
 
 `credential_migration_catalog` checks this inventory against the SQL files, including
 future additions. The baseline is a fixed named prefix, not the maximum catalog size.

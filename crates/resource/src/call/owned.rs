@@ -90,6 +90,7 @@ pub(super) struct JournalDeclaration {
     pub(super) recovery: Recovery,
     pub(super) record_output: bool,
     pub(super) canonical_request: Vec<u8>,
+    pub(super) holds_secret: bool,
     pub(super) key_part: Option<String>,
 }
 
@@ -814,6 +815,7 @@ pub(super) async fn prepare<T>(
         max_invocations,
         occurrence,
         canonical_request: &declaration.canonical_request,
+        holds_secret: declaration.holds_secret,
         key_part: declaration.key_part.as_deref(),
     };
     let prepared = tokio::select! {

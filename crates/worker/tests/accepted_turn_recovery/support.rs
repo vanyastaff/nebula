@@ -468,6 +468,9 @@ impl Backend {
                         idempotency: Arc::new(InMemoryIdempotencyGuard::new()),
                         resume_tokens: Arc::new(core.resume_token_store()),
                         operation_ledger: Arc::new(InMemoryOperationLedger::new(core)),
+                        request_vault: Arc::new(
+                            nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+                        ),
                     },
                     control: Arc::new(InMemoryControlQueue::new(core)),
                     handoff: Arc::new(InMemoryTurnHandoff::new(core)),
@@ -493,6 +496,9 @@ impl Backend {
                         idempotency: Arc::new(SqliteIdempotencyGuard::new(pool.clone())),
                         resume_tokens: Arc::new(SqliteResumeTokenStore::new(pool.clone())),
                         operation_ledger: Arc::new(SqliteOperationLedger::new(pool.clone())),
+                        request_vault: Arc::new(
+                            nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+                        ),
                     },
                     control: Arc::new(SqliteControlQueue::new(pool.clone())),
                     handoff: Arc::new(SqliteTurnHandoff::new(pool.clone())),
@@ -518,6 +524,9 @@ impl Backend {
                         idempotency: Arc::new(PgIdempotencyGuard::new(pool.clone())),
                         resume_tokens: Arc::new(PgResumeTokenStore::new(pool.clone())),
                         operation_ledger: Arc::new(PgOperationLedger::new(pool.clone())),
+                        request_vault: Arc::new(
+                            nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+                        ),
                     },
                     control: Arc::new(PgControlQueue::new(pool.clone())),
                     handoff: Arc::new(PgTurnHandoff::new(pool.clone())),
