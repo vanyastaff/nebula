@@ -9,11 +9,12 @@
 //! canonical request, key part, recovery, recorded output) are covered
 //! here too.
 
+use parking_lot::Mutex;
 use std::{
     collections::{BTreeMap, HashMap},
     num::{NonZeroU32, NonZeroUsize},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -154,8 +155,8 @@ impl FakeOwner {
         Arc::new(Self::default())
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> parking_lot::MutexGuard<'_, FakeState> {
+        self.state.lock()
     }
 
     fn log(&self) -> Vec<Step> {
@@ -533,18 +534,12 @@ impl Calls {
     }
 
     fn keys(&self) -> Vec<Option<String>> {
-        self.keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.keys.lock().clone()
     }
 
     fn call(&self, key: Option<&IdempotencyKey>) {
         self.made.fetch_add(1, Ordering::SeqCst);
-        self.keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(key.map(ToString::to_string));
+        self.keys.lock().push(key.map(ToString::to_string));
     }
 }
 
@@ -1271,7 +1266,7 @@ struct OrdinalOnly(Mutex<u32>);
 #[async_trait::async_trait]
 impl EffectJournal for OrdinalOnly {
     fn next_ordinal(&self) -> u32 {
-        let mut next = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = self.0.lock();
         let ordinal = *next;
         *next += 1;
         ordinal
@@ -1558,12 +1553,12 @@ async fn a_grant_that_expires_during_registration_sends_nothing() {
     let holder_slot = Arc::clone(&holder);
     fixture.owner.on_next_grant(move || {
         let thread = std::thread::spawn(move || {
-            let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _guard = lock.lock();
             held.send(()).expect("signal");
             std::thread::sleep(Duration::from_millis(300));
         });
         holding.recv().expect("the lock is held");
-        *holder_slot.lock().expect("holder") = Some(thread);
+        *holder_slot.lock() = Some(thread);
     });
 
     let refused = row
@@ -1584,7 +1579,7 @@ async fn a_grant_that_expires_during_registration_sends_nothing() {
             Step::Explain(Crossing::NotCrossed)
         ]
     );
-    let thread = holder.lock().expect("holder").take();
+    let thread = holder.lock().take();
     thread.expect("the holder ran").join().expect("joined");
 }
 

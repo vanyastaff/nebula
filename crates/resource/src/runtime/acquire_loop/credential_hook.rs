@@ -4,8 +4,9 @@
 //! caller may stop observing its receipt. Retained cleanup settles separately
 //! so framework cleanup faults cannot overwrite the provider hook outcome.
 
+use parking_lot::Mutex;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -161,10 +162,7 @@ impl SlotHookSettlement {
 
     fn publish(&self, observation: SlotHookObservation) {
         let callback = {
-            let mut state = self
-                .shared
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.shared.lock();
             if state.is_admitted {
                 state
                     .observer
@@ -192,10 +190,7 @@ impl Drop for SlotHookSettlement {
 impl SlotHookAdmission {
     pub(crate) fn admit(self) {
         let callback = {
-            let mut state = self
-                .shared
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.shared.lock();
             state.is_admitted = true;
             match (state.observer.take(), state.pending.take()) {
                 (Some(observer), Some(observation)) => Some((observer, observation)),

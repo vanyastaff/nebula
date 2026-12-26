@@ -832,7 +832,6 @@ fn hook_is_running(managed: &dyn crate::registry::ManagedHandle, slot: &str) -> 
     managed
         .pending_projection_hooks()
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(slot)
         .is_some_and(|hook| matches!(hook, crate::registry::ProjectionHookState::Admitted { .. }))
 }

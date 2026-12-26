@@ -1,6 +1,7 @@
 //! `postgres.query` and `postgres.execute`: one statement each.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use nebula_action::{Action, ActionContext, ActionError, ActionResult, StatelessAction};
 use nebula_resource::{
@@ -139,7 +140,7 @@ where
                     .map_err(|failure| match failure {
                         Failure::Call(error) => error,
                         Failure::Written(mistake) => {
-                            *found.lock().unwrap_or_else(PoisonError::into_inner) = Some(mistake);
+                            *found.lock() = Some(mistake);
                             OperationError::new(
                                 ErrorKind::Permanent,
                                 "the statement or its parameters are not right",
@@ -152,10 +153,7 @@ where
     match result {
         Ok(output) => Ok(ActionResult::success(output)),
         Err(error) => {
-            let mistake = mistake
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            let mistake = mistake.lock().take();
             Err(mistake.map_or_else(|| error.into(), ActionError::from))
         },
     }

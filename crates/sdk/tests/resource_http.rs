@@ -12,11 +12,12 @@
 #[path = "support/raw_http.rs"]
 mod raw_http;
 
+use parking_lot::Mutex;
 use std::{
     fmt,
     num::NonZeroU32,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -291,17 +292,11 @@ struct Capture {
 
 impl Capture {
     fn text(&self) -> String {
-        self.lines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .join("\n")
+        self.lines.lock().join("\n")
     }
 
     fn push(&self, line: String) {
-        self.lines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(line);
+        self.lines.lock().push(line);
     }
 }
 
@@ -1184,10 +1179,7 @@ struct Journal {
 
 impl Journal {
     fn note(&self, outcome: String) {
-        self.settled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(outcome);
+        self.settled.lock().push(outcome);
     }
 }
 
@@ -1310,10 +1302,7 @@ async fn a_write_answered_over_the_body_budget_is_recorded_as_applied() {
             .expect_err("the answer is over the budget");
         assert_unit_error(&error, &ErrorKind::Permanent, SentState::Sent);
         assert_eq!(server.seen().len(), 1);
-        let settled = journal
-            .settled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let settled = journal.settled.lock();
         assert_eq!(*settled, ["AppliedWithoutOutput"]);
     }
 }

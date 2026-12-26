@@ -1,11 +1,12 @@
 //! Fan-out reconciliation of credential availability: a same-material block
 //! suspends a bound row, a usable credential reopens it, and a material
 //! advance installs (and reopens) through the ordinary projection path.
+use parking_lot::Mutex;
 use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -201,11 +202,11 @@ struct ScriptedCredential {
 
 impl ScriptedCredential {
     fn set(&self, script: Script) {
-        *self.script.lock().expect("script lock") = script;
+        *self.script.lock() = script;
     }
 
     fn script(&self) -> Script {
-        *self.script.lock().expect("script lock")
+        *self.script.lock()
     }
 
     /// Moves the use revision, as a backend does on every close-use write.
@@ -273,11 +274,7 @@ impl CredentialSlotResolver for ScriptedCredential {
             Script::Tombstoned => Err(CredentialSlotResolveError::Revoked),
             Script::Unavailable => Err(CredentialSlotResolveError::Unavailable),
         };
-        let interlude = self
-            .during_projection
-            .lock()
-            .expect("interlude lock")
-            .take();
+        let interlude = self.during_projection.lock().take();
         Box::pin(async move {
             if let Some(interlude) = interlude {
                 interlude.await;
@@ -999,27 +996,26 @@ async fn losing_the_install_to_an_activation_is_not_a_failure() {
         let (manager, ticket) = (Arc::clone(&fixture.manager), fixture.gate_epoch());
         let refreshes = Arc::clone(&fixture.resource.refreshes);
         let (guard, hooks) = (credential.guard(2), refreshes.load(Ordering::SeqCst));
-        *credential.during_projection.lock().expect("interlude lock") =
-            Some(Box::pin(async move {
-                let update = manager
-                    .install_credential_row(
-                        &crate::key_of::<Bound>(),
-                        &ScopeLevel::Global,
-                        &identity(),
-                        "db",
-                        ticket,
-                        guard,
-                    )
-                    .expect("the activation installs");
-                assert_eq!(update, SlotUpdate::Installed);
-                if hook_ended {
-                    while refreshes.load(Ordering::SeqCst) == hooks {
-                        tokio::task::yield_now().await;
-                    }
-                    // The queue settles the slot right after the hook.
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+        *credential.during_projection.lock() = Some(Box::pin(async move {
+            let update = manager
+                .install_credential_row(
+                    &crate::key_of::<Bound>(),
+                    &ScopeLevel::Global,
+                    &identity(),
+                    "db",
+                    ticket,
+                    guard,
+                )
+                .expect("the activation installs");
+            assert_eq!(update, SlotUpdate::Installed);
+            if hook_ended {
+                while refreshes.load(Ordering::SeqCst) == hooks {
+                    tokio::task::yield_now().await;
                 }
-            }));
+                // The queue settles the slot right after the hook.
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }));
 
         let outcome = fixture
             .index

@@ -376,10 +376,7 @@ impl Manager {
 
         // Author policy is evaluated outside the commit lock.
         let schedule = managed.maintenance_schedule();
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.shutdown_guard()?;
         #[cfg(feature = "rotation")]
         if let Some(index) = registration_bindings.rotation_index()
@@ -1121,10 +1118,7 @@ impl Manager {
             // config with the old admission generation or the new config with
             // the new one, and the row found here cannot be displaced or
             // fenced before the swap is published.
-            let _admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _admission = self.admission.lock();
             self.shutdown_guard()?;
             let managed = Self::resolve_typed::<R>(self.registry.typed_handle_at::<R>(scope))?;
             if new_fp == managed.config_fingerprint() {
@@ -1218,10 +1212,7 @@ impl Manager {
     /// Returns [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled) after shutdown
     /// admission closes. This prevents removal from duplicating a graceful-shutdown snapshot.
     pub fn remove(&self, key: &ResourceKey) -> Result<(), Error> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.shutdown_guard()?;
         if !self.registry.contains(key) {
             return Err(Error::not_found(key));
@@ -1278,10 +1269,7 @@ impl Manager {
         scope: &ScopeLevel,
         slot_identity: &crate::dedup::SlotIdentity,
     ) -> Result<(), Error> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.shutdown_guard()?;
         if !self.registry.contains_row(key, scope, slot_identity) {
             return Err(Error::not_found(key));

@@ -30,11 +30,11 @@ impl ScriptedCheckpoints {
     }
 
     fn fail_loads(&self, error: IterationCheckpointError) {
-        *self.fail_loads.lock().expect("script") = Some(error);
+        *self.fail_loads.lock() = Some(error);
     }
 
     fn fail_saves(&self, error: IterationCheckpointError) {
-        *self.fail_saves.lock().expect("script") = Some(error);
+        *self.fail_saves.lock() = Some(error);
     }
 }
 
@@ -44,7 +44,7 @@ impl CheckpointStore for ScriptedCheckpoints {
         &self,
         key: &IterationCheckpointKey<'_>,
     ) -> Result<Option<IterationCheckpoint>, IterationCheckpointError> {
-        if let Some(error) = *self.fail_loads.lock().expect("script") {
+        if let Some(error) = *self.fail_loads.lock() {
             return Err(error);
         }
         self.inner.load_iteration_checkpoint(key).await
@@ -57,7 +57,7 @@ impl CheckpointStore for ScriptedCheckpoints {
         fencing: FencingToken,
     ) -> Result<CheckpointSaved, IterationCheckpointError> {
         self.saves.fetch_add(1, Ordering::SeqCst);
-        if let Some(error) = *self.fail_saves.lock().expect("script") {
+        if let Some(error) = *self.fail_saves.lock() {
             return Err(error);
         }
         self.inner

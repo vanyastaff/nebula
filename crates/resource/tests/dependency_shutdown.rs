@@ -1,9 +1,10 @@
 //! Retiring framework roots must release dependencies before global guard drain.
 
+use parking_lot::Mutex;
 use std::{
     any::Any,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -71,12 +72,12 @@ impl<const ID: usize> Provider for ResidentNode<ID> {
     type Topology = Resident<Self>;
     async fn create(&self, _: &Config, _: &ResourceContext) -> Result<Instance, Error> {
         Ok(Instance {
-            dependencies: std::mem::take(&mut *self.dependencies.lock().unwrap()),
+            dependencies: std::mem::take(&mut *self.dependencies.lock()),
             value: ID,
         })
     }
     async fn destroy(&self, instance: Instance, _: TeardownCx) -> Result<(), Error> {
-        self.destroy_order.lock().unwrap().push(ID);
+        self.destroy_order.lock().push(ID);
         drop(instance.dependencies);
         self.destroyed.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -122,7 +123,7 @@ impl Provider for PooledParent {
     type Topology = Pooled<Self>;
     async fn create(&self, _: &Config, _: &ResourceContext) -> Result<Instance, Error> {
         Ok(Instance {
-            dependencies: std::mem::take(&mut *self.dependencies.lock().unwrap()),
+            dependencies: std::mem::take(&mut *self.dependencies.lock()),
             value: 10,
         })
     }
@@ -167,7 +168,7 @@ fn register_with_order<const ID: usize>(
     destroy_order: &DestroyOrder,
 ) -> Arc<AtomicUsize> {
     let resource = ResidentNode::<ID>::default();
-    *resource.dependencies.lock().unwrap() = dependencies;
+    *resource.dependencies.lock() = dependencies;
     let resource = ResidentNode {
         destroy_order: Arc::clone(destroy_order),
         ..resource
@@ -229,7 +230,7 @@ async fn resident_parent_releases_same_manager_child_during_graceful_shutdown() 
         nebula_resource::ReleaseOutcome::Completed
     );
     assert_complete(&manager, &[parent_destroyed, child_destroyed]).await;
-    assert_eq!(*destroy_order.lock().unwrap(), vec![1, 0]);
+    assert_eq!(*destroy_order.lock(), vec![1, 0]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -238,7 +239,7 @@ async fn idle_pooled_parent_releases_same_manager_child_during_graceful_shutdown
     let child_destroyed = register::<0>(&manager, vec![]);
     let child = acquire::<0>(&manager).await;
     let parent = PooledParent::default();
-    parent.dependencies.lock().unwrap().push(Box::new(child));
+    parent.dependencies.lock().push(Box::new(child));
     let parent_destroyed = Arc::clone(&parent.destroyed);
     manager
         .register(RegistrationSpec {
@@ -292,7 +293,7 @@ async fn assert_resident_chain_order(manager: Manager) {
         &[root_destroyed, middle_destroyed, leaf_destroyed],
     )
     .await;
-    assert_eq!(*destroy_order.lock().unwrap(), vec![2, 1, 0]);
+    assert_eq!(*destroy_order.lock(), vec![2, 1, 0]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -340,7 +341,7 @@ async fn assert_resident_diamond_order(manager: Manager) {
         ],
     )
     .await;
-    let destroy_order = destroy_order.lock().unwrap();
+    let destroy_order = destroy_order.lock();
     let root_position = destroy_order.iter().position(|node| *node == 0).unwrap();
     let right_position = destroy_order.iter().position(|node| *node == 1).unwrap();
     let left_position = destroy_order.iter().position(|node| *node == 2).unwrap();

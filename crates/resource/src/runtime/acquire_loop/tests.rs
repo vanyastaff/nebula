@@ -1,5 +1,6 @@
+use parking_lot::Mutex;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
@@ -115,36 +116,20 @@ fn retained_cleanup_settlement_publishes_each_fault_exactly_once() {
         let observations = Arc::new(Mutex::new(Vec::new()));
         let observations_for_callback = Arc::clone(&observations);
         RetiredCleanupSettlement::new(Some(Box::new(move |observation| {
-            observations_for_callback
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(observation);
+            observations_for_callback.lock().push(observation);
         })))
         .settle(Some(terminal_fault.clone()));
-        assert_eq!(
-            *observations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            [terminal_fault]
-        );
+        assert_eq!(*observations.lock(), [terminal_fault]);
     }
 
     let observations = Arc::new(Mutex::new(Vec::new()));
     let observations_for_callback = Arc::clone(&observations);
     drop(RetiredCleanupSettlement::new(Some(Box::new(
         move |observation| {
-            observations_for_callback
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(observation);
+            observations_for_callback.lock().push(observation);
         },
     ))));
-    assert_eq!(
-        *observations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-        [RetiredCleanupObservation::Abandoned]
-    );
+    assert_eq!(*observations.lock(), [RetiredCleanupObservation::Abandoned]);
 }
 
 #[tokio::test]
@@ -391,7 +376,7 @@ impl Provider for Mock {
     }
 
     async fn check(&self, runtime: &u64) -> Result<(), Error> {
-        self.checked.lock().unwrap().push(*runtime);
+        self.checked.lock().push(*runtime);
         if self.fail_probe_batch_then_park.load(Ordering::SeqCst) {
             if *runtime < PROBE_CONCURRENCY as u64 {
                 return Err(Error::permanent("intentional failed first probe batch"));
@@ -410,7 +395,7 @@ impl Provider for Mock {
             self.release_check.notified().await;
         }
         if self.release_dependency_in_check.load(Ordering::SeqCst) {
-            let child = self.dependent_release.lock().unwrap().take();
+            let child = self.dependent_release.lock().take();
             if let Some(child) = child {
                 let _release_outcome = child.release().await?;
             }
@@ -432,7 +417,7 @@ impl Provider for Mock {
             }
         }
         if runtime == 0 {
-            let child = self.dependent_release.lock().unwrap().take();
+            let child = self.dependent_release.lock().take();
             if let Some(child) = child {
                 let _release_outcome = child.release().await?;
             }

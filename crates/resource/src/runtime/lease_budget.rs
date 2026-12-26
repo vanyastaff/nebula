@@ -32,7 +32,7 @@ pub(crate) struct LeaseBudget {
     target: AtomicUsize,
     /// Permits still out that a shrink owes; each is forgotten as it returns.
     debt: AtomicUsize,
-    resize: std::sync::Mutex<()>,
+    resize: parking_lot::Mutex<()>,
 }
 
 /// A permit [`LeaseBudget::acquire`] waited for.
@@ -64,7 +64,7 @@ impl LeaseBudget {
             permits: Arc::new(Semaphore::new(size)),
             target: AtomicUsize::new(size),
             debt: AtomicUsize::new(0),
-            resize: std::sync::Mutex::new(()),
+            resize: parking_lot::Mutex::new(()),
         }
     }
 
@@ -141,10 +141,7 @@ impl LeaseBudget {
     /// Moves the maximum to `size`, growing at once and shrinking as far as
     /// free permits allow, the rest as debt.
     pub(crate) fn resize(&self, size: usize) {
-        let _serial = self
-            .resize
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = self.resize.lock();
         let size = size.min(Semaphore::MAX_PERMITS);
         let current = self.target.swap(size, Ordering::AcqRel);
         if size > current {

@@ -1,9 +1,10 @@
 //! Private real-TLS fixture for OAuth runtime semantic tests.
 
+use parking_lot::Mutex;
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -109,10 +110,7 @@ impl TlsFixture {
     }
 
     pub(crate) fn requests(&self) -> Vec<ObservedRequest> {
-        self.requests
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.requests.lock().clone()
     }
 
     pub(crate) async fn wait_for_request_count(&self, expected: usize) {
@@ -145,9 +143,7 @@ async fn serve_connection(
         return;
     };
     let request_number = {
-        let mut observed = requests
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut observed = requests.lock();
         observed.push(request.clone());
         observed.len()
     };

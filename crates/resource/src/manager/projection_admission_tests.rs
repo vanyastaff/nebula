@@ -409,11 +409,7 @@ async fn unqualified_slot_write_fences_refresh_hook_admission() {
         )
         .expect("managed row");
     assert!(
-        managed
-            .pending_projection_hooks()
-            .lock()
-            .expect("pending hooks")
-            .is_empty(),
+        managed.pending_projection_hooks().lock().is_empty(),
         "a superseding raw write must discard the obsolete pending hook"
     );
     assert_eq!(resource.calls.load(Ordering::SeqCst), 0);

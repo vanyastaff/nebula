@@ -36,10 +36,11 @@
 //! withheld, and every failure without a recorded answer is recorded with
 //! the owner whatever was sent. Its outcome is never unknown.
 
+use parking_lot::Mutex;
 use std::{
     fmt,
     num::NonZeroU32,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, OnceLock},
 };
 
 use nebula_core::ResourceKey;
@@ -185,11 +186,7 @@ impl OwnedEffect {
         if let Some(occurrence) = self.occurrence.get() {
             self.owner.finish_occurrence(occurrence);
         }
-        let ticket = self
-            .ticket
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let ticket = self.ticket.lock().take();
         drop(ticket);
     }
 
@@ -261,8 +258,8 @@ impl OwnedEffect {
         self.slot.get()
     }
 
-    fn pending(&self) -> std::sync::MutexGuard<'_, Option<PendingCall>> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    fn pending(&self) -> parking_lot::MutexGuard<'_, Option<PendingCall>> {
+        self.pending.lock()
     }
 
     fn take_pending(&self) -> Option<PendingCall> {

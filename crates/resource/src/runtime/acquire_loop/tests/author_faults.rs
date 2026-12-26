@@ -50,7 +50,7 @@ async fn an_acquire_stops_checking_idle_instances_once_a_check_hangs() {
         "the acquire waited {:?} for idle instances that do not answer",
         started.elapsed()
     );
-    assert_eq!(managed.resource.checked.lock().unwrap().len(), 1);
+    assert_eq!(managed.resource.checked.lock().len(), 1);
     assert_eq!(
         managed.store.len().await,
         5,

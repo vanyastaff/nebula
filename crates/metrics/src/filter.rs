@@ -31,7 +31,8 @@
 //! assert_eq!(safe.len(), 1);
 //! ```
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use crate::labels::{LabelInterner, LabelKey, LabelSet};
 
@@ -217,9 +218,7 @@ impl LabelAllowlist {
                 key_strings,
                 cached_spurs,
             } => {
-                let mut guard = cached_spurs
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = cached_spurs.lock();
                 let allowed = guard.get_or_insert_with(|| {
                     key_strings
                         .iter()

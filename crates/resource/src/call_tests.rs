@@ -2,10 +2,11 @@
 //! booking, the settled outcome of a unit, cancellation, deadlines, the
 //! drain, pinned slots and the unit's observability.
 
+use parking_lot::Mutex;
 use std::{
     num::NonZeroU32,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -1961,7 +1962,7 @@ pub(super) struct SpanCapture {
 impl SpanCapture {
     /// The last value recorded for `field` on the first span named `name`.
     pub(super) fn field(&self, name: &str, field: &str) -> Option<String> {
-        let spans = self.spans.lock().expect("spans");
+        let spans = self.spans.lock();
         let (_, fields) = spans.iter().find(|(span, _)| *span == name)?;
         fields
             .iter()
@@ -1989,7 +1990,7 @@ impl tracing::Subscriber for SpanCapture {
     }
 
     fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        let mut spans = self.spans.lock().expect("spans");
+        let mut spans = self.spans.lock();
         let mut fields = Vec::new();
         attributes.record(&mut FieldVisitor(&mut fields));
         spans.push((attributes.metadata().name(), fields));
@@ -1997,7 +1998,7 @@ impl tracing::Subscriber for SpanCapture {
     }
 
     fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        let mut spans = self.spans.lock().expect("spans");
+        let mut spans = self.spans.lock();
         let index = usize::try_from(span.into_u64()).expect("index") - 1;
         values.record(&mut FieldVisitor(&mut spans[index].1));
     }
@@ -2023,7 +2024,7 @@ async fn each_unit_runs_in_a_span_with_its_outcome() {
         .await
         .expect("settled");
 
-    let spans = capture.spans.lock().expect("spans");
+    let spans = capture.spans.lock();
     let (_, fields) = spans
         .iter()
         .find(|(name, _)| *name == "nebula.resource.unit")

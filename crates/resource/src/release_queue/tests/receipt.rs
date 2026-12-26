@@ -20,7 +20,7 @@ impl Wake for ReceiptObserver {
     fn wake_by_ref(self: &Arc<Self>) {
         let settled = self.live.load(Ordering::SeqCst) == 0
             && self.losses.load(Ordering::SeqCst) == self.expected_losses
-            && self.admission.state.lock().unwrap().outstanding == 0
+            && self.admission.state.lock().outstanding == 0
             && self.capacity.available_permits() == 1;
         self.settled.fetch_and(settled, Ordering::SeqCst);
         self.observed.store(true, Ordering::SeqCst);

@@ -201,7 +201,6 @@ async fn poisoned_retirement_reports_typed_block_reason() {
         &store
             .state
             .lock()
-            .expect("test store lock is healthy")
             .active
             .get(&id)
             .expect("published generation is active")
@@ -328,7 +327,6 @@ async fn replace_retires_displaced_entry_without_returning_it() {
         store
             .state
             .lock()
-            .unwrap()
             .active
             .get(&id)
             .map(|tracked| tracked.entry.value),

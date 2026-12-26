@@ -355,7 +355,7 @@ impl resident::ResidentProvider for Slotted {
 /// attempts.
 struct ScriptedResolver {
     calls: AtomicUsize,
-    outcome: std::sync::Mutex<Result<(u64, u64), CredentialSlotResolveError>>,
+    outcome: parking_lot::Mutex<Result<(u64, u64), CredentialSlotResolveError>>,
     /// Never answer, as a stalled credential backend.
     stall: std::sync::atomic::AtomicBool,
     /// Answer the calls before this one, then stall.
@@ -367,31 +367,31 @@ struct ScriptedResolver {
     observes: std::sync::atomic::AtomicBool,
     observations: AtomicUsize,
     /// The material a blocked credential is observed at.
-    blocked_material: std::sync::Mutex<(u64, u64)>,
+    blocked_material: parking_lot::Mutex<(u64, u64)>,
     /// The use revision `Open` answers carry (a usable credential, and one
     /// awaiting reauthentication) and guards are projected at; `None` models
     /// an adapter that reports none.
-    admission: std::sync::Mutex<Option<u64>>,
+    admission: parking_lot::Mutex<Option<u64>>,
     /// Fails every projection, whatever the observer answers.
-    projection_failure: std::sync::Mutex<Option<CredentialSlotResolveError>>,
+    projection_failure: parking_lot::Mutex<Option<CredentialSlotResolveError>>,
     /// The hosts projected guards may be sent to.
-    hosts: std::sync::Mutex<Option<nebula_credential::AllowedHosts>>,
+    hosts: parking_lot::Mutex<Option<nebula_credential::AllowedHosts>>,
 }
 
 impl Default for ScriptedResolver {
     fn default() -> Self {
         Self {
             calls: AtomicUsize::new(0),
-            outcome: std::sync::Mutex::new(Err(CredentialSlotResolveError::NotFound)),
+            outcome: parking_lot::Mutex::new(Err(CredentialSlotResolveError::NotFound)),
             stall: std::sync::atomic::AtomicBool::new(false),
             stall_from: AtomicUsize::new(usize::MAX),
             resume: tokio::sync::Notify::new(),
             observes: std::sync::atomic::AtomicBool::new(false),
             observations: AtomicUsize::new(0),
-            blocked_material: std::sync::Mutex::new((1, 1)),
-            admission: std::sync::Mutex::new(None),
-            projection_failure: std::sync::Mutex::new(None),
-            hosts: std::sync::Mutex::new(None),
+            blocked_material: parking_lot::Mutex::new((1, 1)),
+            admission: parking_lot::Mutex::new(None),
+            projection_failure: parking_lot::Mutex::new(None),
+            hosts: parking_lot::Mutex::new(None),
         }
     }
 }
@@ -416,7 +416,7 @@ impl CredentialAvailabilityObserver for ScriptedResolver {
     > {
         use nebula_credential::CredentialAvailabilityObservation;
         self.observations.fetch_add(1, Ordering::SeqCst);
-        let (blocked_epoch, blocked_revision) = *self.blocked_material.lock().unwrap();
+        let (blocked_epoch, blocked_revision) = *self.blocked_material.lock();
         let at_block = |availability| {
             Ok(CredentialAvailabilityObservation::new(
                 blocked_epoch,
@@ -424,12 +424,12 @@ impl CredentialAvailabilityObserver for ScriptedResolver {
                 availability,
             ))
         };
-        let admission = *self.admission.lock().unwrap();
+        let admission = *self.admission.lock();
         let open = |observation: CredentialAvailabilityObservation| match admission {
             Some(admission_epoch) => observation.with_admission_epoch(admission_epoch),
             None => observation,
         };
-        let observation = match *self.outcome.lock().unwrap() {
+        let observation = match *self.outcome.lock() {
             Ok((material_epoch, revision)) => Ok(open(CredentialAvailabilityObservation::new(
                 material_epoch,
                 revision,
@@ -456,19 +456,18 @@ impl CredentialAvailabilityObserver for ScriptedResolver {
 
 impl ScriptedResolver {
     fn answer(&self, outcome: Result<(u64, u64), CredentialSlotResolveError>) {
-        *self.outcome.lock().unwrap() = outcome;
+        *self.outcome.lock() = outcome;
     }
 
     /// Replaces the material, limited to `hosts`.
     fn limit_to(&self, material_epoch: u64, hosts: &[&str]) {
-        *self.hosts.lock().unwrap() =
-            Some(nebula_credential::AllowedHosts::parse(hosts).expect("hosts"));
+        *self.hosts.lock() = Some(nebula_credential::AllowedHosts::parse(hosts).expect("hosts"));
         self.answer(Ok((material_epoch, material_epoch)));
     }
 
     /// Moves the use revision, as a backend does on every close-use write.
     fn admit_at(&self, admission_epoch: u64) {
-        *self.admission.lock().unwrap() = Some(admission_epoch);
+        *self.admission.lock() = Some(admission_epoch);
     }
 }
 
@@ -492,11 +491,11 @@ impl CredentialSlotResolver for ScriptedResolver {
         >,
     > {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        let admission = *self.admission.lock().unwrap();
-        let hosts = self.hosts.lock().unwrap().clone();
-        let answer = match *self.projection_failure.lock().unwrap() {
+        let admission = *self.admission.lock();
+        let hosts = self.hosts.lock().clone();
+        let answer = match *self.projection_failure.lock() {
             Some(failure) => Err(failure),
-            None => *self.outcome.lock().unwrap(),
+            None => *self.outcome.lock(),
         };
         let outcome = answer.map(|(material_epoch, revision)| {
             let metadata = nebula_credential::CredentialGuardMetadata::new(
@@ -825,7 +824,7 @@ fn drain(events: &mut nebula_resource::Subscriber<ResourceEvent>) -> (usize, usi
 struct StalledResourceRead {
     inner: Arc<InMemoryResourceStore>,
     armed: std::sync::atomic::AtomicBool,
-    blocked: std::sync::Mutex<Option<String>>,
+    blocked: parking_lot::Mutex<Option<String>>,
 }
 
 #[async_trait::async_trait]
@@ -836,12 +835,7 @@ impl ResourceStore for StalledResourceRead {
 
     async fn get(&self, scope: &Scope, id: &str) -> Result<Option<ResourceRow>, StorageError> {
         let stalled = self.armed.load(Ordering::SeqCst)
-            && self
-                .blocked
-                .lock()
-                .unwrap()
-                .get_or_insert_with(|| id.to_owned())
-                == id;
+            && self.blocked.lock().get_or_insert_with(|| id.to_owned()) == id;
         if stalled {
             std::future::pending::<()>().await;
         }
@@ -875,7 +869,7 @@ async fn a_stalled_retirement_read_does_not_starve_later_rows(#[case] cancel_swe
     let store = Arc::new(StalledResourceRead {
         inner: Arc::clone(&fixture.store),
         armed: std::sync::atomic::AtomicBool::new(false),
-        blocked: std::sync::Mutex::new(None),
+        blocked: parking_lot::Mutex::new(None),
     });
     let budget = Duration::from_millis(100);
     fixture.activator = StoredResourceActivator::new(store.clone()).with_activation_timeout(budget);
@@ -1371,7 +1365,6 @@ async fn a_pushed_back_retirement_is_retried_by_the_sweep() {
         .activator
         .pending_retirements
         .lock()
-        .unwrap()
         .extend([pending(stale_id, &stale), pending(live_id, &live)]);
 
     fixture
@@ -1379,14 +1372,7 @@ async fn a_pushed_back_retirement_is_retried_by_the_sweep() {
         .retire_deleted(&fixture.context(false))
         .await;
     assert_eq!(drain(&mut events), (0, 1), "only the stale row is removed");
-    assert!(
-        fixture
-            .activator
-            .pending_retirements
-            .lock()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(fixture.activator.pending_retirements.lock().is_empty());
     assert!(
         fixture
             .manager
@@ -2254,7 +2240,7 @@ async fn new_material_that_does_not_resolve_fails_the_turn(
     let activated = fixture.activate(resource_id, &key).await.unwrap();
 
     fixture.resolver.answer(Ok((2, 1)));
-    *fixture.resolver.projection_failure.lock().unwrap() = Some(failure);
+    *fixture.resolver.projection_failure.lock() = Some(failure);
     std::assert_matches!(
         fixture.activate(resource_id, &key).await,
         Err(StoredResourceActivationError::Credential { source, .. }) if source == failure
@@ -2270,7 +2256,7 @@ async fn new_material_that_does_not_resolve_fails_the_turn(
         suspended
     );
 
-    *fixture.resolver.projection_failure.lock().unwrap() = None;
+    *fixture.resolver.projection_failure.lock() = None;
     fixture.activate(resource_id, &key).await.unwrap();
     assert_eq!(installed_material(&fixture, &activated), Some(2));
     acquire_row(&fixture, &key, &activated)
@@ -2580,7 +2566,7 @@ async fn the_availability_check_precedes_the_material_compare() {
 
     // Blocked at a material newer than the row's: still a block, not a
     // change to register again.
-    *fixture.resolver.blocked_material.lock().unwrap() = (2, 2);
+    *fixture.resolver.blocked_material.lock() = (2, 2);
     fixture
         .resolver
         .answer(Err(CredentialSlotResolveError::ReauthRequired));

@@ -941,28 +941,20 @@ struct Desk {
 
 impl Desk {
     fn script(&self, replies: &[Reply]) {
-        self.replies
-            .lock()
-            .expect("replies")
-            .extend(replies.iter().copied());
+        self.replies.lock().extend(replies.iter().copied());
     }
 
     fn keys(&self) -> Vec<Option<String>> {
-        self.keys.lock().expect("keys").clone()
+        self.keys.lock().clone()
     }
 
     async fn charge(&self, key: Option<String>) -> Result<u64, OperationError> {
         let receipt = {
-            let mut keys = self.keys.lock().expect("keys");
+            let mut keys = self.keys.lock();
             keys.push(key);
             u64::try_from(keys.len()).expect("fits")
         };
-        let reply = self
-            .replies
-            .lock()
-            .expect("replies")
-            .pop_front()
-            .unwrap_or(Reply::Applied);
+        let reply = self.replies.lock().pop_front().unwrap_or(Reply::Applied);
         self.entered.notify_one();
         match reply {
             Reply::Applied => Ok(receipt),
@@ -1113,10 +1105,8 @@ impl Operation<Gateway> for Balance {
     const EFFECT: Effect = Effect::Read;
 
     async fn run(self, cx: &mut OperationCx<'_, Gateway>) -> Result<usize, OperationError> {
-        cx.call(Cost::ONE, async |desk, ()| {
-            Ok(desk.keys.lock().expect("keys").len())
-        })
-        .await
+        cx.call(Cost::ONE, async |desk, ()| Ok(desk.keys.lock().len()))
+            .await
     }
 }
 
