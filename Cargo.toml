@@ -124,6 +124,7 @@ aes-gcm = "0.11"
 blake3 = "1.5"
 sha2 = "0.11"
 hmac = "0.13"
+hkdf = "0.13"
 hex = "0.4"
 subtle = "2.6"
 zeroize = { version = "1.8.2", features = ["std", "zeroize_derive"] }

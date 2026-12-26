@@ -276,6 +276,9 @@ impl WtStores {
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &self.execution,
             )),
+            request_vault: Arc::new(
+                nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+            ),
         }
     }
 
@@ -2049,6 +2052,9 @@ async fn fenced_out_self_arm_sends_arm_failed_then_deferred() {
                 operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                     &inner,
                 )),
+                request_vault: Arc::new(
+                    nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+                ),
             }),
     );
     let dispatch = EngineControlDispatch::new(

@@ -173,6 +173,9 @@ pub(super) fn in_memory(core: &Arc<nebula_storage::InMemoryExecutionStore>) -> P
             idempotency: Arc::new(nebula_storage::InMemoryIdempotencyGuard::new()),
             resume_tokens: Arc::new(core.resume_token_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(core)),
+            request_vault: Arc::new(
+                nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+            ),
         },
         bundles: Arc::new(nebula_storage::inmem::InMemoryStartAcceptanceStore::new(
             core,
@@ -201,6 +204,9 @@ pub(super) fn sqlite(pool: sqlx::SqlitePool) -> Ports {
             idempotency: Arc::new(SqliteIdempotencyGuard::new(pool.clone())),
             resume_tokens: Arc::new(SqliteResumeTokenStore::new(pool.clone())),
             operation_ledger: Arc::new(SqliteOperationLedger::new(pool.clone())),
+            request_vault: Arc::new(
+                nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+            ),
         },
         bundles: Arc::new(SqliteStartAcceptanceStore::new(pool.clone())),
         queue: Arc::new(SqliteControlQueue::new(pool.clone())),
@@ -230,6 +236,9 @@ pub(super) fn postgres(pool: sqlx::PgPool) -> Ports {
             idempotency: Arc::new(PgIdempotencyGuard::new(pool.clone())),
             resume_tokens: Arc::new(PgResumeTokenStore::new(pool.clone())),
             operation_ledger: Arc::new(PgOperationLedger::new(pool.clone())),
+            request_vault: Arc::new(
+                nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+            ),
         },
         bundles: Arc::new(PgStartAcceptanceStore::new(pool.clone())),
         queue: Arc::new(PgControlQueue::new(pool.clone())),

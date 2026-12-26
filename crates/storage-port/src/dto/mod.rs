@@ -8,6 +8,7 @@
 mod control;
 mod credential;
 mod credential_refresh_retry;
+mod described_effect;
 mod execution;
 mod execution_history;
 mod execution_listing;
@@ -46,6 +47,11 @@ pub use credential_refresh_retry::{
     RefreshRetryDiagnosticCode, RefreshRetryDiagnosticCodeError, RefreshRetryEvidence,
     RefreshRetryGate, RefreshRetryKind, RefreshRetryPhase, RefreshRetryProjection,
     RefreshRetrySnapshot, RefreshRetryTransition,
+};
+pub use described_effect::{
+    DescribedEffect, DescribedEffectViolation, EffectDescription, EffectPlace,
+    MAX_EFFECT_OPERATION_BYTES, MAX_EFFECT_PLACE_CREDENTIALS, MAX_EFFECT_PLACE_PART_BYTES,
+    MAX_SEALED_REQUEST_BYTES, RequestAddress, SealedRequest,
 };
 pub use execution::{DueTimer, DueTimerCursor, ExecutionRecord, NewExecution};
 pub use execution_history::{

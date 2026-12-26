@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use nebula_engine::{ExecutionStores, WorkflowStores};
 use nebula_metrics::MetricsRegistry;
+use nebula_storage::request_vault::KeyringRequestVault;
 use nebula_storage_port::Scope;
 use nebula_storage_port::dto::{
     PrincipalKind, TenantDefaultWorkspaceCreate, TenantOrgCreate, TenantProvisioningRequest,
@@ -78,6 +79,7 @@ impl Ports {
                 idempotency: Arc::new(InMemoryIdempotencyGuard::new()),
                 resume_tokens: Arc::new(core.resume_token_store()),
                 operation_ledger: ledger.clone(),
+                request_vault: Arc::new(KeyringRequestVault::ephemeral()),
             },
             workflows: WorkflowStores { workflow, versions },
             starts: Arc::new(inmem::InMemoryStartAcceptanceStore::new(&core)),
@@ -104,6 +106,7 @@ impl Ports {
                 idempotency: Arc::new(SqliteIdempotencyGuard::new(pool.clone())),
                 resume_tokens: Arc::new(SqliteResumeTokenStore::new(pool.clone())),
                 operation_ledger: ledger.clone(),
+                request_vault: Arc::new(KeyringRequestVault::ephemeral()),
             },
             workflows: WorkflowStores {
                 workflow: Arc::new(SqliteWorkflowStore::new(pool.clone())),
@@ -133,6 +136,7 @@ impl Ports {
                 idempotency: Arc::new(PgIdempotencyGuard::new(pool.clone())),
                 resume_tokens: Arc::new(PgResumeTokenStore::new(pool.clone())),
                 operation_ledger: ledger.clone(),
+                request_vault: Arc::new(KeyringRequestVault::ephemeral()),
             },
             workflows: WorkflowStores {
                 workflow: Arc::new(PgWorkflowStore::new(pool.clone())),

@@ -90,8 +90,9 @@ impl CredentialKeyring {
         Arc::clone(&self.current)
     }
 
-    /// Non-empty decrypt-only keys accepted by Plane-A identity storage.
-    pub fn identity_legacy(&self) -> Vec<(String, Arc<EncryptionKey>)> {
+    /// Decrypt-only keys, each under its non-empty key id: for Plane-A identity
+    /// secrets and the open requests of the operation ledger.
+    pub fn legacy(&self) -> Vec<(String, Arc<EncryptionKey>)> {
         self.legacy.clone()
     }
 

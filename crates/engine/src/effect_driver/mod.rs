@@ -130,6 +130,7 @@ impl EffectTurn<'_> {
             // One effect per node: no positional run to order.
             concurrent_with: None,
             observation: false,
+            effect: None,
         };
         let slot = LedgerSlot::prepare(self.access(), &binding).await?;
         let mut driver = Driver {

@@ -29,6 +29,8 @@ pub(super) struct Declared {
     pub(super) effect: Effect,
     pub(super) key_window: Duration,
     pub(super) record_output: bool,
+    /// The request carries a secret its author declared.
+    pub(super) holds_secret: bool,
 }
 
 /// One unit of work as the runtime runs it.
@@ -90,6 +92,7 @@ where
             effect: O::EFFECT,
             key_window: O::KEY_WINDOW,
             record_output: O::RECORD_OUTPUT,
+            holds_secret: self.0.holds_secret(),
         }
     }
 

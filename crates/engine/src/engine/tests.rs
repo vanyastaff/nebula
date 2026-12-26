@@ -343,6 +343,9 @@ impl TestStores {
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &self.execution,
             )),
+            request_vault: Arc::new(
+                nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+            ),
         }
     }
 
@@ -2654,6 +2657,7 @@ async fn runtime_failure_checkpoint_error_aborts_before_edge_routing() {
         idempotency: stores.idempotency.clone(),
         resume_tokens: Arc::new(nebula_storage::InMemoryResumeTokenStore::standalone()),
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(&base)),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
 
     let (engine, _) = make_engine(registry);
@@ -2838,6 +2842,7 @@ async fn setup_failure_checkpoint_error_aborts_before_edge_routing() {
         idempotency: stores.idempotency.clone(),
         resume_tokens: Arc::new(nebula_storage::InMemoryResumeTokenStore::standalone()),
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(&base)),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
 
     let (engine, _) = make_engine(registry);
@@ -4518,6 +4523,7 @@ async fn final_cas_conflict_with_external_cancel_honors_external_status() {
         idempotency: stores.idempotency.clone(),
         resume_tokens: Arc::new(inner.resume_token_store()),
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(&inner)),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
 
     let (engine, _) = make_engine(registry);
@@ -4605,6 +4611,7 @@ async fn node_checkpoint_cas_conflict_surfaces_observed_status() {
         idempotency: stores.idempotency.clone(),
         resume_tokens: Arc::new(inner.resume_token_store()),
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(&inner)),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
 
     let (engine, _) = make_engine(registry);

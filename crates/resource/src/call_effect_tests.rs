@@ -32,7 +32,8 @@ use super::super::{
     declaration::local_idempotency_key,
     journal::{
         CallGrant, CallOutcome, Crossing, EffectJournal, ErrorKindCode, InFlight, JournalIntent,
-        JournalRefusal, JournalSlot, RecordedOutcome, Recovery, SlotPhase, UnitKind, UnsentFailure,
+        JournalRefusal, JournalSlot, MAX_KEPT_REQUEST_LEN, NotKept, RecordedOutcome, Recovery,
+        SlotPhase, UnitKind, UnsentFailure,
     },
     managed::submit_unit,
     work::Plain,
@@ -98,6 +99,8 @@ struct SeenIntent {
     recovery: Recovery,
     record_output: bool,
     canonical_request: Vec<u8>,
+    /// What the intent lets its owner keep.
+    keepable: Result<Vec<u8>, NotKept>,
     key_part: Option<String>,
     max_invocations: u32,
     binding: SlotIdentity,
@@ -306,6 +309,7 @@ impl EffectJournal for FakeOwner {
             recovery: intent.recovery,
             record_output: intent.record_output,
             canonical_request: intent.canonical_request.to_vec(),
+            keepable: intent.keepable_request().map(<[_]>::to_vec),
             key_part: intent.key_part.map(str::to_owned),
             max_invocations: intent.max_invocations.get(),
             binding: intent.binding.clone(),
@@ -1113,6 +1117,107 @@ async fn the_intent_carries_the_derived_declaration() {
     assert_eq!(
         fixture.owner.log().last(),
         Some(&Step::Settle("applied_without_output"))
+    );
+}
+
+/// A `Write` whose note is of any type, and which may say that it holds a
+/// secret.
+#[derive(Serialize, Deserialize)]
+struct Tell<N> {
+    note: N,
+    #[serde(skip)]
+    secret: bool,
+}
+
+impl<N> Tell<N> {
+    fn of(note: N) -> Self {
+        Self {
+            note,
+            secret: false,
+        }
+    }
+}
+
+impl<R, N> Operation<R> for Tell<N>
+where
+    R: Provider + PinSlots,
+    N: Serialize + serde::de::DeserializeOwned + Send + 'static,
+{
+    type Output = ();
+    const KEY: &'static str = "billing.tell";
+
+    fn holds_secret(&self) -> bool {
+        self.secret
+    }
+
+    async fn run(self, cx: &mut OperationCx<'_, R>) -> Result<(), OperationError> {
+        cx.call(Cost::FREE, async |_, _| Ok(())).await
+    }
+}
+
+/// An owner keeps the request of a write, byte for byte as it is digested,
+/// and never one that carries a secret, cannot be repeated from its bytes, or
+/// is too long.
+#[tokio::test(start_paused = true)]
+async fn only_a_write_without_a_secret_may_be_kept() {
+    let fixture = Fixture::new(None);
+    let calls = Arc::new(Calls::default());
+    let row = fixture.owned();
+
+    // Kept.
+    row.submit(Pay::<true>::new(&calls, vec![Reply::Ok(1)]))
+        .await
+        .expect("idempotent");
+    row.submit(Tell::of("about [REDACTED] and \"<redacted>\"".to_owned()))
+        .await
+        .expect("a text that only mentions a redaction");
+    // {"note":"…"} is eleven bytes around the note.
+    row.submit(Tell::of("x".repeat(MAX_KEPT_REQUEST_LEN - 11)))
+        .await
+        .expect("the longest");
+    // Not kept.
+    row.submit(Tell::of("x".repeat(MAX_KEPT_REQUEST_LEN - 10)))
+        .await
+        .expect("too long");
+    row.submit(Tell {
+        note: "hunter2".to_owned(),
+        secret: true,
+    })
+    .await
+    .expect("declared");
+    row.submit(Tell::of(nebula_credential::SecretString::new("hunter2")))
+        .await
+        .expect("a credential secret");
+    let nested = vec![Some(nebula_schema::SecretString::new("hunter2".to_owned()))];
+    row.submit(Tell::of(nested))
+        .await
+        .expect("a form secret, nested");
+    row.submit(Ask::answering(&calls, "go on"))
+        .await
+        .expect("a recorded read");
+    session(&row, "committed", Body::Ok(1), &calls)
+        .await
+        .expect("a session");
+
+    let intents = fixture.owner.intents();
+    assert_eq!(intents.len(), 9);
+    for kept in &intents[..3] {
+        assert_eq!(kept.keepable.as_ref(), Ok(&kept.canonical_request));
+    }
+    let refusals: Vec<NotKept> = intents[3..]
+        .iter()
+        .map(|intent| *intent.keepable.as_ref().expect_err("not kept"))
+        .collect();
+    assert_eq!(
+        refusals,
+        [
+            NotKept::TooLong,
+            NotKept::Secret,
+            NotKept::Secret,
+            NotKept::Secret,
+            NotKept::Read,
+            NotKept::Session,
+        ]
     );
 }
 

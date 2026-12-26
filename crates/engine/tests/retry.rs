@@ -313,6 +313,7 @@ async fn persistent_engine_refuses_a_direct_fresh_start() {
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
             &execution,
         )),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
     let workflow = make_workflow(
         vec![NodeDefinition::new(node_key!("direct"), "direct", "core", "direct_start").unwrap()],
@@ -676,6 +677,7 @@ async fn idempotency_key_differentiates_attempts() {
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
             &execution,
         )),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
     let n = node_key!("idem");
     let mut node = NodeDefinition::new(n.clone(), "idem_node", "core", "core.flaky_idem").unwrap();

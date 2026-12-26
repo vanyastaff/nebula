@@ -3149,6 +3149,9 @@ struct NodeTask {
     execution_store: Option<Arc<dyn nebula_storage_port::store::ExecutionStore>>,
     /// ADR-0120 operation ledger for durable effect-slot tracking (#978).
     operation_ledger: Option<Arc<dyn nebula_storage_port::store::OperationLedger>>,
+    /// Encrypts the requests `operation_ledger` keeps, from the same
+    /// execution stores.
+    request_vault: Option<Arc<dyn nebula_storage_port::store::RequestVault>>,
     /// Where a journaled stateful action's iteration checkpoints live, from
     /// the turn's execution stores.
     checkpoints: Option<Arc<dyn nebula_storage_port::store::CheckpointStore>>,
@@ -3315,7 +3318,9 @@ impl NodeTask {
         {
             return None;
         }
-        let (Some(ledger), Some(fencing)) = (&self.operation_ledger, self.fencing) else {
+        let (Some(ledger), Some(request_vault), Some(fencing)) =
+            (&self.operation_ledger, &self.request_vault, self.fencing)
+        else {
             return None;
         };
         let shape = crate::effect_driver::JournalShape::of(factory.definition().kind());
@@ -3325,6 +3330,7 @@ impl NodeTask {
         Some(crate::effect_driver::NodeEffectJournal::new(
             crate::effect_driver::JournalAuthority {
                 ledger: Arc::clone(ledger),
+                request_vault: Arc::clone(request_vault),
                 scope: self.scope.clone(),
                 fencing,
                 execution_id: self.execution_id,
@@ -3349,7 +3355,9 @@ impl NodeTask {
         &self,
         journal: Option<&crate::effect_driver::NodeEffectJournal>,
     ) -> Arc<dyn ResourceAccessor> {
-        let storeless = self.operation_ledger.is_none() || self.fencing.is_none();
+        let storeless = self.operation_ledger.is_none()
+            || self.request_vault.is_none()
+            || self.fencing.is_none();
         // The kind's reason comes first: a run with stores would not
         // journal the action either.
         let read_only_detail = crate::effect_driver::JournalShape::read_only_detail(

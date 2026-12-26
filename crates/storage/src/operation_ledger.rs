@@ -9,9 +9,11 @@
 
 use nebula_core::{OperationCallId, OperationId};
 use nebula_storage_port::dto::{
-    EffectPhase, FrozenOutcomeEvidence, InvocationDisposition, OperationAdvance, OperationCommand,
-    OperationProtocolRecord, OutcomeEvidenceSource, UnsentFailureCode,
+    DescribedEffect, EffectPhase, FrozenOutcomeEvidence, InvocationDisposition, OperationAdvance,
+    OperationCommand, OperationProtocolRecord, OutcomeEvidenceSource, UnsentFailureCode,
 };
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+use nebula_storage_port::dto::{EffectDescription, SealedRequest};
 use nebula_storage_port::{
     AttemptGeneration, DestinationCapability, EffectOccurrenceRecord, EffectSlotBinding,
     EffectSlotId, KnownOutcome, OperationLedgerError, OperationRecord, OperationState,
@@ -762,6 +764,73 @@ pub(crate) fn admit_binding(binding: &EffectSlotBinding<'_>) -> Result<i64, Oper
     stored_attempt_generation(binding.attempt_generation)
 }
 
+/// Whether a slot in `state` still has a use for its request.
+///
+/// A known answer makes the request worthless, so the write that records one
+/// erases it. An unknown outcome keeps it: reconciling or adjudicating the
+/// effect starts from what was asked.
+pub(crate) const fn keeps_open_request(state: OperationState) -> bool {
+    matches!(
+        state,
+        OperationState::Prepared | OperationState::OutcomeUnknown
+    )
+}
+
+/// The durable columns of one described effect; all empty for none.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[derive(Default)]
+pub(crate) struct EffectColumns {
+    pub(crate) operation: Option<String>,
+    pub(crate) version: Option<i64>,
+    pub(crate) place: Option<serde_json::Value>,
+    pub(crate) open_request: Option<Vec<u8>>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+impl EffectColumns {
+    /// Columns of the effect a binding describes.
+    pub(crate) fn of(effect: Option<&DescribedEffect>) -> Result<Self, OperationLedgerError> {
+        let Some(effect) = effect else {
+            return Ok(Self::default());
+        };
+        let description = effect.description();
+        Ok(Self {
+            operation: Some(description.operation().to_owned()),
+            version: Some(i64::from(description.version())),
+            place: Some(
+                serde_json::to_value(description.place())
+                    .map_err(|_| OperationLedgerError::InvalidProtocol)?,
+            ),
+            open_request: effect
+                .open_request()
+                .map(|request| request.envelope().to_vec()),
+        })
+    }
+
+    /// Interpret stored columns; a partial or inadmissible set is corrupt.
+    pub(crate) fn decode(
+        self,
+        slot_id: EffectSlotId,
+    ) -> Result<Option<DescribedEffect>, OperationLedgerError> {
+        let corrupt = || OperationLedgerError::CorruptRecord { slot_id };
+        let (operation, version, place) = match (self.operation, self.version, self.place) {
+            (Some(operation), Some(version), Some(place)) => (operation, version, place),
+            (None, None, None) if self.open_request.is_none() => return Ok(None),
+            _ => return Err(corrupt()),
+        };
+        let version = u32::try_from(version).map_err(|_| corrupt())?;
+        let place = serde_json::from_value(place).map_err(|_| corrupt())?;
+        let description =
+            EffectDescription::new(operation, version, place).map_err(|_| corrupt())?;
+        let open_request = self
+            .open_request
+            .map(SealedRequest::from_envelope)
+            .transpose()
+            .map_err(|_| corrupt())?;
+        Ok(Some(DescribedEffect::new(description, open_request)))
+    }
+}
+
 /// Checked portable representation; attempt provenance never grants authority.
 pub(crate) fn stored_attempt_generation(
     generation: AttemptGeneration,
@@ -786,6 +855,18 @@ pub(crate) const fn occurrences_read_label(
 ) -> &'static str {
     match result {
         Ok(_) => "read",
+        Err(error) => error_label(error),
+    }
+}
+
+/// Stable outcome label for one effect read; `described` says nothing about
+/// whether the request is still kept.
+pub(crate) const fn effect_read_label(
+    result: &Result<Option<DescribedEffect>, OperationLedgerError>,
+) -> &'static str {
+    match result {
+        Ok(Some(_)) => "described",
+        Ok(None) => "undescribed",
         Err(error) => error_label(error),
     }
 }
@@ -907,6 +988,7 @@ mod tests {
             provider_key: None,
             concurrent_with: None,
             observation: false,
+            effect: None,
         };
 
         let outcome = decide_prepare(slot(), &stored, &binding)
@@ -939,6 +1021,7 @@ mod tests {
             provider_key: None,
             concurrent_with: None,
             observation: false,
+            effect: None,
         };
 
         assert_eq!(
@@ -964,6 +1047,7 @@ mod tests {
             provider_key,
             concurrent_with: None,
             observation: false,
+            effect: None,
         };
         let protocol = initial_protocol(&binding(key("original")), 0).unwrap();
         let stored = record(OperationState::Prepared, 0).with_protocol(protocol);
@@ -1001,6 +1085,7 @@ mod tests {
             provider_key: None,
             concurrent_with,
             observation: false,
+            effect: None,
         };
         let range = |first, last| PositionRange::new(first, last).unwrap();
         let listed_ranges = [range(0, 0), range(2, 2)];
@@ -1085,6 +1170,7 @@ mod tests {
             provider_key: None,
             concurrent_with: Some(&[]),
             observation: false,
+            effect: None,
         };
         let prepared = record(OperationState::Prepared, 0)
             .with_protocol(initial_protocol(&binding, 0).unwrap());
@@ -1180,6 +1266,7 @@ mod tests {
             provider_key: None,
             concurrent_with: Some(&[]),
             observation,
+            effect: None,
         };
         let protocol = initial_protocol(&binding(true), 0).unwrap();
         assert!(protocol.is_observation());

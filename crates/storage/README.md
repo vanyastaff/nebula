@@ -261,6 +261,15 @@ Credential coordination — durable refresh claim (П2 / ADR-0041):
   transaction — omitted when absent, so keyless records keep their bytes and no
   migration is needed — and participates in the prepare identity check. The shared
   oracle `tests/support/operation_ledger_oracle.rs` proves both for all three adapters.
+  A slot can describe its effect (`0019_operation_ledger_effect.sql`): operation, version and
+  place, and in `open_request` the sealed canonical request. `write_state` erases the request
+  in the update that records success, failure or an adjudication, and a `CHECK` refuses an
+  answered row that still holds one; an unknown outcome keeps it. The adapters see only the
+  envelope. `request_vault::KeyringRequestVault` makes it: AES-256-GCM under a subkey that
+  HKDF-SHA256 derives from the platform key and the whole address of the request (tenant,
+  execution, node, occurrence, operation, version, place), with the address authenticated too,
+  so an envelope opens at its own slot only. It seals under `NEBULA_CRED_MASTER_KEY` and opens
+  under the legacy keys as well.
 
 - **[L2-§11.5]** `TransitionBatch::journal` backs the durable `execution_journal`
   (append-only, replayable) and is committed with the state transition. No production caller
@@ -483,7 +492,7 @@ only control-command outbox.
 | `execution_control_queue` (outbox) | **Durable** | At-least-once cancel/dispatch; written in the same `TransitionBatch` (§12.2); rows cascade with their execution |
 | iteration checkpoints (`iteration_checkpoints`) | **Durable + fenced** (SQLite/PostgreSQL; in-memory reference shares the execution store) | Saved under the live execution lease, monotone per `(tenant, execution, node, action key, action version)`, cascades with its execution. An unavailable save only skips the optimisation (the next attempt replays from an earlier checkpoint or iteration 0); never authority over effects — the operation ledger is. Verified by `iteration_checkpoint_conformance_{inmem,sqlite,postgres}` and the engine `journal_checkpoint` suite |
 | node outputs, results and workflow inputs (`node_outputs`, `node_results`, `workflow_inputs`) | **Durable** (SQLite/PostgreSQL; in-memory reference is standalone) | Latest write wins per `(tenant, execution, node)` slot; rows reference and cascade with their execution; a record of an unknown schema version is refused on save and fails closed on load. A technical cache for idempotent replay — the execution state row stays authoritative. Verified by `node_result_conformance_{inmem,sqlite,postgres}` |
-| operation ledger slots (`operation_ledger` + `operation_protocol_records`) | **Durable + fenced** | One slot per journaled effect occurrence; prepare, grant, explain and outcome written under the live execution lease. Verified by `operation_ledger_conformance_{inmem,sqlite,postgres}` and the engine `effect_protocol` suite |
+| operation ledger slots (`operation_ledger` + `operation_protocol_records`) | **Durable + fenced** | One slot per journaled effect occurrence; prepare, grant, explain and outcome written under the live execution lease. The request of a write is kept encrypted until its answer is known and erased with it; a slot prepared and never answered keeps it until its execution is deleted. Erasure is of the live row, not of WAL, replicas or backups. Verified by `operation_ledger_conformance_{inmem,sqlite,postgres}` and the engine `effect_protocol` suite |
 | recorded-read answers (observation slots of the operation ledger) | **Durable + fenced** | A model's or retrieval's answer an agent or action observed (`Effect::RecordedRead`), kept as plaintext JSON evidence (at most 1 MiB) in the slot's protocol record; the prompt is digested, never stored. **May contain user data** (whatever the model was asked about and answered): it is retained and removed with its execution like effect outputs, never logged or put in spans or metric labels, and not encrypted at rest beyond the backend's own storage encryption. The `observation` flag is an optional protocol field (no migration): a build from before 0.32.0 refuses to decode an observation's record |
 | agent turn checkpoints (`iteration_checkpoints`, turn number as the iteration) | **Durable + fenced** | The iteration checkpoint row, unchanged, for an agent's turn state (at most 1 MiB of JSON; larger is not saved and the agent replays from turn 0) after every passed `Continue`. An optimisation, as for iterations: recorded answers and effects replay from the ledger without a provider call |
 | lease holder / expiry + `fencing_generation` | **Durable + enforced** (ADR-0072) | `acquire_lease` → `FencingToken`; a superseded holder is rejected even on a matching CAS version. Verified by `crates/engine/tests/lease_takeover.rs`, the loom probe at `crates/storage-loom-probe/src/lease_handoff.rs`, and the conformance lease cases |

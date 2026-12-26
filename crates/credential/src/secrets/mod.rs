@@ -29,4 +29,6 @@ pub use crypto::{
     generate_code_challenge, generate_pkce_verifier, generate_random_state, serde_base64,
 };
 pub use guard::CredentialGuard;
-pub use secret_string::{ExposeSecret, ExposeSecretMut, SecretBox, SecretString};
+pub use secret_string::{
+    ExposeSecret, ExposeSecretMut, REDACTED_SENTINEL, SecretBox, SecretString,
+};

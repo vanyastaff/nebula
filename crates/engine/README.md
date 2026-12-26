@@ -216,7 +216,13 @@ configuration, and process lifecycle.
   recorded further on. An engine retry reuses the occurrences:
   a settled effect replays its recorded output with no provider call, an opaque
   ambiguous one is unknown, a retryable failure may be granted again within the
-  slot's budget (`Operation::max_attempts`). **Recorded reads** (since 0.32.0): a
+  slot's budget (`Operation::max_attempts`). **Open requests**: a fresh slot records what
+  its effect does and where, and keeps the canonical request of a write, encrypted by
+  `ExecutionStores::request_vault`, until the answer is known. `JournalIntent::keepable_request`
+  decides: a recorded read, a session, a request with a secret and one over 64 KiB are
+  digested only. A vault without its key defers the node before anything is written or sent
+  (`ENGINE:EFFECT_REQUEST_NOT_SEALED`); a replay needs no key. Nothing sends an effect from
+  its kept request. **Recorded reads** (since 0.32.0): a
   `RecordedRead` unit (a model call, a retrieval whose answer steers the program; only
   for a call with no provider-side effect) is an *observation* slot — a stable key
   over the ledger's one-year window and its 10 000-call ceiling, effect class 3 in the

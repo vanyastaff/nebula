@@ -352,6 +352,7 @@ impl UnitScope {
             recovery,
             record_output: declared.record_output,
             canonical_request: work.canonical_request()?,
+            holds_secret: declared.holds_secret,
             key_part,
         };
         let config_fingerprint = managed.config_fingerprint();

@@ -518,6 +518,11 @@ other's writes during the cutover:
    set that can contain old-key envelopes. Keep the old key available to those
    restore environments until their rows are migrated, or until the media is
    expired or quarantined under the retention policy.
+   The operation ledger seals the request of an effect without a known answer
+   under the same keys and never re-seals it. Such requests go away as their
+   effects are answered or their executions deleted;
+   `SELECT count(*) FROM operation_ledger WHERE open_request IS NOT NULL AND
+   prepared_at < '<cutover>'` counts what still needs the old key.
 5. Remove the old key from `NEBULA_CRED_LEGACY_MASTER_KEYS` only after no live
    row and no retained recovery material requires it, then complete that
    configuration rollout on every replica. Never delete old key material

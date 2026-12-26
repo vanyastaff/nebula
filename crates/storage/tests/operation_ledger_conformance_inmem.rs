@@ -42,6 +42,7 @@ async fn missing_execution_cannot_authorize_prepare() {
         provider_key: None,
         concurrent_with: None,
         observation: false,
+        effect: None,
     };
     assert!(
         ledger

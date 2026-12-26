@@ -36,9 +36,9 @@ use nebula_core::WorkerFlavorRevisionId;
 use nebula_storage_port::dto::{
     AcceptResourceEventRequest, AcquireResourceSourceLeaseRequest, ClaimResourceDeliveriesRequest,
     ClaimResourceHandoffsRequest, CompleteResourceDeliveryRequest, ControlCommand, ControlMsg,
-    EffectOccurrenceKey, EffectOccurrenceRecord, EffectSlotBinding, EffectSlotId, EventEnvelope,
-    EventOccurrenceKey, EventOccurrenceNamespace, ExecutionRecord, FrozenOutcomeEvidence,
-    HeartbeatResourceDeliveryRequest, HeartbeatResourceHandoffRequest,
+    DescribedEffect, EffectOccurrenceKey, EffectOccurrenceRecord, EffectSlotBinding, EffectSlotId,
+    EventEnvelope, EventOccurrenceKey, EventOccurrenceNamespace, ExecutionRecord,
+    FrozenOutcomeEvidence, HeartbeatResourceDeliveryRequest, HeartbeatResourceHandoffRequest,
     HeartbeatResourceSourceLeaseRequest, KnownOutcome, MaterializedStart, OperationAdvance,
     OperationCommand, OperationLedgerError, OperationRecord, OutcomeEvidenceSource, PrepareOutcome,
     PutResourceSubscriptionRequest, ReleaseResourceDeliveryRequest,
@@ -1438,6 +1438,8 @@ struct ScopeRecordingLedger {
     observed: Mutex<Vec<Scope>>,
     /// The observation flag and concurrency list of every prepare.
     prepared: Mutex<Vec<(bool, Option<Vec<nebula_storage_port::dto::PositionRange>>)>>,
+    /// The described effect of every prepare.
+    effects: Mutex<Vec<Option<DescribedEffect>>>,
 }
 
 impl std::fmt::Debug for ScopeRecordingLedger {
@@ -1485,6 +1487,10 @@ impl OperationLedger for ScopeRecordingLedger {
             binding.observation,
             binding.concurrent_with.map(<[_]>::to_vec),
         ));
+        self.effects
+            .lock()
+            .expect("recording lock")
+            .push(binding.effect.cloned());
         Err(OperationLedgerError::Unavailable)
     }
 
@@ -1498,6 +1504,18 @@ impl OperationLedger for ScopeRecordingLedger {
             .expect("recording lock")
             .push(scope.clone());
         Err(OperationLedgerError::Unavailable)
+    }
+
+    async fn read_effect(
+        &self,
+        scope: &Scope,
+        _slot_id: EffectSlotId,
+    ) -> Result<Option<DescribedEffect>, OperationLedgerError> {
+        self.observed
+            .lock()
+            .expect("recording lock")
+            .push(scope.clone());
+        Ok(None)
     }
 
     async fn advance(
@@ -1547,17 +1565,24 @@ async fn operation_ledger_substitutes_the_bound_scope() {
             .unwrap()
             .is_empty()
     );
+    assert!(
+        scoped
+            .read_effect(&foreign_scope, EffectSlotId::from_storage_bytes([7; 16]))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         inner.observed.lock().expect("recording lock").as_slice(),
-        &[scope_a(), scope_a()]
+        &[scope_a(), scope_a(), scope_a()]
     );
 }
 
 #[tokio::test]
 async fn operation_ledger_prepare_forwards_the_binding_under_the_bound_scope() {
     use nebula_storage_port::dto::{
-        AttemptGeneration, DestinationCapability, PositionRange, PreparedEffectContract,
-        PreparedEffectPolicy, RequestFingerprint,
+        AttemptGeneration, DestinationCapability, EffectDescription, EffectPlace, PositionRange,
+        PreparedEffectContract, PreparedEffectPolicy, RequestFingerprint, SealedRequest,
     };
     let inner = Arc::new(ScopeRecordingLedger::default());
     let scoped = ScopedOperationLedger::new(inner.clone(), scope_a());
@@ -1574,6 +1599,11 @@ async fn operation_ledger_prepare_forwards_the_binding_under_the_bound_scope() {
     .expect("contract");
     let foreign_scope = scope_b();
     let concurrent = [PositionRange::new(0, 2).expect("run")];
+    let place = EffectPlace::new("resource", [], 7).expect("place");
+    let effect = DescribedEffect::new(
+        EffectDescription::new("charge", 1, place).expect("description"),
+        Some(SealedRequest::from_envelope(vec![1]).expect("envelope")),
+    );
     let binding = EffectSlotBinding {
         scope: &foreign_scope,
         execution_id: "execution",
@@ -1586,6 +1616,7 @@ async fn operation_ledger_prepare_forwards_the_binding_under_the_bound_scope() {
         provider_key: None,
         concurrent_with: Some(&concurrent),
         observation: true,
+        effect: Some(&effect),
     };
     let _ = scoped
         .prepare(&binding, FencingToken::from_generation(1))
@@ -1598,6 +1629,11 @@ async fn operation_ledger_prepare_forwards_the_binding_under_the_bound_scope() {
         inner.prepared.lock().expect("recording lock").as_slice(),
         &[(true, Some(concurrent.to_vec()))],
         "the observation flag and the concurrency list reach the backend"
+    );
+    assert_eq!(
+        inner.effects.lock().expect("recording lock").as_slice(),
+        &[Some(effect)],
+        "and so does the described effect with its request"
     );
 }
 

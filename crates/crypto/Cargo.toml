@@ -14,6 +14,9 @@ repository.workspace = true
 # ADR-0088 extract.
 aes-gcm = { workspace = true }
 argon2 = { workspace = true }
+# HKDF-SHA256: one key per purpose out of one loaded key.
+hkdf = { workspace = true }
+sha2 = { workspace = true }
 zeroize = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
