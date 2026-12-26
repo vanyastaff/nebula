@@ -801,7 +801,12 @@ mod tests {
             processor_id: [0u8; 16],
         };
 
-        let result = build_stores(&config, &nebula_metrics::MetricsRegistry::new()).await;
+        let result = build_stores(
+            &config,
+            &nebula_metrics::MetricsRegistry::new(),
+            std::sync::Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
+        )
+        .await;
 
         assert!(
             matches!(result, Err(WorkerRunError::PostgresFeatureNotEnabled)),
