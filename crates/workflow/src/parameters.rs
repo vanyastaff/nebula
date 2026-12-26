@@ -3,7 +3,7 @@
 
 use nebula_core::NodeKey;
 use nebula_schema::{
-    AuthoredValue, Expression, ProgramSyntax, ValidationError, ValuePath, ValueTree,
+    AuthoredValue, ComponentRef, Expression, ProgramSyntax, ValidationError, ValuePath, ValueTree,
 };
 use serde::{Deserialize, Serialize, de};
 use serde_json::{Map, Value};
@@ -19,10 +19,11 @@ use crate::upgrade::SourcedTree;
 ///
 /// ```json
 /// {
-///   "data": {"to": "ops@example.com", "order": {"id": null}, "subject": null},
+///   "data": {"to": "ops@example.com", "order": {"id": null}, "subject": null, "mail": null},
 ///   "sources": [
 ///     {"kind": "reference", "path": "/order/id", "node": "load", "output": "/body/id"},
-///     {"kind": "template", "path": "/subject", "text": "Order {{ $input.number }}"}
+///     {"kind": "template", "path": "/subject", "text": "Order {{ $input.number }}"},
+///     {"kind": "use", "path": "/mail", "id": "n2", "of": "smtp.server"}
 ///   ]
 /// }
 /// ```
@@ -84,6 +85,18 @@ pub enum ValueSource {
         /// The place in the output; the empty path takes all of it.
         output: ValuePath,
     },
+    /// A saved component, such as a connection or a login, that somebody chose
+    /// for this place. Only a field that takes one has a place for it, and no
+    /// other source can fill that field.
+    Use {
+        /// The place of the value in `data`.
+        path: ValuePath,
+        /// The saved component.
+        id: String,
+        /// Key of its type, such as `postgres.database`. The workflow says what
+        /// it was made for even where the component is not known.
+        of: String,
+    },
 }
 
 /// `NodeKey` itself reads only from borrowed text, which a JSON tree in memory
@@ -101,7 +114,8 @@ impl ValueSource {
         match self {
             Self::Expression { path, .. }
             | Self::Template { path, .. }
-            | Self::Reference { path, .. } => path,
+            | Self::Reference { path, .. }
+            | Self::Use { path, .. } => path,
         }
     }
 
@@ -111,18 +125,29 @@ impl ValueSource {
             Self::Expression { text, .. } => Self::Expression { path, text },
             Self::Template { text, .. } => Self::Template { path, text },
             Self::Reference { node, output, .. } => Self::Reference { path, node, output },
+            Self::Use { id, of, .. } => Self::Use { path, id, of },
         }
     }
 
-    /// The program that computes the value. A reference has none.
+    /// The program that computes the value. A reference and a chosen component
+    /// have none.
     #[must_use]
     pub fn program(&self) -> Option<Expression> {
         let (text, syntax) = match self {
             Self::Expression { text, .. } => (text, ProgramSyntax::Expression),
             Self::Template { text, .. } => (text, ProgramSyntax::Template),
-            Self::Reference { .. } => return None,
+            Self::Reference { .. } | Self::Use { .. } => return None,
         };
         Some(Expression::with_syntax(text.as_str(), syntax))
+    }
+
+    /// What stands at the place before the node runs, unless another node
+    /// supplies it.
+    fn authored(&self) -> Option<AuthoredValue> {
+        match self {
+            Self::Use { id, of, .. } => Some(ValueTree::Use(ComponentRef::new(id, of))),
+            _ => self.program().map(ValueTree::Expression),
+        }
     }
 }
 
@@ -227,7 +252,10 @@ impl NodeParameters {
         let mut tree = SourcedTree::from_data(Value::Object(self.data))?;
         for source in self.sources {
             if let Some(place) = tree.get_path_mut(source.path()) {
-                *place = SourcedTree::Expression(source);
+                *place = match source {
+                    ValueSource::Use { id, of, .. } => ValueTree::Use(ComponentRef::new(id, of)),
+                    source => ValueTree::Expression(source),
+                };
             }
         }
         Ok(tree)
@@ -291,6 +319,22 @@ impl NodeParameters {
         self.add(ValueSource::Reference { path, node, output });
     }
 
+    /// Take the saved component `id`, which is of the type `of`, for the parameter
+    /// `key`.
+    pub fn set_use(
+        &mut self,
+        key: impl Into<String>,
+        id: impl Into<String>,
+        of: impl Into<String>,
+    ) {
+        let path = self.replace(key.into(), Value::Null);
+        self.add(ValueSource::Use {
+            path,
+            id: id.into(),
+            of: of.into(),
+        });
+    }
+
     /// Take away the value at `path` with the sources in it. A row of a list
     /// becomes `null`, so that the rows after it keep their places.
     ///
@@ -334,9 +378,10 @@ impl NodeParameters {
         self.sources.insert(at, source);
     }
 
-    /// The input of the action: the data with its expressions and templates in
-    /// place, and with what `reference` returns for each reference. It is given
-    /// the place, the node and the place in that node's output.
+    /// The input of the action: the data with its expressions, templates and
+    /// chosen components in place, and with what `reference` returns for each
+    /// reference. It is given the place, the node and the place in that node's
+    /// output.
     ///
     /// # Errors
     ///
@@ -356,10 +401,10 @@ impl NodeParameters {
         }
         let mut values = AuthoredValue::from_data(data)?;
         for source in &self.sources {
-            if let Some(program) = source.program()
+            if let Some(value) = source.authored()
                 && let Some(place) = values.get_path_mut(source.path())
             {
-                *place = AuthoredValue::Expression(program);
+                *place = value;
             }
         }
         Ok(values)
@@ -387,6 +432,14 @@ fn split(tree: SourcedTree, here: ValuePath, sources: &mut Vec<ValueSource>) -> 
         ),
         ValueTree::Expression(source) => {
             sources.push(source.at(here));
+            Value::Null
+        },
+        ValueTree::Use(chosen) => {
+            sources.push(ValueSource::Use {
+                path: here,
+                id: chosen.id().to_owned(),
+                of: chosen.of().to_owned(),
+            });
             Value::Null
         },
         // The data of a node becomes no secret on the way into a tree.

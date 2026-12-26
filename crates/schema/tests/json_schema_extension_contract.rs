@@ -33,7 +33,7 @@ fn export_version_identifies_every_root_shape() {
         let exported = schema.json_schema().unwrap().to_value();
         assert_eq!(
             exported["x-nebula-schema-version"].as_u64(),
-            Some(3),
+            Some(4),
             "{root} export must identify the definition/export writer contract"
         );
     }

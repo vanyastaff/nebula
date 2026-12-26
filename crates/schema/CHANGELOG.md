@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: Fields That Take a Saved Component
+
+- `Property::use_of(key, takes)` declares a place for a connection, a login or
+  whatever offers an ability. `UseTarget::component(key)` takes one type,
+  `UseTarget::ability(key, version)` every type that offers it. A type declares the
+  same for a derived record with `HasSchema::TAKES`.
+- The choice is a `ComponentRef`, and stands in a value tree as `ValueTree::Use`.
+  JSON data and expressions cannot make one, and a tree with one does not
+  serialize: its owner stores the choice beside the data.
+- Validation reports `use.value_given` for data in such a place, `use.no_place` for
+  a choice where the schema takes none, and `use.other_component` for a component
+  of another type. Schema construction reports `use.no_target`.
+- `ValidValues::uses` lists the chosen components with their places.
+- The form document has the input `use`, and the JSON Schema export the extension
+  `x-nebula-use`.
+
+### Changed: Wire Version 4
+
+- `SCHEMA_WIRE_VERSION` is 4, because of the field kind `use`. Stored definitions
+  of version 3 read as before.
+- The enums `Property`, `ValueTree`, `Declared` and `SchemaIncompat` have one more
+  variant each: `Use`, `Use`, `Use` and `ChosenComponent`.
+
 ### Fixed: A Whole Output in a JSON Field
 
 - `explain_root_field_assignable` answers `Yes` for a `json` field and a root that

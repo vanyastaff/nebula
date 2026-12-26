@@ -210,6 +210,7 @@ impl Serialize for SourceField<'_> {
             Property::Dynamic(field) => serialize_field!(DynamicField, field, {
                 depends_on => depends_on, loader => loader, credential => credential,
             }),
+            Property::Use(field) => serialize_field!(UseField, field, { takes => takes }),
             Property::Notice(field) => {
                 serialize_field!(NoticeField, field, { severity => severity })
             },

@@ -305,6 +305,12 @@ impl Checks {
                     return;
                 }
             },
+            Property::Use(_) => {
+                if !matches!(value, ValueTree::Use(_)) {
+                    self.type_error(path, "component");
+                    return;
+                }
+            },
             Property::Json(_)
             | Property::Dynamic(_)
             | Property::Notice(_)
@@ -893,6 +899,8 @@ fn fill_rule_input<E>(output: &mut Value, value: &ValueTree<E>) -> Result<(), Va
                 }
             }
         },
+        // A rule reads data, and the choice is no part of it.
+        ValueTree::Use(_) => {},
         ValueTree::Expression(_) => {
             return Err(ValidationError::builder("expression.unresolved")
                 .message("rule input must be resolved data")

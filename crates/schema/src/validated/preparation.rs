@@ -60,6 +60,8 @@ impl<'a> Scope<'a> {
 
     fn permits_expression(self) -> bool {
         match self {
+            // Whose login a run uses is chosen, never computed.
+            Self::Property(Property::Use(_)) => false,
             Self::Property(field) => !matches!(field.expression(), ExpressionMode::Forbidden),
             Self::Open => true,
             Self::Root(_) | Self::AnyRoot | Self::Opaque => false,
@@ -71,13 +73,14 @@ impl<'a> Scope<'a> {
         self,
         values: &mut IndexMap<String, ValueTree<E>>,
     ) -> Properties<'a> {
-        if let Properties::Fields(fields) = self.fields(values) {
+        if let Properties::Fields(fields) = self.declared(values) {
             fold_aliases(fields, values);
         }
-        self.fields(values)
+        self.declared(values)
     }
 
-    fn fields<E>(self, values: &IndexMap<String, ValueTree<E>>) -> Properties<'a> {
+    /// How the fields of a record are declared whose aliases are folded.
+    pub(super) fn declared<E>(self, values: &IndexMap<String, ValueTree<E>>) -> Properties<'a> {
         match self {
             Self::Root(fields) => Properties::Fields(fields),
             Self::Property(Property::Object(object)) if !object.fields.is_empty() => {
@@ -176,7 +179,7 @@ fn scope_along<'a, E>(
     let mut here = ValuePath::root();
     for segment in place.segments() {
         scope = match around {
-            Some(ValueTree::Object(values)) => child(scope.fields(values), &segment),
+            Some(ValueTree::Object(values)) => child(scope.declared(values), &segment),
             Some(ValueTree::List(_)) => scope.item(),
             _ => return Scope::Opaque,
         };
@@ -277,7 +280,9 @@ fn compile_node(
             .message("field requires an authored expression")
             .build());
     }
-    if admission.later.contains(path) {
+    let later = admission.later.contains(path);
+    check_choice(&value, later, scope, path)?;
+    if later {
         let stand_in = Expression::with_syntax("null", ProgramSyntax::Expression);
         admission.expression_paths.push(path.clone());
         return Ok(ValueTree::Expression(stand_in.parse_at(path)?.clone()));
@@ -285,6 +290,7 @@ fn compile_node(
     match value {
         ValueTree::Literal(value) => prepare_scalar(value, scope, path),
         ValueTree::Secret(secret) => prepare_secret(secret, scope, path),
+        ValueTree::Use(chosen) => Ok(ValueTree::Use(chosen)),
         ValueTree::Object(mut values) => {
             let properties = scope.properties(&mut values);
             let mut compiled = IndexMap::with_capacity(values.len());
@@ -349,9 +355,11 @@ fn prepare_data(
     scope: Scope<'_>,
     path: &ValuePath,
 ) -> Result<ResolvedValue, ValidationError> {
+    check_choice(&value, false, scope, path)?;
     match value {
         ValueTree::Literal(value) => prepare_scalar(value, scope, path),
         ValueTree::Secret(secret) => prepare_secret(secret, scope, path),
+        ValueTree::Use(chosen) => Ok(ValueTree::Use(chosen)),
         ValueTree::Object(mut values) => {
             let properties = scope.properties(&mut values);
             values
@@ -371,6 +379,47 @@ fn prepare_data(
             .map(ValueTree::List),
         ValueTree::Expression(impossible) => match impossible {},
     }
+}
+
+/// Refuses a chosen component where the schema has no place for it, and anything
+/// else where it has one. `later` says that another node supplies the value.
+fn check_choice<E>(
+    value: &ValueTree<E>,
+    later: bool,
+    scope: Scope<'_>,
+    path: &ValuePath,
+) -> Result<(), ValidationError> {
+    let takes = match scope.field() {
+        Some(Property::Use(field)) => Some(&field.takes),
+        _ => None,
+    };
+    let refused = match (takes, value) {
+        (Some(_), ValueTree::Expression(_)) if !later => return Ok(()),
+        (Some(takes), ValueTree::Use(chosen)) if !later => {
+            if !takes.refuses(chosen) {
+                return Ok(());
+            }
+            ValidationError::builder("use.other_component")
+                .param("takes", takes.to_string())
+                .param("chosen", chosen.of().to_owned())
+                .message(format!(
+                    "the field takes `{takes}`, and the chosen component is `{}`",
+                    chosen.of()
+                ))
+        },
+        (Some(takes), value) => {
+            if !later && value.as_literal().is_some_and(Value::is_null) {
+                return Ok(());
+            }
+            ValidationError::builder("use.value_given")
+                .param("takes", takes.to_string())
+                .message("a component is chosen in the form; data cannot name one")
+        },
+        (None, ValueTree::Use(_)) => ValidationError::builder("use.no_place")
+            .message("the schema declares no place for a component here"),
+        (None, _) => return Ok(()),
+    };
+    Err(refused.at(path.clone()).build())
 }
 
 fn prepare_scalar<E>(
