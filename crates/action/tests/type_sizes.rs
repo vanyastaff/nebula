@@ -54,16 +54,17 @@ fn top_level_type_sizes_are_stable() {
     // `WebhookRequest` contains a `SystemTime`, which is 8 bytes on
     // Windows (FILETIME) and 16 bytes on Linux (timespec). Assert the
     // platform-specific baseline so the test is meaningful on both.
+    // http 1.6 boxes the cold fields of `HeaderMap`, 48 bytes less here.
     #[cfg(target_os = "windows")]
     assert_eq!(
         size_of::<WebhookRequest>(),
-        232,
+        184,
         "WebhookRequest grew on Windows — check recent webhook.rs additions."
     );
     #[cfg(not(target_os = "windows"))]
     assert_eq!(
         size_of::<WebhookRequest>(),
-        240,
+        192,
         "WebhookRequest grew on Unix — check recent webhook.rs additions."
     );
 
