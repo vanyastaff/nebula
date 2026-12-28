@@ -1,11 +1,14 @@
 //! What every backend reads out of a stored question the same way.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 use std::collections::BTreeSet;
 
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 use nebula_core::id::QuestionId;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 use nebula_storage_port::StorageError;
-use nebula_storage_port::dto::{
-    AnswerOutcome, QuestionAudience, QuestionRecord, QuestionStatus, StoredAnswer,
-};
+use nebula_storage_port::dto::{AnswerOutcome, QuestionRecord, QuestionStatus};
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+use nebula_storage_port::dto::{QuestionAudience, StoredAnswer};
 
 /// Why an answer that changed nothing was refused, read from the question as it
 /// stands.
