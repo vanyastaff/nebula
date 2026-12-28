@@ -18,7 +18,8 @@
 //! replaces it, and a create waits for it. Nobody keeps it for an identity that
 //! has no registered row: after a removal the next registration starts anew.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use parking_lot::Mutex;
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, futures::Notified};
 
@@ -85,7 +86,7 @@ impl SoleInstance {
     ///
     /// Call it under the idle lock, right before the entry is offered.
     pub(crate) fn park(&self, claim: InstanceClaim) {
-        *self.idle.lock().unwrap_or_else(PoisonError::into_inner) = claim;
+        *self.idle.lock() = claim;
     }
 
     /// Completes once [`wake_waiting`](Self::wake_waiting) is called after
@@ -105,7 +106,7 @@ impl SoleInstance {
     /// Takes the claim along with an entry that left the idle store, or that
     /// the store refused after [`park`](Self::park).
     pub(crate) fn unpark(&self) -> InstanceClaim {
-        std::mem::take(&mut *self.idle.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut *self.idle.lock())
     }
 }
 

@@ -581,7 +581,10 @@ fn places(
                     next.extend(rows.map(|(row, value)| (value, place.push(row.to_string()))));
                 },
                 ValueTree::Expression(_) => changes.keep(place, KeepReason::Computed),
-                ValueTree::List(_) | ValueTree::Literal(_) | ValueTree::Secret(_) => {},
+                ValueTree::List(_)
+                | ValueTree::Literal(_)
+                | ValueTree::Secret(_)
+                | ValueTree::Use(_) => {},
             }
         }
         found = next;
@@ -650,7 +653,9 @@ fn groups_missing_before(
                 around.get_path(&row).ok_or(KeepReason::NotAGroup)?
             },
             ValueTree::Expression(_) => return Err(KeepReason::Computed),
-            ValueTree::Literal(_) | ValueTree::Secret(_) => return Err(KeepReason::NotAGroup),
+            ValueTree::Literal(_) | ValueTree::Secret(_) | ValueTree::Use(_) => {
+                return Err(KeepReason::NotAGroup);
+            },
         };
         here = here.push(&segment);
     }

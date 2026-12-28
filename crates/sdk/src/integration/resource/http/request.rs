@@ -207,6 +207,7 @@ pub struct Request<M: Method> {
     accept: Vec<StatusCode>,
     accept_rejections: bool,
     max_bytes: Option<u64>,
+    carries_secret: bool,
     /// The developer part of the provider idempotency key of a
     /// [`Keyed`] request.
     key_part: Option<String>,
@@ -225,6 +226,8 @@ struct RequestWire {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     accept_rejections: bool,
     max_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    carries_secret: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     idempotency_key: Option<String>,
 }
@@ -269,6 +272,7 @@ impl<M: Method> Serialize for Request<M> {
             accept: self.accept.iter().map(StatusCode::as_u16).collect(),
             accept_rejections: self.accept_rejections,
             max_bytes: self.max_bytes,
+            carries_secret: self.carries_secret,
             idempotency_key: self.key_part.clone(),
         }
         .serialize(serializer)
@@ -309,6 +313,7 @@ impl<'de, M: Method> Deserialize<'de> for Request<M> {
             accept,
             accept_rejections: wire.accept_rejections,
             max_bytes: wire.max_bytes,
+            carries_secret: wire.carries_secret,
             key_part: wire.idempotency_key.filter(|_| M::KEYED),
             method: PhantomData,
         })
@@ -348,6 +353,7 @@ impl<M: Method> Request<M> {
             accept: Vec::new(),
             accept_rejections: false,
             max_bytes: None,
+            carries_secret: false,
             key_part: None,
             method: PhantomData,
         })
@@ -450,6 +456,24 @@ impl<M: Method> Request<M> {
         self
     }
 
+    /// Declares that the path, the query, a header or the body holds a secret:
+    /// a password being set, a token of someone else's service.
+    ///
+    /// The journal keeps the request of a write, encrypted, until its answer
+    /// is known. A request that carries a secret is never kept, only
+    /// digested. The credentials of the resource are applied later and are
+    /// never part of a request.
+    #[must_use]
+    pub fn carries_secret(mut self) -> Self {
+        self.carries_secret = true;
+        self
+    }
+
+    /// Whether the request [declared a secret](Self::carries_secret).
+    pub(super) fn is_secret(&self) -> bool {
+        self.carries_secret
+    }
+
     pub(super) fn cost_value(&self) -> &Cost {
         &self.cost
     }
@@ -518,6 +542,7 @@ impl<M: Method> Request<M> {
             accept: self.accept,
             accept_rejections: self.accept_rejections,
             max_bytes: self.max_bytes,
+            carries_secret: self.carries_secret,
             key_part: self.key_part,
             method: PhantomData,
         }
@@ -807,6 +832,22 @@ mod tests {
         assert_eq!(json["accept_rejections"], true);
         let back: Request<Get> = serde_json::from_value(json).expect("deserializes");
         assert!(back.accepts(StatusCode::NOT_FOUND));
+    }
+
+    /// A copy of the request, and the same request under another marker, are
+    /// as secret as the first.
+    #[test]
+    fn a_declared_secret_follows_the_request() {
+        let plain = Request::post("/users").expect("path");
+        assert!(!plain.is_secret());
+        let json = serde_json::to_value(&plain).expect("serializes");
+        assert_eq!(json.get("carries_secret"), None);
+
+        let secret = plain.carries_secret().idempotency_key("user-1");
+        assert!(secret.is_secret());
+        let json = serde_json::to_value(&secret).expect("serializes");
+        let back: Request<Keyed<Post>> = serde_json::from_value(json).expect("deserializes");
+        assert!(back.is_secret());
     }
 
     #[test]

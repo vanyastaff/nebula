@@ -199,3 +199,50 @@ fn a_reference_that_cannot_be_read_stops_the_input() {
         Missing
     );
 }
+
+fn chosen(path: &str, id: &str) -> ValueSource {
+    ValueSource::Use {
+        path: place(path),
+        id: id.to_owned(),
+        of: "postgres.database".to_owned(),
+    }
+}
+
+#[test]
+fn a_chosen_component_stands_beside_the_data() {
+    let wire = json!({
+        "data": {"db": null, "targets": [{"db": null, "table": "a"}]},
+        "sources": [
+            {"kind": "use", "path": "/db", "id": "main", "of": "postgres.database"},
+            {"kind": "use", "path": "/targets/0/db", "id": "copy", "of": "postgres.database"}
+        ]
+    });
+    let parameters = read(&wire).unwrap();
+    assert_eq!(serde_json::to_value(&parameters).unwrap(), wire);
+    assert_eq!(parameters.sources()[1], chosen("/targets/0/db", "copy"));
+    assert_eq!(parameters.sources()[1].program(), None);
+
+    let mut built = NodeParameters::default();
+    built.set_use("db", "main", "postgres.database");
+    assert_eq!(built.source(&place("/db")), Some(&chosen("/db", "main")));
+    built.set_value("db", "main");
+    assert!(built.sources().is_empty(), "data takes the choice away");
+}
+
+#[test]
+fn a_chosen_component_is_not_read_as_data() {
+    let data = json!({"db": null, "text": null});
+    let sources = vec![chosen("/db", "main"), expression("/text", "1 + 1")];
+    let parameters = NodeParameters::new(data.as_object().unwrap().clone(), sources).unwrap();
+    let values = parameters
+        .authored(|_, _, _| -> Result<Value, ValidationError> { unreachable!("no reference") })
+        .unwrap();
+    assert_eq!(
+        values.get("db"),
+        Some(&ValueTree::Use(ComponentRef::new(
+            "main",
+            "postgres.database"
+        )))
+    );
+    assert!(matches!(values.get("text"), Some(ValueTree::Expression(_))));
+}

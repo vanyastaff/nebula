@@ -109,6 +109,13 @@ does **not** implement any backend.
   present on one side only, is `OperationMismatch` with no durable change. It is
   never part of the natural key and never contains an attempt number — a retry must
   reuse the key.
+- **Described effects.** `EffectSlotBinding::effect` carries an optional
+  `DescribedEffect`: operation, version and `EffectPlace` (resource, credential ids,
+  configuration fingerprint), with an optional `SealedRequest`. It is recorded by the
+  first preparation, never part of the natural key or the prepare identity, and read
+  back by `OperationLedger::read_effect`. The write that records a known answer erases
+  the request and leaves the description. The port has no plaintext form of a request:
+  the owner seals it through `RequestVault` for one `RequestAddress` before `prepare`.
 - **Plain-data `Scope`.** `Scope { workspace_id, org_id }` is a value type
   with no policy. Resolving a `Scope` from a principal and enforcing
   cross-tenant denial for general Scope-taking stores is the job of

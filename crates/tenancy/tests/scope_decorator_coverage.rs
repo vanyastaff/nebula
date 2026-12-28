@@ -172,6 +172,9 @@ const INTENTIONALLY_UNSCOPED_PORTS: &[&str] = &[
     // `&Scope` for a tenancy decorator to substitute.
     "RefreshClaimReclaimer",
     "RefreshClaimStore",
+    // A cipher, not a store: it holds no rows to reach. The scope of a request
+    // is authenticated with it, so another tenant's scope opens nothing.
+    "RequestVault",
     // Deployment recovery discovers work across scopes and returns only the
     // authoritative scope stored with each claimed row. It is never exposed
     // through a tenant-facing composition root.

@@ -109,7 +109,7 @@ struct RaceResource {
     revoke_calls: Arc<AtomicUsize>,
     /// The binding of the most recently built runtime — a resource-side
     /// handle to the master, for tests where no lease is ever handed out.
-    last_built: Arc<std::sync::Mutex<Option<Arc<AtomicU32>>>>,
+    last_built: Arc<parking_lot::Mutex<Option<Arc<AtomicU32>>>>,
 }
 
 impl Component for RaceResource {
@@ -145,7 +145,7 @@ impl Provider for RaceResource {
             refresh_calls: self.refresh_calls.clone(),
             revoke_calls: self.revoke_calls.clone(),
         };
-        *self.last_built.lock().expect("last_built lock") = Some(Arc::clone(&runtime.bound_cred));
+        *self.last_built.lock() = Some(Arc::clone(&runtime.bound_cred));
 
         // Signal "I have read the slot", then park (if armed) so the test
         // can rotate + dispatch refresh while this build is in flight and
@@ -523,7 +523,6 @@ async fn resident_revoke_during_first_acquire_does_not_serve_revoked_credential(
     let bound_cred = resource
         .last_built
         .lock()
-        .expect("last_built lock")
         .clone()
         .expect("the parked create built a runtime");
 

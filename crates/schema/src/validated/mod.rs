@@ -67,6 +67,9 @@ pub enum Declared {
     /// A field, the key of a variant, a row, or a place inside a value of any
     /// shape.
     Data,
+    /// A field that takes a saved component. The choice can move with its place;
+    /// data can never be written there.
+    Use,
     /// A field that holds a secret.
     Secret,
 }
@@ -1506,7 +1509,8 @@ fn walk_step<'a>(current: &'a Property, segment: &str) -> PathStep<'a> {
         | Property::Secret(_)
         | Property::Number(_)
         | Property::Boolean(_)
-        | Property::Code(_) => PathStep::Unresolved(PathResolveError::DescendPastLeaf {
+        | Property::Code(_)
+        | Property::Use(_) => PathStep::Unresolved(PathResolveError::DescendPastLeaf {
             segment: segment.to_owned(),
         }),
         // Empty `Object`, `Select`, `File`, `Notice`, `Mode`, `Json`, `Dynamic`,
@@ -1532,6 +1536,7 @@ pub(crate) fn rekeyed(mut field: Property, key: FieldKey) -> Property {
         Property::File(f) => f.key = key,
         Property::Json(f) => f.key = key,
         Property::Dynamic(f) => f.key = key,
+        Property::Use(f) => f.key = key,
         Property::Notice(f) => f.key = key,
         // `UnknownField.key` is private to this crate's `field` module, so it
         // cannot be rewritten from here — left as its original key. Never
@@ -1604,7 +1609,7 @@ fn project_level<E>(
     Value::Object(out)
 }
 
-/// Drop declared secrets and malformed secret-bearing containers at every scope.
+/// Drop chosen components, declared secrets and malformed secret-bearing containers at every scope.
 fn project_value<E>(
     field: &Property,
     value: &ValueTree<E>,
@@ -1612,7 +1617,9 @@ fn project_value<E>(
 ) -> Option<serde_json::Value> {
     use serde_json::Value;
 
-    if matches!(field, Property::Secret(_)) || matches!(value, ValueTree::Secret(_)) {
+    if matches!(field, Property::Secret(_) | Property::Use(_))
+        || matches!(value, ValueTree::Secret(_) | ValueTree::Use(_))
+    {
         return None;
     }
     match (field, value) {
@@ -1765,6 +1772,7 @@ fn declared_at<'a>(
         found.push(field);
         return match field {
             Property::Secret(_) => Declared::Secret,
+            Property::Use(_) => Declared::Use,
             // It shows a text and has no value.
             Property::Notice(_) => Declared::No,
             _ => Declared::Data,
@@ -1817,6 +1825,12 @@ fn undeclared_part<E>(
 ) -> Option<(ValuePath, Declared)> {
     match (field, value) {
         (Property::Secret(_), _) => Some((place, Declared::Secret)),
+        (Property::Use(_), ValueTree::Use(_)) => None,
+        (Property::Use(_), value) if value.as_literal().is_some_and(serde_json::Value::is_null) => {
+            None
+        },
+        (Property::Use(_), _) => Some((place, Declared::Use)),
+        (_, ValueTree::Use(_)) => Some((place, Declared::No)),
         (Property::Notice(_), _) => Some((place, Declared::No)),
         (field, _) if field.key().as_str() == ModeField::EMPTY_PLACEHOLDER_KEY => {
             Some((place, Declared::No))

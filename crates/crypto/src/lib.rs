@@ -1,5 +1,5 @@
-//! AES-256-GCM authenticated encryption + Argon2id key derivation — cross-cutting
-//! crypto primitives.
+//! AES-256-GCM authenticated encryption, Argon2id key derivation and HKDF-SHA256
+//! subkeys — cross-cutting crypto primitives.
 //!
 //! Extracted from `nebula-credential` (ADR-0088) so the credential contract crate
 //! no longer pulls `aes-gcm`/`argon2`, and `nebula-storage`'s `EncryptionLayer`
@@ -16,7 +16,9 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
 };
 use argon2::{Argon2, ParamsBuilder};
+use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -113,6 +115,45 @@ impl EncryptionKey {
     /// Load key directly from bytes (from secure storage)
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self { key: bytes }
+    }
+
+    /// Generate a key from the CSPRNG, for data that does not outlive the
+    /// process: nothing can restore it.
+    #[must_use]
+    pub fn random() -> Self {
+        use rand::RngExt;
+
+        Self {
+            key: rand::rng().random(),
+        }
+    }
+
+    /// Derive the independent key that belongs to one purpose.
+    ///
+    /// HKDF-SHA256 (RFC 5869) over this key, without a salt: `info` alone
+    /// decides which key comes out. Equal `info` always gives the equal key;
+    /// different `info` gives keys that say nothing about each other or about
+    /// this one.
+    ///
+    /// Use it where one key would otherwise encrypt an unbounded number of
+    /// records. A random 96-bit nonce is safe for about 2^32 encryptions under
+    /// one key (NIST SP 800-38D §8.2.2); a subkey per record leaves that
+    /// budget of the parent key untouched. Start `info` with a versioned
+    /// domain string and length-prefix every variable part after it, so no two
+    /// purposes can spell the same bytes.
+    ///
+    /// Not a password KDF: this key must already be uniformly random. For a
+    /// password use [`Self::derive_from_password`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `CryptoError::KeyDerivation` if the derivation fails.
+    pub fn derive_subkey(&self, info: &[u8]) -> Result<Self, CryptoError> {
+        let mut key = [0u8; 32];
+        Hkdf::<Sha256>::new(None, &self.key)
+            .expand(info, &mut key)
+            .map_err(|error| CryptoError::KeyDerivation(error.to_string()))?;
+        Ok(Self { key })
     }
 
     /// Get key bytes for cryptographic operations
@@ -502,6 +543,41 @@ mod tests {
         let bytes = [42u8; 32];
         let key = EncryptionKey::from_bytes(bytes);
         assert_eq!(key.as_bytes(), &bytes);
+    }
+
+    /// RFC 5869 §2.2–2.3 with an empty salt, computed with Python's `hmac`:
+    /// `prk = HMAC(0^32, 0x42 * 32)`, `okm = HMAC(prk, info || 0x01)`.
+    #[test]
+    fn a_subkey_is_hkdf_sha256_of_the_key_and_its_purpose() {
+        let subkey = EncryptionKey::from_bytes([0x42; 32])
+            .derive_subkey(b"nebula:test:v1")
+            .unwrap();
+        assert_eq!(
+            subkey.as_bytes(),
+            &[
+                0x1e, 0x22, 0x87, 0xa8, 0x67, 0x80, 0xe3, 0xeb, 0xa9, 0xb7, 0x04, 0x4b, 0x04, 0x9e,
+                0x91, 0xa5, 0x7e, 0x29, 0xdd, 0xbc, 0x01, 0x2a, 0x13, 0xe4, 0xfa, 0x09, 0xbc, 0x18,
+                0xce, 0xee, 0x8e, 0xc7
+            ]
+        );
+    }
+
+    #[test]
+    fn subkeys_of_different_purposes_do_not_open_each_other() {
+        let key = EncryptionKey::from_bytes([0x42; 32]);
+        let first = key.derive_subkey(b"purpose-1").unwrap();
+        let again = key.derive_subkey(b"purpose-1").unwrap();
+        let second = key.derive_subkey(b"purpose-2").unwrap();
+
+        let sealed = encrypt_with_aad(&first, b"hello world", b"record").unwrap();
+        assert_eq!(
+            decrypt_with_aad(&again, &sealed, b"record")
+                .unwrap()
+                .as_slice(),
+            b"hello world"
+        );
+        assert!(decrypt_with_aad(&second, &sealed, b"record").is_err());
+        assert!(decrypt_with_aad(&key, &sealed, b"record").is_err());
     }
 
     #[test]

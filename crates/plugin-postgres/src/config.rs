@@ -97,10 +97,7 @@ impl DatabaseConfig {
 
     /// The host without the brackets an IPv6 address may be written in.
     pub(crate) fn host(&self) -> &str {
-        self.host
-            .strip_prefix('[')
-            .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(&self.host)
+        self.host.strip_circumfix('[', ']').unwrap_or(&self.host)
     }
 
     fn port(&self) -> u16 {

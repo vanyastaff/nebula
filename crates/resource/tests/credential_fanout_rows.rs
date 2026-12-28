@@ -3,11 +3,12 @@
 //! itself once its hook ended.
 #![cfg(feature = "rotation")]
 
+use parking_lot::Mutex;
 use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -239,7 +240,7 @@ impl Rows {
             Arc::new(|| {}),
         )
         .expect("the driver starts");
-        *self.driver.lock().expect("driver") = Some(driver);
+        *self.driver.lock() = Some(driver);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 

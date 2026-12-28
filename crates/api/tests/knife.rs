@@ -614,6 +614,9 @@ async fn knife_step3_manually_composed_consumer_dispatches_start() {
                 idempotency: Arc::new(nebula_storage::inmem::InMemoryIdempotencyGuard::new()),
                 resume_tokens: Arc::new(nebula_storage::InMemoryResumeTokenStore::standalone()),
                 operation_ledger: handles.operation_ledger(),
+                request_vault: Arc::new(
+                    nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+                ),
             }),
     );
 

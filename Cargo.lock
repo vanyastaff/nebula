@@ -4343,9 +4343,11 @@ version = "0.48.0"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "hkdf",
  "nebula-error",
  "rand 0.10.4",
  "serde",
+ "sha2",
  "thiserror 2.0.21",
  "zeroize",
 ]
@@ -4368,7 +4370,9 @@ dependencies = [
  "nebula-worker",
  "thiserror 2.0.21",
  "tokio-util",
+ "toml",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4621,6 +4625,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "parking_lot 0.13.0",
  "pretty_assertions",
  "rstest",
  "thiserror 2.0.21",
@@ -4738,6 +4743,7 @@ dependencies = [
  "nebula-resource",
  "nebula-schema",
  "nebula-workflow",
+ "parking_lot 0.13.0",
  "rstest",
  "semver",
  "serde",
@@ -4808,6 +4814,7 @@ dependencies = [
  "nebula-resilience",
  "nebula-resource-macros",
  "nebula-schema",
+ "parking_lot 0.13.0",
  "pretty_assertions",
  "rstest",
  "semver",
@@ -4898,6 +4905,7 @@ dependencies = [
  "nebula-schema",
  "nebula-validator",
  "nebula-workflow",
+ "parking_lot 0.13.0",
  "pretty_assertions",
  "proc-macro2",
  "quote",

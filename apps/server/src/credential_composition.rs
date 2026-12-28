@@ -507,7 +507,7 @@ mod tests {
             CredentialKeyring::from_config(test_provider(1), Some(configured.as_str()), None)
                 .expect("distinct legacy keys compose");
 
-        assert_eq!(keyring.identity_legacy().len(), 2);
+        assert_eq!(keyring.legacy().len(), 2);
         let current_id = keyring
             .current()
             .current()
@@ -516,7 +516,7 @@ mod tests {
             .to_owned();
         assert!(
             keyring
-                .identity_legacy()
+                .legacy()
                 .iter()
                 .all(|(key_id, _)| key_id != &current_id)
         );
@@ -563,7 +563,7 @@ mod tests {
             CredentialKeyring::from_config(test_provider(1), None, Some(empty_id_key.as_str()))
                 .expect("explicit empty-id alias composes");
 
-        assert!(keyring.identity_legacy().is_empty());
+        assert!(keyring.legacy().is_empty());
         assert_eq!(keyring.credential_legacy().len(), 1);
         assert!(keyring.credential_legacy()[0].0.is_empty());
     }

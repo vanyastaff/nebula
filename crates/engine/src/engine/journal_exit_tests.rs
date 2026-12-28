@@ -163,6 +163,7 @@ impl JournaledNode {
                     provider_key: None,
                     concurrent_with: None,
                     observation: false,
+                    effect: None,
                 },
                 self.fencing,
             )
@@ -261,6 +262,9 @@ impl JournaledNode {
             fencing: Some(self.fencing),
             execution_store: None,
             operation_ledger: Some(Arc::clone(&self.ledger) as Arc<dyn OperationLedger>),
+            request_vault: Some(Arc::new(
+                nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+            )),
             checkpoints: None,
             clock: Arc::new(SystemClock),
             attempt_generation: 1,

@@ -16,7 +16,7 @@ struct Device {
 impl Drop for Device {
     fn drop(&mut self) {
         let claimed = self.turn.try_claim().is_none();
-        self.drops.lock().unwrap().push(claimed);
+        self.drops.lock().push(claimed);
     }
 }
 
@@ -83,7 +83,7 @@ async fn a_refused_teardown_drops_the_instance_before_its_claim() {
     let refused = managed.queue_destroy((port.device(), claim), TeardownReason::Evicted);
     assert!(refused.is_err(), "a closed queue accepts nothing");
     drop(refused);
-    assert_eq!(*port.drops.lock().unwrap(), [true]);
+    assert_eq!(*port.drops.lock(), [true]);
 
     let claim = managed.sole_instance.try_claim().unwrap();
     drop(EntryCreateGuard::new(
@@ -92,7 +92,7 @@ async fn a_refused_teardown_drops_the_instance_before_its_claim() {
         Arc::clone(&managed),
         Arc::clone(&managed.release_queue),
     ));
-    assert_eq!(*port.drops.lock().unwrap(), [true, true]);
+    assert_eq!(*port.drops.lock(), [true, true]);
 
     // Nobody is left who could close a dropped instance, so the row must not
     // wait for it.

@@ -18,6 +18,7 @@ const DOMAIN: &[u8] = b"nbschema-value-v";
 const LIST: u8 = 0x06;
 const OBJECT: u8 = 0x07;
 const EXPRESSION: u8 = 0x08;
+const USE: u8 = 0x09;
 
 impl<E> ValueTree<E> {
     fn canonical_with(
@@ -77,6 +78,11 @@ impl<E> ValueTree<E> {
                         .build());
                 },
                 SecretCommitmentPolicy::Keyed(key) => write_secret_commitment(secret, key, bytes),
+            },
+            Self::Use(chosen) => {
+                bytes.push(USE);
+                write_lp(bytes, chosen.id().as_bytes());
+                write_lp(bytes, chosen.of().as_bytes());
             },
         }
         Ok(())

@@ -303,7 +303,10 @@ query, headers, base64 bodies; cost and attempt budget are policy and are
 not serialized). A keyed request's `idempotency_key(part)` is the developer
 part: the `Idempotency-Key` header carries the key the unit derives from it
 (the journal's, or a local base64url SHA-256 of resource, operation, version
-and part), not the part itself. Every exchange classifies its answer once
+and part), not the part itself. The journal keeps the request of a write,
+encrypted, until its answer is known; one with a secret in its path, query,
+headers or body calls `carries_secret()` and is only digested. The
+credentials `authorize` applies are never part of a request. Every exchange classifies its answer once
 (connect failure `unreachable`, lost connection or `5xx` `interrupted`, of
 which `502`, `503`, `504` and the like count as silence of the service, `429`
 `throttled`, `401` `credential_refused`, other `4xx` `rejected`); a `Request` runs through `cx.call`, so

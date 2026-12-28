@@ -148,6 +148,9 @@ pub enum UpgradeFault {
     /// A step would write a secret down.
     #[error("`{0}` is a secret, and a step writes plain data")]
     Secret(ValuePath),
+    /// A step would choose a component. It can only move the choice that is there.
+    #[error("`{0}` takes a chosen component, and a step writes plain data")]
+    Component(ValuePath),
     /// A step takes something out of a group that the input of the action does
     /// not have, and leaves the group.
     #[error("the group `{0}` is left behind and the input does not have it; remove it")]
@@ -257,14 +260,15 @@ fn group_left_behind(
         .last()
 }
 
-/// What keeps a step from writing `value` at `place`: a field that is not there
-/// or that is a secret, also one inside the value.
+/// What keeps a step from writing `value` at `place`: a field that is not there,
+/// that is a secret or that takes a component, also one inside the value.
 fn unwritable(place: &ValuePath, value: &Value, input: &ValidSchema) -> Option<UpgradeFault> {
     // `check` refuses data that does not become a value.
     let value = AuthoredValue::from_data(value.clone()).ok()?;
     let (place, declared) = input.undeclared_in(place, &value)?;
     Some(match declared {
         Declared::Secret => UpgradeFault::Secret(place),
+        Declared::Use => UpgradeFault::Component(place),
         _ => UpgradeFault::NoField(place),
     })
 }
@@ -288,7 +292,7 @@ mod tests {
     use std::sync::OnceLock;
 
     use nebula_core::Dependencies;
-    use nebula_schema::{HasSchema, Property, Schema, field_key};
+    use nebula_schema::{HasSchema, Property, Schema, UseTarget, field_key};
     use rstest::rstest;
 
     use super::*;
@@ -312,6 +316,10 @@ mod tests {
                 .property(Property::select(field_key!("channels")).multiple())
                 .property(Property::file(field_key!("logo")))
                 .property(Property::secret(field_key!("token")))
+                .property(Property::use_of(
+                    field_key!("database"),
+                    UseTarget::component("postgres.database"),
+                ))
                 .property(Property::json(field_key!("extra")))
                 .property(
                     Property::mode(field_key!("auth"))
@@ -437,6 +445,7 @@ mod tests {
     )]
     #[case::a_group_that_opens(from_1().move_value("/priority/level", "/priority"))]
     #[case::a_plain_text_that_became_a_secret(from_1().move_value("/password", "/token"))]
+    #[case::a_component_that_moves(from_1().move_value("/db", "/database"))]
     #[case::a_group_in_a_row(from_1().move_value("/recipients/*/person/name", "/recipients/*/name")
         .remove("/recipients/*/person"))]
     #[case::a_group_in_a_group(from_1().move_value("/mail/head/subject", "/message/title").remove("/mail"))]
@@ -474,6 +483,9 @@ mod tests {
         from_1().replace_value("/format", [("markdown", "md")]), UpgradeFault::NoField(path("/format"))
     )]
     #[case::a_secret(from_1().set_missing("/token", "changeme"), UpgradeFault::Secret(path("/token")))]
+    #[case::a_component_that_nobody_chose(
+        from_1().set_missing("/database", "main"), UpgradeFault::Component(path("/database"))
+    )]
     #[case::a_group_left_behind(
         from_1().move_value("/mail/subject", "/message/title"), UpgradeFault::LeftBehind(path("/mail"))
     )]

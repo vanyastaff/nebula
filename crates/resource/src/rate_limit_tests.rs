@@ -854,7 +854,7 @@ async fn refusal_runs_are_exact_per_key() {
         report(&limits, refused, Some(("chat_id", value))).await;
     }
     {
-        let runs = limits.key_refusals.lock().unwrap();
+        let runs = limits.key_refusals.lock();
         assert_eq!(runs.len(), values.len());
         assert!(
             runs.values().all(|run| run.count == 1),
@@ -862,7 +862,7 @@ async fn refusal_runs_are_exact_per_key() {
         );
     }
     report(&limits, Verdict::Pass, Some(("chat_id", &values[0]))).await;
-    let runs = limits.key_refusals.lock().unwrap();
+    let runs = limits.key_refusals.lock();
     assert_eq!(
         runs.len(),
         values.len() - 1,
@@ -1544,22 +1544,22 @@ async fn a_refusal_on_one_quota_ends_the_other_quotas_run() {
     let chat = Some(("chat_id", "1"));
     report(&limits, Verdict::Throttled { retry_after: None }, chat).await;
     report(&limits, Verdict::Throttled { retry_after: None }, chat).await;
-    assert_eq!(limits.refusals.lock().unwrap().count, 2);
+    assert_eq!(limits.refusals.lock().count, 2);
 
     report(&limits, Verdict::KeyThrottled { retry_after: None }, chat).await;
     assert_eq!(
-        limits.refusals.lock().unwrap().count,
+        limits.refusals.lock().count,
         0,
         "a key-level refusal means the account quota admitted the call"
     );
-    assert_eq!(limits.key_refusals.lock().unwrap().len(), 1);
+    assert_eq!(limits.key_refusals.lock().len(), 1);
 
     report(&limits, Verdict::Throttled { retry_after: None }, chat).await;
     assert!(
-        limits.key_refusals.lock().unwrap().is_empty(),
+        limits.key_refusals.lock().is_empty(),
         "an account-level refusal means this key's quota admitted the call"
     );
-    assert_eq!(limits.refusals.lock().unwrap().count, 1);
+    assert_eq!(limits.refusals.lock().count, 1);
 }
 
 /// A limit store whose penalty writes never finish.
@@ -2184,7 +2184,7 @@ async fn refusals_of_one_moment_count_once() {
     // One of the same calls answered only now: refused, so it pauses again,
     // but still as part of that first refusal.
     limits.report(unsignalled, None, granted).await;
-    assert_eq!(limits.refusals.lock().unwrap().count, 1);
+    assert_eq!(limits.refusals.lock().count, 1);
     let wait = wait_for_slot(&limits).await;
     assert!(
         wait >= Duration::from_millis(500) && wait <= Duration::from_millis(1_010),
@@ -2193,7 +2193,7 @@ async fn refusals_of_one_moment_count_once() {
 
     // And one of them that passed says nothing about the time since.
     limits.report(Verdict::Pass, None, granted).await;
-    assert_eq!(limits.refusals.lock().unwrap().count, 1);
+    assert_eq!(limits.refusals.lock().count, 1);
     report(&limits, unsignalled, None).await;
     let wait = wait_for_slot(&limits).await;
     assert!(
@@ -2218,7 +2218,6 @@ async fn a_keys_refusals_of_one_moment_count_once() {
     let runs: Vec<u32> = limits
         .key_refusals
         .lock()
-        .unwrap()
         .values()
         .map(|run| run.count)
         .collect();

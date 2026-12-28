@@ -29,6 +29,8 @@ runtime-repair-red = ["dep:nebula-eventbus"]
 
 [dev-dependencies]
 tokio-util = { workspace = true }
+toml = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [package.metadata.nebula.ci]
 test-weight = 2

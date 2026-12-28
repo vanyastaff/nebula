@@ -13,6 +13,7 @@
 //! | [`credential`] | owner-bound credential persistence and its decorators (encryption, audit, cache) | always; SQL stores with the backend features |
 //! | [`auth`] | Plane-A accounts and initial enrollment outside the port (users, sessions, PATs, OAuth, MFA, identity secrets) | `sqlite` / `postgres` |
 //! | [`http_idempotency`] | the API's idempotent-replay response cache | `PgHttpIdempotencyStore`: `postgres` |
+//! | [`request_vault`] | seals the open requests an effect owner leaves in the operation ledger | always |
 //! | [`webhook_activation`] | the webhook activation spec persisted with a trigger | always |
 //!
 //! Private modules hold the backend-neutral decision cores every adapter
@@ -55,6 +56,7 @@ pub mod auth;
 /// Credential persistence (encryption, audit, refresh claims, pending state).
 pub mod credential;
 pub mod http_idempotency;
+pub mod request_vault;
 pub mod webhook_activation;
 
 // ── Backend-neutral decision cores (one rule, every backend) ───────────────

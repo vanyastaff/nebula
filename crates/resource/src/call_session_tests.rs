@@ -514,19 +514,19 @@ async fn a_nested_session_on_the_same_row_is_refused_permanently() {
     let row = facade::<StrictPooled>(&manager);
     let inner_row = row.clone();
     // A session's output is recorded as JSON; the inner error is not.
-    let seen = Arc::new(std::sync::Mutex::new(None));
+    let seen = Arc::new(parking_lot::Mutex::new(None));
     let inner_seen = Arc::clone(&seen);
 
     row.session(write(), move |_tx, _cx| {
         Box::pin(async move {
             let inner = add(&inner_row, write(), 1).await;
-            *inner_seen.lock().expect("cell") = Some(inner.expect_err("nested on the same row"));
+            *inner_seen.lock() = Some(inner.expect_err("nested on the same row"));
             Ok(())
         })
     })
     .await
     .expect("the outer session commits");
-    let inner = seen.lock().expect("cell").take().expect("the body ran");
+    let inner = seen.lock().take().expect("the body ran");
     assert_eq!(*inner.kind(), ErrorKind::Permanent);
     assert_eq!(inner.sent(), SentState::NotSent);
     assert!(!inner.is_retryable());

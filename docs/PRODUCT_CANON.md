@@ -414,6 +414,12 @@ primitive establishes remote-effect atomicity or universal single-effect safety.
    confirms the exact durable prepared binding and its recorded `OperationId`; a mismatch fails
    closed. Outcome acknowledgement uncertainty permits only ledger reads and an exact frozen-
    evidence recommit under the current fence. Neither path authorizes provider invocation.
+6. A slot may also describe its effect: operation, interface version and place (resource,
+   credential ids, configuration fingerprint). While the outcome is not known it may keep the
+   canonical request, sealed for that one slot; the write that records a known outcome erases it.
+   A request that carries a secret is never kept, sealed or not. A kept request is evidence for
+   whoever settles the effect. It grants no invocation authority, and no runtime path sends an
+   effect from it today.
 
 ADR-0120 accepts this operation protocol. The durable ledger, runtime injection, and recovery
 are implemented in `nebula-storage` and `nebula-engine`; fault contracts are covered by

@@ -90,7 +90,7 @@ macro_rules! impl_fake_handle {
             }
             fn pending_projection_hooks(
                 &self,
-            ) -> &std::sync::Mutex<
+            ) -> &parking_lot::Mutex<
                 std::collections::HashMap<String, crate::registry::ProjectionHookState>,
             > {
                 unreachable!("this fixture does not install projections")

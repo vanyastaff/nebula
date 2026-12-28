@@ -12,6 +12,7 @@ documentation.workspace = true
 readme = "README.md"
 
 [dependencies]
+parking_lot = { workspace = true }
 nebula-action = { path = "../action" }
 nebula-core = { path = "../core" }
 nebula-credential = { path = "../credential" }

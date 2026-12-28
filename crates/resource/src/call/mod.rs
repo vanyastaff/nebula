@@ -477,6 +477,19 @@ pub trait Operation<R: Provider + PinSlots>: Serialize + DeserializeOwned + Send
         None
     }
 
+    /// Whether this value carries a secret in a field that does not redact
+    /// itself: `false` by default.
+    ///
+    /// The owner of a write keeps its request, encrypted, until the outcome
+    /// is known, so that an effect left without an answer can be settled from
+    /// what was asked. A request that answers `true` is never stored, only
+    /// digested. A field of a secret type (`SecretString` and its kind)
+    /// needs no answer here: it serializes redacted and the request is
+    /// recognized by that.
+    fn holds_secret(&self) -> bool {
+        false
+    }
+
     /// How many attempts one unit may be granted; one by default.
     fn max_attempts(&self) -> NonZeroU32 {
         NonZeroU32::MIN

@@ -22,8 +22,9 @@
 //! (per-resource revoke deferral). See `Resident` / `ManagedResource::
 //! dispatch_slot_hook`.
 
+use parking_lot::Mutex;
 use std::sync::{
-    Arc, Mutex, PoisonError,
+    Arc,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -131,15 +132,11 @@ impl<S> SlotCell<S> {
     /// under any number of concurrent writers: a second writer cannot bump
     /// (let alone publish) until the first has both bumped *and* published,
     /// so a lower generation can never reach the swap after a higher one.
-    /// The lock is poison-tolerant — the critical section is a counter
-    /// bump plus an `ArcSwapOption` swap and cannot panic, so a poisoned
-    /// guard (from an unrelated panic elsewhere) is recovered rather than
-    /// cascading.
+    /// The lock is a `parking_lot::Mutex`, which does not poison: the
+    /// critical section is a counter bump plus an `ArcSwapOption` swap and
+    /// cannot leave the state half-written.
     fn with_write<R>(&self, mutate: impl FnOnce(u64) -> R) -> R {
-        let mut guard = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.write_lock.lock();
         let generation = self.bump_generation();
         *guard = None;
         mutate(generation)
@@ -219,10 +216,7 @@ impl<S> SlotCell<S> {
     /// Atomically snapshots the slot generation and optional projection metadata.
     /// Empty and unqualified slots still carry a generation that fences later writes.
     pub fn projection_snapshot(&self) -> (u64, Option<nebula_credential::CredentialGuardMetadata>) {
-        let metadata = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let metadata = self.write_lock.lock();
         (self.generation(), metadata.clone())
     }
 
@@ -238,10 +232,7 @@ impl<S> SlotCell<S> {
         expected_generation: u64,
         fence: &mut dyn FnMut(),
     ) -> Result<(), SlotInstallError> {
-        let _identity = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _identity = self.write_lock.lock();
         if self.generation() != expected_generation {
             return Err(SlotInstallError::ProjectionChanged);
         }
@@ -251,10 +242,7 @@ impl<S> SlotCell<S> {
 
     /// Routing and ordering metadata for a live projected slot; contains no material.
     pub fn projection_metadata(&self) -> Option<nebula_credential::CredentialGuardMetadata> {
-        let metadata = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let metadata = self.write_lock.lock();
         self.inner.load().as_ref()?;
         metadata.clone()
     }
@@ -269,10 +257,7 @@ impl<S> SlotCell<S> {
         if material_epoch == 0 || material_epoch == REVOKED_AUTHORITY {
             return Err(SlotInstallError::InvalidMaterialEpoch);
         }
-        let mut identity = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut identity = self.write_lock.lock();
         if expected_generation.is_some_and(|expected| expected != self.generation()) {
             return Err(SlotInstallError::ProjectionChanged);
         }
@@ -398,10 +383,7 @@ impl<S> SlotCell<S> {
     /// Once applied, no later or delayed refresh can repopulate the slot.
     /// Repeating revoke is an idempotent terminal no-op.
     pub fn revoke(&self) -> SlotUpdate {
-        let mut metadata = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut metadata = self.write_lock.lock();
         let current = self.material_epoch.load(Ordering::Relaxed);
         if current == REVOKED_AUTHORITY {
             return SlotUpdate::AlreadyRevoked;

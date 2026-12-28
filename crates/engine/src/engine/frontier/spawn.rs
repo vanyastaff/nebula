@@ -381,6 +381,10 @@ impl WorkflowEngine {
                     .stores
                     .as_ref()
                     .map(|stores| Arc::clone(&stores.operation_ledger)),
+                request_vault: self
+                    .stores
+                    .as_ref()
+                    .map(|stores| Arc::clone(&stores.request_vault)),
                 checkpoints: self
                     .stores
                     .as_ref()

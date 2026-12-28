@@ -324,6 +324,9 @@ impl SignalStores {
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &self.execution,
             )),
+            request_vault: Arc::new(
+                nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+            ),
         }
     }
 
@@ -1540,6 +1543,7 @@ async fn dispatch_resume_defers_when_satisfy_commit_is_fenced_out_and_execution_
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
             &harness.stores.execution,
         )),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
 
     let engine2 = Arc::new(
@@ -1850,6 +1854,7 @@ async fn satisfy_signal_waits_skips_when_execution_cancelled_under_lease() {
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
             &harness.stores.execution,
         )),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
 
     let engine2 = Arc::new(
@@ -2293,6 +2298,7 @@ async fn armed_signal_wait_is_completed_by_reclaim_drive_not_lost() {
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
             &stores.execution,
         )),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
     let engine = Arc::new(
         stores
@@ -2624,6 +2630,7 @@ async fn signal_park_persists_paused_atomically_no_running_waiting_window() {
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
             &stores.execution,
         )),
+        request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
     let engine = Arc::new(
         stores

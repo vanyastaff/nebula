@@ -315,10 +315,7 @@ impl Manager {
         manager_identity: usize,
         epoch: u64,
     ) {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         if !index.release_authoritative_reconciliation(manager_identity, epoch) {
             return;
         }
@@ -345,10 +342,7 @@ impl Manager {
         scope: nebula_credential::TenantScope,
         credential_key: nebula_core::CredentialKey,
     ) -> bool {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         // Rows of the same credential that already serve are left alone: a new
         // registration says nothing about the material they hold. The staged
         // row itself is published fenced until its credential is reread.
@@ -363,10 +357,7 @@ impl Manager {
         scope: nebula_credential::TenantScope,
         credential_key: nebula_core::CredentialKey,
     ) -> u64 {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.demote_published_credential_bindings(index, &credential_id);
         index.remember_material_context(credential_id, scope, credential_key)
     }
@@ -397,10 +388,7 @@ impl Manager {
         index: &crate::ResourceFanoutIndex,
         credential_id: nebula_credential::CredentialId,
     ) -> Option<(Vec<(crate::Bind, TaintedSlot)>, usize)> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         // Saturation rejects every future publication, but it does not prove
         // this particular revoke was already applied to rows that are live
         // now. Only an exactly retained credential id can deduplicate the
@@ -456,10 +444,7 @@ impl Manager {
         credential_id: &nebula_credential::CredentialId,
         binding: &crate::Bind,
     ) -> Result<Arc<dyn crate::registry::ManagedHandle>, Error> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.shutdown_guard()?;
         if !index.contains_published_binding(credential_id, binding) {
             return Err(Error::not_found(&binding.resource_key));
@@ -480,10 +465,7 @@ impl Manager {
         credential_id: &nebula_credential::CredentialId,
         binding: &crate::Bind,
     ) -> Result<TaintedSlot, Error> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.shutdown_guard()?;
         if !index.contains_published_binding(credential_id, binding) {
             return Err(Error::not_found(&binding.resource_key));
@@ -509,10 +491,7 @@ impl Manager {
     ) -> Result<SlotDispatchOutcome, Error> {
         let started = Instant::now();
         let accepted = {
-            let _admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _admission = self.admission.lock();
             self.shutdown_guard()?;
             if !index.contains_published_binding(credential_id, binding) {
                 return Err(Error::not_found(&binding.resource_key));
@@ -544,10 +523,7 @@ impl Manager {
         credential_id: &nebula_credential::CredentialId,
         binding: &crate::Bind,
     ) {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.promote_unfenced_binding(index, credential_id, binding);
     }
 
@@ -566,10 +542,7 @@ impl Manager {
     ) {
         // Publication of a successor takes the same lock, so the registration
         // checked here is the one marked settled.
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         if !self
             .registry
             .contains_managed(&binding.resource_key, managed)
@@ -830,16 +803,10 @@ impl Manager {
         let accepted = {
             // Same gate as registration, retirement and terminal revoke. No await
             // may separate validation, installation and synchronous queue admission.
-            let _admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _admission = self.admission.lock();
             admission_check()?;
             self.validate_refresh_admission(key, slot, &managed)?;
-            let mut pending = managed
-                .pending_projection_hooks()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut pending = managed.pending_projection_hooks().lock();
             let epoch = guard.metadata().material_epoch();
             // Where resolving proved the credential usable, captured before
             // the guard moves into the slot.
@@ -973,10 +940,7 @@ impl Manager {
             // up or replaced at its next checkout, so nothing is left for a
             // later dispatch of the same material to do.
             let terminal_observer: SlotHookTerminalObserver = Box::new(move |_observation| {
-                let mut pending = settlement_managed
-                    .pending_projection_hooks()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut pending = settlement_managed.pending_projection_hooks().lock();
                 if pending.get(&settlement_slot).copied()
                     == Some(crate::registry::ProjectionHookState::Admitted { epoch, generation })
                 {
@@ -1000,10 +964,7 @@ impl Manager {
                     ));
                 })
             {
-                let mut pending = managed
-                    .pending_projection_hooks()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut pending = managed.pending_projection_hooks().lock();
                 if pending.get(slot).copied()
                     == Some(crate::registry::ProjectionHookState::Admitted { epoch, generation })
                 {
@@ -1016,10 +977,7 @@ impl Manager {
                 .with_resource_key(key.clone()));
             }
             let Some(accepted) = accepted else {
-                let mut pending = managed
-                    .pending_projection_hooks()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut pending = managed.pending_projection_hooks().lock();
                 if pending.get(slot).copied()
                     == Some(crate::registry::ProjectionHookState::Admitted { epoch, generation })
                 {
@@ -1034,10 +992,7 @@ impl Manager {
             let accepted = match accepted {
                 Ok(accepted) => accepted,
                 Err(error) => {
-                    let mut pending = managed
-                        .pending_projection_hooks()
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut pending = managed.pending_projection_hooks().lock();
                     if pending.get(slot).copied()
                         == Some(crate::registry::ProjectionHookState::Admitted {
                             epoch,
@@ -1079,10 +1034,7 @@ impl Manager {
         slot_identity: &crate::dedup::SlotIdentity,
     ) -> Result<EpochRevokeOutcome, Error> {
         let tainted = {
-            let _admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _admission = self.admission.lock();
             self.shutdown_guard()?;
             let managed =
                 self.lookup_any_for_slot_identity_structural(key, &scope, slot_identity)?;
@@ -1401,10 +1353,7 @@ impl Manager {
     ) -> Result<SlotDispatchOutcome, Error> {
         let started = Instant::now();
         let accepted = {
-            let _admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _admission = self.admission.lock();
             self.validate_refresh_admission(key, slot, &managed)?;
             self.admit_refresh_resolved(key, slot, managed, hook_timeout, None)?
         };
@@ -1679,10 +1628,7 @@ impl Manager {
         slot: &str,
         managed: Arc<dyn crate::registry::ManagedHandle>,
     ) -> Result<TaintedSlot, Error> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.shutdown_guard()?;
         if !self.registry.contains_managed(key, &managed) {
             return Err(Error::not_found(key));
@@ -1703,10 +1649,7 @@ impl Manager {
         slot: &str,
         managed: Arc<dyn crate::registry::ManagedHandle>,
     ) -> Result<TaintedSlot, Error> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.shutdown_guard()?;
         if !self.registry.contains_managed(key, &managed) {
             return Err(Error::not_found(key));
@@ -1734,11 +1677,7 @@ impl Manager {
                 .with_resource_key(key.clone()));
             },
         }
-        managed
-            .pending_projection_hooks()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(slot);
+        managed.pending_projection_hooks().lock().remove(slot);
         self.taint_under_admission(key, slot, managed)
     }
 
@@ -1897,10 +1836,7 @@ impl Manager {
         // immediately before queue submission so a stale handle cannot race
         // its replacement/removal teardown.
         let accepted = {
-            let _admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _admission = self.admission.lock();
             if !self.registry.contains_managed(&key, &managed)
                 || !managed.is_tainted()
                 || !managed.accepts_credential_slot_name(&slot)
@@ -2005,10 +1941,7 @@ impl Manager {
         F: FnOnce(),
     {
         let tainted = {
-            let _admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _admission = self.admission.lock();
             if !self.registry.contains_managed(key, &managed)
                 || !managed.is_tainted()
                 || !managed.accepts_credential_slot_name(slot)

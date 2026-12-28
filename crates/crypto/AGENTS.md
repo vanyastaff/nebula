@@ -2,7 +2,7 @@
 > Local guide for `crates/crypto/`. Read [root AGENTS.md](../../AGENTS.md) first;
 > this guide adds crate-specific rules. Design and status: [README.md](README.md).
 
-**Purpose:** Leaf crypto primitives — AES-256-GCM authenticated encryption (mandatory AAD) + Argon2id key derivation, with the `EncryptedData` envelope and `CryptoError` taxonomy.
+**Purpose:** Leaf crypto primitives — AES-256-GCM authenticated encryption (mandatory AAD), Argon2id key derivation and HKDF-SHA256 subkeys, with the `EncryptedData` envelope and `CryptoError` taxonomy.
 **Layer:** Cross-cutting — depends only on `nebula-error` + the RustCrypto stack (root AGENTS.md -> Layered Dependency Map); importable from any layer.
 
 ## Key files

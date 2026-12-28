@@ -84,8 +84,9 @@ fn emit_to_hooks_bounded(hooks: &HookList, event: &dyn ObservabilityEvent, timeo
 /// Initialize a hook, catching panics.
 ///
 /// Returns `true` if initialization succeeded, `false` if the hook panicked.
-/// Marked cold: hook registration is not in hot path.
+/// Marked cold and optimized for size: hook registration is not in hot path.
 #[cold]
+#[optimize(size)]
 fn try_initialize_hook(hook: &dyn ObservabilityHook) -> bool {
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         hook.initialize();
@@ -104,8 +105,9 @@ fn try_initialize_hook(hook: &dyn ObservabilityHook) -> bool {
 }
 
 /// Shutdown all hooks in a list, catching panics.
-/// Marked cold: shutdown is not in hot path.
+/// Marked cold and optimized for size: shutdown is not in hot path.
 #[cold]
+#[optimize(size)]
 fn shutdown_hooks_list(hooks: &HookList, policy: HookPolicy) {
     let timeout_ms = match policy {
         HookPolicy::Inline => None,

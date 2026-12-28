@@ -58,7 +58,9 @@ fn http_request_schema() -> nebula_schema::ValidSchema {
                 .variant(
                     "bearer",
                     "Bearer",
-                    Property::secret(field_key!("token")).required().min_length(8),
+                    Property::secret(field_key!("token"))
+                        .required()
+                        .min_length(8),
                 )
                 .default_variant("none"),
         )

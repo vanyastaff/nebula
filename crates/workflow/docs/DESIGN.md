@@ -49,7 +49,7 @@ storage, engine, validation) парсил бы и переинтерпретир
 | `NodeDefinition` (id: `NodeKey`, action_key: `ActionKey`, interface_version: `Option<semver::Version>`, parameters, retry_policy, timeout, enabled, rate_limit) | `node.rs:13` |
 | `NodeDefinition.slot_bindings: HashMap<String, SlotBinding>` | `node.rs:55` |
 | `SlotBinding` (`ResourceId(String)` \| `CredentialId(String)`) + helpers `with_*_binding` / `*_binding` | `node.rs:219 / :119 / :131 / :147 / :159` |
-| `NodeParameters` (`data` + `sources`), `ValueSource` (`Expression` \| `Template` \| `Reference`) — НЕ резолвится здесь | `parameters.rs` |
+| `NodeParameters` (`data` + `sources`), `ValueSource` (`Expression` \| `Template` \| `Reference` \| `Use`) — НЕ резолвится здесь | `parameters.rs` |
 | `WorkflowDefinition::from_document`, `upgrade_document`, `check_document_parameters` — перевод формата 2 в 3 и проверка черновика | `document.rs` |
 | `RateLimit` | `node.rs:71` |
 | `Connection` (from_node, to_node, from_port, to_port — «чистый провод»); `effective_from_port()` → `"out"` | `connection.rs:45 / :98` |

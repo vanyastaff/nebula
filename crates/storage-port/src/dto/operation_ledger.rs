@@ -21,7 +21,7 @@
 //! from the destination's capability and the operation's current state, which
 //! is why both are persisted alongside it.
 
-use core::fmt;
+use core::{fmt, str::FromStr};
 
 use nebula_core::OperationId;
 
@@ -133,16 +133,24 @@ impl From<DestinationCapability> for &'static str {
     }
 }
 
-impl TryFrom<&str> for DestinationCapability {
-    type Error = DestinationCapabilityParseError;
+impl FromStr for DestinationCapability {
+    type Err = DestinationCapabilityParseError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "stable_key" => Ok(Self::StableKey),
             "reconcilable" => Ok(Self::Reconcilable),
             "opaque" => Ok(Self::Opaque),
             _ => Err(DestinationCapabilityParseError),
         }
+    }
+}
+
+impl TryFrom<&str> for DestinationCapability {
+    type Error = DestinationCapabilityParseError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 
@@ -376,6 +384,17 @@ pub struct EffectSlotBinding<'a> {
     /// observation where an effect was recorded, or the reverse, is
     /// [`OperationLedgerError::OperationMismatch`] with no durable change.
     pub observation: bool,
+    /// What the effect does and where, with its request when the owner may
+    /// keep it; `None` when the owner describes nothing.
+    ///
+    /// Persisted with the first preparation only, read back with
+    /// [`OperationLedger::read_effect`](crate::store::OperationLedger::read_effect).
+    /// Never part of the natural key or of the prepare identity — the
+    /// fingerprint and the contract already are — so re-preparing with
+    /// another description, or with none, replays the recorded slot
+    /// unchanged. The sealed request is erased by the write that records a
+    /// known answer.
+    pub effect: Option<&'a super::DescribedEffect>,
 }
 
 impl EffectSlotBinding<'_> {

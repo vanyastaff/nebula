@@ -45,7 +45,7 @@ pub struct Resident<R: Provider> {
     config: Config,
     /// Every master this topology built that may still be alive: the current
     /// one and displaced ones guards still hold.
-    generations: std::sync::Mutex<Vec<std::sync::Weak<R::Instance>>>,
+    generations: parking_lot::Mutex<Vec<std::sync::Weak<R::Instance>>>,
     /// Creates that failed so far; see [`FailedCreate`]. Outside the lock so
     /// an acquire can note the count before it starts to wait.
     failed_creates: AtomicU64,
@@ -119,7 +119,7 @@ impl<R: Provider> Resident<R> {
                 last_failure: None,
             }),
             config,
-            generations: std::sync::Mutex::new(Vec::new()),
+            generations: parking_lot::Mutex::new(Vec::new()),
             failed_creates: AtomicU64::new(0),
             _resource: PhantomData,
         }
@@ -137,10 +137,7 @@ impl<R: Provider> Resident<R> {
     /// live master keeps serving) or refused with `Backpressure` (a dead one)
     /// until leases release displaced masters.
     pub fn live_generations(&self) -> usize {
-        let mut generations = self
-            .generations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut generations = self.generations.lock();
         generations.retain(|generation| generation.strong_count() > 0);
         generations.len()
     }
@@ -362,10 +359,7 @@ where
         // No await after creation: the store absorbs all retained ownership,
         // including publication rejected by a concurrent terminal fence.
         let entry = Arc::new(instance);
-        self.generations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(Arc::downgrade(&entry));
+        self.generations.lock().push(Arc::downgrade(&entry));
         if let Some(id) = state.master {
             if retained.replace(id, Arc::clone(&entry)) != crate::ReplaceStatus::Replaced {
                 return Err(Error::cancelled().with_resource_key(crate::key_of::<R>()));

@@ -256,6 +256,8 @@ impl Target<'_> {
             (Self::Field(Property::Select(select)), comparison) => {
                 select_may_hold(select, literal, comparison)
             },
+            // A rule can ask whether a component is chosen, not which one.
+            (Self::Field(Property::Use(_)), _) => false,
             // An optional field may hold null.
             (Self::Field(_), Comparison::Whole) if literal.is_null() => true,
             (Self::Field(field), Comparison::Whole) => match field {

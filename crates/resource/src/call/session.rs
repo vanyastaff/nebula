@@ -524,6 +524,8 @@ where
             effect: self.spec.effect,
             key_window: self.spec.key_window,
             record_output: true,
+            // A session's request is never stored: see `NotKept::Session`.
+            holds_secret: false,
         }
     }
 

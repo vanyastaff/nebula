@@ -1,11 +1,7 @@
 //! Bounded, manager-owned orchestration for resource-row retirement.
 
-use std::{
-    collections::VecDeque,
-    future::Future,
-    pin::Pin,
-    sync::{Arc, Mutex},
-};
+use parking_lot::Mutex;
+use std::{collections::VecDeque, future::Future, pin::Pin, sync::Arc};
 
 use futures::{StreamExt as _, stream::FuturesUnordered};
 use nebula_core::ResourceKey;
@@ -90,7 +86,6 @@ impl RetirementSupervisor {
     pub(super) fn take_handle(&self) -> Option<RetirementSupervisorHandle> {
         self.handle
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
             .map(|handle| RetirementSupervisorHandle {
                 handle: Some(handle),
@@ -105,11 +100,7 @@ pub(super) enum PublishBatchError {
 
 impl Drop for RetirementSupervisor {
     fn drop(&mut self) {
-        if let Some(handle) = self
-            .handle
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
+        if let Some(handle) = self.handle.get_mut() {
             handle.abort();
         }
     }

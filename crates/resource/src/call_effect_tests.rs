@@ -9,11 +9,12 @@
 //! canonical request, key part, recovery, recorded output) are covered
 //! here too.
 
+use parking_lot::Mutex;
 use std::{
     collections::{BTreeMap, HashMap},
     num::{NonZeroU32, NonZeroUsize},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -32,7 +33,8 @@ use super::super::{
     declaration::local_idempotency_key,
     journal::{
         CallGrant, CallOutcome, Crossing, EffectJournal, ErrorKindCode, InFlight, JournalIntent,
-        JournalRefusal, JournalSlot, RecordedOutcome, Recovery, SlotPhase, UnitKind, UnsentFailure,
+        JournalRefusal, JournalSlot, MAX_KEPT_REQUEST_LEN, NotKept, RecordedOutcome, Recovery,
+        SlotPhase, UnitKind, UnsentFailure,
     },
     managed::submit_unit,
     work::Plain,
@@ -98,6 +100,8 @@ struct SeenIntent {
     recovery: Recovery,
     record_output: bool,
     canonical_request: Vec<u8>,
+    /// What the intent lets its owner keep.
+    keepable: Result<Vec<u8>, NotKept>,
     key_part: Option<String>,
     max_invocations: u32,
     binding: SlotIdentity,
@@ -151,8 +155,8 @@ impl FakeOwner {
         Arc::new(Self::default())
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> parking_lot::MutexGuard<'_, FakeState> {
+        self.state.lock()
     }
 
     fn log(&self) -> Vec<Step> {
@@ -306,6 +310,7 @@ impl EffectJournal for FakeOwner {
             recovery: intent.recovery,
             record_output: intent.record_output,
             canonical_request: intent.canonical_request.to_vec(),
+            keepable: intent.keepable_request().map(<[_]>::to_vec),
             key_part: intent.key_part.map(str::to_owned),
             max_invocations: intent.max_invocations.get(),
             binding: intent.binding.clone(),
@@ -529,18 +534,12 @@ impl Calls {
     }
 
     fn keys(&self) -> Vec<Option<String>> {
-        self.keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.keys.lock().clone()
     }
 
     fn call(&self, key: Option<&IdempotencyKey>) {
         self.made.fetch_add(1, Ordering::SeqCst);
-        self.keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(key.map(ToString::to_string));
+        self.keys.lock().push(key.map(ToString::to_string));
     }
 }
 
@@ -1116,6 +1115,107 @@ async fn the_intent_carries_the_derived_declaration() {
     );
 }
 
+/// A `Write` whose note is of any type, and which may say that it holds a
+/// secret.
+#[derive(Serialize, Deserialize)]
+struct Tell<N> {
+    note: N,
+    #[serde(skip)]
+    secret: bool,
+}
+
+impl<N> Tell<N> {
+    fn of(note: N) -> Self {
+        Self {
+            note,
+            secret: false,
+        }
+    }
+}
+
+impl<R, N> Operation<R> for Tell<N>
+where
+    R: Provider + PinSlots,
+    N: Serialize + serde::de::DeserializeOwned + Send + 'static,
+{
+    type Output = ();
+    const KEY: &'static str = "billing.tell";
+
+    fn holds_secret(&self) -> bool {
+        self.secret
+    }
+
+    async fn run(self, cx: &mut OperationCx<'_, R>) -> Result<(), OperationError> {
+        cx.call(Cost::FREE, async |_, _| Ok(())).await
+    }
+}
+
+/// An owner keeps the request of a write, byte for byte as it is digested,
+/// and never one that carries a secret, cannot be repeated from its bytes, or
+/// is too long.
+#[tokio::test(start_paused = true)]
+async fn only_a_write_without_a_secret_may_be_kept() {
+    let fixture = Fixture::new(None);
+    let calls = Arc::new(Calls::default());
+    let row = fixture.owned();
+
+    // Kept.
+    row.submit(Pay::<true>::new(&calls, vec![Reply::Ok(1)]))
+        .await
+        .expect("idempotent");
+    row.submit(Tell::of("about [REDACTED] and \"<redacted>\"".to_owned()))
+        .await
+        .expect("a text that only mentions a redaction");
+    // {"note":"…"} is eleven bytes around the note.
+    row.submit(Tell::of("x".repeat(MAX_KEPT_REQUEST_LEN - 11)))
+        .await
+        .expect("the longest");
+    // Not kept.
+    row.submit(Tell::of("x".repeat(MAX_KEPT_REQUEST_LEN - 10)))
+        .await
+        .expect("too long");
+    row.submit(Tell {
+        note: "hunter2".to_owned(),
+        secret: true,
+    })
+    .await
+    .expect("declared");
+    row.submit(Tell::of(nebula_credential::SecretString::new("hunter2")))
+        .await
+        .expect("a credential secret");
+    let nested = vec![Some(nebula_schema::SecretString::new("hunter2".to_owned()))];
+    row.submit(Tell::of(nested))
+        .await
+        .expect("a form secret, nested");
+    row.submit(Ask::answering(&calls, "go on"))
+        .await
+        .expect("a recorded read");
+    session(&row, "committed", Body::Ok(1), &calls)
+        .await
+        .expect("a session");
+
+    let intents = fixture.owner.intents();
+    assert_eq!(intents.len(), 9);
+    for kept in &intents[..3] {
+        assert_eq!(kept.keepable.as_ref(), Ok(&kept.canonical_request));
+    }
+    let refusals: Vec<NotKept> = intents[3..]
+        .iter()
+        .map(|intent| *intent.keepable.as_ref().expect_err("not kept"))
+        .collect();
+    assert_eq!(
+        refusals,
+        [
+            NotKept::TooLong,
+            NotKept::Secret,
+            NotKept::Secret,
+            NotKept::Secret,
+            NotKept::Read,
+            NotKept::Session,
+        ]
+    );
+}
+
 /// The two databases of a node that copies are of one kind. Their effects take
 /// positions of one sequence, and each says which of them it is for, so a replay
 /// never gives the answer of the one to the other.
@@ -1166,7 +1266,7 @@ struct OrdinalOnly(Mutex<u32>);
 #[async_trait::async_trait]
 impl EffectJournal for OrdinalOnly {
     fn next_ordinal(&self) -> u32 {
-        let mut next = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = self.0.lock();
         let ordinal = *next;
         *next += 1;
         ordinal
@@ -1453,12 +1553,12 @@ async fn a_grant_that_expires_during_registration_sends_nothing() {
     let holder_slot = Arc::clone(&holder);
     fixture.owner.on_next_grant(move || {
         let thread = std::thread::spawn(move || {
-            let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _guard = lock.lock();
             held.send(()).expect("signal");
             std::thread::sleep(Duration::from_millis(300));
         });
         holding.recv().expect("the lock is held");
-        *holder_slot.lock().expect("holder") = Some(thread);
+        *holder_slot.lock() = Some(thread);
     });
 
     let refused = row
@@ -1479,7 +1579,7 @@ async fn a_grant_that_expires_during_registration_sends_nothing() {
             Step::Explain(Crossing::NotCrossed)
         ]
     );
-    let thread = holder.lock().expect("holder").take();
+    let thread = holder.lock().take();
     thread.expect("the holder ran").join().expect("joined");
 }
 

@@ -423,7 +423,7 @@ impl Manager {
         Ok(managed)
     }
 
-    fn lock_admission(&self) -> std::sync::MutexGuard<'_, ()> {
+    fn lock_admission(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.link.lock()
     }
 

@@ -1284,6 +1284,15 @@ mod tests {
     /// diagnostic and live as long as their worker's heartbeat, so no admitted
     /// state changes. A build that predates 0018 refuses the schema as with
     /// every new head.
+    ///
+    /// 0019 adds the nullable `effect_operation`, `effect_version`,
+    /// `effect_place` and `open_request` to `operation_ledger`. Every admitted
+    /// prefix reaches 0018 first; the new checks hold for `NULL`, which is what
+    /// an existing slot reads as: its owner described nothing and its request
+    /// was never kept. No outcome, protocol record or authority changes, so an
+    /// effect in flight across the upgrade recovers as before. A build that
+    /// predates 0019 refuses the schema, so none can close a slot without
+    /// erasing its request.
     #[test]
     fn new_catalog_head_requires_explicit_admission_policy_review() {
         use crate::migration_catalog::REVIEWED_HEAD;

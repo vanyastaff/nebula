@@ -1,5 +1,6 @@
+use parking_lot::Mutex;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
@@ -73,10 +74,7 @@ impl RetainedTopology {
     }
 
     fn set_retained_id(&self, id: RetainedId) {
-        *self
-            .retained_id
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id);
+        *self.retained_id.lock() = Some(id);
     }
 }
 
@@ -172,7 +170,6 @@ impl Topology<RetainedResource> for RetainedTopology {
         let retained_id = self
             .retained_id
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .ok_or_else(|| Error::permanent("test retained id was not installed"))
             .map_err(crate::topology::HookFault::Failed)?;
         let lease = retained

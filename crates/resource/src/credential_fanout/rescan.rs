@@ -6,9 +6,10 @@
 //! Without a request that would be the periodic scan, tens of seconds later,
 //! and every unit until then would be refused.
 
+use parking_lot::Mutex;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Arc, Weak},
     time::Duration,
 };
 
@@ -45,7 +46,7 @@ impl RescanRequests {
     /// asked for within the interval.
     pub(super) fn request(&self, credential_id: CredentialId) -> bool {
         let now = Instant::now();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         if state
             .asked
             .get(&credential_id)
@@ -73,13 +74,7 @@ impl RescanRequests {
     /// Cancel-safe: a dropped wait took nothing.
     pub(super) async fn take(&self) -> Vec<CredentialId> {
         loop {
-            let due = std::mem::take(
-                &mut self
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .due,
-            );
+            let due = std::mem::take(&mut self.state.lock().due);
             if !due.is_empty() {
                 return due;
             }
@@ -96,7 +91,7 @@ pub(crate) struct AttachedIndexes(Mutex<Vec<Weak<ResourceFanoutIndex>>>);
 impl AttachedIndexes {
     /// Attaches `index` once.
     pub(crate) fn attach(&self, index: &Arc<ResourceFanoutIndex>) {
-        let mut attached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut attached = self.0.lock();
         attached.retain(|index| index.strong_count() != 0);
         if !attached
             .iter()
@@ -108,7 +103,7 @@ impl AttachedIndexes {
 
     /// Every index still alive.
     pub(crate) fn live(&self) -> Vec<Arc<ResourceFanoutIndex>> {
-        let mut attached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut attached = self.0.lock();
         attached.retain(|index| index.strong_count() != 0);
         attached.iter().filter_map(Weak::upgrade).collect()
     }

@@ -552,8 +552,9 @@ Default providers must be deterministic, bounded, pure and free of I/O, clocks,
 randomness or mutable process state. Rust macros cannot prove this: review and
 determinism fixtures enforce the author contract. A provider panic is a fatal
 author-contract violation, not a recoverable default/admission error. Release
-uses panic=abort; catch_unwind cannot recover it. Even under unwinding a panic
-hook may print its payload before a catch. Do not promise hook redaction or
+builds unwind, but schema code must not rely on catch_unwind to recover it. The
+first-party binaries' hook withholds the payload, yet an embedder's hook may
+print it before a catch. Do not promise hook redaction or
 install process-global hooks from schema code. Trusted default providers must
 not panic or include secrets in panic payloads. Ordinary encoding/validation
 errors still use the owned payload-free admission boundary.
@@ -967,14 +968,14 @@ not publisher trust; tenant availability and trust remain host-owned projections
 
 ## Versioning and Breaking Migration
 
-Current definitions identify schema policy v2 and wire version 3; plugin plans
+Current definitions identify schema policy v2 and wire version 4; plugin plans
 carry them in envelope v3 under compiler epoch 5. The presence-only, nullable,
 default-materializing and directional contracts proposed here require newer
 policy, definition-wire and owning catalog-envelope versions.
 The policy identifies admission semantics, independently of encoded shape.
 Policy version alone must change even when definition bytes would be identical.
 Adding nullable/condition/default/projection fields to durable definitions also
-requires a SCHEMA_WIRE_VERSION bump beyond current v3.
+requires a SCHEMA_WIRE_VERSION bump beyond current v4.
 That schema crate constant is not the plugin's schema-envelope discriminator:
 plugin envelope v2 already identifies scalar roots and cannot be repurposed.
 Do not label new definition fields as policy-only metadata to avoid that bump.

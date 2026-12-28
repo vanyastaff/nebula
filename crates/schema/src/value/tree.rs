@@ -7,7 +7,7 @@ use nebula_expression::CompiledProgram;
 use nebula_validator::foundation::FieldPath as ValuePath;
 use serde_json::Value;
 
-use crate::{Expression, SecretValue, ValidationError};
+use crate::{ComponentRef, Expression, SecretValue, ValidationError};
 
 use super::{MAX_VALUE_DEPTH, MAX_VALUE_NODES, budget::ValueBudget};
 
@@ -58,6 +58,9 @@ pub enum ValueTree<E> {
     Expression(E),
     /// Secret material, redacted by diagnostic and ordinary JSON views.
     Secret(SecretValue),
+    /// The saved component chosen for this place. Data and expressions never
+    /// become one; whoever holds the choice puts it here.
+    Use(ComponentRef),
 }
 
 /// Authoring input containing lazy expression sources.
@@ -313,6 +316,9 @@ impl<E> ValueTree<E> {
                 budget.charge_expression(path, expression_source(expression))?;
             },
             Self::Secret(secret) => budget.charge_data_text(secret.len_bytes(), path)?,
+            Self::Use(chosen) => {
+                budget.charge_data_text(chosen.id().len() + chosen.of().len(), path)?;
+            },
         }
         Ok(())
     }
@@ -334,6 +340,8 @@ impl<E> ValueTree<E> {
             ),
             Self::Expression(value) => expression(value),
             Self::Secret(_) => Value::String("<redacted>".into()),
+            // The place is empty in the data; the choice is no part of it.
+            Self::Use(_) => Value::Null,
         }
     }
 }

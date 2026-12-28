@@ -36,11 +36,12 @@
 //! [`Manager`](crate::Manager) keeps cleanup open while its guards drain,
 //! then closes the queue and awaits workers within a cooperative budget.
 
+use parking_lot::Mutex;
 use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -155,10 +156,7 @@ impl Admission {
     }
 
     fn acquire(self: &Arc<Self>, descendant: bool) -> Option<JobPermit> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock();
         match state.phase {
             QueuePhase::Open => {},
             QueuePhase::Sealed if descendant => {},
@@ -169,10 +167,7 @@ impl Admission {
     }
 
     fn seal(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock();
         if state.phase == QueuePhase::Open {
             state.phase = QueuePhase::Sealed;
             tracing::debug!(
@@ -185,10 +180,7 @@ impl Admission {
     }
 
     fn terminate(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock();
         state.phase = QueuePhase::Terminating;
         tracing::debug!(outstanding = state.outstanding, "release queue terminating");
         drop(state);
@@ -201,12 +193,7 @@ impl Admission {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if predicate(
-                &self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            ) {
+            if predicate(&self.state.lock()) {
                 return;
             }
             changed.await;
@@ -228,11 +215,7 @@ struct JobPermit(Arc<Admission>);
 
 impl Drop for JobPermit {
     fn drop(&mut self) {
-        let mut state = self
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.0.state.lock();
         debug_assert!(
             state.outstanding != 0,
             "cleanup activity ownership must balance"

@@ -932,6 +932,15 @@ ledger's 1 MiB evidence cap is recorded digest-only, so a resume fails
 (`idempotency_key()`, 1–256 bytes of visible ASCII, built deterministically
 from input or state — never random, never a retry number).
 
+The owner digests the canonical request, and may keep it, encrypted, until the
+outcome is known, so that a write left without an answer can be settled from
+what was asked. `JournalIntent::keepable_request` says whether it may: never
+for a `RecordedRead`, a session (its closure is not in the request), a request
+over 64 KiB, or one that carries a secret. A field of a secret type
+(`SecretString`) serializes redacted and is recognized by that; an operation
+that holds a secret in any other field answers `true` from
+`Operation::holds_secret()`.
+
 The unit's occurrence is positional, the label the owner hands out
 (`EffectJournal::next_occurrence`): by default `unit/v1/#{ordinal:06}`, the
 ordinal counting all of the owner's (the node attempt's) effect units — every

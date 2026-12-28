@@ -27,6 +27,13 @@ linker = "rust-lld.exe"
 # are the #1 cause of "lock hang" and ghost rebuilds. Universal off.
 incremental = false
 
+[registry]
+# Supply-chain cooldown (stable since Cargo 1.101): `cargo add` / `cargo update`
+# skip registry versions published in the last 7 days, so a hijacked release is
+# usually yanked before it reaches Cargo.lock. Versions already locked are kept.
+# For an urgent fix, pin it: `cargo update -p <crate> --precise <version>`.
+global-min-publish-age = "7 days"
+
 [net]
 # Retry transient network failures (crates.io, git deps). Mirrors CARGO_NET_RETRY in agent hook.
 retry = 3

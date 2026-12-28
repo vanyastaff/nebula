@@ -26,11 +26,8 @@
 //! The lane map's mutex is taken before a lane's state mutex, and neither is
 //! held across an await.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
-};
+use parking_lot::{Mutex, MutexGuard};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use nebula_credential::{
     CredentialAvailability, CredentialAvailabilityObservation, CredentialAvailabilityObserver,
@@ -106,7 +103,7 @@ struct Lane {
 
 impl Lane {
     fn state(&self) -> MutexGuard<'_, LaneState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock()
     }
 
     fn matches(&self, scope: &TenantScope, key: &CredentialKey) -> bool {
@@ -370,7 +367,7 @@ impl CredentialReads {
     }
 
     fn lanes(&self) -> MutexGuard<'_, HashMap<CredentialId, Vec<Arc<Lane>>>> {
-        self.lanes.lock().unwrap_or_else(PoisonError::into_inner)
+        self.lanes.lock()
     }
 
     /// Reads the availability of `credential_id` for `scope` under contract

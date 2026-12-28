@@ -1,8 +1,9 @@
 # nebula-crypto
 
 Cross-cutting cryptographic primitives for Nebula: **AES-256-GCM** authenticated
-encryption (with mandatory AAD) and **Argon2id** key derivation, plus the
-`EncryptedData` envelope and `CryptoError` taxonomy.
+encryption (with mandatory AAD), **Argon2id** key derivation and
+**HKDF-SHA256** subkeys, plus the `EncryptedData` envelope and `CryptoError`
+taxonomy.
 
 Extracted from `nebula-credential` per ADR-0088 (design records are maintained
 in the maintainers' private design vault, not in this public repository) so that:
@@ -19,7 +20,8 @@ any layer.
 
 | Item | Purpose |
 |------|---------|
-| `EncryptionKey` | 256-bit key, zeroize-on-drop; `derive_from_password` (Argon2id) / `from_bytes` |
+| `EncryptionKey` | 256-bit key, zeroize-on-drop; `derive_from_password` (Argon2id) / `from_bytes` / `random` |
+| `EncryptionKey::derive_subkey` | HKDF-SHA256 key of one purpose, for data with too many records to share one key |
 | `EncryptedData` | versioned envelope: `key_id`, 96-bit nonce, ciphertext, 128-bit tag |
 | `encrypt_with_aad` / `decrypt_with_aad` | AEAD with mandatory Additional Authenticated Data (record-swap defence) |
 | `encrypt_with_key_id` | like `encrypt_with_aad`, records the key identity for rotation |

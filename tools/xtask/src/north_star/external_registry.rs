@@ -1,6 +1,6 @@
 //! Typed boundary for identifiers defined by the external gate registry.
 
-use std::fmt;
+use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -108,10 +108,10 @@ impl From<ExternalGateId> for &'static str {
     }
 }
 
-impl TryFrom<&str> for ExternalGateId {
-    type Error = &'static str;
+impl FromStr for ExternalGateId {
+    type Err = &'static str;
 
-    fn try_from(identifier: &str) -> Result<Self, Self::Error> {
+    fn from_str(identifier: &str) -> Result<Self, Self::Err> {
         Self::ALL
             .into_iter()
             .find(|gate| <&'static str>::from(*gate) == identifier)

@@ -121,7 +121,7 @@ impl ValidSchema {
             .collect();
         while let Some((property, path)) = pending.pop() {
             match property {
-                Property::Secret(_) => {
+                Property::Secret(_) | Property::Use(_) => {
                     return Err(ValidationError::builder("schema.output.protected_domain")
                         .at(path)
                         .message("protected declarations cannot be action output domains")

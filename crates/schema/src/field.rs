@@ -1,4 +1,4 @@
-//! Property definitions — consolidated enum (13 variants) + per-type structs + builders.
+//! Property definitions — consolidated enum (14 variants) + per-type structs + builders.
 //!
 //! Removed variants vs previous version: `Date`, `DateTime`, `Time`, `Color`, `Hidden`.
 //! - Date-like fields → `StringField` with `hint: InputHint::{Date, DateTime, Time, Color}`.
@@ -11,7 +11,8 @@ use serde_json::{Number, Value};
 use crate::{
     BooleanWidget, CodeWidget, FieldKey, FieldPath, InputHint, ListWidget, NumberWidget,
     ObjectWidget, RequiredMode, ScalarKind, SecretWidget, SelectOption, SelectWidget, SourceAccess,
-    StringWidget, Transformer, VisibilityMode, error::ValidationError, mode::ExpressionMode,
+    StringWidget, Transformer, UseTarget, VisibilityMode, error::ValidationError,
+    mode::ExpressionMode,
 };
 
 // ── Macro ────────────────────────────────────────────────────────────────────
@@ -976,6 +977,19 @@ impl DynamicField {
     }
 }
 
+define_field!(UseField {
+    takes: UseTarget = UseTarget::component(""),
+} expr: ExpressionMode::Forbidden);
+
+impl UseField {
+    /// Set what may stand here.
+    #[must_use]
+    pub fn takes(mut self, target: UseTarget) -> Self {
+        self.takes = target;
+        self
+    }
+}
+
 define_field!(NoticeField {
     severity: NoticeSeverity = NoticeSeverity::Info,
 } expr: ExpressionMode::Forbidden);
@@ -1007,7 +1021,7 @@ pub enum NoticeSeverity {
 
 // ── Top-level Property enum ───────────────────────────────────────────────────
 
-/// Enum wrapper for typed semantic schema properties (13 variants).
+/// Enum wrapper for typed semantic schema properties (14 variants).
 ///
 /// Removed in this version: `Date`, `DateTime`, `Time`, `Color`, `Hidden`.
 /// - Date-like: use `Property::string(k).hint(InputHint::Date)` etc.
@@ -1039,6 +1053,8 @@ pub enum Property {
     Json(JsonField),
     /// A record whose fields are known only at run time and come from a loader.
     Dynamic(DynamicField),
+    /// A place for a saved component, such as a connection or a login.
+    Use(UseField),
     /// Notice/info field (display-only).
     Notice(NoticeField),
     /// A field whose `type` discriminator is not known to this version —
@@ -1111,13 +1127,14 @@ macro_rules! with_field {
             Property::File($f) => $body,
             Property::Json($f) => $body,
             Property::Dynamic($f) => $body,
+            Property::Use($f) => $body,
             Property::Notice($f) => $body,
             Property::Unknown($f) => $body,
         }
     };
 }
 
-/// Apply a token body to the 13 *known* [`Property`] variants, yielding
+/// Apply a token body to the 14 *known* [`Property`] variants, yielding
 /// `$fallback` for [`Property::Unknown`] (which stores no rules, transformers,
 /// defaults, aliases, or `emit_as`). Total by construction — no variant is
 /// left to a caller-side `match` that could forget the `Unknown` arm.
@@ -1136,6 +1153,7 @@ macro_rules! with_known_field {
             Property::File($f) => $body,
             Property::Json($f) => $body,
             Property::Dynamic($f) => $body,
+            Property::Use($f) => $body,
             Property::Notice($f) => $body,
             Property::Unknown(_) => $fallback,
         }
@@ -1144,9 +1162,9 @@ macro_rules! with_known_field {
 
 /// The known `type` discriminators — routes deserialization between a known
 /// variant and the forward-compat [`Property::Unknown`] preservation path.
-const KNOWN_FIELD_TYPES: [&str; 13] = [
+const KNOWN_FIELD_TYPES: [&str; 14] = [
     "string", "secret", "number", "boolean", "select", "object", "list", "mode", "code", "file",
-    "json", "dynamic", "notice",
+    "json", "dynamic", "use", "notice",
 ];
 
 /// Private mirror of the *known* [`Property`] variants carrying the derived
@@ -1167,6 +1185,7 @@ enum KnownField {
     File(FileField),
     Json(JsonField),
     Dynamic(DynamicField),
+    Use(UseField),
     Notice(NoticeField),
 }
 
@@ -1185,6 +1204,7 @@ impl From<KnownField> for Property {
             KnownField::File(f) => Self::File(f),
             KnownField::Json(f) => Self::Json(f),
             KnownField::Dynamic(f) => Self::Dynamic(f),
+            KnownField::Use(f) => Self::Use(f),
             KnownField::Notice(f) => Self::Notice(f),
         }
     }
@@ -1207,6 +1227,7 @@ impl Property {
             Self::File(f) => KnownField::File(f.clone()),
             Self::Json(f) => KnownField::Json(f.clone()),
             Self::Dynamic(f) => KnownField::Dynamic(f.clone()),
+            Self::Use(f) => KnownField::Use(f.clone()),
             Self::Notice(f) => KnownField::Notice(f.clone()),
             Self::Unknown(_) => return None,
         })
@@ -1553,6 +1574,22 @@ impl Property {
         Ok(DynamicField::with_key(key))
     }
 
+    /// Create `UseField`, a place for a saved component.
+    #[must_use]
+    pub fn use_of(key: FieldKey, takes: UseTarget) -> UseField {
+        UseField::new(key).takes(takes)
+    }
+
+    /// Fallible variant of [`Property::use_of`] for runtime-provided keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns `invalid_key` when `key` cannot be parsed into a [`FieldKey`].
+    pub fn try_use_of(key: impl AsRef<str>, takes: UseTarget) -> Result<UseField, ValidationError> {
+        let key = Self::parse_key_or_error(key.as_ref())?;
+        Ok(UseField::with_key(key).takes(takes))
+    }
+
     /// Create `NoticeField`.
     #[must_use]
     pub fn notice(key: FieldKey) -> NoticeField {
@@ -1823,6 +1860,7 @@ impl Property {
             Self::File(_) => "file",
             Self::Json(_) => "json",
             Self::Dynamic(_) => "dynamic",
+            Self::Use(_) => "use",
             Self::Notice(_) => "notice",
             // The real (future) discriminator lives in the `unknown_type` field;
             // this opaque label is only for diagnostics and type-mismatch checks.
@@ -1884,6 +1922,14 @@ impl_from_field!(CodeField, Code);
 impl_from_field!(FileField, File);
 impl_from_field!(JsonField, Json);
 impl_from_field!(DynamicField, Dynamic);
+
+impl From<UseField> for Property {
+    fn from(mut value: UseField) -> Self {
+        // The component is chosen; no expression computes it.
+        value.expression = ExpressionMode::Forbidden;
+        Self::Use(value)
+    }
+}
 
 impl From<NoticeField> for Property {
     fn from(mut value: NoticeField) -> Self {

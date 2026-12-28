@@ -57,6 +57,39 @@ async fn ledger() -> Option<(
 
 operation_ledger_conformance_suite!(ledger());
 
+/// The database itself refuses what the adapter never writes: an answered
+/// slot that still holds its request, and a request without a description.
+#[tokio::test]
+async fn the_database_refuses_a_request_out_of_place() {
+    let pool = fresh_pool().await;
+    let ledger = SqliteOperationLedger::new(pool.clone());
+    let executions = nebula_storage::sqlite::SqliteExecutionStore::new(pool.clone());
+    let (execution, undescribed, fence) = oracle::prepare_fresh(&ledger, &executions, 0xA5).await;
+    let scope = oracle::scope();
+    let effect = oracle::described(b"sealed");
+    let slot = oracle::prepare_described(&ledger, &scope, &execution, "told", fence, &effect).await;
+
+    for (slot, change) in [
+        (slot, "state = 'succeeded'"),
+        (slot, "state = 'failed'"),
+        (slot, "effect_place = NULL"),
+        (slot, "open_request = X''"),
+        (undescribed, "open_request = X'01'"),
+        (undescribed, "effect_operation = 'charge.create'"),
+    ] {
+        let statement = format!("UPDATE operation_ledger SET {change} WHERE slot_id = ?1");
+        let refused = sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(slot.as_bytes().as_slice())
+            .execute(&pool)
+            .await
+            .expect_err(change);
+        assert!(
+            refused.to_string().contains("ck_operation_ledger__"),
+            "{refused}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn terminal_evidence_commits_with_the_journal_and_survives_reopen() {
     use nebula_storage_port::dto::{
@@ -110,6 +143,7 @@ async fn terminal_evidence_commits_with_the_journal_and_survives_reopen() {
         provider_key: None,
         concurrent_with: None,
         observation: false,
+        effect: None,
     };
     let fresh_slot = ledger
         .prepare(&fresh, fence)

@@ -338,7 +338,7 @@ pub(crate) struct AdmissionCell {
     next_seq: AtomicU64,
     /// Lock-free mirror of "the gate has at least one suspended slot".
     suspended: AtomicBool,
-    gate: std::sync::Mutex<CredentialGate>,
+    gate: parking_lot::Mutex<CredentialGate>,
 }
 
 impl AdmissionCell {
@@ -352,14 +352,12 @@ impl AdmissionCell {
             current: ArcSwapOption::from(Some(first)),
             next_seq: AtomicU64::new(2),
             suspended: AtomicBool::new(false),
-            gate: std::sync::Mutex::new(CredentialGate::default()),
+            gate: parking_lot::Mutex::new(CredentialGate::default()),
         }
     }
 
-    fn gate(&self) -> std::sync::MutexGuard<'_, CredentialGate> {
-        self.gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn gate(&self) -> parking_lot::MutexGuard<'_, CredentialGate> {
+        self.gate.lock()
     }
 
     /// The generation new work is admitted under, or `None` when the row is

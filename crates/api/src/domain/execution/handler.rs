@@ -1,5 +1,10 @@
 //! Execution handlers
 
+#![expect(
+    clippy::deprecated_attributes_without_since,
+    reason = "`#[deprecated]` here marks a planned 501 stub for the OpenAPI spec (Stub Endpoint Policy), not a crate deprecation, so there is no version to name"
+)]
+
 use axum::{
     Extension, Json,
     extract::{Path, State},

@@ -256,6 +256,9 @@ async fn leaky_provider_fixture(mode: FailureMode) -> RedactionFixture {
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &execution,
             )),
+            request_vault: Arc::new(
+                nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
+            ),
         })
         .with_plan_flavor_runtime(
             Arc::new(nebula_engine::PlanFlavorRevisionLoader::new(Arc::new(

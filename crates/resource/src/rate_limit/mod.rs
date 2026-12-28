@@ -47,10 +47,11 @@
 //! — never per call, so a saturated limiter cannot flood the bounded event
 //! bus. They carry the resource key only, never limit keys.
 
+use parking_lot::Mutex;
 use std::{
     fmt::{self, Write as _},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -1567,10 +1568,7 @@ impl ResourceLimiter {
 
     /// Time left of a local pause; clears one that has ended.
     fn pause_remaining(&self) -> Duration {
-        let mut paused_until = self
-            .paused_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut paused_until = self.paused_until.lock();
         let remaining = paused_until.map_or(Duration::ZERO, |until| {
             until.saturating_duration_since(tokio::time::Instant::now())
         });
@@ -1720,11 +1718,7 @@ impl ResourceLimiter {
             )
         } else {
             self.key_admitted(key, granted);
-            let refusals = self
-                .refusals
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .refused(granted);
+            let refusals = self.refusals.lock().refused(granted);
             (refusals, self.pause_remaining())
         };
         let block = match retry_after.filter(|named| !named.is_zero()) {
@@ -1806,20 +1800,13 @@ impl ResourceLimiter {
 
     /// The account quota admitted a call granted at `granted`.
     fn account_admitted(&self, granted: tokio::time::Instant) {
-        self.refusals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .admitted(granted);
+        self.refusals.lock().admitted(granted);
     }
 
     /// The limit of `key`, if the call named one, admitted a call granted at
     /// `granted`.
     fn key_admitted(&self, key: Option<(&str, &str)>, granted: tokio::time::Instant) {
-        let runs = || {
-            self.key_refusals
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        };
+        let runs = || self.key_refusals.lock();
         // Hashing the value is only worth it when some key has a run to end.
         let Some(key) = key.filter(|_| !runs().is_empty()) else {
             return;
@@ -1840,10 +1827,7 @@ impl ResourceLimiter {
     /// [`MAX_KEY_REFUSAL_RUNS`] runs are kept: a new key past that replaces
     /// the one refused longest ago.
     fn key_refused(&self, key: &LimitKey, granted: tokio::time::Instant) -> u32 {
-        let mut runs = self
-            .key_refusals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut runs = self.key_refusals.lock();
         if !runs.contains_key(key)
             && runs.len() >= MAX_KEY_REFUSAL_RUNS
             && let Some(oldest) = runs
@@ -1859,10 +1843,7 @@ impl ResourceLimiter {
     /// Moves the end of the account's pause in this process to `until`, never
     /// earlier, and returns the previous one.
     fn pause_until(&self, until: tokio::time::Instant) -> Option<tokio::time::Instant> {
-        let mut paused_until = self
-            .paused_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut paused_until = self.paused_until.lock();
         let previous = *paused_until;
         *paused_until = Some(previous.map_or(until, |current| current.max(until)));
         previous
@@ -1893,10 +1874,7 @@ impl ResourceLimiter {
     /// process knows. Pauses held in a limit store need nothing: the new
     /// limiter reads the same store.
     pub(crate) fn inherit_pauses(&self, previous: &Self) {
-        let account = *previous
-            .paused_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let account = *previous.paused_until.lock();
         if let Some(until) = account.filter(|until| *until > tokio::time::Instant::now()) {
             self.pause_until(until);
         }

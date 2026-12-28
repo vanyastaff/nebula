@@ -27,6 +27,8 @@ enum SensitiveValue<'a> {
     Text(&'a str),
     ProtectedText(&'a str),
     ProtectedOwned(Zeroizing<String>),
+    /// A chosen component, in a form that no JSON value has.
+    Use(Vec<u8>),
     List(Vec<Self>),
     Object(Vec<(Cow<'a, str>, Self)>),
 }
@@ -208,6 +210,7 @@ fn build_sensitive_tree<'a>(
                 .build()),
             SecretDisclosure::Expose => Ok(expose_secret(secret)),
         },
+        ValueTree::Use(chosen) => Ok(SensitiveValue::Use(chosen.to_bytes())),
     }
 }
 
@@ -339,6 +342,7 @@ impl<'de, 'a: 'de> de::Deserializer<'de> for &'de SensitiveValue<'a> {
                 visitor.visit_borrowed_str(value)
             },
             SensitiveValue::ProtectedOwned(value) => visitor.visit_borrowed_str(value.as_str()),
+            SensitiveValue::Use(bytes) => visitor.visit_borrowed_bytes(bytes),
             SensitiveValue::List(values) => {
                 let mut access = SensitiveSeqAccess {
                     values: values.iter(),

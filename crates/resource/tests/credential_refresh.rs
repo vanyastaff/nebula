@@ -2,10 +2,11 @@
 //! handed out while it still works with the old credential, whichever
 //! topology keeps it and whatever became of the hook.
 
+use parking_lot::Mutex;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
@@ -92,11 +93,11 @@ impl Backend {
     }
 
     fn answer_with(&self, answers: &[Answer]) {
-        self.answers.lock().expect("answers").extend(answers);
+        self.answers.lock().extend(answers);
     }
 
     fn hooks(&self) -> Vec<(String, u32)> {
-        self.hooks.lock().expect("hooks").clone()
+        self.hooks.lock().clone()
     }
 
     fn open(&self) -> Result<Session, Error> {
@@ -107,18 +108,15 @@ impl Backend {
             id: self.opened.fetch_add(1, Ordering::SeqCst),
             secrets: [self.secret(0).into(), self.secret(1).into()],
         };
-        if let Some(secret) = self.landing.lock().expect("landing").take() {
+        if let Some(secret) = self.landing.lock().take() {
             self.put(0, secret);
         }
         Ok(session)
     }
 
     async fn refresh(&self, slot: &str, session: &Session) -> Result<CredentialRefresh, Error> {
-        self.hooks
-            .lock()
-            .expect("hooks")
-            .push((slot.to_owned(), session.id));
-        let answer = self.answers.lock().expect("answers").pop_front();
+        self.hooks.lock().push((slot.to_owned(), session.id));
+        let answer = self.answers.lock().pop_front();
         match answer.unwrap_or(Answer::Applied) {
             Answer::Applied => {
                 let slot = usize::from(slot == "cache");
@@ -133,7 +131,7 @@ impl Backend {
     }
 
     fn close(&self, session: &Session) {
-        self.closed.lock().expect("closed").push(session.id);
+        self.closed.lock().push(session.id);
     }
 }
 
@@ -364,7 +362,7 @@ where
         .graceful_shutdown(nebula_resource::ShutdownConfig::default())
         .await
         .expect("shutdown");
-    let mut closed = row.backend.closed.lock().expect("closed").clone();
+    let mut closed = row.backend.closed.lock().clone();
     closed.sort_unstable();
     assert_eq!(closed, [0, 1], "the replaced instance was closed too");
 }
@@ -526,7 +524,7 @@ where
 {
     // The hook moves the new instance.
     let row = Row::<R>::new();
-    *row.backend.landing.lock().expect("landing") = Some(NEW);
+    *row.backend.landing.lock() = Some(NEW);
     let guard = row.acquire().await;
     assert_eq!((guard.id, guard.secret()), (0, NEW), "{}", R::KEY);
     give_back(guard).await;
@@ -537,12 +535,12 @@ where
     // The hook cannot: the next one logs in with the new credential.
     let row = Row::<R>::new();
     row.backend.answer_with(&[Answer::Replace]);
-    *row.backend.landing.lock().expect("landing") = Some(NEW);
+    *row.backend.landing.lock() = Some(NEW);
     let guard = row.acquire().await;
     assert_eq!((guard.id, guard.secret()), (1, NEW), "{}", R::KEY);
     give_back(guard).await;
     assert!(
-        row.backend.closed.lock().expect("closed").contains(&0),
+        row.backend.closed.lock().contains(&0),
         "{}: the overtaken instance is closed",
         R::KEY
     );

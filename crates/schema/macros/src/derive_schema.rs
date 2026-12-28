@@ -512,6 +512,8 @@ fn expand_newtype(input: &DeriveInput, payload: &Field) -> syn::Result<TokenStre
             const CHOICES: ::core::option::Option<
                 fn() -> ::std::vec::Vec<#crate_path::SelectOption>,
             > = <#ty as #crate_path::HasSchema>::CHOICES;
+            const TAKES: ::core::option::Option<#crate_path::UseTarget> =
+                <#ty as #crate_path::HasSchema>::TAKES;
             const KEYS: ::core::option::Option<#crate_path::__private::RecordKeys> =
                 <#ty as #crate_path::HasSchema>::KEYS;
 
@@ -760,6 +762,11 @@ fn nested_field_expr(
         let nested_key = #key;
         if <#ty as #crate_path::HasSchema>::IS_FILE {
             let #binding = #crate_path::Property::file(nested_key)#limits;
+            #field_property
+        } else if let ::core::option::Option::Some(takes) =
+            <#ty as #crate_path::HasSchema>::TAKES
+        {
+            let #binding = #crate_path::Property::use_of(nested_key, takes);
             #field_property
         } else {
             let nested_schema = <#ty as #crate_path::HasSchema>::schema()?;

@@ -7,9 +7,9 @@ use nebula_core::OperationId;
 use nebula_storage_port::{
     FencingToken, Scope,
     dto::{
-        AttemptGeneration, DestinationCapability, EffectOccurrenceKey, EffectOccurrenceRecord,
-        EffectSlotBinding, EffectSlotId, OperationAdvance, OperationCommand, OperationLedgerError,
-        OperationRecord, PrepareOutcome, PreparedOperation,
+        AttemptGeneration, DescribedEffect, DestinationCapability, EffectOccurrenceKey,
+        EffectOccurrenceRecord, EffectSlotBinding, EffectSlotId, OperationAdvance,
+        OperationCommand, OperationLedgerError, OperationRecord, PrepareOutcome, PreparedOperation,
     },
     store::{CheckpointStore, OperationLedger},
     {CheckpointSaved, IterationCheckpoint, IterationCheckpointError, IterationCheckpointKey},
@@ -127,6 +127,13 @@ impl OperationLedger for FaultLedger {
             return Err(OperationLedgerError::Unavailable);
         }
         self.inner.read_exact(scope, slot).await
+    }
+    async fn read_effect(
+        &self,
+        scope: &Scope,
+        slot: EffectSlotId,
+    ) -> Result<Option<DescribedEffect>, OperationLedgerError> {
+        self.inner.read_effect(scope, slot).await
     }
     async fn prepare(
         &self,

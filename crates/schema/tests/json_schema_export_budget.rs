@@ -162,7 +162,7 @@ fn useful_nested_schema_retains_its_projection() {
         .json_schema()
         .unwrap()
         .to_value();
-    assert_eq!(exported["x-nebula-schema-version"], 3);
+    assert_eq!(exported["x-nebula-schema-version"], 4);
     assert_eq!(
         exported.pointer("/properties/nested/properties/nested/properties/leaf/type"),
         Some(&serde_json::json!("string"))

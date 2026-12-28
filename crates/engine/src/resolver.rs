@@ -68,10 +68,14 @@ impl ParamResolver {
                     _ => None,
                 })
                 .collect();
-            let has_expressions = params
-                .sources()
-                .iter()
-                .any(|source| !matches!(source, ValueSource::Reference { .. }));
+            // The predicate runs over the sources that evaluate something: a
+            // reference only copies a value, and a chosen component is no program.
+            let has_expressions = params.sources().iter().any(|source| {
+                matches!(
+                    source,
+                    ValueSource::Expression { .. } | ValueSource::Template { .. }
+                )
+            });
             let mut expression_values = EvaluationContext::new();
             if has_expressions || !referenced_nodes.is_empty() {
                 let snapshot = outputs

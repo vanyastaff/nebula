@@ -48,6 +48,7 @@ bytes = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 
 [dev-dependencies]
+parking_lot = { workspace = true }
 # doctests only: `impl Provider` in the prelude resource example.
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["full"] }

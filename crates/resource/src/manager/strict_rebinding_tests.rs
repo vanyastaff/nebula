@@ -2,11 +2,12 @@
 //! strict read finds the newer material. The unit then waits for the rotation
 //! fan-out to install it instead of being refused.
 
+use parking_lot::Mutex;
 use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -61,7 +62,7 @@ impl CredentialSlotResolver for Credential {
         >,
     > {
         self.projections.fetch_add(1, Ordering::SeqCst);
-        let resolved = *self.material.lock().unwrap();
+        let resolved = *self.material.lock();
         Box::pin(async move { resolved.map(|material| guard(material, 1)) })
     }
 
@@ -127,7 +128,7 @@ impl Worker {
 
     /// Another process refreshes the credential.
     fn refreshed_elsewhere(&self, resolves: Result<u64, CredentialSlotResolveError>) {
-        *self.credential.material.lock().unwrap() = resolves;
+        *self.credential.material.lock() = resolves;
         self.credential
             .head
             .answer(seen(2, 1, CredentialAvailability::Available));

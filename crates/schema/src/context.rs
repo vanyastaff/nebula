@@ -59,23 +59,26 @@ pub fn root_predicate_context_for<E>(
 ///
 /// The caller owns the depth and declaration-support proofs and supplies pending
 /// expression paths separately. No source text or redaction marker is observable,
-/// but a rule may know that a secret is there.
+/// but a rule may know that a secret or a chosen component
+/// is there.
 #[tracing::instrument(level = "debug", skip_all, fields(field_count = fields.len()))]
 pub(crate) fn prepared_predicate_context<E>(
     fields: &[Property],
     values: &ValueTree<E>,
 ) -> PredicateContext {
     PredicateContext::from_json(project_root(fields, values, Projection::Predicates))
-        .with_withheld_paths(filled_secret_paths(values))
+        .with_withheld_paths(withheld_paths(values))
 }
 
-/// The places of the secrets that are not empty.
-fn filled_secret_paths<E>(values: &ValueTree<E>) -> Vec<ValuePath> {
+/// The places that are filled and whose value no rule may read: secrets and
+/// chosen components.
+fn withheld_paths<E>(values: &ValueTree<E>) -> Vec<ValuePath> {
     let mut found = Vec::new();
     let mut pending = vec![(ValuePath::root(), values)];
     while let Some((path, value)) = pending.pop() {
         match value {
             ValueTree::Secret(secret) if !secret.is_empty() => found.push(path),
+            ValueTree::Use(_) => found.push(path),
             ValueTree::Object(values) => {
                 pending.extend(values.iter().map(|(key, value)| (path.push(key), value)));
             },
@@ -144,9 +147,19 @@ fn project_root<E>(fields: &[Property], values: &ValueTree<E>, projection: Proje
 
 /// Inspect raw schema trees without recursion, including inactive mode variants.
 pub(crate) fn field_subtree_has_secret(field: &Property) -> bool {
+    subtree_has(field, |field| matches!(field, Property::Secret(_)))
+}
+
+/// Whether a component is chosen in `field` or in anything it declares.
+#[cfg(feature = "schemars")]
+pub(crate) fn field_subtree_takes_component(field: &Property) -> bool {
+    subtree_has(field, |field| matches!(field, Property::Use(_)))
+}
+
+fn subtree_has(field: &Property, wanted: impl Fn(&Property) -> bool) -> bool {
     let mut pending = vec![field];
     while let Some(field) = pending.pop() {
-        if matches!(field, Property::Secret(_)) {
+        if wanted(field) {
             return true;
         }
         push_children(field, &mut pending);
@@ -202,6 +215,8 @@ fn project_value<E>(
                 .collect(),
         )),
         (_, ValueTree::Expression(_) | ValueTree::Secret(_)) => projection.unavailable(),
+        // Not even a loader is told whose login stands here.
+        (_, ValueTree::Use(_)) => None,
     }
 }
 

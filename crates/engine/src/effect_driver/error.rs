@@ -3,6 +3,7 @@
 use nebula_action::effect::{EffectFailureCode, EffectPreparationError};
 use nebula_core::OperationId;
 use nebula_storage_port::dto::{IterationCheckpointError, OperationLedgerError};
+use nebula_storage_port::store::RequestVaultError;
 
 /// A durable remote effect could not produce an acknowledged, usable result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -82,6 +83,11 @@ pub enum EffectExecutionError {
         /// Most runs of open lower positions one slot records.
         limit: u32,
     },
+    /// The request of a fresh journaled effect could not be encrypted for
+    /// the ledger. Nothing was written or sent; without its key the vault
+    /// defers the node, and a later turn tries again.
+    #[error("journaled effect request could not be sealed: {0}")]
+    RequestNotSealed(RequestVaultError),
     /// A stateful action's iteration ended with effect units of the node
     /// still in flight past the drain limit — or the next one was about to
     /// begin with one in flight: the iterations stop. After a drain that
@@ -121,6 +127,7 @@ impl EffectExecutionError {
             Self::InvalidEvidence => "ENGINE:EFFECT_INVALID_EVIDENCE",
             Self::JournalSlotCapExceeded { .. } => "ENGINE:EFFECT_JOURNAL_SLOT_CAP",
             Self::JournalConcurrencyLimit { .. } => "ENGINE:EFFECT_JOURNAL_CONCURRENCY_LIMIT",
+            Self::RequestNotSealed(_) => "ENGINE:EFFECT_REQUEST_NOT_SEALED",
             Self::IterationUnitsOutstanding { .. } => "ENGINE:EFFECT_ITERATION_BARRIER",
             Self::IterationCheckpoint(_) => "ENGINE:EFFECT_ITERATION_CHECKPOINT",
         }
@@ -161,6 +168,7 @@ impl EffectExecutionError {
                         | OperationLedgerError::ExecutionLeaseRejected
                         | OperationLedgerError::ProtocolConflict
                 )
+                | Self::RequestNotSealed(RequestVaultError::KeyUnavailable)
                 | Self::IterationCheckpoint(
                     IterationCheckpointError::Unavailable
                         | IterationCheckpointError::AcknowledgementUnknown

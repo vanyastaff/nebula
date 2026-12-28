@@ -351,16 +351,16 @@ pub struct ResourceFanoutIndex {
     /// Owner-qualified replacement hints retained until every bound row can
     /// project them. A hint may precede the first staged binding, so it must
     /// not be pruned merely because the reverse index is still empty.
-    material_replacement_fence: std::sync::Mutex<MaterialReplacementFence>,
+    material_replacement_fence: parking_lot::Mutex<MaterialReplacementFence>,
     material_context_sequence: std::sync::atomic::AtomicU64,
     material_retry_notify: std::sync::Arc<tokio::sync::Notify>,
     /// Credentials an admission read found newer than a row holds.
     rescans: super::rescan::RescanRequests,
-    pending_revoke_admissions: std::sync::Mutex<Vec<PendingRevokeAdmission>>,
+    pending_revoke_admissions: parking_lot::Mutex<Vec<PendingRevokeAdmission>>,
     /// Bounded terminal observations retained so a registration that stages
     /// after event delivery cannot publish revoked material.
-    terminal_revocation_fence: std::sync::Mutex<TerminalRevocationFence>,
-    authoritative_reconciliation: std::sync::Mutex<AuthoritativeReconciliationState>,
+    terminal_revocation_fence: parking_lot::Mutex<TerminalRevocationFence>,
+    authoritative_reconciliation: parking_lot::Mutex<AuthoritativeReconciliationState>,
     revoke_retry_notify: tokio::sync::Notify,
     /// Shared admission keeps direct dispatch and reconciliation under one
     /// provider/persistence concurrency budget.
@@ -371,13 +371,13 @@ impl Default for ResourceFanoutIndex {
     fn default() -> Self {
         Self {
             by_credential: DashMap::new(),
-            material_replacement_fence: std::sync::Mutex::new(MaterialReplacementFence::default()),
+            material_replacement_fence: parking_lot::Mutex::new(MaterialReplacementFence::default()),
             material_context_sequence: std::sync::atomic::AtomicU64::new(1),
             material_retry_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
             rescans: super::rescan::RescanRequests::default(),
-            pending_revoke_admissions: std::sync::Mutex::new(Vec::new()),
-            terminal_revocation_fence: std::sync::Mutex::new(TerminalRevocationFence::default()),
-            authoritative_reconciliation: std::sync::Mutex::new(
+            pending_revoke_admissions: parking_lot::Mutex::new(Vec::new()),
+            terminal_revocation_fence: parking_lot::Mutex::new(TerminalRevocationFence::default()),
+            authoritative_reconciliation: parking_lot::Mutex::new(
                 AuthoritativeReconciliationState::default(),
             ),
             revoke_retry_notify: tokio::sync::Notify::new(),
@@ -528,10 +528,7 @@ impl ResourceFanoutIndex {
         manager: &crate::Manager,
     ) -> Option<AuthoritativeRegistrationProof> {
         let manager_identity = std::ptr::from_ref(manager).addr();
-        let state = self
-            .authoritative_reconciliation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.authoritative_reconciliation.lock();
         let live_epochs = state
             .live_by_manager
             .get(&manager_identity)?
@@ -552,10 +549,7 @@ impl ResourceFanoutIndex {
         if proof.manager_identity != std::ptr::from_ref(manager).addr() {
             return false;
         }
-        let state = self
-            .authoritative_reconciliation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.authoritative_reconciliation.lock();
         state
             .live_by_manager
             .get(&proof.manager_identity)
@@ -583,7 +577,6 @@ impl ResourceFanoutIndex {
     pub(crate) fn has_live_reconciliation(&self) -> bool {
         self.authoritative_reconciliation
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .live_by_manager
             .values()
             .any(|live| !live.is_empty())
@@ -595,10 +588,7 @@ impl ResourceFanoutIndex {
     ) -> Result<AuthoritativeReconciliationLease, ManagerAffinityError> {
         let manager_identity = std::sync::Arc::as_ptr(manager).addr();
         let epoch = {
-            let mut state = self
-                .authoritative_reconciliation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.authoritative_reconciliation.lock();
             let manager_affinity = std::sync::Arc::downgrade(manager);
             match state.manager_affinity.as_ref() {
                 Some(existing) if !std::sync::Weak::ptr_eq(existing, &manager_affinity) => {
@@ -629,10 +619,7 @@ impl ResourceFanoutIndex {
         manager: &std::sync::Arc<crate::Manager>,
     ) -> Result<(), ManagerAffinityError> {
         let manager_affinity = std::sync::Arc::downgrade(manager);
-        let mut state = self
-            .authoritative_reconciliation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.authoritative_reconciliation.lock();
         match state.manager_affinity.as_ref() {
             Some(existing) if !std::sync::Weak::ptr_eq(existing, &manager_affinity) => {
                 Err(ManagerAffinityError)
@@ -650,10 +637,7 @@ impl ResourceFanoutIndex {
         manager_identity: usize,
         epoch: u64,
     ) -> bool {
-        let mut state = self
-            .authoritative_reconciliation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.authoritative_reconciliation.lock();
         let Some(live) = state.live_by_manager.get_mut(&manager_identity) else {
             return false;
         };
@@ -733,10 +717,7 @@ impl ResourceFanoutIndex {
         let sequence = self
             .material_context_sequence
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut fence = self
-            .material_replacement_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut fence = self.material_replacement_fence.lock();
         if !self.by_credential.contains_key(&cid) {
             return sequence;
         }
@@ -767,7 +748,6 @@ impl ResourceFanoutIndex {
     ) -> Vec<(CredentialId, TenantScope, CredentialKey, u64)> {
         self.material_replacement_fence
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contexts
             .iter()
             .filter(|entry| self.by_credential.contains_key(entry.0))
@@ -783,10 +763,7 @@ impl ResourceFanoutIndex {
     }
 
     pub(super) fn forget_material_context(&self, cid: &CredentialId, sequence: u64) -> bool {
-        let mut fence = self
-            .material_replacement_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut fence = self.material_replacement_fence.lock();
         if fence
             .contexts
             .get(cid)
@@ -803,31 +780,23 @@ impl ResourceFanoutIndex {
     pub(crate) fn has_material_context(&self, cid: &CredentialId) -> bool {
         self.material_replacement_fence
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contexts
             .contains_key(cid)
     }
 
     pub(crate) fn material_publication_requires_reconciliation(&self, cid: &CredentialId) -> bool {
-        let fence = self
-            .material_replacement_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fence = self.material_replacement_fence.lock();
         fence.saturated || fence.contexts.contains_key(cid)
     }
 
     pub(crate) fn terminal_publication_rejected(&self, cid: &CredentialId) -> bool {
-        let fence = self
-            .terminal_revocation_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fence = self.terminal_revocation_fence.lock();
         fence.saturated || fence.credentials.contains(cid)
     }
 
     pub(crate) fn terminal_revocation_remembered(&self, cid: &CredentialId) -> bool {
         self.terminal_revocation_fence
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .credentials
             .contains(cid)
     }
@@ -842,10 +811,7 @@ impl ResourceFanoutIndex {
         sequence: u64,
         binding: &Bind,
     ) -> bool {
-        let mut fence = self
-            .material_replacement_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut fence = self.material_replacement_fence.lock();
         let Some(context) = fence
             .contexts
             .get_mut(cid)
@@ -874,14 +840,8 @@ impl ResourceFanoutIndex {
     }
 
     pub(crate) fn binding_is_fenced(&self, cid: &CredentialId, binding: &Bind) -> bool {
-        let material = self
-            .material_replacement_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let terminal = self
-            .terminal_revocation_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let material = self.material_replacement_fence.lock();
+        let terminal = self.terminal_revocation_fence.lock();
         if material.saturated || terminal.saturated || terminal.credentials.contains(cid) {
             return true;
         }
@@ -913,10 +873,7 @@ impl ResourceFanoutIndex {
         slot: &str,
         managed: std::sync::Arc<dyn crate::registry::ManagedHandle>,
     ) {
-        let mut pending = self
-            .pending_revoke_admissions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = self.pending_revoke_admissions.lock();
         if pending.iter().any(|entry| {
             entry.credential_id == credential_id
                 && entry.slot == slot
@@ -940,13 +897,9 @@ impl ResourceFanoutIndex {
         // have resolved revoked material but not inserted its staged row.
         self.material_replacement_fence
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contexts
             .remove(&credential_id);
-        let mut fence = self
-            .terminal_revocation_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut fence = self.terminal_revocation_fence.lock();
         if fence.saturated || fence.credentials.contains(&credential_id) {
             return false;
         }
@@ -969,7 +922,6 @@ impl ResourceFanoutIndex {
     pub(super) fn pending_revokes(&self) -> Vec<PendingRevokeAdmission> {
         self.pending_revoke_admissions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|entry| entry.state == RevokeAdmissionState::Pending)
             .cloned()
@@ -999,10 +951,7 @@ impl ResourceFanoutIndex {
         managed: &std::sync::Arc<dyn crate::registry::ManagedHandle>,
         pending_only: bool,
     ) -> Option<RevokeAdmissionClaim<'_>> {
-        let mut admissions = self
-            .pending_revoke_admissions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut admissions = self.pending_revoke_admissions.lock();
         let entry = if let Some(entry) = admissions.iter_mut().find(|entry| {
             entry.credential_id == credential_id
                 && entry.slot == slot
@@ -1039,10 +988,7 @@ impl ResourceFanoutIndex {
         claim: &PendingRevokeAdmission,
         state: Option<RevokeAdmissionState>,
     ) {
-        let mut admissions = self
-            .pending_revoke_admissions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut admissions = self.pending_revoke_admissions.lock();
         let Some(pos) = admissions.iter().position(|entry| {
             entry.credential_id == claim.credential_id
                 && entry.slot == claim.slot
@@ -1102,32 +1048,18 @@ impl ResourceFanoutIndex {
         removed: &[std::sync::Arc<dyn crate::registry::ManagedHandle>],
     ) {
         self.unbind_resource_key(resource_key);
-        self.pending_revoke_admissions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|entry| {
-                !removed
-                    .iter()
-                    .any(|handle| std::sync::Arc::ptr_eq(&entry.managed, handle))
-            });
+        self.pending_revoke_admissions.lock().retain(|entry| {
+            !removed
+                .iter()
+                .any(|handle| std::sync::Arc::ptr_eq(&entry.managed, handle))
+        });
     }
 
     pub(crate) fn clear_for_manager_shutdown(&self) {
         self.by_credential.clear();
-        *self
-            .material_replacement_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            MaterialReplacementFence::default();
-        self.pending_revoke_admissions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        *self
-            .terminal_revocation_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            TerminalRevocationFence::default();
+        *self.material_replacement_fence.lock() = MaterialReplacementFence::default();
+        self.pending_revoke_admissions.lock().clear();
+        *self.terminal_revocation_fence.lock() = TerminalRevocationFence::default();
     }
 
     /// Drops bindings for the single resolved registry row
@@ -1172,7 +1104,6 @@ impl ResourceFanoutIndex {
         self.unbind_resource_identity(resource_key, scope, slot_identity);
         self.pending_revoke_admissions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|entry| !std::sync::Arc::ptr_eq(&entry.managed, removed));
     }
 
@@ -1186,7 +1117,6 @@ impl ResourceFanoutIndex {
         self.unbind_resource_identity(resource_key, scope, slot_identity);
         self.pending_revoke_admissions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|entry| !std::sync::Arc::ptr_eq(&entry.managed, displaced));
         self.prune_orphan_contexts();
     }
@@ -1259,30 +1189,22 @@ impl ResourceFanoutIndex {
         if self.material_publication_requires_reconciliation(cid) {
             self.material_retry_notify.notify_one();
         }
-        let fence = self
-            .terminal_revocation_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fence = self.terminal_revocation_fence.lock();
         fence.saturated || fence.credentials.contains(cid)
     }
 
     fn prune_orphan_contexts(&self) {
         self.pending_revoke_admissions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|entry| self.has_published_binding(&entry.credential_id));
         self.material_replacement_fence
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contexts
             .retain(|credential_id, _| self.by_credential.contains_key(credential_id));
     }
 
     fn prune_orphan_material_context(&self, cid: &CredentialId) {
-        let mut fence = self
-            .material_replacement_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut fence = self.material_replacement_fence.lock();
         if !self.by_credential.contains_key(cid) {
             fence.contexts.remove(cid);
         }

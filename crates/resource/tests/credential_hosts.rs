@@ -444,7 +444,8 @@ async fn an_outdated_list_does_not_stop_a_row() {
 
 #[cfg(feature = "rotation")]
 mod fan_out {
-    use std::{future::Future, pin::Pin, sync::Mutex, time::Duration};
+    use parking_lot::Mutex;
+    use std::{future::Future, pin::Pin, time::Duration};
 
     use nebula_credential::{
         Capabilities, CredentialEvent, CredentialSlotResolveError, CredentialSlotResolver,
@@ -472,7 +473,7 @@ mod fan_out {
                     + 'a,
             >,
         > {
-            let (epoch, hosts) = self.0.lock().expect("store").clone();
+            let (epoch, hosts) = self.0.lock().clone();
             Box::pin(async move { Ok(material(credential_id, epoch, &hosts)) })
         }
     }
@@ -509,7 +510,7 @@ mod fan_out {
             (2, vec!["other.example.com"], HOST_NOT_ALLOWED),
             (3, vec!["imap.example.com"], Ok(3)),
         ] {
-            *store.0.lock().expect("store") = (epoch, hosts);
+            *store.0.lock() = (epoch, hosts);
             bus.emit(CredentialEvent::MaterialReplaced {
                 credential_id: row.credential,
                 scope: owner(),

@@ -13,7 +13,8 @@ use nebula_core::{
 };
 use nebula_metadata::PluginManifest;
 use nebula_schema::{
-    ObjectField, Predicate, Property, Rule, Schema, SecretField, ValidSchema, ValuePath, field_key,
+    ObjectField, Predicate, Property, Rule, Schema, SecretField, UseTarget, ValidSchema, ValuePath,
+    field_key,
 };
 use nebula_workflow::{NodeDefinition, NodeParameters, ValueSource, WorkflowBuilder};
 use serde::{Deserialize, Serialize};
@@ -985,6 +986,10 @@ fn a_fault_of_a_form_names_the_field_and_the_rule() {
                 ),
             )
             .property(SecretField::new(field_key!("token")))
+            .property(Property::use_of(
+                field_key!("db"),
+                UseTarget::component("postgres.database"),
+            ))
     }
     let registry = frozen(vec![
         action_factory(
@@ -1035,6 +1040,11 @@ fn a_fault_of_a_form_names_the_field_and_the_rule() {
         path: ValuePath::single("text"),
         text: "$input".to_owned(),
     };
+    let database = ValueSource::Use {
+        path: ValuePath::single("db"),
+        id: "main".to_owned(),
+        of: "postgres.database".to_owned(),
+    };
     assert_eq!(
         in_node(json!({"txt": "hi", "token": "abc"}), vec![]),
         [
@@ -1084,6 +1094,18 @@ fn a_fault_of_a_form_names_the_field_and_the_rule() {
     assert_eq!(
         in_node(json!({"text": null}), vec![expression])[0][..2],
         ["/nodes/run/parameters/text", "expression.forbidden"]
+    );
+    assert_eq!(
+        in_node(json!({"text": "hi", "db": null}), vec![database]),
+        [[
+            "/nodes/run/parameters/db",
+            "use.unsupported",
+            "a component cannot be chosen in the parameters; bind it to a slot of the node",
+        ]]
+    );
+    assert_eq!(
+        in_node(json!({"text": "hi", "db": "main"}), vec![])[0][..2],
+        ["/nodes/run/parameters/db", "use.value_given"]
     );
 
     let trigger = WorkflowBuilder::new("Trigger faults")

@@ -257,6 +257,7 @@ where
             // journal).
             key_window: Duration::MAX,
             record_output: true,
+            holds_secret: false,
         }
     }
 

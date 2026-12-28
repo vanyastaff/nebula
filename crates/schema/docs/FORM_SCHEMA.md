@@ -511,6 +511,35 @@ required. Offer a JSON editor, and leave the key out while the editor is empty.
 Where its `expression` is `allowed`, an expression may also stand at any place
 inside the value.
 
+A field of `input.type` `use` takes a saved component, such as a connection or a
+login:
+
+```json
+{"type": "use", "takes": {"kind": "component", "key": "postgres.database"}}
+{"type": "use", "takes": {"kind": "ability", "key": "http.sign", "version": 1}}
+```
+
+- Offer the saved components that fit, and a way to add one. `component` takes one
+  type; `ability` takes every type that offers it.
+- The choice is no part of the submitted value. It goes beside the data as an
+  entry of `sources`, and the data has `null` in that place:
+
+  ```json
+  {
+    "data": {"db": null, "text": "select 1"},
+    "sources": [{"kind": "use", "path": "/db", "id": "main", "of": "postgres.database"}]
+  }
+  ```
+
+  `of` is the type of the chosen component. An id typed into `data` is refused with
+  `use.value_given`.
+- Its `expression` is always `forbidden`. An expression for the whole group around
+  the field leaves the field without a component.
+- A condition can ask only whether a component is chosen, with `set` and `empty`.
+
+No node of a workflow can choose a component this way yet: activation refuses it
+with `use.unsupported`, and the node binds a slot instead.
+
 A field of `input.type` `list` with `widget` `key_value` holds items of exactly
 two fields. Show a table of two columns, the key and the value.
 `constraints.max_bytes` counts bytes of UTF-8; the other text limits count

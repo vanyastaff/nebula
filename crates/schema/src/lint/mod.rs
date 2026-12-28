@@ -8,8 +8,8 @@ use nebula_validator::{
 };
 
 use crate::{
-    FieldPath, FileField, ListField, ListWidget, ModeField, Property, RequiredMode, ValuePath,
-    VisibilityMode,
+    FieldPath, FileField, ListField, ListWidget, ModeField, Property, RequiredMode, UseField,
+    ValuePath, VisibilityMode,
     context::field_subtree_has_secret,
     error::{ValidationError, ValidationReport},
     field_tree::{defined_field_paths, walk_schema_fields},
@@ -256,6 +256,7 @@ fn lint_fields_new(
             },
             Property::File(file) => lint_file_accept(file, &path, report),
             Property::Notice(notice) => lint_notice_field(notice, &path, report),
+            Property::Use(place) => lint_use_target(place, &path, report),
             _ => {},
         }
     }
@@ -273,6 +274,17 @@ fn lint_file_accept(file: &FileField, path: &FieldPath, report: &mut ValidationR
                     "`accept` is a comma-separated list of extensions and content types, \
                      such as `.pem,application/pdf,image/*`",
                 )
+                .build(),
+        );
+    }
+}
+
+fn lint_use_target(field: &UseField, path: &FieldPath, report: &mut ValidationReport) {
+    if field.takes.key().trim().is_empty() {
+        report.push(
+            ValidationError::builder("use.no_target")
+                .at(path.clone())
+                .message("the field must name the component or the ability it takes")
                 .build(),
         );
     }
@@ -368,6 +380,8 @@ fn lint_default_type(field: &Property, path: &FieldPath, report: &mut Validation
         Property::List(_) => matches!(default, Value::Array(_)),
         Property::Object(_) => matches!(default, Value::Object(_)),
         Property::Dynamic(field) if field.loader.is_some() => default.is_object(),
+        // Nobody else's connection is a default.
+        Property::Use(_) => false,
         Property::Mode(_) => {
             // mode default must be an object with a "mode" key and
             // only "mode" and optionally "value" keys (no extras)
@@ -454,6 +468,7 @@ pub(crate) fn lint_current_secret_defaults(
             | Property::File(_)
             | Property::Json(_)
             | Property::Dynamic(_)
+            | Property::Use(_)
             | Property::Notice(_)
             | Property::Unknown(_) => {},
         }
@@ -519,6 +534,7 @@ fn default_contains_secret(field: &Property, default: &serde_json::Value) -> boo
                 | Property::File(_)
                 | Property::Json(_)
                 | Property::Dynamic(_)
+                | Property::Use(_)
                 | Property::Notice(_)
                 | Property::Unknown(_),
                 _,
@@ -964,6 +980,7 @@ fn lint_list_new(
         Some(Property::List(inner)) => lint_list_new(inner, path, root_keys, report),
         Some(Property::Mode(inner)) => lint_mode_new(inner, path, root_keys, report),
         Some(Property::File(inner)) => lint_file_accept(inner, path, report),
+        Some(Property::Use(inner)) => lint_use_target(inner, path, report),
         _ => {},
     }
 }

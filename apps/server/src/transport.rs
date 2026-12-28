@@ -242,43 +242,6 @@ pub(crate) fn worker_registry(
     Ok(nebula_deployment::CoreRelease::new(artifact_digest)?.into_registry())
 }
 
-#[cfg(test)]
-fn worker_flavor(
-    artifact_digest: Result<String, std::env::VarError>,
-) -> Result<nebula_plugin::WorkerFlavorContext, WorkerFlavorActivationError> {
-    let registry = worker_registry(artifact_digest)?;
-    Ok(nebula_plugin::WorkerFlavorContext::from_registry(&registry))
-}
-
-#[cfg(test)]
-mod activation_tests {
-    use super::*;
-
-    #[test]
-    fn worker_release_changes_exact_flavor_without_changing_plugin_keys() {
-        let original = worker_flavor(Ok("71".repeat(32))).expect("original release");
-        let replay = worker_flavor(Ok("71".repeat(32))).expect("same release");
-        let replacement = worker_flavor(Ok("72".repeat(32))).expect("replacement release");
-        assert_eq!(original, replay);
-        assert_eq!(original.plugin_keys(), replacement.plugin_keys());
-        assert_ne!(original.revision_id(), replacement.revision_id());
-    }
-
-    #[test]
-    fn missing_or_malformed_worker_artifact_identity_cannot_activate_dispatch() {
-        assert!(matches!(
-            worker_flavor(Err(std::env::VarError::NotPresent)),
-            Err(WorkerFlavorActivationError::MissingArtifactDigest)
-        ));
-        let error = worker_flavor(Ok("secret-canary".to_owned())).expect_err("invalid digest");
-        assert!(matches!(
-            error,
-            WorkerFlavorActivationError::InvalidArtifactDigest
-        ));
-        assert!(!format!("{error:?} {error}").contains("secret-canary"));
-    }
-}
-
 // ─── RealtimeTransport ────────────────────────────────────────────────────
 
 /// Realtime transport placeholder.
@@ -313,4 +276,40 @@ async fn ws_not_implemented() -> (StatusCode, Json<serde_json::Value>) {
             "error": "realtime transport scaffold is enabled, but websocket upgrade path is not wired yet"
         })),
     )
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::*;
+
+    fn worker_flavor(
+        artifact_digest: Result<String, std::env::VarError>,
+    ) -> Result<nebula_plugin::WorkerFlavorContext, WorkerFlavorActivationError> {
+        let registry = worker_registry(artifact_digest)?;
+        Ok(nebula_plugin::WorkerFlavorContext::from_registry(&registry))
+    }
+
+    #[test]
+    fn worker_release_changes_exact_flavor_without_changing_plugin_keys() {
+        let original = worker_flavor(Ok("71".repeat(32))).expect("original release");
+        let replay = worker_flavor(Ok("71".repeat(32))).expect("same release");
+        let replacement = worker_flavor(Ok("72".repeat(32))).expect("replacement release");
+        assert_eq!(original, replay);
+        assert_eq!(original.plugin_keys(), replacement.plugin_keys());
+        assert_ne!(original.revision_id(), replacement.revision_id());
+    }
+
+    #[test]
+    fn missing_or_malformed_worker_artifact_identity_cannot_activate_dispatch() {
+        assert!(matches!(
+            worker_flavor(Err(std::env::VarError::NotPresent)),
+            Err(WorkerFlavorActivationError::MissingArtifactDigest)
+        ));
+        let error = worker_flavor(Ok("secret-canary".to_owned())).expect_err("invalid digest");
+        assert!(matches!(
+            error,
+            WorkerFlavorActivationError::InvalidArtifactDigest
+        ));
+        assert!(!format!("{error:?} {error}").contains("secret-canary"));
+    }
 }

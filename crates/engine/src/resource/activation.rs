@@ -461,7 +461,7 @@ pub struct StoredResourceActivator {
     sweep_cursor: std::sync::atomic::AtomicUsize,
     /// Registry rows this activator stopped tracking but the manager has not
     /// removed yet (its retirement queue pushed back); every sweep retries.
-    pending_retirements: std::sync::Mutex<Vec<PendingRetirement>>,
+    pending_retirements: parking_lot::Mutex<Vec<PendingRetirement>>,
 }
 
 /// A registration the manager has not removed yet, with the stored row it
@@ -574,7 +574,7 @@ impl StoredResourceActivator {
             rows: DashMap::new(),
             limit_key_secret: Arc::new(DEFAULT_LIMIT_KEY_SECRET),
             sweep_cursor: std::sync::atomic::AtomicUsize::new(0),
-            pending_retirements: std::sync::Mutex::new(Vec::new()),
+            pending_retirements: parking_lot::Mutex::new(Vec::new()),
         }
     }
 
@@ -820,10 +820,7 @@ impl StoredResourceActivator {
         row: &(Scope, ResourceId),
         stale: ActivatedResource,
     ) {
-        let mut pending = self
-            .pending_retirements
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = self.pending_retirements.lock();
         if retire(context, &stale) {
             // Retiring an identity removed its registry row: an earlier
             // pushed-back registration of it has nothing left to retire.
@@ -850,12 +847,7 @@ impl StoredResourceActivator {
     /// activation cannot register the same identity in between and have the
     /// retry remove that live registration.
     fn retry_retirements(&self, context: &ActivationContext<'_>) {
-        let pending = std::mem::take(
-            &mut *self
-                .pending_retirements
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let pending = std::mem::take(&mut *self.pending_retirements.lock());
         if pending.is_empty() {
             return;
         }
@@ -890,10 +882,7 @@ impl StoredResourceActivator {
             self.reap_if_empty(&row);
         }
         still_pending.retain(|entry| !retired.contains(&entry.stale));
-        self.pending_retirements
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(still_pending);
+        self.pending_retirements.lock().extend(still_pending);
     }
 
     async fn refresh(
@@ -1305,7 +1294,7 @@ fn refused_for_host(error: &nebula_resource::Error) -> bool {
 /// sweep, with the stored row it was made for.
 struct RetirementSink<'p> {
     row: (Scope, ResourceId),
-    pending: &'p std::sync::Mutex<Vec<PendingRetirement>>,
+    pending: &'p parking_lot::Mutex<Vec<PendingRetirement>>,
 }
 
 /// A registration no activation has recorded yet; retired when dropped
@@ -1331,14 +1320,10 @@ impl Unclaimed<'_, '_> {
 impl Drop for Unclaimed<'_, '_> {
     fn drop(&mut self) {
         if !self.claimed && !retire(self.context, self.activated) {
-            self.sink
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(PendingRetirement {
-                    row: self.sink.row.clone(),
-                    stale: self.activated.clone(),
-                });
+            self.sink.pending.lock().push(PendingRetirement {
+                row: self.sink.row.clone(),
+                stale: self.activated.clone(),
+            });
         }
     }
 }

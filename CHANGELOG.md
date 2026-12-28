@@ -27,6 +27,20 @@ changes are expected between minor releases — call them out here.
   | `spawn_timer_scanner(interval, shutdown)` | `spawn_timer_scanner(interval, max_turns, shutdown)` |
   | `ExecutionNode { .. }` of `nebula-api-contract` | has one more field, `wait` |
 
+- **The operation ledger keeps the request of an unanswered write.** Code that
+  embeds the engine or implements a storage port changes as below. Users of the SDK and
+  of the HTTP API change nothing. Migration 0019 adds four columns to `operation_ledger`.
+  Stop the workers of an older build before it runs: an older build does not erase a
+  kept request, so the database refuses its answer to an effect that a new build
+  prepared. What the ledger keeps is under Added.
+
+  | Before | After |
+  |---|---|
+  | `ExecutionStores { .., operation_ledger }` | also `request_vault: Arc<dyn RequestVault>`: `KeyringRequestVault::from(&keyring)`, or `KeyringRequestVault::ephemeral()` for stores in memory |
+  | `EffectSlotBinding { .., observation }` | also `effect: Option<&DescribedEffect>`; `None` describes nothing |
+  | `OperationLedger` | an implementation adds `read_effect` |
+  | `CredentialKeyring::identity_legacy()` | `legacy()` |
+
 - **A node says for which version of its action it was filled in.** An activation
   now adds `form_version` to the nodes of the workflow that it publishes. Code that
   compares the nodes it has sent with the ones it reads back has to ignore that
@@ -571,6 +585,38 @@ changes are expected between minor releases — call them out here.
 - **A run says what it waits for.** In `GET .../executions/{exec}` a node that is
   `waiting` has `wait`: its `kind` (`timer`, `webhook`, `approval` or `execution`),
   and `until` if the wait ends by itself.
+
+- **The operation ledger says what an effect without an answer was.** Until now a
+  write whose answer was lost left only a digest: enough to refuse another request in
+  its place, not enough to see what was asked. The journal of a node now records the
+  operation, its version and its place (the resource, its credential ids and the
+  fingerprint of its configuration), and keeps the request itself, encrypted, until
+  the answer is known. The write that records the answer erases the request.
+  - Each request has its own key, derived from `NEBULA_CRED_MASTER_KEY` and the
+    address of the ledger row, so an envelope copied to another row does not open.
+  - A recorded read, a session, a request over 64 KiB and a request with a secret are
+    only digested, as before. A field of a secret type is recognized by itself; an
+    operation that holds a secret elsewhere says so with `Operation::holds_secret`,
+    and an HTTP request with `Request::carries_secret`.
+  - If the key cannot be loaded, a new write waits for a later turn, and nothing is
+    recorded or sent.
+  - `OperationLedger::read_effect` reads the record and `RequestVault::open` decrypts
+    the request. Nothing sends a write from its kept request yet, and no screen or API
+    route shows it.
+  - `nebula-crypto` adds `EncryptionKey::derive_subkey` (HKDF-SHA256) and
+    `EncryptionKey::random`.
+
+- **A form can ask for a saved component at any place.** `nebula-schema` has the
+  field `use`: it takes a connection or a login of one type, or of every type that
+  offers an ability, also inside a group, a list row or a chosen variant
+  ([contract](crates/schema/docs/FORM_SCHEMA.md#document)). The parameters of a node
+  keep the choice in `sources`, as `{"kind": "use", "path": .., "id": .., "of": ..}`.
+  It never stands in `data`, and no expression can make one. This is the first step
+  towards components without separate slots. Nothing opens such a component yet, so
+  `/validate` and an activation refuse a node that chooses one, with
+  `use.unsupported`; a node still binds a slot. The wire version of a schema is now
+  4, and an older build refuses the plan of an action that has such a field.
+
 - **A node can be moved to a new version of its action.** After an update of the
   server that brought another major version of an action (before 1.0 another
   minor one), a workflow with it had to be activated again, and where the
@@ -980,6 +1026,15 @@ changes are expected between minor releases — call them out here.
   migration 0016 indexes terminal executions by `finished_at`.
 
 ### Fixed
+
+- **A panic in an action no longer stops the server or the worker.** Release
+  builds used `panic = "abort"`, so the engine's panic boundaries (around
+  effects, recovery queries, form sources and node tasks) never ran in
+  production: one panicking plugin ended the process and every execution in
+  it. Release builds now unwind, and the panic fails its node as in tests.
+  Both binaries install a panic hook that counts `nebula_process_panics_total`
+  and logs the thread and location; the panic message is withheld because it
+  may carry secrets. Binaries are slightly larger (unwind tables).
 
 - **The name of a slot finds only what the slot takes.** A slot that the workflow
   leaves alone gets the resource or the credential with its name. One of another
@@ -1471,6 +1526,29 @@ changes are expected between minor releases — call them out here.
   later refreshes; resolving again returns a current one.
 
 ### Changed
+
+- **Locks in nebula-resource, the engine, metrics and plugin-postgres use
+  `parking_lot`.** About 170 `std::sync::Mutex` call sites recovered from
+  poisoning with `unwrap_or_else(PoisonError::into_inner)`; `parking_lot`
+  locks do not poison, so the recovery code is gone and the behaviour is the
+  same. Locks paired with a `std::sync::Condvar` in tests stay on `std`.
+
+- **New dependency versions wait 7 days.** `.cargo/config.toml` sets
+  `registry.global-min-publish-age = "7 days"` (stable since Cargo 1.101), so
+  `cargo add` and `cargo update` skip versions published in the last week;
+  Dependabot gets the same `cooldown`. A hijacked release is usually yanked
+  within that window. Pin an urgent fix with `cargo update -p <crate> --precise`.
+
+- **Rust 1.101 is the toolchain and the MSRV.** `rust-toolchain.toml`,
+  `rust-version`, clippy's `msrv` and every CI pin move from 1.100 to 1.101.
+  Release builds set `trim-paths = "object"`, so binaries and panic messages
+  no longer carry the build machine's paths (the `profiling` profile keeps
+  them). `InFlight` holds its release hook in `std::sync::SyncView` instead of
+  a `Mutex`. `PortKey`, `BranchKey`, `MetadataName` and
+  `DestinationCapability` implement `FromStr` (so `"out".parse()` works);
+  `TryFrom<&str>` stays and delegates to it. Bracket and marker stripping
+  uses `str::strip_circumfix` (1.98). Module docs (`//!`) now resolve
+  intra-doc links in their own module, as rustdoc 1.101 does.
 
 - **Rust 1.100 is the toolchain and the MSRV.** `rust-toolchain.toml`,
   `rust-version`, clippy's `msrv` and every CI pin move from 1.97 to 1.100.

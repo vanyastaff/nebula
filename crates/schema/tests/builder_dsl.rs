@@ -253,7 +253,10 @@ fn group_required_when_composes_with_always_and_never_children() {
         // `Always` branch).
         .group("details", |g| {
             g.required_when(rule.clone())
-                .string(field_key!("always_required"), nebula_schema::StringBuilder::required)
+                .string(
+                    field_key!("always_required"),
+                    nebula_schema::StringBuilder::required,
+                )
                 .string(field_key!("optional_by_default"), |s| s)
         })
         .unwrap()

@@ -4,7 +4,7 @@
 //! `ActionRegistry` keeps `Arc<dyn ActionFactory>` per `ActionKey`. On
 //! each dispatch, the registry calls
 //! [`instantiate`](ActionFactory::instantiate) with the current
-//! [`NodeDefinition`](nebula_workflow::NodeDefinition) + an
+//! [`NodeDefinition`] + an
 //! [`ActionContext`]; the factory builds a fresh
 //! [`ActionHandle`] ready for dispatch.
 //!

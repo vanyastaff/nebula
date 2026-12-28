@@ -54,10 +54,11 @@ const PROPERTY_POLICY_VERSION_V2: u16 = 2;
 // Graph-v4's scalar envelope admits descriptor v1, not a future writer's grammar.
 const _: () = assert!(nebula_schema::ScalarSchema::WIRE_VERSION == 1);
 // A new schema writer requires an explicit plan-epoch decision.
-// Writer v3 (the `json` field kind and a select's value type) stays in the
-// current epoch: a reader that predates it refuses such a record, because an
-// unknown field kind and a member it cannot write back are both non-canonical.
-const _: () = assert!(nebula_schema::SCHEMA_WIRE_VERSION == 3);
+// Writers v3 (the `json` field kind and a select's value type) and v4 (the `use`
+// field kind) stay in the current epoch: a reader that predates them refuses such
+// a record, because an unknown field kind and a member it cannot write back are
+// both non-canonical.
+const _: () = assert!(nebula_schema::SCHEMA_WIRE_VERSION == 4);
 /// The workflow format of the epochs before graph-v8.
 const TAGGED_PARAMETERS_WORKFLOW_VERSION: u32 = 2;
 // A plan keeps the parameters as the workflow format writes them, so the next
@@ -2220,6 +2221,14 @@ pub(crate) fn validate_node_parameters(
                 ));
             },
             ValueSource::Reference { path, .. } => later.push(path.clone()),
+            // Nothing opens the component for the action, so the node would get
+            // no more than its id.
+            ValueSource::Use { path, .. } => faults.push(ParameterFault::new(
+                SECTION,
+                path.clone(),
+                "use.unsupported",
+                "a component cannot be chosen in the parameters; bind it to a slot of the node",
+            )),
             _ => {},
         }
     }

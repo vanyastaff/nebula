@@ -612,10 +612,7 @@ impl Manager {
         let Some(reading) = managed.read_credentials_strict(remaining).await else {
             return Ok(());
         };
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.admission.lock();
         self.reject_if_tainted_or_shutting_down_post_count::<R>(managed)?;
         self.apply_strict_reading_under_admission(
             &crate::key_of::<R>(),

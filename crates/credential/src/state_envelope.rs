@@ -62,7 +62,7 @@
 //! key, `hosts` ([`AllowedHosts`]). It is a sibling of `body`, so the state types
 //! know nothing of it, and it is inside the ciphertext, so whoever can write to
 //! the database can neither widen nor remove it.
-//! [`allowed_hosts`](crate::state_envelope::allowed_hosts) reads it. A
+//! [`allowed_hosts`] reads it. A
 //! list that cannot be read refuses the row
 //! ([`StateEnvelopeError::HostsUnreadable`]): taken for a missing one it would
 //! let the credential go anywhere.
@@ -75,7 +75,7 @@
 //!
 //! Another optional sibling of `body`, `properties`, is the open part of what the
 //! credential was made from
-//! ([`OpenProperties`](crate::service::properties::OpenProperties)), for the form
+//! ([`OpenProperties`]), for the form
 //! that edits it. No use of the credential depends on it, so it has no mark: a
 //! build that does not know the key drops it at the next renewal, and the form of
 //! that credential then starts empty. For the same reason properties that cannot
@@ -85,8 +85,8 @@
 //! # What a writer passes
 //!
 //! A state that was just encoded is an
-//! [`EncodedState`](crate::state_envelope::EncodedState), and its bytes come out
-//! only with the [`Extras`](crate::state_envelope::Extras) named for it, so no
+//! [`EncodedState`], and its bytes come out
+//! only with the [`Extras`] named for it, so no
 //! writer of a row can forget the list and the properties of the row it replaces.
 //!
 //! ## Ambiguity edge

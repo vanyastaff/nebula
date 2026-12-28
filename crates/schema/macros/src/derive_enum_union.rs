@@ -287,6 +287,15 @@ fn build_variant_call(
                             #crate_path::Property::file(#crate_path::FieldKey::new(#wire_key)?)
                                 .required()
                                 .into_property()
+                        } else if let ::core::option::Option::Some(__takes) =
+                            <#payload_ty as #crate_path::HasSchema>::TAKES
+                        {
+                            #crate_path::Property::use_of(
+                                #crate_path::FieldKey::new(#wire_key)?,
+                                __takes,
+                            )
+                            .required()
+                            .into_property()
                         } else if let ::core::option::Option::Some(__choices) =
                             <#payload_ty as #crate_path::HasSchema>::CHOICES
                         {

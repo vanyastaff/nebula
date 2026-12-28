@@ -1119,6 +1119,7 @@ impl<M: Method> Request<M> {
     pub fn accept_status(mut self, status: StatusCode) -> Self;
     pub fn accept_rejections(mut self) -> Self;
     pub fn max_bytes(mut self, bytes: u64) -> Self;
+    pub fn carries_secret(mut self) -> Self;
 }
 impl Request<Get> {
     pub fn get(path: &str) -> Result<Self, OperationError>;
@@ -1198,6 +1199,7 @@ pub trait Operation<R: Provider + PinSlots>: Serialize + DeserializeOwned + Send
     const KEY_WINDOW: Duration = Duration::from_hours(24);
     const RECORD_OUTPUT: bool = true;
     fn idempotency_key(&self) -> Option<String> { .. }
+    fn holds_secret(&self) -> bool { .. }
     fn max_attempts(&self) -> NonZeroU32 { .. }
     fn run(self, cx: &mut OperationCx<'_, R>) -> impl Future<Output = Result<Self::Output, OperationError>> + Send;
 }

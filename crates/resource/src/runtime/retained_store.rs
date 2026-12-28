@@ -7,12 +7,13 @@
 //! replacement, or explicitly retired remain framework-owned until cleanup
 //! drains them.
 
+use parking_lot::Mutex;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     num::NonZeroU64,
     ops::Deref,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -411,10 +412,7 @@ impl<E> RetainedStore<E> {
     /// Absorbs an entry and publishes it only while admission is open.
     pub fn retain(&self, entry: E) -> RetainStatus {
         let tracked = TrackedRetained::new(entry, &self.tracker, &self.lease_released);
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock();
         if state.is_closed {
             state.retired.push(tracked);
             drop(state);
@@ -440,10 +438,7 @@ impl<E> RetainedStore<E> {
     /// Absorbs a replacement, retiring both invalid inputs and displacement.
     pub fn replace(&self, id: RetainedId, entry: E) -> ReplaceStatus {
         let tracked = TrackedRetained::new(entry, &self.tracker, &self.lease_released);
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock();
         if state.is_closed {
             state.retired.push(tracked);
             drop(state);
@@ -471,10 +466,7 @@ impl<E> RetainedStore<E> {
 
     /// Moves an active entry to the cleanup backlog without exposing it.
     pub fn retire(&self, id: RetainedId) -> RetireStatus {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock();
         let Some(retired) = state.active.remove(&id) else {
             return RetireStatus::NotFound;
         };
@@ -492,10 +484,7 @@ impl<E> RetainedStore<E> {
     where
         E: Clone,
     {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.state.lock();
         if state.is_closed {
             return None;
         }
@@ -515,10 +504,7 @@ impl<E> RetainedStore<E> {
 
     /// Closes publication and synchronously transfers active entries to backlog.
     pub(crate) fn begin_close(&self) -> usize {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock();
         state.is_closed = true;
         let active = std::mem::take(&mut state.active);
         let retired_count = active.len();
@@ -544,10 +530,7 @@ impl<E> RetainedStore<E> {
             tokio::pin!(released);
             released.as_mut().enable();
             let blocked = {
-                let state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let state = self.state.lock();
                 summarize_blocked(state.active.values().chain(&state.retired))
             };
             match blocked {
@@ -576,10 +559,7 @@ impl<E> RetainedStore<E> {
             tokio::pin!(released);
             released.as_mut().enable();
             let (has_ready, blocked) = {
-                let state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let state = self.state.lock();
                 (
                     state
                         .retired
@@ -608,10 +588,7 @@ impl<E> RetainedStore<E> {
 
     /// Transfers drainable retired entries and keeps leased generations fenced.
     pub(crate) fn drain_retired(&self) -> RetiredDrain<E> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock();
         let retired = std::mem::take(&mut state.retired);
         let mut ready = Vec::new();
         let mut blocked = Vec::new();
@@ -644,10 +621,7 @@ impl<E> RetainedStore<E> {
 
     #[cfg(test)]
     pub(crate) fn poison_for_test(&self, id: RetainedId) {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.state.lock();
         let Some(retained) = state.active.get(&id) else {
             panic!("test retained generation must be active");
         };
@@ -666,10 +640,7 @@ impl<E> RetainedStore<E> {
 
 impl<E> std::fmt::Debug for RetainedStore<E> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.state.lock();
         formatter
             .debug_struct("RetainedStore")
             .field("active_count", &state.active.len())

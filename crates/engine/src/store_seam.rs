@@ -31,7 +31,7 @@ use std::sync::Arc;
 use nebula_storage_port::dto::NodeResultRecord;
 use nebula_storage_port::store::{
     CheckpointStore, ExecutionJournalReader, ExecutionStore, IdempotencyGuard, NodeResultStore,
-    OperationLedger, ResumeTokenStore, WorkflowStore, WorkflowVersionStore,
+    OperationLedger, RequestVault, ResumeTokenStore, WorkflowStore, WorkflowVersionStore,
 };
 use nebula_storage_port::{FencingToken, Scope, StorageError};
 
@@ -141,6 +141,10 @@ pub struct ExecutionStores {
     /// Durable effect-slot authority used for preparation, invocation grants,
     /// reconciliation, and terminal outcome commits.
     pub operation_ledger: Arc<dyn OperationLedger>,
+    /// Encrypts the request of an effect before the ledger keeps it, until
+    /// the answer is known. Every process that shares the ledger needs the
+    /// same keys to open what another one sealed.
+    pub request_vault: Arc<dyn RequestVault>,
 }
 
 impl std::fmt::Debug for ExecutionStores {

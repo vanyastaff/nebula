@@ -214,12 +214,10 @@ fn validate_oauth_request_authority(
 
 fn authority_host_matches(request_host: &str, expected_host: &str) -> bool {
     let request_host = request_host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
+        .strip_circumfix('[', ']')
         .unwrap_or(request_host);
     let expected_host = expected_host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
+        .strip_circumfix('[', ']')
         .unwrap_or(expected_host);
     match (
         request_host.parse::<IpAddr>(),

@@ -482,10 +482,7 @@ impl Manager {
 
         if matches!(*state, ShutdownState::Open) {
             let started = tokio::time::Instant::now();
-            let _admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _admission = self.admission.lock();
             if self
                 .shutting_down
                 .compare_exchange(false, true, AtomicOrdering::AcqRel, AtomicOrdering::Acquire)
@@ -553,10 +550,7 @@ impl Manager {
         };
 
         {
-            let _admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _admission = self.admission.lock();
             self.set_phase_all(crate::state::ResourcePhase::ShuttingDown);
             self.registry.clear();
             #[cfg(feature = "rotation")]

@@ -9,7 +9,7 @@
 use core::fmt;
 
 use crate::dto::{
-    EffectOccurrenceKey, EffectOccurrenceRecord, EffectSlotBinding, EffectSlotId,
+    DescribedEffect, EffectOccurrenceKey, EffectOccurrenceRecord, EffectSlotBinding, EffectSlotId,
     OperationLedgerError, OperationRecord, PrepareOutcome,
 };
 use crate::scope::Scope;
@@ -94,6 +94,25 @@ pub trait OperationLedger: Send + Sync + fmt::Debug {
         slot_id: EffectSlotId,
     ) -> Result<OperationRecord, OperationLedgerError>;
 
+    /// Read what one slot's effect does and where, with its sealed request
+    /// while the effect has no known answer.
+    ///
+    /// Separate from the record reads because a request is large and none of
+    /// the protocol's decisions need it. `None` when the slot was prepared
+    /// without a description. Like every read, this grants no invocation
+    /// authority: a request read here may be sent only under a grant from
+    /// [`Self::advance`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperationLedgerError::SlotUnprepared`] when the slot has no
+    /// durable preparation or belongs to another tenant, indistinguishably.
+    async fn read_effect(
+        &self,
+        scope: &Scope,
+        slot_id: EffectSlotId,
+    ) -> Result<Option<DescribedEffect>, OperationLedgerError>;
+
     /// Atomically advance the finite effect protocol under the execution fence.
     ///
     /// The execution's current live lease must match `fencing` in the same
@@ -102,7 +121,8 @@ pub trait OperationLedger: Send + Sync + fmt::Debug {
     /// acknowledgement grants no egress; reloading an outstanding call cannot
     /// manufacture invocation authority. An unexplained outstanding invocation
     /// permits only read-only reconciliation or durable `OutcomeUnknown`.
-    /// Outcome evidence, terminal state and the owner journal commit together.
+    /// Outcome evidence, terminal state and the owner journal commit together,
+    /// and a known answer erases the slot's sealed request in the same write.
     /// Exact evidence recommit is idempotent, including its original bytes.
     ///
     /// # Errors
@@ -149,6 +169,7 @@ pub trait OperationLedgerAdjudicator: Send + Sync + fmt::Debug {
     /// operator capability does not require an active runner lease.
     /// `outcome` must identify an adjudication source and contain bounded frozen
     /// result evidence. Repeating the same evidence and audit note is idempotent.
+    /// The decision erases the slot's sealed request in the same write.
     ///
     /// # Errors
     ///

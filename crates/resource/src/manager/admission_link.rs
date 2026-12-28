@@ -13,8 +13,9 @@
 //! through one body. Every `*_under_admission` function requires its caller
 //! to hold [`lock`](AdmissionLink::lock); none of them awaits.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -85,7 +86,7 @@ impl AdmissionLink {
 
     /// Takes `Manager.admission`. Never hold the guard across an await.
     pub(crate) fn lock(&self) -> MutexGuard<'_, ()> {
-        self.lock.lock().unwrap_or_else(PoisonError::into_inner)
+        self.lock.lock()
     }
 
     /// The manager's cancellation: fired when shutdown starts.

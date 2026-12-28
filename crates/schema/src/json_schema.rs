@@ -17,7 +17,8 @@ mod export_budget;
 use export_budget::ExportBudget;
 
 use crate::{
-    context::field_subtree_has_secret,
+    UseTarget,
+    context::{field_subtree_has_secret, field_subtree_takes_component},
     field::{ListField, ModeField, ModeVariant, NumberField, ObjectField, Property, SelectField},
     mode::{ExpressionMode, RequiredMode, VisibilityMode},
     validated::{RootShape, ScalarSchema, SerdeTagging},
@@ -360,7 +361,7 @@ fn apply_required_constraints(fields: &[Property], target: &mut Map<String, Valu
     let mut any_of_clauses: Vec<Value> = Vec::new();
 
     for field in fields {
-        if !matches!(field.required(), RequiredMode::Always) {
+        if !requires_data(field) {
             continue;
         }
         let aliases = field.read_aliases();
@@ -419,6 +420,8 @@ fn field_schema_value(
         // The fields are known only at run time, so the record stays open.
         Property::Dynamic(field) if field.loader.is_some() => primitive_schema("object"),
         Property::Dynamic(_) => Map::new(),
+        // The choice stands beside the data, whose place for it stays empty.
+        Property::Use(_) => primitive_schema("null"),
         // Display-only field in UI forms; no value contract.
         Property::Notice(_) => {
             let mut s = Map::new();
@@ -444,6 +447,16 @@ fn field_schema_value(
     apply_contract_keywords(field, &mut schema);
     apply_alias_keywords(field, &mut schema);
     Ok(Value::Object(schema))
+}
+
+/// What a place for a component takes, in the words of the stored definition.
+fn use_target_value(takes: &UseTarget) -> Value {
+    match takes {
+        UseTarget::Component { key } => serde_json::json!({"kind": "component", "key": key}),
+        UseTarget::Ability { key, version } => {
+            serde_json::json!({"kind": "ability", "key": key, "version": version})
+        },
+    }
 }
 
 /// Emit alias metadata for a field.
@@ -490,6 +503,7 @@ fn apply_common_keywords(field: &Property, schema: &mut Map<String, Value>) {
         Property::File(f) => (&f.label, &f.description, &f.default),
         Property::Json(f) => (&f.label, &f.description, &f.default),
         Property::Dynamic(f) => (&f.label, &f.description, &f.default),
+        Property::Use(f) => (&f.label, &f.description, &f.default),
         Property::Notice(f) => (&f.label, &f.description, &f.default),
         // An unknown future field has no typed label/description/default slots;
         // its decorations (if any) live opaquely in `raw`. Skip common keywords.
@@ -623,7 +637,9 @@ fn list_schema(
     if let Some(max) = field.max_items {
         out.insert("maxItems".to_owned(), Value::from(max));
     }
-    if field.unique {
+    // Rows that differ in the chosen component alone are the same data.
+    let told_apart = |item: &Property| !field_subtree_takes_component(item);
+    if field.unique && field.item.as_deref().is_none_or(told_apart) {
         out.insert("uniqueItems".to_owned(), Value::Bool(true));
     }
     Ok(out)
@@ -650,7 +666,7 @@ fn mode_schema(
             "value".to_owned(),
             field_schema_value(&variant.field, budget)?,
         );
-        if matches!(variant.field.required(), RequiredMode::Always) {
+        if requires_data(&variant.field) {
             required.push(Value::String("value".to_owned()));
         }
 
@@ -708,8 +724,14 @@ fn file_schema(field: &crate::FileField) -> Map<String, Value> {
     }
 }
 
+/// Whether the data itself must have a value for `field`. A required component is
+/// chosen beside the data.
+fn requires_data(field: &Property) -> bool {
+    matches!(field.required(), RequiredMode::Always) && !matches!(field, Property::Use(_))
+}
+
 fn apply_required_value_constraints(field: &Property, schema: &mut Map<String, Value>) {
-    if !matches!(field.required(), RequiredMode::Always) {
+    if !requires_data(field) {
         return;
     }
     // Requiredness also rejects empty supplied values, including on hidden
@@ -965,6 +987,9 @@ fn apply_contract_keywords(field: &Property, schema: &mut Map<String, Value>) {
         if let Some(max_size) = f.max_size {
             schema.insert("x-nebula-file-max-size".to_owned(), Value::from(max_size));
         }
+    }
+    if let Property::Use(f) = field {
+        schema.insert("x-nebula-use".to_owned(), use_target_value(&f.takes));
     }
     if let Property::Select(f) = field {
         schema.insert("x-nebula-select-dynamic".to_owned(), Value::Bool(f.dynamic));

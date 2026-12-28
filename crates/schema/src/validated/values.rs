@@ -17,9 +17,9 @@ use super::{
     validation::{self, PendingValidation},
 };
 use crate::{
-    AuthoredValue, CompiledValue, ExpressionContext, FieldKey, MAX_VALUE_DEPTH, MAX_VALUE_NODES,
-    MAX_VALUE_TEXT_BYTES, ResolvedValue, SecretValue, ValidationError, ValidationReport, ValuePath,
-    ValueTree,
+    AuthoredValue, CompiledValue, ComponentRef, ExpressionContext, FieldKey, MAX_VALUE_DEPTH,
+    MAX_VALUE_NODES, MAX_VALUE_TEXT_BYTES, Property, ResolvedValue, SecretValue, UseTarget,
+    ValidationError, ValidationReport, ValuePath, ValueTree,
 };
 
 const COOPERATIVE_NODE_INTERVAL: usize = 32;
@@ -104,6 +104,9 @@ impl ResolutionBudget {
                     }
                 },
                 ValueTree::Secret(secret) => self.charge_text(secret.len_bytes(), &path)?,
+                ValueTree::Use(chosen) => {
+                    self.charge_text(chosen.id().len() + chosen.of().len(), &path)?;
+                },
                 ValueTree::Object(values) => {
                     for (key, value) in values {
                         let child_path = path.push(key);
@@ -253,6 +256,44 @@ impl ValidValues {
         &self.warnings
     }
 
+    /// Every component chosen in these values, with its place and what the place
+    /// takes.
+    ///
+    /// Validation has compared the type where the place names one. Whether a type
+    /// offers an ability is known to the registry, so a caller checks that here.
+    #[must_use]
+    pub fn uses(&self) -> Vec<(ValuePath, &UseTarget, &ComponentRef)> {
+        let mut found = Vec::new();
+        let mut pending = vec![(ValuePath::root(), Scope::root(&self.schema), &self.values)];
+        while let Some((path, scope, value)) = pending.pop() {
+            match value {
+                ValueTree::Use(chosen) => {
+                    if let Some(Property::Use(field)) = scope.field() {
+                        found.push((path, &field.takes, chosen));
+                    }
+                },
+                ValueTree::Object(values) => {
+                    let properties = scope.declared(values);
+                    pending.extend(
+                        values
+                            .iter()
+                            .rev()
+                            .map(|(key, value)| (path.push(key), properties.child(key), value)),
+                    );
+                },
+                ValueTree::List(values) => {
+                    pending.extend(
+                        values.iter().enumerate().rev().map(|(index, value)| {
+                            (path.push(index.to_string()), scope.item(), value)
+                        }),
+                    );
+                },
+                ValueTree::Literal(_) | ValueTree::Expression(_) | ValueTree::Secret(_) => {},
+            }
+        }
+        found
+    }
+
     /// Borrow a prepared field.
     #[must_use]
     pub fn get(&self, key: &FieldKey) -> Option<&CompiledValue> {
@@ -399,6 +440,7 @@ fn resolve_data_node(
     match value {
         ValueTree::Literal(value) => Ok(ValueTree::Literal(value)),
         ValueTree::Secret(secret) => Ok(ValueTree::Secret(secret)),
+        ValueTree::Use(chosen) => Ok(ValueTree::Use(chosen)),
         ValueTree::Object(values) => values
             .into_iter()
             .map(|(key, value)| {
@@ -441,6 +483,11 @@ fn resolve_node<'a>(
             },
             ValueTree::Secret(secret) => {
                 let value = ValueTree::Secret(secret);
+                budget.charge_tree(&value, &path, depth).await?;
+                Ok(value)
+            },
+            ValueTree::Use(chosen) => {
+                let value = ValueTree::Use(chosen);
                 budget.charge_tree(&value, &path, depth).await?;
                 Ok(value)
             },

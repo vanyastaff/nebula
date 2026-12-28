@@ -14,6 +14,7 @@
 //! provider calls until a database-only read confirms the durable binding.
 
 use nebula_core::{OperationCallId, OperationId};
+use nebula_storage_port::dto::DescribedEffect;
 use nebula_storage_port::store::{OperationLedger, OperationLedgerAdjudicator};
 use nebula_storage_port::{
     AttemptGeneration, DestinationCapability, EffectOccurrenceKey, EffectOccurrenceRecord,
@@ -23,8 +24,8 @@ use nebula_storage_port::{
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 
 use crate::operation_ledger::{
-    attach_protocol_payload, compose_record, decide_prepare, prepare_label, read_label,
-    state_from_text, state_text, write_label,
+    EffectColumns, attach_protocol_payload, compose_record, decide_prepare, effect_read_label,
+    keeps_open_request, prepare_label, read_label, state_from_text, state_text, write_label,
 };
 
 /// SQLite-backed durable operation ledger.
@@ -162,6 +163,42 @@ async fn load_visible(
     attach_protocol(tx, scope, decode_row(&row)?).await
 }
 
+/// Read what one slot's effect does, and its sealed request while it is open.
+///
+/// Its own statement: the request is large, and no protocol decision reads it.
+async fn load_effect(
+    tx: &mut Transaction<'_, Sqlite>,
+    scope: &Scope,
+    slot_id: EffectSlotId,
+) -> Result<Option<DescribedEffect>, OperationLedgerError> {
+    let row = sqlx::query(
+        "SELECT effect_operation, effect_version, effect_place, open_request \
+         FROM operation_ledger \
+         WHERE slot_id = ? AND workspace_id = ? AND org_id = ?",
+    )
+    .bind(slot_id.as_bytes().as_slice())
+    .bind(&scope.workspace_id)
+    .bind(&scope.org_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(driver_did_not_commit)?
+    .ok_or(OperationLedgerError::SlotUnprepared { slot_id })?;
+
+    let corrupt = |_reason| OperationLedgerError::CorruptRecord { slot_id };
+    let place: Option<String> = row.try_get("effect_place").map_err(corrupt)?;
+    EffectColumns {
+        operation: row.try_get("effect_operation").map_err(corrupt)?,
+        version: row.try_get("effect_version").map_err(corrupt)?,
+        place: place
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| OperationLedgerError::CorruptRecord { slot_id })?,
+        open_request: row.try_get("open_request").map_err(corrupt)?,
+    }
+    .decode(slot_id)
+}
+
 /// The port reasons in milliseconds; the columns hold microseconds.
 fn micros(ms: i64) -> Result<i64, OperationLedgerError> {
     ms.checked_mul(1000)
@@ -292,7 +329,8 @@ async fn persist_decision(
     Ok(())
 }
 
-/// Apply a resolved state to one slot under the caller's scope.
+/// Apply a resolved state to one slot under the caller's scope, erasing its
+/// request together with a known answer.
 async fn write_state(
     tx: &mut Transaction<'_, Sqlite>,
     scope: &Scope,
@@ -303,13 +341,15 @@ async fn write_state(
 ) -> Result<(), OperationLedgerError> {
     sqlx::query(
         "UPDATE operation_ledger \
-         SET state = ?, outcome_at = ?, adjudication_evidence = ?, adjudicated_at = ? \
+         SET state = ?, outcome_at = ?, adjudication_evidence = ?, adjudicated_at = ?, \
+             open_request = CASE WHEN ? THEN open_request END \
          WHERE slot_id = ? AND workspace_id = ? AND org_id = ?",
     )
     .bind(state_text(state))
     .bind(micros(now_ms)?)
     .bind(evidence)
     .bind(evidence.map(|_present| micros(now_ms)).transpose()?)
+    .bind(keeps_open_request(state))
     .bind(slot_id.as_bytes().as_slice())
     .bind(&scope.workspace_id)
     .bind(&scope.org_id)
@@ -393,14 +433,16 @@ impl OperationLedger for SqliteOperationLedger {
                 return replayed;
             }
 
+            let effect = EffectColumns::of(binding.effect)?;
             let slot_id = EffectSlotId::from_storage_bytes(*uuid::Uuid::new_v4().as_bytes());
             let operation_id = OperationId::from_bytes(*uuid::Uuid::new_v4().as_bytes());
             sqlx::query(
                 "INSERT INTO operation_ledger \
                  (slot_id, workspace_id, org_id, execution_id, node_key, occurrence, \
                   attempt_generation, fingerprint_version, fingerprint, destination, \
-                  operation_id, state, prepared_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?)",
+                  operation_id, state, prepared_at, effect_operation, effect_version, \
+                  effect_place, open_request) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?, ?)",
             )
             .bind(slot_id.as_bytes().as_slice())
             .bind(&binding.scope.workspace_id)
@@ -414,6 +456,10 @@ impl OperationLedger for SqliteOperationLedger {
             .bind(<&'static str>::from(binding.destination))
             .bind(operation_id.as_bytes().as_slice())
             .bind(micros(now_ms)?)
+            .bind(effect.operation)
+            .bind(effect.version)
+            .bind(effect.place.map(|place| place.to_string()))
+            .bind(effect.open_request)
             .execute(&mut *tx)
             .await
             .map_err(driver_did_not_commit)?;
@@ -466,6 +512,31 @@ impl OperationLedger for SqliteOperationLedger {
         let outcome = read_label(&result);
         tracing::Span::current().record("outcome", outcome);
         tracing::debug!(target: "nebula_storage::sqlite", outcome, "operation ledger read");
+        result
+    }
+
+    #[tracing::instrument(
+        level = "debug",
+        name = "operation_ledger.read_effect",
+        skip(self),
+        fields(backend = "sqlite", outcome = tracing::field::Empty)
+    )]
+    async fn read_effect(
+        &self,
+        scope: &Scope,
+        slot_id: EffectSlotId,
+    ) -> Result<Option<DescribedEffect>, OperationLedgerError> {
+        let result = async {
+            let mut tx = self.pool.begin().await.map_err(driver_did_not_commit)?;
+            let effect = load_effect(&mut tx, scope, slot_id).await;
+            drop(tx.commit().await);
+            effect
+        }
+        .await;
+
+        let outcome = effect_read_label(&result);
+        tracing::Span::current().record("outcome", outcome);
+        tracing::debug!(target: "nebula_storage::sqlite", outcome, "operation ledger effect read");
         result
     }
 

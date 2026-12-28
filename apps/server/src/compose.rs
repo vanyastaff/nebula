@@ -22,6 +22,7 @@ use nebula_api::{
 use nebula_credential::{CredentialController, CredentialTenantAuthority};
 use nebula_metrics::{MetricsRegistry, OtlpInitError};
 use nebula_storage::credential::KeyProvider;
+use nebula_storage::request_vault::KeyringRequestVault;
 
 use crate::{
     credential_composition::{compose_first_party_runtime, resolve_first_party_keyring},
@@ -85,6 +86,10 @@ pub(crate) enum ServerRunError {
     /// startup log.
     #[error("OTLP metrics exporter failed to attach")]
     MetricsExporter(#[source] OtlpInitError),
+    /// The panic counter could not be registered, so the panic hook was not
+    /// installed and panics would reach stderr with their payload.
+    #[error("panic hook could not be installed")]
+    PanicHook(#[source] nebula_metrics::MetricsError),
     /// Telemetry bootstrap (`init_api_telemetry`) failed. Most likely cause is an
     /// unreachable / malformed `OTEL_EXPORTER_OTLP_ENDPOINT` that breaks the OTLP
     /// `SpanExporter` build. Same fail-closed reasoning as [`Self::MetricsExporter`]:
@@ -432,10 +437,14 @@ impl ServerRuntime {
         // conflict must not leave a worker consuming accepted commands.
         let listener = TcpListener::bind(bind_address).await?;
         let metrics_registry = Arc::new(MetricsRegistry::new());
+        nebula_deployment::install_panic_hook(&metrics_registry)
+            .map_err(ServerRunError::PanicHook)?;
         telemetry_guard
             .attach_metrics_exporter(Arc::clone(&metrics_registry))
             .map_err(ServerRunError::MetricsExporter)?;
-        let execution_bundle = build_execution_stores(&api_config, None, &metrics_registry).await?;
+        let request_vault = Arc::new(KeyringRequestVault::from(&keyring));
+        let execution_bundle =
+            build_execution_stores(&api_config, None, &metrics_registry, request_vault).await?;
         let deployment_database = execution_bundle.deployment_database.clone();
         // `None` when `API_EXECUTION_RETENTION` is unset or `0`.
         let retention_sweep = execution_retention.map(|retention| {
@@ -455,7 +464,7 @@ impl ServerRuntime {
                 Arc::clone(&email_port),
                 Some(Arc::clone(&metrics_registry)),
                 keyring.current(),
-                keyring.identity_legacy(),
+                keyring.legacy(),
             )
             .await?;
             let idempotency_store =
@@ -1321,6 +1330,10 @@ mod tests {
 
     use super::{ServerRunError, parse_bind_address, resolve_bind_address};
 
+    fn request_vault() -> std::sync::Arc<nebula_storage::request_vault::KeyringRequestVault> {
+        std::sync::Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral())
+    }
+
     #[tokio::test]
     async fn completed_http_request_allows_clean_shutdown() {
         use std::time::Duration;
@@ -1522,7 +1535,7 @@ mod tests {
             ..nebula_api::config::ExecutionStoreConfig::default()
         };
         let metrics = std::sync::Arc::new(nebula_metrics::MetricsRegistry::new());
-        let stores = super::build_execution_stores(&api_config, None, &metrics)
+        let stores = super::build_execution_stores(&api_config, None, &metrics, request_vault())
             .await
             .expect("in-memory execution stores");
         let registry =
@@ -1555,7 +1568,7 @@ mod tests {
             ..nebula_api::config::ExecutionStoreConfig::default()
         };
         let metrics = std::sync::Arc::new(nebula_metrics::MetricsRegistry::new());
-        let stores = super::build_execution_stores(&api_config, None, &metrics)
+        let stores = super::build_execution_stores(&api_config, None, &metrics, request_vault())
             .await
             .expect("in-memory execution stores");
         let registry =
@@ -1609,7 +1622,7 @@ mod tests {
             ..nebula_api::config::ExecutionStoreConfig::default()
         };
         let metrics = std::sync::Arc::new(nebula_metrics::MetricsRegistry::new());
-        let stores = super::build_execution_stores(&api_config, None, &metrics)
+        let stores = super::build_execution_stores(&api_config, None, &metrics, request_vault())
             .await
             .expect("sqlite execution stores");
         let registry =

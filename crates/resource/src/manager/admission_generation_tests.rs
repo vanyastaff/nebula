@@ -452,10 +452,7 @@ async fn closing_g1_then_publishing_g2_closes_only_old_guards() {
     let row = row(&manager, &tenant);
     let old = acquire(&manager, &tenant).await;
     {
-        let _admission = manager
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = manager.admission.lock();
         assert_eq!(
             row.admission.suspend(
                 "db",

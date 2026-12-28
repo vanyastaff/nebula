@@ -1,12 +1,13 @@
 //! Join-next coalescing: every answer comes from a read issued after the
 //! caller arrived, one read per lane at a time, re-election on abandonment.
 
+use parking_lot::Mutex;
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -66,7 +67,7 @@ impl ScriptedObserver {
 
     /// Answers `answer` from now on.
     pub(crate) fn answer(&self, answer: Published) {
-        *self.sticky.lock().expect("script lock") = answer;
+        *self.sticky.lock() = answer;
     }
 
     /// Lets `calls` gated calls complete.
@@ -76,15 +77,12 @@ impl ScriptedObserver {
 
     /// Answers `answers` to the next calls, in order, before the others.
     pub(crate) fn then(&self, answers: impl IntoIterator<Item = Published>) {
-        self.queued.lock().expect("script lock").extend(answers);
+        self.queued.lock().extend(answers);
     }
 
     /// Answers `answer` for `credential_id` only.
     pub(crate) fn answer_for(&self, credential_id: CredentialId, answer: Published) {
-        self.per_credential
-            .lock()
-            .expect("script lock")
-            .insert(credential_id, answer);
+        self.per_credential.lock().insert(credential_id, answer);
     }
 
     /// Stops gating: every waiting and later call completes.
@@ -95,20 +93,17 @@ impl ScriptedObserver {
 
     /// Answers `answer` to every reported refusal.
     pub(crate) fn on_refusal(&self, answer: RefusalAnswer) {
-        *self.on_refusal.lock().expect("script lock") = answer;
+        *self.on_refusal.lock() = answer;
     }
 
     /// Answers `answer` to a reported refusal of `credential_id` only.
     pub(crate) fn on_refusal_of(&self, credential_id: CredentialId, answer: RefusalAnswer) {
-        self.on_refusal_of
-            .lock()
-            .expect("script lock")
-            .insert(credential_id, answer);
+        self.on_refusal_of.lock().insert(credential_id, answer);
     }
 
     /// The refusals reported so far: the credential and its material.
     pub(crate) fn refused(&self) -> Vec<(CredentialId, u64)> {
-        self.refused.lock().expect("script lock").clone()
+        self.refused.lock().clone()
     }
 
     /// Observer calls so far.
@@ -140,17 +135,9 @@ impl CredentialAvailabilityObserver for ScriptedObserver {
         >,
     > {
         Box::pin(async move {
-            self.refused
-                .lock()
-                .expect("script lock")
-                .push((credential_id, material_epoch));
-            let own = self
-                .on_refusal_of
-                .lock()
-                .expect("script lock")
-                .get(&credential_id)
-                .copied();
-            match own.unwrap_or_else(|| *self.on_refusal.lock().expect("script lock")) {
+            self.refused.lock().push((credential_id, material_epoch));
+            let own = self.on_refusal_of.lock().get(&credential_id).copied();
+            match own.unwrap_or_else(|| *self.on_refusal.lock()) {
                 Some(answer) => answer,
                 None => std::future::pending().await,
             }
@@ -172,16 +159,11 @@ impl CredentialAvailabilityObserver for ScriptedObserver {
     > {
         Box::pin(async move {
             let answer = {
-                let queued = self.queued.lock().expect("script lock").pop_front();
-                let per_credential = self
-                    .per_credential
-                    .lock()
-                    .expect("script lock")
-                    .get(&credential_id)
-                    .copied();
+                let queued = self.queued.lock().pop_front();
+                let per_credential = self.per_credential.lock().get(&credential_id).copied();
                 queued
                     .or(per_credential)
-                    .unwrap_or_else(|| *self.sticky.lock().expect("script lock"))
+                    .unwrap_or_else(|| *self.sticky.lock())
             };
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.gated.load(Ordering::SeqCst) {

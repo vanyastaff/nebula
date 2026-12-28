@@ -259,10 +259,7 @@ fn material_replacement_fence_is_bounded_and_fails_closed_when_saturated() {
     );
     idx.remember_material_context(overflow, owner, credential_key);
 
-    let fence = idx
-        .material_replacement_fence
-        .lock()
-        .expect("material replacement fence lock");
+    let fence = idx.material_replacement_fence.lock();
     assert_eq!(fence.contexts.len(), MAX_RETAINED_MATERIAL_REPLACEMENTS);
     assert!(fence.saturated);
     drop(fence);
@@ -518,7 +515,6 @@ fn revoke_observation_survives_staged_binding_publication() {
     assert!(
         idx.terminal_revocation_fence
             .lock()
-            .expect("revocation lock")
             .credentials
             .contains(&cid),
         "a sibling staged registration still needs the revoke observation"
@@ -527,7 +523,6 @@ fn revoke_observation_survives_staged_binding_publication() {
     assert!(
         idx.terminal_revocation_fence
             .lock()
-            .expect("revocation lock")
             .credentials
             .contains(&cid),
         "the terminal observation must protect later registrations too"
@@ -561,10 +556,7 @@ fn terminal_revocation_fence_is_bounded_and_fails_closed_when_saturated() {
     let overflow = cred();
     idx.remember_revocation(overflow);
 
-    let fence = idx
-        .terminal_revocation_fence
-        .lock()
-        .expect("revocation fence lock");
+    let fence = idx.terminal_revocation_fence.lock();
     assert_eq!(fence.credentials.len(), MAX_RETAINED_TERMINAL_REVOCATIONS);
     assert!(fence.saturated);
     drop(fence);
@@ -707,13 +699,7 @@ fn failed_only_stage_releases_authoritative_reread_context() {
     idx.unbind_staged_entry(&cid, &bind);
 
     assert!(!idx.has_material_context(&cid));
-    assert!(
-        idx.material_replacement_fence
-            .lock()
-            .expect("material replacement fence lock")
-            .contexts
-            .is_empty()
-    );
+    assert!(idx.material_replacement_fence.lock().contexts.is_empty());
 }
 
 #[test]
@@ -827,10 +813,11 @@ async fn dispatch_refresh_empty_is_noop() {
 // slot-identity-pinned ports the fan-out calls.
 // ────────────────────────────────────────────────────────────────────
 mod fanout_dispatch {
+    use parking_lot::Mutex;
     use std::collections::HashMap;
     use std::future::Future;
     use std::sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     };
     use std::time::Duration;
@@ -904,16 +891,12 @@ mod fanout_dispatch {
 
     impl Ledger {
         fn set(&self, identity: SlotIdentity, b: Behaviour) {
-            self.behaviour
-                .lock()
-                .expect("ledger lock")
-                .insert(identity, b);
+            self.behaviour.lock().insert(identity, b);
         }
         fn behaviour_for(&self, identity: &SlotIdentity) -> Behaviour {
             *self
                 .behaviour
                 .lock()
-                .expect("ledger lock")
                 .get(identity)
                 .unwrap_or(&Behaviour::FastOk)
         }

@@ -732,17 +732,14 @@ impl Manager {
         // bound credentials immediately before each create, applies what the
         // read saw to the row's gate, and stops at the first refusal. A
         // refusal before anything was built is the warmup's error.
-        let refusal = std::sync::Mutex::new(None);
+        let refusal = parking_lot::Mutex::new(None);
         let admit = {
             let (managed, refusal) = (&managed, &refusal);
             move || async move {
                 match self.strict_credential_admission(managed, None).await {
                     Ok(()) => true,
                     Err(error) => {
-                        refusal
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get_or_insert(error);
+                        refusal.lock().get_or_insert(error);
                         false
                     },
                 }
@@ -758,9 +755,7 @@ impl Manager {
         // not part of that budget) and reports the first fault.
         let count = match managed.warmup_admitted(ctx, admit).await {
             Ok(0) => {
-                let refused = refusal
-                    .into_inner()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let refused = refusal.into_inner();
                 return refused.map_or(Ok(0), Err);
             },
             Ok(n) => n,

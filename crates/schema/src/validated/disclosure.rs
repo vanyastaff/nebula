@@ -135,6 +135,9 @@ impl Disclosure {
             (Property::Secret(_) | Property::Unknown(_), _) => {
                 self.withhold(WithheldReason::Secret, path)
             },
+            // Data from before the field took a component, such as the token that
+            // now lies in a login.
+            (Property::Use(_), _) => self.withhold(WithheldReason::Undeclared, path),
             (Property::Object(object), value) => self.record(&object.fields, value, path),
             (Property::List(list), Value::Array(items)) => {
                 let Some(item) = list.item.as_deref() else {
