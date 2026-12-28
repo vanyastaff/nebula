@@ -27,8 +27,8 @@
 //!   `Leased` returns `Deferred` (queue reclaim redelivers); any other error (CAS conflict,
 //!   checkpoint failure) re-reads the persisted status — terminal / `Cancelling` → ack; still
 //!   non-terminal → `Deferred`. This ensures the Resume is never silently dropped when the
-//!   satisfy did not durably land. For a `Running` execution (a signal wait parked with a
-//!   `timeout`, so the row never reached `Paused`) it delivers the Resume to the live frontier
+//!   satisfy did not durably land. For a `Running` execution (its turn goes on beside the signal
+//!   wait) it delivers the Resume to the live frontier
 //!   loop's resume channel via `WorkflowEngine::resume_live` and gates the ack on the loop's
 //!   durable self-arm: the loop checkpoints the arm under its own lease and replies
 //!   with the outcome. The row is acked only when the arm durably landed (`Armed`) or there was
@@ -1013,9 +1013,9 @@ impl ControlDispatch for EngineControlDispatch {
             | ExecutionStatus::TimedOut => Ok(()),
             // `Created`: no signal-driven waits exist yet — drive directly.
             ExecutionStatus::Created => self.drive(scope, execution_id).await,
-            // `Paused`: the execution is suspended awaiting an external signal.
-            // Arm all signal-driven waits (Waiting{next_attempt_at == None}
-            // → Waiting{next_attempt_at = now}) via durable CAS BEFORE re-driving;
+            // `Paused`: the execution only waits, for a signal or for a timer.
+            // Arm the waits for a signal (Waiting{next_attempt_at = now}) via
+            // durable CAS BEFORE re-driving;
             // The next drive completes each armed wait through port-aware edge
             // routing (completing it here would route port-blind). This is the
             // only code path that
@@ -1305,8 +1305,8 @@ impl ControlDispatch for EngineControlDispatch {
                     };
                 }
                 let recorded = recorded.unwrap_or(false);
-                // No in-process runner: either a `Paused` (signal-wait)
-                // execution with no live frontier, or a cross-runner live
+                // No in-process runner: either a `Paused` execution, which
+                // has no live frontier, or a cross-runner live
                 // execution. A no-live-runner execution has a FREE lease, so
                 // `cancel_dangling_nodes` acquires it and cancels there. A held
                 // lease means another runner is alive and owns the execution;

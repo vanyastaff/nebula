@@ -144,6 +144,9 @@ An execution of another build goes on under this one if its workflow would start
 no node is in the middle of its work in another version of its action or its resources. If
 not, its read names the reasons in `blocked_by`. Seam:
 `crates/api/src/domain/execution/handler.rs` — `blocked_by`.
+An execution that has nothing to do for a while is `paused`, and each node that waits
+says for what in `wait`, without the names that a signal is addressed by. Seam:
+`crates/api/src/domain/execution/inspection.rs` — `wait`.
 The ordinary server installs the engine `ControlConsumer` through its supervised
 in-process worker. A 202 still proves durable admission, not completed consumption;
 clients observe progress through execution detail.

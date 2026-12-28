@@ -1,13 +1,15 @@
-//! Bounded discovery of accepted turns whose runtime owner disappeared.
+//! Bounded discovery of accepted turns that nobody drives: the runtime owner of
+//! an execution disappeared, or a paused execution is due for its next turn.
 
 use std::{
     collections::{HashSet, VecDeque},
+    num::NonZeroUsize,
     sync::Arc,
     time::Duration,
 };
 
 use nebula_core::WorkerFlavorRevisionId;
-use nebula_engine::{RecoveryTurnOutcome, RecoveryTurnRequest, WorkflowEngine};
+use nebula_engine::{EngineError, RecoveryTurnOutcome, RecoveryTurnRequest, WorkflowEngine};
 use nebula_storage_port::store::TurnRecovery;
 use tokio::{task::JoinSet, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -15,21 +17,56 @@ use tokio_util::sync::CancellationToken;
 use crate::WorkerRuntimeError;
 
 const PAGE_SIZE: u32 = 32;
-const MAX_ACTIVE: usize = 4;
 const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 const MAX_DISCOVERY_FAILURES: u32 = 5;
 
+/// Who takes the turns over, and for how long at a time.
+pub(crate) struct Takeover {
+    pub(crate) holder: String,
+    pub(crate) lease_ttl: Duration,
+    /// Turns driven at once. A turn holds its place until it ends, so fewer
+    /// than the control consumer dispatches would let a few long ones keep the
+    /// others waiting, and more would exceed what the operator allows.
+    pub(crate) max_active: NonZeroUsize,
+}
+
+/// Drive the turns that discovery finds until `shutdown`.
+///
+/// # Errors
+///
+/// Discovery that keeps failing, or a turn that panicked. The runtime cannot go
+/// on without this loop, so `shutdown` is cancelled then: the other turns end
+/// in order and give their leases back.
 pub(crate) async fn run(
     engine: Arc<WorkflowEngine>,
     owner: Arc<dyn TurnRecovery>,
     flavor: WorkerFlavorRevisionId,
-    holder: String,
-    lease_ttl: Duration,
+    takeover: Takeover,
     shutdown: CancellationToken,
 ) -> Result<(), WorkerRuntimeError> {
-    let holder: Arc<str> = holder.into();
     let mut active = JoinSet::new();
+    let discovered = discover(&mut active, engine, owner, flavor, takeover, &shutdown).await;
+    if discovered.is_err() {
+        shutdown.cancel();
+    }
+    discovered.and(drain(active).await)
+}
+
+async fn discover(
+    active: &mut JoinSet<String>,
+    engine: Arc<WorkflowEngine>,
+    owner: Arc<dyn TurnRecovery>,
+    flavor: WorkerFlavorRevisionId,
+    takeover: Takeover,
+    shutdown: &CancellationToken,
+) -> Result<(), WorkerRuntimeError> {
+    let Takeover {
+        holder,
+        lease_ttl,
+        max_active,
+    } = takeover;
+    let holder: Arc<str> = holder.into();
     let mut active_ids = HashSet::new();
     let mut pending = VecDeque::new();
     let mut cursor: Option<String> = None;
@@ -37,7 +74,7 @@ pub(crate) async fn run(
     let mut failures = 0u32;
     loop {
         if shutdown.is_cancelled() {
-            break;
+            return Ok(());
         }
         // Discovery can advance through many empty pages. Reap children before
         // fetching another page so cursor progress cannot hide a failed task
@@ -45,7 +82,7 @@ pub(crate) async fn run(
         while let Some(joined) = active.try_join_next() {
             active_ids.remove(&joined.map_err(recovery_task_failure)?);
         }
-        while active.len() < MAX_ACTIVE {
+        while active.len() < max_active.get() {
             let Some(turn): Option<nebula_storage_port::store::RecoverableTurn> =
                 pending.pop_front()
             else {
@@ -74,6 +111,12 @@ pub(crate) async fn run(
                 ).await;
                 match outcome {
                     RecoveryTurnOutcome::NotReady | RecoveryTurnOutcome::CandidateSuperseded => {},
+                    // Every worker of the build finds the same due executions.
+                    RecoveryTurnOutcome::NotAccepted(
+                        EngineError::Leased { .. } | EngineError::RecoveryVersionConflict { .. },
+                    ) => {
+                        tracing::debug!(%execution_id, "another worker took the turn first");
+                    },
                     RecoveryTurnOutcome::NotAccepted(error) => {
                         tracing::warn!(%execution_id, %error, "recovery preflight did not acquire ownership");
                     },
@@ -93,7 +136,7 @@ pub(crate) async fn run(
         if pending.is_empty() && Instant::now() >= next_scan {
             let page = tokio::select! {
                 biased;
-                () = shutdown.cancelled() => break,
+                () = shutdown.cancelled() => return Ok(()),
                 page = owner.list_recoverable_turns(flavor, cursor.as_deref(), PAGE_SIZE) => page,
             };
             match page {
@@ -150,7 +193,7 @@ pub(crate) async fn run(
         }
         tokio::select! {
             biased;
-            () = shutdown.cancelled() => break,
+            () = shutdown.cancelled() => return Ok(()),
             joined = active.join_next(), if !active.is_empty() => {
                 if let Some(joined) = joined {
                     active_ids.remove(&joined.map_err(recovery_task_failure)?);
@@ -159,6 +202,11 @@ pub(crate) async fn run(
             () = tokio::time::sleep_until(next_scan), if pending.is_empty() => {},
         }
     }
+}
+
+/// Let the turns end. The engine ends them itself once it shuts down, within
+/// its own, shorter grace.
+async fn drain(mut active: JoinSet<String>) -> Result<(), WorkerRuntimeError> {
     if let Ok(result) = tokio::time::timeout(SHUTDOWN_GRACE, async {
         while let Some(joined) = active.join_next().await {
             joined.map_err(recovery_task_failure)?;

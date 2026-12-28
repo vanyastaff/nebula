@@ -92,7 +92,7 @@ worker-flavor revisions.
 | `fenced` | a verified delivery presents a superseded queue claim or execution lease | `claim_superseded`, `lease_fenced`, `lease_expired`, `lease_absent` |
 | `deferred` | the live owner must reload a newer execution version | `execution_version_conflict` |
 | `throttled` | node admission (rate limit) refuses a leased, accepted turn before provider dispatch | `admission_throttled` |
-| `recovered` | recovery acceptance takes over a retained accepted turn | `accepted_turn_recovered` |
+| `recovered` | recovery acceptance takes over a retained accepted turn that lost its owner (the next turn of a paused execution lost none, and is not recorded) | `accepted_turn_recovered` |
 | `flavor-mismatch` | a claimed delivery addresses an execution pinned to another worker flavor | `exact_flavor_mismatch` |
 
 Refusals are written by the backend inside the owner transaction that verified the

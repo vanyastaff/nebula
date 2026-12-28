@@ -1193,10 +1193,7 @@ impl EffectJournal for Journal {
         let kept = intent
             .keepable_request()
             .map(|request| serde_json::from_slice(request).expect("canonical JSON"));
-        self.kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(kept);
+        self.kept.lock().push(kept);
         let key = IdempotencyKey::new("key-1").expect("key");
         Ok(JournalSlot::new([1; 16], key, 1, SlotPhase::Runnable))
     }
@@ -1270,7 +1267,7 @@ async fn a_kept_write_holds_no_credential_and_a_secret_one_is_not_kept() {
         .carries_secret();
     row.submit(password).await.expect("changed");
 
-    let kept = journal.kept.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = journal.kept.lock();
     let order = kept[0].as_ref().expect("a plain write is kept");
     assert_eq!(order["path"], "/orders");
     assert!(!order.to_string().contains(TOKEN));

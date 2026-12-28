@@ -1,7 +1,7 @@
 //! Bounded advisory discovery and atomic recovery of durably accepted turns.
 //! Instants are INTEGER microseconds since the Unix epoch.
 use nebula_storage_port::{
-    FencingToken, Scope, StorageError,
+    ExecutionListingStatus, FencingToken, Scope, StorageError,
     store::{RecoverableTurn, RecoverableTurnPage, RecoveryTurnAcceptance, RecoveryTurnHandoff},
 };
 use sqlx::{Row, SqlitePool};
@@ -10,6 +10,35 @@ use crate::sql_error::storage_error;
 
 /// The database clock in microseconds since the Unix epoch.
 const NOW_MICROS: &str = "CAST((julianday('now') - 2440587.5) * 86400000000.0 AS INTEGER)";
+
+/// The accepted turns that somebody could take over, by execution.
+///
+/// Each source of `candidate` reads its own partial index, so the executions
+/// that only wait do not cost anything. For this SQLite has to be told: it takes
+/// a partial index only if the query repeats the condition of the index, and it
+/// keeps the order of a `CROSS JOIN`.
+fn list_sql() -> String {
+    format!(
+        "WITH candidate AS ( \
+             SELECT id, org_id, workspace_id, lease_expires_at FROM executions \
+             WHERE status IN ('created', 'running', 'paused', 'cancelling') \
+               AND status IN ('created', 'running') \
+             UNION ALL \
+             SELECT id, org_id, workspace_id, lease_expires_at FROM executions \
+             WHERE next_wake_at IS NOT NULL AND next_wake_at <= {NOW_MICROS} \
+               AND status = 'paused' \
+         ) \
+         SELECT a.execution_id, a.org_id, a.workspace_id, a.last_accepted_fencing_generation, \
+                c.lease_expires_at, {NOW_MICROS} AS scan_now \
+         FROM candidate c \
+         CROSS JOIN execution_turn_acceptances a \
+           ON a.org_id = c.org_id AND a.workspace_id = c.workspace_id AND a.execution_id = c.id \
+         CROSS JOIN execution_revision_references r ON r.execution_id = a.execution_id \
+         WHERE r.reference_state = 'live' AND r.worker_flavor_id = ?1 \
+           AND (?2 IS NULL OR a.execution_id > ?2) \
+         ORDER BY a.execution_id LIMIT ?3"
+    )
+}
 
 #[tracing::instrument(name = "turn_recovery.list", skip_all,
     fields(backend = "sqlite", limit, candidates = tracing::field::Empty))]
@@ -24,19 +53,8 @@ pub(super) async fn list(
             "recovery page limit must be in 1..=256".into(),
         ));
     }
-    // Page exact live references first. Live leases still advance the cursor.
-    let sql = format!(
-        "SELECT a.execution_id, a.org_id, a.workspace_id, a.last_accepted_fencing_generation, \
-                e.lease_expires_at, {NOW_MICROS} AS scan_now \
-         FROM execution_turn_acceptances a \
-         JOIN executions e \
-           ON e.org_id = a.org_id AND e.workspace_id = a.workspace_id AND e.id = a.execution_id \
-         JOIN execution_revision_references r ON r.execution_id = a.execution_id \
-         WHERE r.reference_state = 'live' AND r.worker_flavor_id = ?1 \
-           AND (?2 IS NULL OR a.execution_id > ?2) \
-         ORDER BY a.execution_id LIMIT ?3"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+    // Live leases still advance the cursor.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(list_sql()))
         .bind(flavor.as_bytes().as_slice())
         .bind(after)
         .bind(i64::from(limit))
@@ -119,7 +137,7 @@ async fn accept_in_transaction(
         .await
         .map_err(storage_error)?;
     let Some(row) = sqlx::query(
-        "SELECT version, fencing_generation, lease_expires_at FROM executions \
+        "SELECT status, version, fencing_generation, lease_expires_at FROM executions \
          WHERE org_id = ? AND workspace_id = ? AND id = ?",
     )
     .bind(&scope.org_id)
@@ -228,20 +246,72 @@ async fn accept_in_transaction(
             "recovery locked rows changed".into(),
         ));
     }
-    let payload = crate::control_turn::recovered_turn_payload(
-        &source_kind,
-        source_row_id,
-        handoff.expected_accepted_fencing_generation(),
-        fence.generation(),
-        chrono::DateTime::from_timestamp_micros(now)
-            .ok_or_else(|| StorageError::Internal("recovery timestamp is invalid".into()))?,
-    )?;
-    super::control_turn::append_observation(&mut tx, scope, handoff.execution_id(), &payload)
-        .await?;
+    // Nobody lost the turn of a paused execution, its time has come.
+    let status: String = row.try_get("status").map_err(storage_error)?;
+    if status != ExecutionListingStatus::Paused.as_str() {
+        let payload = crate::control_turn::recovered_turn_payload(
+            &source_kind,
+            source_row_id,
+            handoff.expected_accepted_fencing_generation(),
+            fence.generation(),
+            chrono::DateTime::from_timestamp_micros(now)
+                .ok_or_else(|| StorageError::Internal("recovery timestamp is invalid".into()))?,
+        )?;
+        super::control_turn::append_observation(&mut tx, scope, handoff.execution_id(), &payload)
+            .await?;
+    }
     tx.commit()
         .await
         .map_err(|_| StorageError::AcknowledgementUnknown {
             operation: "execution_turn_recovery",
         })?;
     Ok(RecoveryTurnAcceptance::Accepted { fence })
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    use super::*;
+
+    /// A server looks for accepted turns every second, with thousands of
+    /// executions that wait and through the only connection that writes.
+    #[tokio::test]
+    async fn waiting_executions_are_found_by_index() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("open");
+        crate::migration::SQLITE_MIGRATOR
+            .run(&pool)
+            .await
+            .expect("migrate");
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {}",
+            list_sql()
+        )))
+        .bind([0_u8; 32].as_slice())
+        .bind(None::<&str>)
+        .bind(32_i64)
+        .fetch_all(&pool)
+        .await
+        .expect("explain");
+        let plan: Vec<&str> = plan.iter().map(|(.., step)| step.as_str()).collect();
+        for index in [
+            "ix_executions__status__active",
+            "ix_executions__next_wake_at_id",
+        ] {
+            assert!(
+                plan.iter().any(|step| step.contains(index)),
+                "{index} is not used: {plan:#?}"
+            );
+        }
+        assert!(
+            !plan
+                .iter()
+                .any(|step| step.contains("worker_flavor_execution__live")),
+            "the plan starts from all references: {plan:#?}"
+        );
+    }
 }

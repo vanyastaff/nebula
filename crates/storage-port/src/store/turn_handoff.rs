@@ -937,7 +937,9 @@ pub trait ExecutionTurnHandoff: Send + Sync + fmt::Debug {
     ) -> Result<ControlStartAcceptance, StorageError>;
 }
 
-/// Worker-only discovery and acceptance of abandoned durable turns.
+/// Worker-only discovery and acceptance of durable turns that nobody drives
+/// and that have something to do: an abandoned turn, and the next turn of a
+/// paused execution whose time has come.
 ///
 /// This capability deliberately spans tenants. It is separate from
 /// [`ExecutionTurnHandoff`] so a tenant-bound caller can receive the handoff
@@ -948,6 +950,10 @@ pub trait TurnRecovery: Send + Sync + fmt::Debug {
     fn backend_kind(&self) -> crate::StorageBackendKind;
 
     /// Scan at most `limit` accepted markers with live references for this exact flavor.
+    ///
+    /// Only an execution that is created or running counts, or a paused one
+    /// whose `next_wake_at` has passed by backend time. So however many
+    /// executions wait, they do not hold up the discovery of the others.
     ///
     /// `limit` must be in `1..=256`. Apply flavor and exclusive cursor before the
     /// page limit; evaluate lease expiry using backend time afterward. The cursor
@@ -990,6 +996,9 @@ pub trait TurnRecovery: Send + Sync + fmt::Debug {
     ) -> Result<Vec<LeftBehindExecution>, StorageError>;
 
     /// Recheck marker, exact live reference, CAS and expired lease, then grant once.
+    ///
+    /// The takeover of an abandoned turn is recorded in the journal of the
+    /// execution. The next turn of a paused execution is not one.
     ///
     /// Lease acquisition and marker generation advance commit atomically. A lost
     /// acknowledgement grants no authority; recovery must discover and preflight

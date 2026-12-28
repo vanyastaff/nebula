@@ -113,7 +113,7 @@ broadcast через eventbus. Control-plane (`ControlConsumer`) идёт пар
   execution (`ExecutionStore::request_cancel`), потом ищет ход в registry, потом пробует взять
   lease. Ход сначала регистрируется, потом читает запрос; в конце снимает регистрацию, отпускает
   lease и читает запрос ещё раз. Кто опоздал, тот видит запись другого. Каждый шаг закрыт тестом в
-  `tests/cancel_races.rs`.
+  `tests/turn_races.rs`.
 - **Идемпотентность control-команд.** Дисптач идемпотентен по паре `(execution_id, command)`
   (ADR-0008 §5); `Cancel`/`Terminate` идемпотентны через лежащий ниже `CancellationToken`.
 - **Deny-by-default credential manifest** (`credential_accessor.rs`). Доступ разрешён только по

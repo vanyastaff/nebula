@@ -8,25 +8,25 @@
 //! multi-replica deployment relies on:
 //!
 //! 1. A first worker runs alone and takes the first batch of executions, so
-//!    every lease on that batch is provably its own.
+//!    every lease on that batch is provably its own. It also starts executions
+//!    that only wait: those are paused, and nobody holds them.
 //! 2. Two more workers join, and all three race on the same control queue for a
 //!    second batch of short executions and a batch of long ones.
 //! 3. The long executions are cancelled through the durable command service.
 //!    The process that drains a `Cancel` is often not the lease holder, so the
 //!    cancel has to reach another process through the recorded request.
 //! 4. The first worker is killed with `SIGKILL` while it still holds leases on
-//!    parked executions. Nothing tells the others; only lease expiry does.
+//!    executions at work. Nothing tells the others; only lease expiry does.
 //!
-//! Then every short execution has completed and every long one is cancelled,
-//! each `Start` was accepted by exactly one owner turn, every execution the
+//! Then every short execution and every one that waited has completed, every
+//! long one is cancelled, each `Start` was accepted by exactly one owner turn, every execution the
 //! dead worker held was re-fenced by a survivor, each submitted command was
 //! consumed exactly once with none left pending, and both survivors are still
 //! running.
 //!
 //! The cancels go out before the kill on purpose. A cancel recorded while a
 //! dead worker's lease is still live is acknowledged, and is only acted on when
-//! a survivor next acquires that execution: at its next durable wake, which
-//! for the long executions here is ten minutes away.
+//! a survivor next acquires that execution, which is up to half a minute later.
 //!
 //! The test needs a live PostgreSQL in `DATABASE_URL` (a role that may create
 //! databases) and takes about a minute, most of it waiting out the 30-second
@@ -59,7 +59,7 @@ use nebula_storage_port::{
     store::{TenantProvisioningStore, WorkflowStore},
 };
 use nebula_workflow::{
-    CURRENT_SCHEMA_VERSION, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
+    CURRENT_SCHEMA_VERSION, Connection, NodeDefinition, Version, WorkflowConfig, WorkflowDefinition,
 };
 use serde_json::json;
 use sqlx::{PgPool, Row, postgres::PgPoolOptions};
@@ -72,12 +72,18 @@ const VICTIM_BATCH: usize = 4;
 const RACE_BATCH: usize = 8;
 /// Long executions started with the race batch and cancelled before the kill.
 const CANCEL_BATCH: usize = 3;
-/// How long a short execution parks. Long enough that the first worker still
-/// holds its batch when it is killed, after the other workers boot and the
-/// cancels land.
-const SHORT_DELAY_MS: u64 = 45_000;
-/// How long a long execution would park; only a cancel ends it in time.
-const LONG_DELAY_MS: u64 = 600_000;
+/// Executions of the first worker that only wait, and so are held by nobody.
+const WAITING_BATCH: usize = 2;
+/// One step of an execution at work. A wait of 5 s or longer would end the turn
+/// of its worker, and the lease with it.
+const STEP_MS: u64 = 4_000;
+/// Steps of a short execution. Enough that the first worker still holds its
+/// batch when it is killed, after the other workers boot and the cancels land.
+const SHORT_STEPS: usize = 12;
+/// Steps of a long execution; only a cancel ends it in time.
+const LONG_STEPS: usize = 60;
+/// How long a waiting execution waits: until after the kill.
+const WAIT_MS: u64 = 48_000;
 /// Bound on a worker process becoming ready (schema admission included).
 const READY_BOUND: Duration = Duration::from_mins(1);
 /// Bound on a submitted batch being claimed and leased.
@@ -136,14 +142,17 @@ async fn run_scenario(database: &ScratchDatabase, logs: &Path) -> Result<(), Str
         .map_err(|error| format!("schema setup failed: {error}"))?;
     let scope = scope();
     provision_scope(pool, &scope).await;
-    let short_workflow = activate_delay_workflow(pool, &scope, "short", SHORT_DELAY_MS).await;
-    let long_workflow = activate_delay_workflow(pool, &scope, "long", LONG_DELAY_MS).await;
+    let short_workflow = activate_delay_workflow(pool, &scope, "short", SHORT_STEPS, STEP_MS).await;
+    let long_workflow = activate_delay_workflow(pool, &scope, "long", LONG_STEPS, STEP_MS).await;
+    let waiting_workflow = activate_delay_workflow(pool, &scope, "waiting", 1, WAIT_MS).await;
 
     // Phase 1: the victim runs alone, so every lease on its batch is its own.
     let mut victim = WorkerProcess::spawn(0, &database.url, logs);
     victim.wait_ready().await?;
+    let waiting_batch = start_executions(pool, &scope, waiting_workflow, WAITING_BATCH).await;
     let victim_batch = start_executions(pool, &scope, short_workflow, VICTIM_BATCH).await;
     wait_until_leased(pool, &victim_batch).await?;
+    wait_until_released(pool, &waiting_batch).await?;
     let victim_holders = lease_holders(pool, &victim_batch).await;
     let [victim_holder] = <[String; 1]>::try_from(victim_holders.into_iter().collect::<Vec<_>>())
         .map_err(|holders| {
@@ -193,8 +202,14 @@ async fn run_scenario(database: &ScratchDatabase, logs: &Path) -> Result<(), Str
     }
     victim.kill().await;
 
-    // Phase 5: the survivors take the dead worker's executions over.
-    let short: Vec<_> = victim_batch.iter().chain(&race_batch).copied().collect();
+    // Phase 5: the survivors take the dead worker's executions over, and those
+    // that waited go on with them.
+    let short: Vec<_> = victim_batch
+        .iter()
+        .chain(&race_batch)
+        .chain(&waiting_batch)
+        .copied()
+        .collect();
     let all: Vec<_> = short.iter().chain(&cancel_batch).copied().collect();
     wait_until_terminal(pool, &short, SETTLE_BOUND).await?;
 
@@ -448,31 +463,46 @@ fn core_registry() -> Arc<nebula_plugin::FrozenPluginRegistry> {
     .into_registry()
 }
 
-/// Activate a one-node workflow that parks on `core.delay` for `delay_ms`.
+/// Activate a workflow of `steps` nodes in a row, each a `core.delay` of
+/// `delay_ms`. The last one is the node `delay`.
 ///
-/// While the timer is pending the owning process keeps the frontier, and so
+/// While a short timer is pending the owning process keeps the frontier, and so
 /// the lease, alive; killing it there leaves a lease only expiry can free.
 async fn activate_delay_workflow(
     pool: &PgPool,
     scope: &Scope,
     slug: &str,
+    steps: usize,
     delay_ms: u64,
 ) -> WorkflowId {
     let workflow_id = WorkflowId::new();
     let now = chrono::Utc::now();
-    let delay = NodeDefinition::new(node_key!("delay"), "Park", "core", "core.delay")
-        .expect("delay node")
-        .with_parameter("mode", "for")
-        .with_parameter("amount", json!(delay_ms))
-        .with_parameter("unit", "milliseconds")
-        .with_parameter("data", json!({"workflow": slug}));
+    let nodes: Vec<_> = (1..=steps)
+        .map(|step| {
+            let key = if step == steps {
+                node_key!("delay")
+            } else {
+                format!("before_{step}").parse().expect("node key")
+            };
+            NodeDefinition::new(key, "Park", "core", "core.delay")
+                .expect("delay node")
+                .with_parameter("mode", "for")
+                .with_parameter("amount", json!(delay_ms))
+                .with_parameter("unit", "milliseconds")
+                .with_parameter("data", json!({"workflow": slug}))
+        })
+        .collect();
+    let connections = nodes
+        .windows(2)
+        .map(|pair| Connection::new(pair[0].id.clone(), pair[1].id.clone()))
+        .collect();
     let definition = WorkflowDefinition {
         id: workflow_id,
         name: format!("multiprocess-{slug}"),
         description: None,
         version: Version::new(0, 1, 0),
-        nodes: vec![delay],
-        connections: Vec::new(),
+        nodes,
+        connections,
         variables: HashMap::new(),
         config: WorkflowConfig::default(),
         trigger_bindings: Vec::new(),
@@ -566,22 +596,48 @@ fn ids(executions: &[ExecutionId]) -> Vec<String> {
 
 /// Wait until every execution is `running` under a live lease.
 async fn wait_until_leased(pool: &PgPool, executions: &[ExecutionId]) -> Result<(), String> {
+    wait_until_all(
+        pool,
+        executions,
+        "at work",
+        "SELECT count(*) FROM executions WHERE id = ANY($1) AND status = 'running' \
+         AND lease_holder IS NOT NULL AND lease_expires_at > now()",
+    )
+    .await
+}
+
+/// Wait until every execution is `paused` and nobody holds it.
+async fn wait_until_released(pool: &PgPool, executions: &[ExecutionId]) -> Result<(), String> {
+    wait_until_all(
+        pool,
+        executions,
+        "paused without an owner",
+        "SELECT count(*) FROM executions WHERE id = ANY($1) AND status = 'paused' \
+         AND lease_holder IS NULL AND next_wake_at > now()",
+    )
+    .await
+}
+
+/// Wait until `count_sql` counts every one of `executions`.
+async fn wait_until_all(
+    pool: &PgPool,
+    executions: &[ExecutionId],
+    what: &str,
+    count_sql: &'static str,
+) -> Result<(), String> {
     let deadline = Instant::now() + LEASE_BOUND;
     loop {
-        let leased: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM executions WHERE id = ANY($1) AND status = 'running' \
-             AND lease_holder IS NOT NULL AND lease_expires_at > now()",
-        )
-        .bind(ids(executions))
-        .fetch_one(pool)
-        .await
-        .map_err(|error| format!("lease query failed: {error}"))?;
-        if usize::try_from(leased).is_ok_and(|leased| leased == executions.len()) {
+        let counted: i64 = sqlx::query_scalar(count_sql)
+            .bind(ids(executions))
+            .fetch_one(pool)
+            .await
+            .map_err(|error| format!("lease query failed: {error}"))?;
+        if usize::try_from(counted).is_ok_and(|counted| counted == executions.len()) {
             return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "only {leased} of {} executions were leased within {LEASE_BOUND:?}",
+                "only {counted} of {} executions were {what} within {LEASE_BOUND:?}",
                 executions.len()
             ));
         }

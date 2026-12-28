@@ -18,7 +18,12 @@ pub const NEBULA_WORKFLOW_EXECUTIONS_COMPLETED_TOTAL: &str =
 /// Counter: workflow executions failed.
 pub const NEBULA_WORKFLOW_EXECUTIONS_FAILED_TOTAL: &str = "nebula_workflow_executions_failed_total";
 
-/// Histogram: workflow execution duration in seconds.
+/// Counter: turns that ended because their workflow execution only waits. One
+/// execution counts each time that it pauses.
+pub const NEBULA_WORKFLOW_EXECUTIONS_PAUSED_TOTAL: &str = "nebula_workflow_executions_paused_total";
+
+/// Histogram: workflow execution duration in seconds, from the start to the
+/// final status, with the time that the execution waited.
 pub const NEBULA_WORKFLOW_EXECUTION_DURATION_SECONDS: &str =
     "nebula_workflow_execution_duration_seconds";
 

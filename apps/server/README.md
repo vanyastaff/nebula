@@ -242,7 +242,8 @@ classifications are rejected before an artifact entry can be constructed; no
 caller-provided text or arbitrary payload is retained or printed by `Debug`.
 
 The worker runtime owns its durable timer scanner through an abort-on-drop
-handle and propagates scanner join failures to its supervisor. HTTP, the worker
+handle and propagates scanner join failures to its supervisor. An execution that
+waits for 5 seconds or longer is `paused` and takes no worker slot meanwhile. HTTP, the worker
 pull loop, and lifecycle observer are also owned and joined. Forced shutdown
 still needs an external process deadline; this ownership does not prove that
 non-yielding tasks or every borrowed connection have stopped.

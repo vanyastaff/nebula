@@ -1,5 +1,8 @@
 use super::*;
-use nebula_storage_port::store::{RecoverableTurn, RecoveryTurnAcceptance, RecoveryTurnHandoff};
+use nebula_storage_port::{
+    ExecutionListing, ExecutionListingStatus, TransitionBatch, TransitionOutcome,
+    store::{RecoverableTurn, RecoveryTurnAcceptance, RecoveryTurnHandoff},
+};
 
 fn request<'a>(seed: &'a Seed, candidate: &RecoverableTurn) -> RecoveryTurnHandoff<'a> {
     RecoveryTurnHandoff::for_candidate(
@@ -298,5 +301,118 @@ pub(super) async fn run(ports: &Ports) {
                 .await
                 .is_err()
         );
+    }
+
+    paused(ports, &original).await;
+}
+
+/// A paused execution has a next turn once its time has come, and that turn is
+/// not the recovery of a lost one.
+async fn paused(ports: &Ports, original: &Seed) {
+    let seed = duplicate(ports, original).await;
+    let ControlStartAcceptance::Accepted { mut fence } = ports
+        .handoff
+        .accept_control_start(&seed.request())
+        .await
+        .unwrap()
+    else {
+        panic!("the Start of the paused execution is accepted")
+    };
+    let find = async || {
+        ports
+            .recovery
+            .list_recoverable_turns(seed.flavor, None, 256)
+            .await
+            .unwrap()
+            .turns()
+            .iter()
+            .find(|turn| turn.execution_id() == seed.execution)
+            .cloned()
+    };
+    let recoveries = async || {
+        ports
+            .journal
+            .get_journal(&seed.scope, &seed.execution)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                entry
+                    .payload
+                    .to_string()
+                    .contains("accepted_turn_recovered")
+            })
+            .count()
+    };
+    let now = chrono::Utc::now();
+    let tomorrow = now + chrono::Duration::days(1);
+    for (version, status, wake, is_found, is_loss) in [
+        (0, ExecutionListingStatus::Paused, None, false, false),
+        (
+            1,
+            ExecutionListingStatus::Paused,
+            Some(tomorrow),
+            false,
+            false,
+        ),
+        (
+            2,
+            ExecutionListingStatus::Completed,
+            Some(now),
+            false,
+            false,
+        ),
+        (3, ExecutionListingStatus::Paused, Some(now), true, false),
+        (
+            4,
+            ExecutionListingStatus::Running,
+            Some(tomorrow),
+            true,
+            true,
+        ),
+    ] {
+        let committed = ports
+            .execution
+            .commit(TransitionBatch::new(
+                seed.scope.clone(),
+                seed.execution.clone(),
+                version,
+                fence,
+                serde_json::json!({}),
+                ExecutionListing::new(status, None, None).with_next_wake_at(wake),
+            ))
+            .await
+            .unwrap();
+        let new_version = version + 1;
+        assert_eq!(committed, TransitionOutcome::Applied { new_version });
+        ports
+            .execution
+            .release_lease(&seed.scope, &seed.execution, fence)
+            .await
+            .unwrap();
+        let candidate = find().await;
+        assert_eq!(candidate.is_some(), is_found, "{status:?} until {wake:?}");
+        let Some(candidate) = candidate else {
+            fence = ports
+                .execution
+                .acquire_lease(&seed.scope, &seed.execution, "x", Duration::from_secs(30))
+                .await
+                .unwrap()
+                .unwrap();
+            continue;
+        };
+        let before = recoveries().await;
+        let recovery = request(&seed, &candidate).with_expected_execution_version(new_version);
+        let RecoveryTurnAcceptance::Accepted { fence: next } = ports
+            .recovery
+            .accept_recovery_turn(&recovery)
+            .await
+            .unwrap()
+        else {
+            panic!("a free turn of a listed execution is accepted")
+        };
+        assert_eq!(recoveries().await - before, usize::from(is_loss));
+        assert!(find().await.is_none(), "the next turn has an owner");
+        fence = next;
     }
 }

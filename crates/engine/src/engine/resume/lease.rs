@@ -24,6 +24,9 @@ impl From<EngineError> for ExactTurnFailure {
 #[derive(Clone)]
 pub(super) enum ResumeLeaseSource<'a> {
     Acquire,
+    /// Like `Acquire`, for an execution that was listed as due. Somebody else
+    /// may have driven it meanwhile.
+    AcquireDue,
     ControlStart(ClaimedStartRequest<'a>),
     Recovery(RecoveryTurnRequest<'a>),
     Control(&'a ClaimedControlTurnRequest),
@@ -188,28 +191,41 @@ impl WorkflowEngine {
                     },
                     Err(source) => return Err(EngineError::RecoveryHandoff { source }.into()),
                 };
-                tracing::Span::current().record("reason", "accepted_turn_recovered");
                 tracing::Span::current().record("execution_lease_generation", fence.generation());
-                if let Err(error) = crate::control_metrics::record_execution_control_outcome(
-                    &self.metrics,
-                    request.handoff.backend_kind(),
-                    nebula_execution::ExecutionControlOutcome::Recovered,
-                ) {
-                    tracing::warn!(%error, "execution recovery outcome metric could not be recorded");
+                if original_status == ExecutionStatus::Paused {
+                    // Nobody lost this turn, so it is no recovery.
+                    tracing::Span::current().record("reason", "paused_execution_due");
+                    tracing::info!(
+                        %execution_id,
+                        fence_generation = fence.generation(),
+                        "a paused execution goes on"
+                    );
+                } else {
+                    tracing::Span::current().record("reason", "accepted_turn_recovered");
+                    if let Err(error) = crate::control_metrics::record_execution_control_outcome(
+                        &self.metrics,
+                        request.handoff.backend_kind(),
+                        nebula_execution::ExecutionControlOutcome::Recovered,
+                    ) {
+                        tracing::warn!(%error, "execution recovery outcome metric could not be recorded");
+                    }
+                    tracing::info!(
+                        %execution_id,
+                        fence_generation = fence.generation(),
+                        "accepted execution turn recovered under a fresh fence"
+                    );
                 }
-                tracing::info!(
-                    %execution_id,
-                    fence_generation = fence.generation(),
-                    "accepted execution turn recovered under a fresh fence"
-                );
                 Some(
                     self.adopt_handoff_lease(scope, execution_id, fence, cancel_token.clone())
                         .await
                         .map_err(ExactTurnFailure::AfterLease)?,
                 )
             },
-            ResumeLeaseSource::Acquire => {
-                self.acquire_and_heartbeat_lease(scope, execution_id, cancel_token.clone())
+            ResumeLeaseSource::Acquire | ResumeLeaseSource::AcquireDue => {
+                let lease = self
+                    .acquire_and_heartbeat_lease(scope, execution_id, cancel_token.clone())
+                    .await?;
+                self.keep_unless_overtaken(scope, execution_id, loaded_repository_version, lease)
                     .await?
             },
             ResumeLeaseSource::ControlStart(request) => {
@@ -281,5 +297,41 @@ impl WorkflowEngine {
         };
 
         Ok(LeasePreparation::Drive(lease))
+    }
+
+    /// Give `lease` back if another owner drove the execution between the load
+    /// of its state and the lease.
+    ///
+    /// A lease is free again as soon as its turn ends, so to hold it does not
+    /// mean that the loaded state is the latest one. A turn on an older one
+    /// would run finished work again and save it over the progress.
+    async fn keep_unless_overtaken(
+        &self,
+        scope: &Scope,
+        execution_id: ExecutionId,
+        loaded_version: u64,
+        lease: Option<LeaseGuard>,
+    ) -> Result<Option<LeaseGuard>, EngineError> {
+        let (Some(guard), Some(stores)) = (lease, &self.stores) else {
+            return Ok(None);
+        };
+        let stored = stores.execution.get(scope, &execution_id.to_string()).await;
+        let error = match stored {
+            Ok(Some(record)) if record.version == loaded_version => return Ok(Some(guard)),
+            Ok(_) => {
+                tracing::debug!(
+                    %execution_id,
+                    loaded_version,
+                    "another owner drove the execution before its lease was taken"
+                );
+                EngineError::Leased {
+                    execution_id,
+                    holder: "another runtime owner".to_owned(),
+                }
+            },
+            Err(source) => EngineError::ExecutionRead { source },
+        };
+        guard.shutdown().await;
+        Err(error)
     }
 }

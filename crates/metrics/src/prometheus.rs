@@ -57,7 +57,8 @@ use crate::naming::{
     NEBULA_WEBHOOK_REGISTRATIONS, NEBULA_WEBHOOK_REPLAY_REJECTIONS_TOTAL,
     NEBULA_WEBHOOK_REQUESTS_TOTAL, NEBULA_WEBHOOK_SIGNATURE_FAILURES_TOTAL,
     NEBULA_WORKFLOW_EXECUTION_DURATION_SECONDS, NEBULA_WORKFLOW_EXECUTIONS_COMPLETED_TOTAL,
-    NEBULA_WORKFLOW_EXECUTIONS_FAILED_TOTAL, NEBULA_WORKFLOW_EXECUTIONS_STARTED_TOTAL,
+    NEBULA_WORKFLOW_EXECUTIONS_FAILED_TOTAL, NEBULA_WORKFLOW_EXECUTIONS_PAUSED_TOTAL,
+    NEBULA_WORKFLOW_EXECUTIONS_STARTED_TOTAL,
 };
 
 /// Prometheus exposition format version (text-based).
@@ -72,6 +73,9 @@ fn counter_help(name: &str) -> &'static str {
             "Total workflow executions completed successfully."
         },
         NEBULA_WORKFLOW_EXECUTIONS_FAILED_TOTAL => "Total workflow executions failed.",
+        NEBULA_WORKFLOW_EXECUTIONS_PAUSED_TOTAL => {
+            "Total turns that ended with the workflow execution paused."
+        },
         NEBULA_ACTION_EXECUTIONS_TOTAL => "Total action executions.",
         NEBULA_ACTION_FAILURES_TOTAL => "Total action failures.",
         NEBULA_ACTION_DISPATCH_REJECTED_TOTAL => {

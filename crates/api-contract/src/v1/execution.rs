@@ -218,6 +218,10 @@ pub struct ExecutionNode {
     /// Scheduled retry or parked-wait wake time (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_attempt_at: Option<String>,
+    /// What the node waits for. Present while it is `waiting` in an unfinished
+    /// execution, until that has happened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<ExecutionNodeWait>,
     /// Attempts in the order recorded by the execution owner.
     pub attempts: Vec<ExecutionAttempt>,
     /// Current primary output, when recorded. Named output ports are not included.
@@ -226,6 +230,37 @@ pub struct ExecutionNode {
     /// Current safe failure record, when recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ExecutionFailure>,
+}
+
+/// What ends the wait of a node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ExecutionNodeWait {
+    /// What the node waits for.
+    pub kind: ExecutionNodeWaitKind,
+    /// When the wait ends by itself (RFC 3339). A timer then goes on; what was
+    /// to come from outside counts as not come. Absent if it has no end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+/// Where the end of a wait comes from. More kinds may follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ExecutionNodeWaitKind {
+    /// The clock.
+    Timer,
+    /// A call to a webhook.
+    Webhook,
+    /// The approval of a person.
+    Approval,
+    /// The end of another execution.
+    Execution,
+    /// A kind that this build does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One recorded node attempt. Absence of a finish time means it is unfinished.

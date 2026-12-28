@@ -240,7 +240,28 @@ impl WorkflowEngine {
             // Phase 0: drain due retries from the retry_heap into the
             // ready_queue (frontier/heaps.rs).
             let due = self.drain_due_retries(&mut ctx, execution_id);
-            if !due.is_empty() {
+            if let Some(first) = due.first() {
+                // The stored row still says that these nodes wait, and it can
+                // say `paused`. Without this commit it would do so for as long
+                // as the attempts take: a due execution that everybody tries to
+                // take, and nothing to tell that a worker was lost with it.
+                if let Err(error) = self
+                    .checkpoint_node(
+                        scope,
+                        execution_id,
+                        first.clone(),
+                        None,
+                        outputs,
+                        ctx.exec_state,
+                        ctx.repo_version,
+                        fencing,
+                        Vec::new(),
+                    )
+                    .await
+                {
+                    cancel_token.cancel();
+                    return Err(error);
+                }
                 self.reactivate_refused_rows(execution_id, scope, &due, cancel_token)
                     .await;
             }
@@ -332,16 +353,30 @@ impl WorkflowEngine {
             // Exit only when join_set, retry_heap, AND wait_heap are
             // all drained — a non-empty heap with an empty join_set
             // is a legal "everything paused for a timer" state.
-            if ctx.join_set.is_empty() && ctx.retry_heap.is_empty() && ctx.wait_heap.is_empty() {
+            let is_drained =
+                ctx.join_set.is_empty() && ctx.retry_heap.is_empty() && ctx.wait_heap.is_empty();
+            let is_late = ctx
+                .execution_deadline
+                .is_some_and(|deadline| deadline <= Instant::now());
+            let wake = if is_drained && is_late && !ctx.exec_state.all_nodes_terminal() {
+                // Only waits for signals are left, and the time of the
+                // execution is up: that is what this turn was started for.
+                WakeReason::WallClock
+            } else if is_drained || self.leaves_timers_to_next_turn(&mut ctx, fencing) {
                 break;
-            }
-
-            // Build this iteration's sleep/notify barrier and wait until one
-            // wake source fires; every post-wake side effect lives in the
-            // match below, in the loop body.
-            let wake = self
-                .await_frontier_wake(&mut ctx, cancel_token, budget, started, elapsed_before_turn)
-                .await;
+            } else {
+                // Build this iteration's sleep/notify barrier and wait until
+                // one wake source fires; every post-wake side effect lives in
+                // the match below, in the loop body.
+                self.await_frontier_wake(
+                    &mut ctx,
+                    cancel_token,
+                    budget,
+                    started,
+                    elapsed_before_turn,
+                )
+                .await
+            };
 
             let join_result = match wake {
                 WakeReason::Joined(Some(r)) => r,

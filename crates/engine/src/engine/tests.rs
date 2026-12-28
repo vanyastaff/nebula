@@ -1532,6 +1532,9 @@ mod input_proof_tests;
 #[path = "journal_exit_tests.rs"]
 mod journal_exit_tests;
 
+#[path = "wait_release_tests.rs"]
+mod wait_release_tests;
+
 struct QualifiedFixturePlugin {
     manifest: nebula_plugin::PluginManifest,
     factories: Vec<Arc<dyn nebula_action::ActionFactory>>,

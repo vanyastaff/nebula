@@ -136,15 +136,7 @@ pub(super) fn start_points(
 /// Whether a turn that starts at `nodes` only waits for something that is not
 /// due at `now`.
 pub(super) fn only_waits(state: &ExecutionState, nodes: &[NodeKey], now: DateTime<Utc>) -> bool {
-    nodes.is_empty() && !state.all_nodes_terminal() && !timers(state).any(|wake| wake <= now)
-}
-
-fn timers(state: &ExecutionState) -> impl Iterator<Item = DateTime<Utc>> + '_ {
-    state
-        .node_states
-        .values()
-        .filter(|node| matches!(node.state, NodeState::Waiting | NodeState::WaitingRetry))
-        .filter_map(|node| node.next_attempt_at)
+    nodes.is_empty() && !state.all_nodes_terminal() && !listing::is_due(state, now)
 }
 
 /// What a worker that recovers a stored execution has to do.
@@ -168,7 +160,7 @@ pub(crate) fn next_turn(
     restart_interrupted(&mut state);
     let points = start_points(graph, &mut state)?;
     Ok(if only_waits(&state, &points.nodes, now) {
-        NextTurn::Waits(timers(&state).min())
+        NextTurn::Waits(listing::next_wake_at(&state))
     } else {
         NextTurn::Due
     })

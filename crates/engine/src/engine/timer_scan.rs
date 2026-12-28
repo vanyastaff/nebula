@@ -11,11 +11,16 @@
 //! which is not durable.
 //!
 //! The sweep pages through executions whose indexed earliest timer
-//! (`next_wake_at`, projected on every commit) is due, re-checks that a
-//! `Waiting` node's persisted `next_attempt_at` is overdue, and re-drives each through
-//! [`WorkflowEngine::resume_execution`] — the same path a fresh runner takes,
-//! which re-seeds the `wait_heap` from the persisted deadline and fires the
-//! overdue wake in the frontier's Phase 0b.
+//! (`next_wake_at`, projected on every commit) is due, re-checks the timers of
+//! the persisted state, and re-drives each through
+//! `WorkflowEngine::resume_due_execution` — the same path a fresh runner takes,
+//! which re-seeds the heaps from the persisted deadlines and fires the overdue
+//! wake in the frontier's Phase 0b.
+//!
+//! In a worker the **recovery of accepted turns** finds the same executions
+//! within a second and starts the next turn of a paused one. There this scanner
+//! is the safety net for executions without an accepted turn, and the only one
+//! that applies recorded cancels.
 //!
 //! The **execution lease is the liveness oracle** (canon: `acquire_lease` is
 //! the sole liveness authority — no second liveness store): a live owner still
@@ -38,12 +43,14 @@
 //! or here once the execution was carried over
 //! ([`ExecutionCarryOverService`](crate::ExecutionCarryOverService)).
 
+use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
 use nebula_execution::ExecutionState;
 use nebula_storage_port::dto::{DueTimer, DueTimerCursor};
-use tokio::task::JoinHandle;
+use tokio::task::{Id as TaskId, JoinHandle};
 
 use super::*;
 
@@ -53,11 +60,83 @@ pub const DEFAULT_TIMER_SCAN_INTERVAL: Duration = Duration::from_secs(30);
 /// Due executions read per listing call; a sweep pages until a short page.
 const TIMER_SCAN_PAGE: u32 = 256;
 
+/// How long the drives of a scanner get to end their turns at shutdown. The
+/// engine ends them itself within its own, shorter grace.
+const SCANNER_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+/// An execution that the sweep has something to do for.
+#[derive(Debug, Clone)]
+struct DueExecution {
+    scope: Scope,
+    execution_id: ExecutionId,
+    /// A recorded cancel to apply, instead of a timer to fire.
+    is_cancel: bool,
+}
+
+/// The turns that a scanner runs, and the due executions that wait for a place.
+struct ScannerDrives {
+    max_running: usize,
+    running: JoinSet<bool>,
+    executions: HashMap<TaskId, ExecutionId>,
+    waiting: VecDeque<DueExecution>,
+}
+
+impl ScannerDrives {
+    fn new(max_running: NonZeroUsize) -> Self {
+        Self {
+            max_running: max_running.get(),
+            running: JoinSet::new(),
+            executions: HashMap::new(),
+            waiting: VecDeque::new(),
+        }
+    }
+
+    /// Start turns until all places are taken. An execution that somebody else
+    /// owns, or that fails at once, gives its place to the next one.
+    fn fill(&mut self, engine: &Arc<WorkflowEngine>) {
+        while self.running.len() < self.max_running {
+            let Some(due) = self.waiting.pop_front() else {
+                return;
+            };
+            let execution_id = due.execution_id;
+            if self.executions.values().any(|id| *id == execution_id) {
+                // Still busy with the timer of an earlier sweep.
+                continue;
+            }
+            let engine = Arc::clone(engine);
+            let task = self
+                .running
+                .spawn(async move { engine.redrive(&due).await });
+            self.executions.insert(task.id(), execution_id);
+        }
+    }
+
+    /// Wait for the end of one turn. `None` if none runs. A panic in a turn
+    /// ends only that one.
+    async fn next_ended(&mut self) -> Option<()> {
+        match self.running.join_next_with_id().await? {
+            Ok((id, _)) => {
+                self.executions.remove(&id);
+            },
+            Err(e) => {
+                let execution_id = self.executions.remove(&e.id());
+                tracing::error!(
+                    target = "engine::timer_scan",
+                    ?execution_id,
+                    error = %e,
+                    "the drive of a due execution did not end; will retry next sweep"
+                );
+            },
+        }
+        Some(())
+    }
+}
+
 impl WorkflowEngine {
-    /// Re-drive every `Running` execution across ALL tenant scopes that has an
-    /// overdue parked timer but no live owner, firing the wake the crashed runner
-    /// would have fired, and cancel every listed execution with no overdue timer
-    /// whose cancel was recorded while another runner held its lease.
+    /// Re-drive every execution across ALL tenant scopes that has an overdue
+    /// timer but no live owner, firing the wake that nobody has fired, and
+    /// cancel every listed execution with no overdue timer whose cancel was
+    /// recorded while another runner held its lease.
     ///
     /// The execution lease is the dead-vs-live oracle: a live owner holds it
     /// (`resume_execution` → [`EngineError::Leased`] → skipped, no double-drive);
@@ -69,6 +148,7 @@ impl WorkflowEngine {
     ///
     /// Each row is re-driven under its OWN persisted scope so multi-tenant
     /// workers need no per-scope wiring — a single sweep covers all tenants.
+    /// The rows are driven one after another, each until its turn ends.
     ///
     /// Returns the number of executions re-driven or cancelled. Per-execution
     /// errors are logged and never abort the sweep.
@@ -79,13 +159,25 @@ impl WorkflowEngine {
     /// storage call fails; individual execution failures are absorbed so one
     /// bad row cannot wedge the sweep.
     pub async fn sweep_overdue_timers(&self) -> Result<usize, EngineError> {
+        let mut redriven = 0usize;
+        for due in self.due_executions().await? {
+            if self.redrive(&due).await {
+                redriven += 1;
+            }
+        }
+        Ok(redriven)
+    }
+
+    /// Every execution that has something to do now, as far as its stored row
+    /// says. The lease decides later whether somebody already does it.
+    async fn due_executions(&self) -> Result<Vec<DueExecution>, EngineError> {
         let Some(stores) = self.stores.clone() else {
             // No durable store wired (library mode) — nothing to scan.
-            return Ok(0);
+            return Ok(Vec::new());
         };
         let now = self.clock.now();
         let flavor = self.worker_flavor_context().map(|it| it.revision_id());
-        let mut redriven = 0usize;
+        let mut found = Vec::new();
         let mut after: Option<DueTimerCursor> = None;
         loop {
             let page = stores
@@ -127,10 +219,7 @@ impl WorkflowEngine {
                         continue;
                     },
                 };
-                let has_overdue_timer = state.node_states.values().any(|ns| {
-                    ns.state == NodeState::Waiting
-                        && ns.next_attempt_at.is_some_and(|when| when <= now)
-                });
+                let has_overdue_timer = listing::is_due(&state, now);
                 // Only a worker of the build that the execution belongs to can
                 // fire its timer. Every build can cancel it.
                 let is_of_another_build =
@@ -166,95 +255,99 @@ impl WorkflowEngine {
                     );
                     continue;
                 };
-                let redrive = if cancel_due {
-                    self.cancel_dangling_nodes(&record.scope, execution_id)
-                        .await
-                        .map(drop)
-                } else {
-                    self.resume_execution(&record.scope, execution_id)
-                        .await
-                        .map(drop)
-                };
-                match redrive {
-                    Ok(()) => {
-                        redriven += 1;
-                        tracing::debug!(
-                            target = "engine::timer_scan",
-                            %execution_id,
-                            cancel = cancel_due,
-                            "re-drove a no-live-owner execution: overdue timer wake or recorded cancel"
-                        );
-                    },
-                    // Live owner holds the lease — it fires the wake in-process,
-                    // and its heartbeat observes a recorded cancel.
-                    Err(EngineError::Leased { .. }) => {},
-                    Err(e) => {
-                        tracing::warn!(
-                            target = "engine::timer_scan",
-                            %execution_id,
-                            error = %e,
-                            cancel = cancel_due,
-                            "re-drive of a due execution failed; will retry next sweep"
-                        );
-                    },
-                }
+                found.push(DueExecution {
+                    scope: record.scope,
+                    execution_id,
+                    is_cancel: cancel_due,
+                });
             }
             if last_page {
                 break;
             }
         }
-        Ok(redriven)
+        Ok(found)
+    }
+
+    /// Fire the overdue timer of `due`, or apply its recorded cancel. `false`
+    /// if somebody else owns the execution or it failed.
+    async fn redrive(&self, due: &DueExecution) -> bool {
+        let DueExecution {
+            scope,
+            execution_id,
+            is_cancel,
+        } = due;
+        let outcome = if *is_cancel {
+            self.cancel_dangling_nodes(scope, *execution_id)
+                .await
+                .map(drop)
+        } else {
+            self.resume_due_execution(scope, *execution_id)
+                .await
+                .map(drop)
+        };
+        match outcome {
+            Ok(()) => {
+                tracing::debug!(
+                    target = "engine::timer_scan",
+                    %execution_id,
+                    cancel = is_cancel,
+                    "re-drove a no-live-owner execution: overdue timer wake or recorded cancel"
+                );
+                true
+            },
+            // Live owner holds the lease — it fires the wake in-process,
+            // and its heartbeat observes a recorded cancel. Or somebody drove
+            // the execution since it was listed.
+            Err(EngineError::Leased { .. }) => false,
+            Err(e) => {
+                tracing::warn!(
+                    target = "engine::timer_scan",
+                    %execution_id,
+                    error = %e,
+                    cancel = is_cancel,
+                    "re-drive of a due execution failed; will retry next sweep"
+                );
+                false
+            },
+        }
     }
 
     /// Spawn the durable-timer wake scanner as a background task.
     ///
-    /// Ticks every `interval`, calling [`sweep_overdue_timers`](Self::sweep_overdue_timers)
-    /// across ALL tenant scopes, until `shutdown` is cancelled. Mirrors the
-    /// control-queue reclaim sweep's plain-task model (a missed tick is delayed,
-    /// not bursted). The composition root owns the cadence;
-    /// [`DEFAULT_TIMER_SCAN_INTERVAL`] is a sane default.
+    /// Sweeps at once and then every `interval`, across ALL tenant scopes, until
+    /// `shutdown` is cancelled. Mirrors the control-queue reclaim sweep's
+    /// plain-task model (a missed tick is delayed, not bursted). The
+    /// composition root owns the cadence; [`DEFAULT_TIMER_SCAN_INTERVAL`] is a
+    /// sane default.
+    ///
+    /// Recorded cancels are applied as they are found. The turns of due
+    /// executions run beside each other, at most `max_turns` at a time, and
+    /// beside the later sweeps. So one that takes hours holds up neither the
+    /// timers nor the cancels of others.
     #[must_use = "the returned JoinHandle owns the scanner task; dropping it detaches the loop"]
     pub fn spawn_timer_scanner(
         self: Arc<Self>,
         interval: Duration,
+        max_turns: NonZeroUsize,
         shutdown: CancellationToken,
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // Skip the immediate first tick: nothing is overdue the instant we
-            // start, and a freshly-restarted process should let live runners
-            // re-seed before sweeping.
-            let _ = ticker.tick().await;
+            let mut drives = ScannerDrives::new(max_turns);
             loop {
                 tokio::select! {
                     biased;
-                    () = shutdown.cancelled() => {
-                        tracing::info!(
-                            target = "engine::timer_scan",
-                            "durable-timer scanner shutting down"
-                        );
-                        return;
-                    }
+                    () = shutdown.cancelled() => break,
+                    Some(()) = drives.next_ended() => {}
                     _ = ticker.tick() => {
                         let sweep = tokio::select! {
                             biased;
-                            () = shutdown.cancelled() => {
-                                tracing::info!(
-                                    target = "engine::timer_scan",
-                                    "durable-timer scanner shutting down"
-                                );
-                                return;
-                            }
-                            result = self.sweep_overdue_timers() => result,
+                            () = shutdown.cancelled() => break,
+                            sweep = self.apply_cancels() => sweep,
                         };
                         match sweep {
-                            Ok(n) if n > 0 => tracing::info!(
-                                target = "engine::timer_scan",
-                                redriven = n,
-                                "durable-timer scanner re-drove overdue wakes"
-                            ),
-                            Ok(_) => {},
+                            Ok(due) => drives.waiting = due,
                             Err(e) => tracing::warn!(
                                 target = "engine::timer_scan",
                                 error = %e,
@@ -263,7 +356,32 @@ impl WorkflowEngine {
                         }
                     }
                 }
+                drives.fill(&self);
             }
+            // The engine ends the turns itself once it shuts down. A turn that
+            // is dropped would keep its lease until it runs out.
+            let _ = tokio::time::timeout(SCANNER_SHUTDOWN_GRACE, async {
+                while drives.next_ended().await.is_some() {}
+            })
+            .await;
+            tracing::info!(
+                target = "engine::timer_scan",
+                "durable-timer scanner shut down"
+            );
         })
+    }
+
+    /// One sweep of the scanner: apply the recorded cancels, and return the
+    /// other due executions.
+    async fn apply_cancels(&self) -> Result<VecDeque<DueExecution>, EngineError> {
+        let mut timers = VecDeque::new();
+        for due in self.due_executions().await? {
+            if due.is_cancel {
+                self.redrive(&due).await;
+            } else {
+                timers.push_back(due);
+            }
+        }
+        Ok(timers)
     }
 }

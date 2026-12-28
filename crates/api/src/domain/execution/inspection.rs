@@ -4,7 +4,10 @@
 //! fields with defaults: an unreadable snapshot is a failure, not an empty run.
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use nebula_execution::{ErrorEnvelope, ExecutionOutput, ExecutionState, NodeExecutionState};
+use nebula_execution::{
+    ErrorEnvelope, ExecutionOutput, ExecutionState, NodeExecutionState,
+    state::{WaitSignal, WaitWake},
+};
 use nebula_storage_port::dto::ExecutionRecord;
 use serde::Deserialize;
 
@@ -49,11 +52,16 @@ pub(super) fn detail(record: ExecutionRecord) -> ApiResult<ExecutionDetailRespon
     }
     let mut outputs = nebula_engine::inspect_execution_outputs(&state)
         .map_err(|_| InspectionError::Checkpoint)?;
+    let is_over = state.status.is_terminal();
     let nodes = state
         .node_states
         .into_iter()
-        .map(|(key, state)| node(state, outputs.remove(&key)).map(|node| (key.to_string(), node)))
-        .collect::<Result<_, _>>()?;
+        .map(|(key, state)| {
+            let wait = wait(&state).filter(|_| !is_over);
+            let node = node(state, outputs.remove(&key))?;
+            Ok((key.to_string(), ExecutionNode { wait, ..node }))
+        })
+        .collect::<Result<_, InspectionError>>()?;
     Ok(ExecutionDetailResponse {
         execution: ExecutionSummary {
             id: record.id,
@@ -70,6 +78,26 @@ pub(super) fn detail(record: ExecutionRecord) -> ApiResult<ExecutionDetailRespon
         total_retries: state.total_retries,
         total_output_bytes: state.total_output_bytes,
         blocked_by: Vec::new(),
+    })
+}
+
+/// What a parked node still waits for.
+fn wait(state: &NodeExecutionState) -> Option<ExecutionNodeWait> {
+    if state.state != nebula_workflow::NodeState::Waiting {
+        return None;
+    }
+    let kind = match (&state.wait_signal, state.wait_wake) {
+        // What it waited for has come, and the next turn completes the node.
+        (Some(_), Some(WaitWake::Completion)) => return None,
+        (Some(WaitSignal::Webhook { .. }), _) => ExecutionNodeWaitKind::Webhook,
+        (Some(WaitSignal::Approval { .. }), _) => ExecutionNodeWaitKind::Approval,
+        (Some(WaitSignal::Execution { .. }), _) => ExecutionNodeWaitKind::Execution,
+        (None, _) if state.next_attempt_at.is_some() => ExecutionNodeWaitKind::Timer,
+        _ => ExecutionNodeWaitKind::Unknown,
+    };
+    Some(ExecutionNodeWait {
+        kind,
+        until: state.next_attempt_at.map(instant),
     })
 }
 
@@ -106,6 +134,7 @@ fn node(
         started_at: state.started_at.map(instant),
         finished_at: state.completed_at.map(instant),
         next_attempt_at: state.next_attempt_at.map(instant),
+        wait: None,
         attempts: state
             .attempts
             .into_iter()

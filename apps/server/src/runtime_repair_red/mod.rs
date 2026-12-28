@@ -116,6 +116,12 @@ mod integrity_tests {
             })
             .expect("wait-completed fact records");
         observations
+            .record_event(ExecutionEvent::ExecutionPaused {
+                execution_id,
+                wake_at: None,
+            })
+            .expect("paused fact records");
+        observations
             .record_event(ExecutionEvent::ExecutionFinished {
                 execution_id,
                 success: true,
@@ -155,6 +161,12 @@ mod integrity_tests {
         );
         assert_eq!(
             observations
+                .await_execution_paused(execution_id, bound)
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            observations
                 .await_execution_finished(execution_id, bound)
                 .await,
             Ok(ExecutionObservationOutcome::Succeeded)
@@ -163,6 +175,7 @@ mod integrity_tests {
         assert_eq!(snapshot.node_started_count, 1);
         assert_eq!(snapshot.node_parked_count, 1);
         assert_eq!(snapshot.node_wait_completed_count, 1);
+        assert_eq!(snapshot.execution_paused_count, 1);
         assert_eq!(snapshot.execution_finished_count, 1);
     }
 

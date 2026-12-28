@@ -186,7 +186,17 @@ pub enum ExecutionEvent {
         non_terminal_nodes: Vec<(NodeKey, NodeState)>,
     },
 
-    /// Workflow execution completed.
+    /// A turn of the execution ended, and the execution only waits now. It
+    /// holds no worker until something wakes it.
+    ExecutionPaused {
+        /// The execution that waits.
+        execution_id: ExecutionId,
+        /// When the execution goes on by itself, or `None` if only a signal
+        /// can wake it.
+        wake_at: Option<DateTime<Utc>>,
+    },
+
+    /// The execution reached its final status.
     ExecutionFinished {
         /// The execution that finished.
         execution_id: ExecutionId,
