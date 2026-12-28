@@ -1564,9 +1564,9 @@ changes are expected between minor releases — call them out here.
   0.33, sentry 0.49 (the combined tracing layer becomes span, breadcrumb and
   error layers with the same level routing; an out-of-range
   `SENTRY_TRACES_SAMPLE_RATE` now falls back to 0.1 instead of panicking),
-  jsonwebtoken 12, totp-rs 6, utoipa 6, jsonschema 0.63, aes-gcm 0.11, argon2
-  0.6 (hashes from 0.5 still verify), quick-xml 0.42, parking_lot 0.13, ulid 3
-  and eframe 0.37. `nebula-client`'s UI-only dependencies are now behind its
+  jsonwebtoken 12, totp-rs 6, utoipa 6, jsonschema 0.67, aes-gcm 0.11, argon2
+  0.6 (hashes from 0.5 still verify), quick-xml 0.43, parking_lot 0.13, ulid 3
+  and eframe 0.38. `nebula-client`'s UI-only dependencies are now behind its
   `ui` feature.
 
 - **A cluster rate-limit slot costs one PostgreSQL round trip.**
