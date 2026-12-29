@@ -3,6 +3,7 @@
 use crate::{
     document::{Draft, refresh_listed, source_kind},
     node_upgrade::{self, Choice, Previews},
+    questions::{self, ListRequest, Questions},
     session::{DraftKey, RequestStamp, Session, SessionContext},
     theme,
     transport::{Connection, Failure, SignIn, SignedIn},
@@ -15,6 +16,7 @@ use nebula_api_contract::v1::{
         ListExecutionsResponse,
     },
     me::MeResponse,
+    question::{AnswerQuestionRequest, ListQuestionsResponse, Question},
     workflow::{
         ListWorkflowsResponse, UpdateWorkflowDocumentRequest, UpgradeWorkflowNodeRequest,
         UpgradeWorkflowNodeResponse, WorkflowDocumentResponse, WorkflowResponse, WorkflowState,
@@ -36,6 +38,9 @@ enum Operation {
     Run(String, String),
     History(String),
     Status(String),
+    Questions(ListRequest),
+    Question(String),
+    Answer(String, AnswerQuestionRequest),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +49,7 @@ enum RequestKind {
     Save,
     Publish,
     Run,
+    Answer,
     Connect,
 }
 
@@ -55,6 +61,7 @@ impl Operation {
             Self::Upgrade(_, _, request) if request.apply => RequestKind::Save,
             Self::Publish(..) | Self::Unpublish(..) | Self::Discard(..) => RequestKind::Publish,
             Self::Run(..) => RequestKind::Run,
+            Self::Answer(..) => RequestKind::Answer,
             _ => RequestKind::Read,
         }
     }
@@ -72,6 +79,9 @@ enum Reply {
     Started(ExecutionResponse),
     History(ListExecutionsResponse),
     Status(Box<ExecutionDetailResponse>),
+    Questions(ListQuestionsResponse),
+    Question(Box<Question>),
+    Answered(Box<Question>),
 }
 
 async fn perform(
@@ -127,6 +137,18 @@ async fn perform(
             .status(org, workspace, &id)
             .await
             .map(|detail| Reply::Status(Box::new(detail))),
+        Operation::Questions(list) => connection
+            .questions(org, workspace, list.for_everybody, list.cursor.as_deref())
+            .await
+            .map(Reply::Questions),
+        Operation::Question(id) => connection
+            .question(org, workspace, &id)
+            .await
+            .map(|question| Reply::Question(Box::new(question))),
+        Operation::Answer(id, request) => connection
+            .answer(org, workspace, &id, &request)
+            .await
+            .map(|question| Reply::Answered(Box::new(question))),
     }
 }
 
@@ -151,6 +173,7 @@ pub struct ClientApp {
     parameter_text: String,
     status: Option<Box<ExecutionDetailResponse>>,
     history: Option<ListExecutionsResponse>,
+    questions: Questions,
     message: String,
     failure: bool,
     show_connection: bool,
@@ -232,6 +255,7 @@ impl ClientApp {
             parameter_text: String::new(),
             status: None,
             history: None,
+            questions: Questions::default(),
             message: "Connect to an existing Nebula server to open a workspace.".into(),
             failure: false,
             show_connection: false,
@@ -286,6 +310,7 @@ impl ClientApp {
         self.token.zeroize();
         self.totp.zeroize();
         self.clear_selection();
+        self.questions = Questions::default();
         self.message = "Disconnected. Your drafts remain available in this app session.".into();
         self.failure = false;
     }
@@ -325,6 +350,9 @@ impl ClientApp {
                         if kind == RequestKind::Run && error != Failure::OutcomeUnknown {
                             draft.start_key = None;
                         }
+                    }
+                    if kind == RequestKind::Answer {
+                        self.answer_failed(&error);
                     }
                     if error == Failure::Unauthorized {
                         self.disconnect();
@@ -455,7 +483,33 @@ impl ClientApp {
                     self.status = Some(status);
                     self.message = "Execution snapshot read from persisted server state.".into();
                 },
+                Ok(Reply::Questions(page)) => {
+                    self.message = "Open questions read from the server.".into();
+                    self.questions.listed(page);
+                },
+                Ok(Reply::Question(question)) => {
+                    self.message = "Question read from the server.".into();
+                    self.questions.read(*question);
+                },
+                Ok(Reply::Answered(question)) => {
+                    self.message = "Answer stored. The run goes on.".into();
+                    self.questions.read(*question);
+                },
             }
+        }
+    }
+
+    /// The question stays as it was filled in, so the operator can go on.
+    fn answer_failed(&mut self, error: &Failure) {
+        match error {
+            Failure::OutcomeUnknown => {
+                self.message = "It is not known whether the answer arrived. Send the same answer again: it counts once.".into();
+            },
+            Failure::QuestionClosed => {
+                self.message = format!("{error} Refresh it to see what became of it.");
+            },
+            Failure::AnswerRefused(errors) => self.questions.refused(errors.clone()),
+            _ => {},
         }
     }
 
@@ -532,6 +586,7 @@ impl ClientApp {
                     }));
                     self.workflows.clear();
                     self.clear_selection();
+                    self.questions = Questions::default();
                     self.page = 1;
                     self.show_connection = false;
                     self.dispatch(ui.ctx(), Operation::List(1));
@@ -577,7 +632,46 @@ impl ClientApp {
         });
     }
 
+    fn questions_button(&mut self, ui: &mut egui::Ui) {
+        if self.session.context.is_none() {
+            return;
+        }
+        let button = egui::Button::new("Questions").selected(self.questions.is_open);
+        let size = [ui.available_width(), 40.0];
+        let clicked = ui
+            .add_enabled_ui(!self.session.busy(), |ui| {
+                ui.add_sized(size, button).clicked()
+            })
+            .inner;
+        if clicked {
+            self.questions.is_open = true;
+            let list = self.questions.first_page();
+            self.dispatch(ui.ctx(), Operation::Questions(list));
+        }
+        ui.separator();
+    }
+
+    fn questions_ui(&mut self, ui: &mut egui::Ui) {
+        let busy = self.session.busy();
+        let choice = ui
+            .add_enabled_ui(!busy, |ui| self.questions.show(ui, &self.workflows))
+            .inner;
+        match choice {
+            Some(questions::Choice::List(list)) => {
+                self.dispatch(ui.ctx(), Operation::Questions(list));
+            },
+            Some(questions::Choice::Read(id)) => {
+                self.dispatch(ui.ctx(), Operation::Question(id));
+            },
+            Some(questions::Choice::Answer(id, answer)) => {
+                self.dispatch(ui.ctx(), Operation::Answer(id, answer));
+            },
+            Some(questions::Choice::Close) | None => {},
+        }
+    }
+
     fn workflow_list(&mut self, ui: &mut egui::Ui) {
+        self.questions_button(ui);
         ui.heading("Workflows");
         theme::caption(ui, format!("{} in this workspace", self.total));
         if self.session.context.is_none() {
@@ -603,11 +697,12 @@ impl ClientApp {
                 }
             });
             for workflow in self.workflows.clone() {
-                let selected = self
-                    .session
-                    .selected
-                    .as_ref()
-                    .is_some_and(|key| key.workflow == workflow.id);
+                let selected = !self.questions.is_open
+                    && self
+                        .session
+                        .selected
+                        .as_ref()
+                        .is_some_and(|key| key.workflow == workflow.id);
                 if ui
                     .add_sized(
                         [ui.available_width(), 40.0],
@@ -621,6 +716,7 @@ impl ClientApp {
                         workflow: workflow.id.clone(),
                     });
                     self.clear_selection();
+                    self.questions.is_open = false;
                     self.dispatch(ui.ctx(), Operation::Load(workflow.id.clone()));
                 }
                 if let Some(text) = publication_note(&workflow) {
@@ -978,12 +1074,20 @@ impl ClientApp {
                     "This execution began on another version of the server, and only that version can finish it. If it no longer runs anywhere, cancel the execution through the API and run the workflow again.",
                 );
             }
+            let mut asked = None;
             for (name, node) in &status.nodes {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(name).strong());
                     theme::caption(ui, format!("{:?}", node.status));
                     if let Some(ExecutionNodeOutput::Inline { value }) = &node.output {
                         ui.monospace(value.to_string());
+                    }
+                    let question = node.wait.as_ref().and_then(|it| it.question_id.as_ref());
+                    if let Some(question) = question {
+                        let button = egui::Button::new("Open the question");
+                        if ui.add_enabled(!self.session.busy(), button).clicked() {
+                            asked = Some(question.clone());
+                        }
                     }
                 });
             }
@@ -1014,6 +1118,9 @@ impl ClientApp {
                     ),
                 );
             });
+            if let Some(question) = asked {
+                self.dispatch(ui.ctx(), Operation::Question(question));
+            }
         }
     }
 }
@@ -1041,7 +1148,7 @@ impl eframe::App for ClientApp {
                         .id_salt("navigation")
                         .show(ui, |ui| self.workflow_list(ui));
                 });
-            if self.session.draft().is_some() {
+            if self.session.draft().is_some() && !self.questions.is_open {
                 egui::Panel::bottom("runs")
                     .default_size(300.0)
                     .size_range(250.0..=440.0)
@@ -1067,6 +1174,10 @@ impl eframe::App for ClientApp {
                         if connected {
                             if !wide {
                                 ui.collapsing("Workflows", |ui| self.workflow_list(ui));
+                            }
+                            if self.questions.is_open {
+                                self.questions_ui(ui);
+                                return;
                             }
                             self.editor_ui(ui);
                             if !wide {

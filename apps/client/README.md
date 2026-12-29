@@ -22,7 +22,17 @@ version of its action says so. **Move to version …** shows what will change an
 do, and **Save the new version** saves it like any other edit; what is left to do stays on the
 screen after that. Only nodes whose version the server knows say so. A parameter can be neither
 added nor removed here; use the HTTP API for it. Recent runs make
-accepted work discoverable after reconnect. Creation, graph editing, expression/template
+accepted work discoverable after reconnect.
+
+**Questions** lists the runs that wait for your decision (`core.ask`), and with **Also those for
+other people** all that wait in the workspace. A question shows its text, its form with what the
+workflow proposes, and a button for each choice; the run goes on along the chosen one. What the
+server does not accept is marked beside its field, and nothing that you filled in is lost. If it
+is not known whether an answer arrived, send the same one again: it counts once. A run that waits
+for an answer has **Open the question** beside its node. The app does not look for new questions
+by itself; press **Refresh**.
+
+Creation, graph editing, expression/template
 editing, managed local launch, packaging and updates are subsequent slices.
 
 The editor requires the workflow detail `definition` and storage `revision`, added

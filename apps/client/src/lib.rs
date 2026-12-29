@@ -8,6 +8,8 @@ mod node_upgrade;
 #[cfg(feature = "ui")]
 mod presentation;
 #[cfg(feature = "ui")]
+mod questions;
+#[cfg(feature = "ui")]
 mod session;
 #[cfg(feature = "ui")]
 mod theme;

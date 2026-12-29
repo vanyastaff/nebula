@@ -8,6 +8,7 @@ use nebula_api_contract::v1::{
     health::VersionInfo,
     me::MeResponse,
     problem::ProblemDetails,
+    question::{AnswerQuestionRequest, ListQuestionsResponse, Question},
     workflow::{
         ListWorkflowsResponse, UpdateWorkflowDocumentRequest, UpgradeWorkflowNodeRequest,
         UpgradeWorkflowNodeResponse, WorkflowDocumentResponse, WorkflowResponse,
@@ -47,8 +48,20 @@ pub(crate) enum Failure {
     )]
     #[cfg(target_arch = "wasm32")]
     BrowserOrigin,
+    #[error("The question takes no answer any more.")]
+    QuestionClosed,
+    #[error("The server did not accept the answer. Check what is marked.")]
+    AnswerRefused(Vec<FieldError>),
     #[error("The server rejected the request (HTTP {0}).")]
     Rejected(u16),
+}
+
+/// What the server does not accept in an answer, and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FieldError {
+    /// JSON Pointer into the request, such as `/values/sum`.
+    pub(crate) pointer: String,
+    pub(crate) detail: String,
 }
 
 pub(crate) enum SignIn {
@@ -463,6 +476,72 @@ impl Connection {
         .await
     }
 
+    /// Open questions, newest first: those that wait for the operator, or all.
+    pub(crate) async fn questions(
+        &self,
+        org: &str,
+        workspace: &str,
+        for_everybody: bool,
+        cursor: Option<&str>,
+    ) -> Result<ListQuestionsResponse, Failure> {
+        let mut url = self.url(&["orgs", org, "workspaces", workspace, "questions"])?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("limit", "20");
+            if !for_everybody {
+                query.append_pair("for", "me");
+            }
+            if let Some(cursor) = cursor {
+                query.append_pair("cursor", cursor);
+            }
+        }
+        self.read(url).await
+    }
+    pub(crate) async fn question(
+        &self,
+        org: &str,
+        workspace: &str,
+        id: &str,
+    ) -> Result<Question, Failure> {
+        let url = self.url(&["orgs", org, "workspaces", workspace, "questions", id])?;
+        let question: Question = self.read(url).await?;
+        if question.id != id {
+            return Err(Failure::InvalidResponse);
+        }
+        Ok(question)
+    }
+    /// Answer a question. The same answer again counts once, so the operator can
+    /// repeat it after an unknown outcome.
+    pub(crate) async fn answer(
+        &self,
+        org: &str,
+        workspace: &str,
+        id: &str,
+        request: &AnswerQuestionRequest,
+    ) -> Result<Question, Failure> {
+        let url = self.url(&[
+            "orgs",
+            org,
+            "workspaces",
+            workspace,
+            "questions",
+            id,
+            "answer",
+        ])?;
+        let body = Zeroizing::new(serde_json::to_vec(request).map_err(|_| Failure::Configuration)?);
+        let response = self.exchange("POST", url, Some(&body), None).await?;
+        let question: Question =
+            decode(&response, true, &[200]).map_err(|failure| match failure {
+                Failure::Conflict => Failure::QuestionClosed,
+                Failure::Rejected(422) => refused_answer(&response),
+                other => other,
+            })?;
+        if question.id != id || question.answer.is_none() {
+            return Err(Failure::OutcomeUnknown);
+        }
+        Ok(question)
+    }
+
     async fn read<T: DeserializeOwned>(&self, url: Url) -> Result<T, Failure> {
         decode(&self.exchange("GET", url, None, None).await?, false, &[200])
     }
@@ -622,6 +701,24 @@ fn decode<T: DeserializeOwned>(
         500..=599 if mutation => Failure::OutcomeUnknown,
         status => Failure::Rejected(status),
     })
+}
+
+/// Why the server did not take an answer, as far as it says so.
+fn refused_answer(response: &WireResponse) -> Failure {
+    let problem = serde_json::from_slice::<ProblemDetails>(&response.body);
+    let errors = problem.ok().and_then(|problem| problem.errors);
+    let errors: Vec<_> = errors
+        .into_iter()
+        .flatten()
+        .map(|error| FieldError {
+            pointer: error.pointer.unwrap_or_default(),
+            detail: error.detail,
+        })
+        .collect();
+    if errors.is_empty() {
+        return Failure::Rejected(response.status);
+    }
+    Failure::AnswerRefused(errors)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1010,6 +1107,71 @@ mod tests {
         ] {
             let broken = serde_json::json!("not an answer");
             assert_eq!(upgrade(apply, 200, broken).await, Err(failure));
+        }
+    }
+    #[tokio::test]
+    async fn an_answer_says_what_became_of_it() {
+        let request = AnswerQuestionRequest {
+            choice: "yes".into(),
+            values: None,
+            comment: None,
+        };
+        let answer = async |status: u16, mime: &str, body: serde_json::Value| {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path(
+                    "/api/v1/orgs/org/workspaces/ws/questions/qst_1/answer",
+                ))
+                .and(body_json(&request))
+                .respond_with(ResponseTemplate::new(status).set_body_raw(body.to_string(), mime))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let connection = Connection::new(&server.uri()).unwrap();
+            let answer = connection.answer("org", "ws", "qst_1", &request).await;
+            answer.map(|question| question.id)
+        };
+        let question = |id: &str| {
+            serde_json::json!({
+                "id": id, "execution_id": "exe_1", "workflow_id": "wf_1", "node_key": "ask",
+                "text": "Pay?", "choices": [], "status": "answered", "can_answer": false,
+                "asked_at": "2026-12-24T09:30:00Z",
+                "answer": {"choice": "yes", "user_id": "usr_1", "via": "session"}
+            })
+        };
+        let json = "application/json";
+        assert_eq!(
+            answer(200, json, question("qst_1")).await,
+            Ok("qst_1".into())
+        );
+        assert_eq!(
+            answer(200, json, question("qst_2")).await,
+            Err(Failure::OutcomeUnknown)
+        );
+        let problem = |status: u16, errors: serde_json::Value| {
+            serde_json::json!({
+                "type": "about:blank", "title": "T", "status": status, "errors": errors
+            })
+        };
+        let mime = "application/problem+json";
+        let errors = serde_json::json!([
+            {"code": "required", "detail": "field is required", "pointer": "/values/sum"}
+        ]);
+        let refused = Failure::AnswerRefused(vec![FieldError {
+            pointer: "/values/sum".into(),
+            detail: "field is required".into(),
+        }]);
+        for (status, errors, failure) in [
+            (409, serde_json::json!([]), Failure::QuestionClosed),
+            (422, errors, refused),
+            (422, serde_json::json!([]), Failure::Rejected(422)),
+            (500, serde_json::json!([]), Failure::OutcomeUnknown),
+            (403, serde_json::json!([]), Failure::Forbidden),
+        ] {
+            assert_eq!(
+                answer(status, mime, problem(status, errors)).await,
+                Err(failure)
+            );
         }
     }
     #[tokio::test]
