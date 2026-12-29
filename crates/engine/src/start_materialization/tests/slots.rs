@@ -363,13 +363,17 @@ async fn a_start_that_nobody_waits_for_leaves_the_slots_in_the_log() {
     let warnings = Warnings::default();
     let subscriber = tracing_subscriber::registry().with(warnings.clone());
     let guard = tracing::subscriber::set_default(subscriber);
+    // While only one subscriber is alive, `tracing` asks the current thread's
+    // one whether a call site is of interest. A test on another thread that
+    // logs this warning first has none there, and would switch it off for all.
+    let second = tracing::Dispatch::new(tracing_subscriber::registry());
     fixture
         .service()
         .with_binding_resolver(Workspace::with(&[Some(SlotFault::NotFound)]))
         .start(&fixture.scope, fixture.definition.id, None, None, None)
         .await
         .unwrap_err();
-    drop(guard);
+    drop((guard, second));
 
     let warnings = warnings.0.lock().unwrap();
     let [warning] = warnings.as_slice() else {
