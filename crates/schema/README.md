@@ -255,6 +255,11 @@ fields. The API serves it
 for credential types, actions and resource types. The document and the client's
 obligations are described in [docs/FORM_SCHEMA.md](docs/FORM_SCHEMA.md).
 
+A `FormDesign` is a form that comes as data: the author of a workflow lists the
+fields in a parameter (`FormDesign::property`), `schema()` makes a schema of them,
+`read()` checks what somebody filled in, and `proposal()` keeps the part of
+unchecked data that fits. `core.ask` puts such a form to a person.
+
 ## JSON Schema export
 
 With the optional `schemars` feature, `ValidSchema::json_schema()` returns

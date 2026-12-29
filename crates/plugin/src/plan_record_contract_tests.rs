@@ -3000,3 +3000,25 @@ fn current_binding_record_rejects_cross_kind_selector_provenance() {
         })
     ));
 }
+
+/// Only a new plan is refused for a repeated row. A plan from before the check
+/// has to load, or its workflow and its waiting runs would stop.
+#[test]
+fn a_recorded_plan_with_a_repeated_row_still_loads() {
+    let row = Property::object(field_key!("item"))
+        .property(Property::string(field_key!("name")).required());
+    let rows = Property::list(field_key!("rows"))
+        .item(row)
+        .with_rule(nebula_schema::Rule::unique_by("name").unwrap())
+        .no_expression();
+    let mut record = fixture_record();
+    record.content.actions[0].input_schema =
+        recorded_schema(Schema::builder().property(rows).build().unwrap());
+    let data = json!({"rows": [{"name": "a"}, {"name": "a"}]});
+    let parameters = NodeParameters::new(data.as_object().unwrap().clone(), Vec::new()).unwrap();
+    let refused = repeated_rows(&parameters, &record.content.actions[0]);
+    assert_eq!(refused.len(), 1);
+    record.content.nodes[0].parameters = RecordedParametersV1::Sourced(parameters);
+    reseal(&mut record);
+    ExecutablePlanRevision::try_from_recorded_v1(record).unwrap();
+}

@@ -63,7 +63,7 @@ impl CorePlugin {
     /// validates and normalizes the key at construction time.
     pub fn try_new() -> Result<Self, PluginError> {
         let manifest = PluginManifest::builder("core", "Core")
-            .version(semver::Version::new(2, 2, 0))
+            .version(semver::Version::new(2, 3, 0))
             .description("Built-in utility actions available in every Nebula deployment")
             .build()?;
         let actions: Box<[Arc<dyn ActionFactory>]> = Box::new([

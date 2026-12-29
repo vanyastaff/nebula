@@ -36,6 +36,17 @@ The execution holds no place on a server while a question waits. A node behind
 `core.ask` runs only if the answer leads there, whatever else it is connected to.
 So `load → pay` beside `ask.approved → pay` is safe: `pay` may take the invoice
 from `load`, and is not made when the person declines or when nobody answers.
+
+The person can also fill in a form: `fields` names what is asked for (texts,
+numbers, amounts of money, dates, one of several, yes or no), and `proposal` what
+stands in it at first. The nodes behind the question find the checked answers in
+`values`, with every field of the form, `null` where nothing was given. A choice
+with `skip_form`, such as a refusal, leaves the form out.
+
+A form may hold up to 96 KiB, and a proposal for it up to 128 KiB: values over that
+are left out. Long answers count toward the output limit of the run, so a run with
+a small limit can fail on an answer that was accepted.
+
 What `core.ask` hands on and who may answer is in
 [`actions/ask.rs`](src/actions/ask.rs).
 
@@ -70,8 +81,8 @@ to an empty record or `Any`. The actions' genuinely arbitrary JSON outputs
 advertise `Any`.
 
 These input contracts use catalog interface version `2.0.0`; `core.delay`
-retains `1.0.0` because its schema is unchanged, and `core.ask` starts at
-`1.0.0`. The core plugin bundle is `2.2.0`. These entity versions are independent of the Rust package version.
+retains `1.0.0` because its schema is unchanged, and `core.ask` is
+`1.1.0`: `fields` and `proposal` came with it. The core plugin bundle is `2.3.0`. These entity versions are independent of the Rust package version.
 Recorded plans keep their exact catalog revision and are not rebound to the
 new schemas implicitly.
 
@@ -85,7 +96,7 @@ new schemas implicitly.
 | Set Fields | Assignment records with string names and arbitrary JSON values. |
 | DateTime | Flattened operation tag, conditional fields, numeric bounds and duration choices. |
 | Delay | Flattened wait mode and conditional duration or timestamp fields. |
-| Ask | Question texts, choice records with unique ports (no expressions), names of people, time the question is open. |
+| Ask | Question texts, choice records with unique ports (no expressions), a designed form (no expressions) with a proposal, names of people, time the question is open. |
 
 These are **partial structural contracts**, not a claim of serde equivalence:
 

@@ -621,6 +621,17 @@ changes are expected between minor releases — call them out here.
     `executions:answer`.
   - `nebula_engine_questions_total` counts what was asked, answered, expired and
     lost.
+- **A person can answer with a form.** `core.ask` 1.1.0 has `fields`: texts, whole
+  numbers, numbers, amounts of money, dates, one of several, yes or no, each with a
+  label, a help, limits and whether it is required. `proposal` says what stands in
+  the form at first, and may come from an expression: a value that does not fit its
+  field is left out. The answer is checked by the schema of the form, and `422` names
+  each field that does not fit (`/values/<field>`). The nodes behind the question
+  find the values in `values`. A choice with `skip_form` needs none.
+  - `GET .../questions/{id}` has `form`, in the format of the catalog, and `proposal`;
+    a list has `has_form`. `POST .../questions/{id}/answer` takes `values`.
+  - In Rust: `Question::with_form`, `QuestionChoice::without_form` and `FormDesign`
+    of `nebula-schema`, all in `nebula_sdk::action`.
 - **A gate holds what stands behind it.** A node behind `core.ask` runs only if the
   answer leads there, whatever else it is connected to. A payment may take the
   invoice from a node before the question, and is not made when the person

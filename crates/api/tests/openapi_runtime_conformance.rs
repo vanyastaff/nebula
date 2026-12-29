@@ -656,6 +656,7 @@ async fn a_question_and_its_answer_match_the_contract() {
     let answer = |comment: &str| {
         let body = wire(v1::question::AnswerQuestionRequest {
             choice: "no".to_owned(),
+            values: None,
             comment: Some(comment.to_owned()),
         });
         let uri = ws_path(&format!("/questions/{}/answer", first.id));

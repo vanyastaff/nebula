@@ -223,6 +223,22 @@ fn two_choices_with_one_port_are_refused() {
     );
 }
 
+#[test]
+fn two_fields_with_one_name_are_refused() {
+    let with = |names: &[&str]| {
+        let fields: Vec<_> = names
+            .iter()
+            .map(|name| json!({"name": name, "label": "Label", "type": "text"}))
+            .collect();
+        let mut parameters = question(&["yes"]);
+        parameters["fields"] = json!(fields);
+        refusals(node(node_key!("source"), "ask", &parameters), "yes")
+    };
+    assert_eq!(with(&["sum", "day"]), []);
+    let refused = with(&["sum", "day", "sum"]);
+    assert_eq!(refused[0].0, "/nodes/source/parameters/fields/2/name");
+}
+
 /// The scheduler learns from the plan alone that the ports of a question are
 /// conditions.
 #[test]

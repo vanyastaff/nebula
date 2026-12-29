@@ -146,8 +146,8 @@ pub use nebula_plugin::{Plugin, PluginKey, PluginManifest, PluginRegistry, Resol
 pub use node_output::NodeOutput;
 pub use question::AnswerVia;
 pub use question_service::{
-    Answer, GivenAnswer, InvalidAnswer, MAX_ANSWER_COMMENT_BYTES, Person, QuestionCaller,
-    QuestionList, QuestionService, QuestionServiceError, QuestionView,
+    Answer, GivenAnswer, InvalidAnswer, InvalidValue, MAX_ANSWER_COMMENT_BYTES, Person,
+    QuestionCaller, QuestionList, QuestionService, QuestionServiceError, QuestionView,
 };
 pub use recorded_contract::CheckedExecutionContract;
 pub use resource::{

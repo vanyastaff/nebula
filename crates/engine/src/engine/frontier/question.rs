@@ -16,7 +16,7 @@ use nebula_storage_port::{
     dto::{MicrosInstant, NewQuestion, QuestionAudience, QuestionRecord, QuestionStatus},
 };
 use nebula_workflow::DependencyGraph;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::engine::{
     WorkflowEngine,
@@ -271,12 +271,20 @@ fn completed(outcome: &'static str, port: PortKey, output: Value) -> Settled {
 }
 
 /// What the nodes after a question read, see [`nebula_action::question`].
+///
+/// `values` has every field of the form in any case, so that an expression can
+/// name one also where the person was not asked for it.
 fn output(record: &QuestionRecord, data: Value, answer: Option<&AnswerBody>) -> Value {
+    let values = match answer {
+        Some(answer) if !answer.values.is_empty() => answer.values.clone(),
+        _ => question::decode(record).map_or_else(Map::new, |question| question.form.blank()),
+    };
     let person = record.answer.as_ref().map(|answer| &answer.answered_by);
     json!({
         "data": data,
         "question_id": record.id.to_string(),
         "choice": answer.map(|answer| answer.choice.as_str()),
+        "values": values,
         "comment": answer.and_then(|answer| answer.comment.as_deref()),
         "answered_by": answer.map(|answer| json!({
             "id": person,

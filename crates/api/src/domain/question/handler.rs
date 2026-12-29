@@ -192,7 +192,7 @@ pub async fn get_node_question(
         (status = 403, description = "The question is for other people, or the caller is a program.", body = ProblemDetails),
         (status = 404, description = "Question does not exist.", body = ProblemDetails),
         (status = 409, description = "The question takes no answer any more (`question-not-open`): somebody else has answered, the time is over, or the execution has ended. `question` is the question as it is now.", body = ProblemDetails),
-        (status = 422, description = "Request body does not match the request schema, or the answer does not fit the question (`invalid-answer`): `errors` says whether it is the choice or the comment.", body = ProblemDetails),
+        (status = 422, description = "Request body does not match the request schema, or the answer does not fit the question (`invalid-answer`): `errors` says whether it is the choice, the comment or a field of the form (`/values/<field>`).", body = ProblemDetails),
         (status = 500, description = "It is not known whether the answer is stored. Send the same answer again: it counts once.", body = ProblemDetails),
         (status = 503, description = "This server keeps no questions.", body = ProblemDetails),
     ),
@@ -210,6 +210,7 @@ pub async fn answer_question(
     let caller = caller(&state, &auth, &tenant).await?;
     let answer = Answer {
         choice: request.choice,
+        values: request.values.unwrap_or_default(),
         comment: request.comment,
     };
     let question = questions
@@ -312,14 +313,28 @@ fn list_response(page: QuestionList) -> Result<ListQuestionsResponse, ApiError> 
         })
         .transpose()?;
     Ok(ListQuestionsResponse {
-        items: page.items.into_iter().map(wire).collect(),
+        items: page.items.into_iter().map(in_list).collect(),
         has_more: next_cursor.is_some(),
         next_cursor,
     })
 }
 
+/// A form can be large, and a list has many questions.
+fn in_list(view: QuestionView) -> Question {
+    Question {
+        proposal: None,
+        ..shown(view, None)
+    }
+}
+
 fn wire(view: QuestionView) -> Question {
+    let form = view.form();
+    shown(view, form)
+}
+
+fn shown(view: QuestionView, form: Option<serde_json::Value>) -> Question {
     let asked = view.question;
+    let has_form = !asked.form.is_empty();
     Question {
         id: view.id.to_string(),
         execution_id: view.execution_id,
@@ -334,8 +349,12 @@ fn wire(view: QuestionView) -> Question {
                 port: String::from(choice.port),
                 label: choice.label,
                 needs_comment: choice.needs_comment,
+                skip_form: choice.skip_form,
             })
             .collect(),
+        has_form,
+        form,
+        proposal: (!asked.proposal.is_empty()).then(|| asked.proposal.into()),
         assignees: asked
             .assignees
             .map(|people| people.into_iter().map(String::from).collect()),
@@ -356,6 +375,7 @@ fn wire(view: QuestionView) -> Question {
 fn wire_answer(answer: GivenAnswer) -> QuestionAnswer {
     QuestionAnswer {
         choice: answer.choice,
+        values: (!answer.values.is_empty()).then(|| answer.values.into()),
         comment: answer.comment,
         user_id: answer.user_id,
         email: answer.email,
@@ -379,11 +399,22 @@ impl From<QuestionServiceError> for ApiError {
                 question: Box::new(wire(*question)),
             },
             QuestionServiceError::Invalid(error) => {
+                if let InvalidAnswer::InvalidValues(values) = error {
+                    let errors = values.into_iter().map(|value| {
+                        let pointer = format!("/values{}", value.path);
+                        ValidationFieldError::field(value.code, value.message, pointer)
+                    });
+                    return Self::InvalidAnswer {
+                        errors: errors.collect(),
+                    };
+                }
                 let (code, pointer) = match error {
                     InvalidAnswer::UnknownChoice => ("unknown_choice", "/choice"),
                     InvalidAnswer::CommentMissing => ("comment_missing", "/comment"),
                     InvalidAnswer::CommentTooLong => ("comment_too_long", "/comment"),
                     InvalidAnswer::NulCharacter => ("comment_nul_character", "/comment"),
+                    InvalidAnswer::ValuesNotTaken => ("values_not_taken", "/values"),
+                    InvalidAnswer::TooLarge => ("answer_too_large", "/values"),
                     _ => ("invalid_answer", ""),
                 };
                 Self::InvalidAnswer {

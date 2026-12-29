@@ -672,6 +672,7 @@ async fn the_answer_of_a_person_leads_the_execution_on() {
         assert_eq!(asked.question.text, "Pay ACME?");
         let answer = Answer {
             choice: choice.to_owned(),
+            values: serde_json::Map::new(),
             comment: None,
         };
         questions
