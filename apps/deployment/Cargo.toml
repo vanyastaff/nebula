@@ -14,6 +14,7 @@ nebula-credential = { path = "../../crates/credential" }
 nebula-engine = { path = "../../crates/engine" }
 nebula-metrics = { path = "../../crates/metrics" }
 nebula-plugin = { path = "../../crates/plugin" }
+nebula-plugin-ai = { path = "../../crates/plugin-ai" }
 nebula-plugin-core = { path = "../../crates/plugin-core" }
 nebula-plugin-http = { path = "../../crates/plugin-http" }
 nebula-plugin-postgres = { path = "../../crates/plugin-postgres" }

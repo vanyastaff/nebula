@@ -213,7 +213,7 @@ where
         let mut headers = HeaderMap::new();
         R::authorize(
             credentials,
-            &mut Authorize::new(&mut headers, transport.api_key_header()),
+            &mut Authorize::new(&mut headers, transport.api_key_place()),
         )?;
         outgoing.headers_mut().extend(headers);
         *outgoing.timeout_mut() = timeout;

@@ -148,8 +148,8 @@ does not stop a resolver-backed driver. Shutdown joins the driver and its child 
 before manager teardown. The first-party worker refuses a credential resolver without
 both availability-observer forms, so its admission path cannot silently become interim.
 This completes deployment wiring, not a catalog of first-party resource integrations:
-two kinds ship, `http.api` of `nebula-plugin-http` and `postgres.database` of
-`nebula-plugin-postgres`.
+three kinds ship, `http.api` of `nebula-plugin-http`, `ai.model` of `nebula-plugin-ai` and
+`postgres.database` of `nebula-plugin-postgres`.
 
 - **Сохранённые строки ресурсов активируются (2026-09-23).** Движок регистрирует строки, которые
   называет манифест выполнения, через `ResourceActivatorRegistry::register` с `RegisterRequest::row_id`;

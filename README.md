@@ -35,7 +35,7 @@ Most automation platforms are runtime-interpreted, dynamically typed, and treat 
 ## Architecture
 
 ```
-API / Surfaces  api (HTTP + webhook module) · sdk (supported Rust persona façade) · plugin-http
+API / Surfaces  api (HTTP + webhook module) · sdk (supported Rust persona façade) · plugin-ai · plugin-http
 Exec            engine · worker · storage · storage-loom-probe
 Business        resource · action · plugin · plugin-core · plugin-postgres · plugin-services · tenancy
 Core/shared     core · validator · expression · workflow · execution · schema · metadata · storage-port · credential
@@ -106,6 +106,7 @@ Source of truth: workspace members in `Cargo.toml`.
 |                   | `storage-loom-probe` | `loom`-checked concurrency probe for storage paths                                   |
 | **API / Surfaces** | `api`               | REST server, webhook transport, middleware                                           |
 |                    | `sdk`               | **Sole supported Rust façade** — persona-scoped workflow, integration, schema, testing, client, and embedded APIs as they ship |
+|                    | `plugin-ai`         | First-party `ai` plugin: a language model as a resource, and the action that has it fill in a form |
 |                    | `plugin-http`       | First-party `http` plugin: any HTTP API as a resource, and the action that sends a request to it |
 | **Cross-cutting** | `error`              | `NebulaError<E>`, `Classify` trait, derive macro                                     |
 |                   | `crypto`             | AES-256-GCM + Argon2id + `Cipher`/`Kdf` ports + `EncryptedData`/`key_id` envelope (extracted from credential per ADR-0088/0092) |

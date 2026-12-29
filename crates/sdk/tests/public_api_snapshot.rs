@@ -225,6 +225,7 @@ fn the_http_adapter_leaks_no_client_type() {
             &"    pub fn new(config: &HttpConfig) -> Result<Self, Error>;",
             &"    pub fn with_address_policy(config: &HttpConfig, policy: AddressPolicy) -> Result<Self, Error>;",
             &"    pub fn with_api_key_header(mut self, name: &str) -> Result<Self, Error>;",
+            &"    pub fn with_api_key_as_bearer(mut self) -> Self;",
         ]
     );
 }

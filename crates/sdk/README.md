@@ -294,7 +294,7 @@ for a loopback host; bounds; extra PEM roots) and `HttpTransport::new` the
 auth-neutral transport built in `Provider::create`: no redirects followed, no
 client retries, no proxy, referer or cookies, platform TLS verification.
 A resource implements `HttpApi::authorize`, applying its pinned slots through
-`Authorize` (`bearer`, `basic`, `api_key_header`) after the attempt is granted.
+`Authorize` (`bearer`, `basic`, `api_key_header`, `api_key`) after the attempt is granted.
 `Request::get` / `post` / … are `Operation`s whose method marker fixes the
 `Effect` and the operation key (`http.get`, …; `Keyed<Post>` —
 `http.post.keyed` — with an idempotency key, `AsWrite<Put>` for a
