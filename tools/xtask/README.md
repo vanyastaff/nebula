@@ -82,8 +82,8 @@ directory, without changing a worktree, and loaded with
 `cargo metadata --no-deps --locked`. Every selected head package must exist in
 that metadata under the same exact Cargo package name. A new or renamed
 selected package fails without stdout; moved packages remain comparable. The
-workflow checks for `tar` before planning and pins cargo-semver-checks 0.50.0.
-That tool upgrade intentionally adopts the 0.50 lint catalog, so individual
+workflow checks for `tar` before planning and pins cargo-semver-checks 0.52.0.
+That tool upgrade intentionally adopts the 0.52 lint catalog, so individual
 findings are not promised to be bit-identical to 0.47.
 
 For pull requests, the workflow checks the checked-out synthetic merge commit

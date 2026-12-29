@@ -580,8 +580,8 @@ fn workflow_pins_revisions_tools_matrix_and_fail_closed_aggregation() {
     );
     assert!(workflow.contains("matrix: ${{ fromJSON(needs.select.outputs.plan) }}"));
     assert!(workflow.contains("command -v tar >/dev/null"));
-    assert!(workflow.contains("cargo-semver-checks@0.50.0"));
-    assert!(workflow.contains("cargo-semver-checks 0.50.0"));
+    assert!(workflow.contains("cargo-semver-checks@0.52.0"));
+    assert!(workflow.contains("cargo-semver-checks 0.52.0"));
     assert!(workflow.contains(
         "cargo semver-checks check-release --package \"$package\" --baseline-rev \"$BASE_REVISION\""
     ));

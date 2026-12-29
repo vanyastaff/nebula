@@ -47,7 +47,7 @@ allow = [
 ]
 confidence-threshold = 0.8
 # Egui's bundled fonts only; retain their notices in apps/client/licenses.
-exceptions = [{ crate = "epaint_default_fonts@=0.37.0", allow = ["OFL-1.1", "Ubuntu-font-1.0"] }]
+exceptions = [{ crate = "epaint_default_fonts@0.38.1", allow = ["OFL-1.1", "Ubuntu-font-1.0"] }]
 
 [licenses.private]
 ignore = false
@@ -509,33 +509,16 @@ deny = [
 ]
 skip = [
   "bitflags",
-  "block-buffer",
-  "const-oid",
-  "cpufeatures",
-  "crypto-common",
-  "digest",
   "foldhash",
   "getrandom",
   "hashbrown",
-  "hmac",
   "r-efi",
   "rand",
-  "rand_chacha",
   "rand_core",
   "redox_syscall",
-  "sha2",
   "thiserror",
   "thiserror-impl",
   "windows-sys",
-  "windows-targets",
-  "windows_aarch64_gnullvm",
-  "windows_aarch64_msvc",
-  "windows_i686_gnu",
-  "windows_i686_gnullvm",
-  "windows_i686_msvc",
-  "windows_x86_64_gnu",
-  "windows_x86_64_gnullvm",
-  "windows_x86_64_msvc",
 ]
 skip-tree = [
 ] # figment@0.10 entry removed 2026-04-28 — figment is no longer in the resolved graph after the lockfile regenerate.
