@@ -36,6 +36,7 @@ use crate::{
         catalog::handler as catalog,
         credential::handler as credential,
         execution::handler as execution,
+        question::handler as question,
         resource::handler as resource,
         webhook::handler as webhook,
         workflow::{handler as workflow, node_upgrade},
@@ -157,6 +158,24 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(access::protected(
             Permission::ExecutionRestart,
             routes!(execution::restart_execution),
+        ))
+        // Questions that executions ask people. Whether this person may answer
+        // this question is for the handler: a question can name a viewer.
+        .routes(access::protected(
+            Permission::ExecutionRead,
+            routes!(question::list_questions),
+        ))
+        .routes(access::protected(
+            Permission::ExecutionRead,
+            routes!(question::get_question),
+        ))
+        .routes(access::protected(
+            Permission::ExecutionRead,
+            routes!(question::get_node_question),
+        ))
+        .routes(access::protected(
+            Permission::ExecutionAnswer,
+            routes!(question::answer_question),
         ))
         // Resources. Config-CRUD collection + by-id, the settings to edit, then
         // the READ-ONLY runtime-status projection. Resource lifecycle

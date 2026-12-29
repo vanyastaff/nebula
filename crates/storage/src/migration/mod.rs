@@ -1293,6 +1293,17 @@ mod tests {
     /// effect in flight across the upgrade recovers as before. A build that
     /// predates 0019 refuses the schema, so none can close a slot without
     /// erasing its request.
+    ///
+    /// 0020 adds `execution_questions` and `execution_question_assignees`: new,
+    /// empty children of `executions` that cascade with it. Every admitted prefix
+    /// reaches 0019 first. It also deletes the queued commands and resume tokens
+    /// of the approval wait that questions replace. No action of any earlier
+    /// build returned that wait, so an admitted database holds none unless a
+    /// plugin of its own did; a run of such a plugin stays with its old build,
+    /// as the state of that wait does not decode here. A server that already runs
+    /// goes on after the migration and closes no question: the runs that ask
+    /// belong to builds that know the table. A build that predates 0020 refuses
+    /// the schema at its next start.
     #[test]
     fn new_catalog_head_requires_explicit_admission_policy_review() {
         use crate::migration_catalog::REVIEWED_HEAD;

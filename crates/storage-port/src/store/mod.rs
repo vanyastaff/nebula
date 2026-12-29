@@ -16,6 +16,7 @@ mod identity;
 mod journal;
 mod node_result;
 mod operation_ledger;
+mod question;
 mod refresh_claim;
 mod request_vault;
 mod resource_status;
@@ -50,6 +51,7 @@ pub use identity::{
 pub use journal::ExecutionJournalReader;
 pub use node_result::NodeResultStore;
 pub use operation_ledger::{OperationLedger, OperationLedgerAdjudicator};
+pub use question::QuestionStore;
 pub use refresh_claim::{
     ClaimAttempt, ClaimToken, CredentialIncidentRef, CredentialOperationDecision,
     CredentialOperationIntent, CredentialOperationKind, CredentialOperationStatus, ExpiredClaim,

@@ -30,7 +30,7 @@ pub enum NodeState {
     WaitingRetry,
 
     /// Parked pending an external wait condition (timer, webhook, or
-    /// human approval). `NodeExecutionState::next_attempt_at` holds
+    /// the answer of a person). `NodeExecutionState::next_attempt_at` holds
     /// the timer wake instant when the condition is timer-based; it is
     /// `None` for conditions that require an explicit `Resume` signal.
     ///

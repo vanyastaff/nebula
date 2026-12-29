@@ -90,7 +90,7 @@ fn wait(state: &NodeExecutionState) -> Option<ExecutionNodeWait> {
         // What it waited for has come, and the next turn completes the node.
         (Some(_), Some(WaitWake::Completion)) => return None,
         (Some(WaitSignal::Webhook { .. }), _) => ExecutionNodeWaitKind::Webhook,
-        (Some(WaitSignal::Approval { .. }), _) => ExecutionNodeWaitKind::Approval,
+        (Some(WaitSignal::Question { .. }), _) => ExecutionNodeWaitKind::Question,
         (Some(WaitSignal::Execution { .. }), _) => ExecutionNodeWaitKind::Execution,
         (None, _) if state.next_attempt_at.is_some() => ExecutionNodeWaitKind::Timer,
         _ => ExecutionNodeWaitKind::Unknown,
@@ -98,6 +98,10 @@ fn wait(state: &NodeExecutionState) -> Option<ExecutionNodeWait> {
     Some(ExecutionNodeWait {
         kind,
         until: state.next_attempt_at.map(instant),
+        question_id: match &state.wait_signal {
+            Some(WaitSignal::Question { id }) => Some(id.to_string()),
+            _ => None,
+        },
     })
 }
 

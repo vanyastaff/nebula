@@ -12,7 +12,7 @@ use nebula_metadata::PluginManifest;
 use nebula_plugin::{Plugin, PluginError};
 
 use crate::actions::{
-    Aggregate, ArrayAction, CoreDelay, CoreIf, CoreSwitch, DateTimeAction, Dedupe, Filter,
+    Aggregate, ArrayAction, CoreAsk, CoreDelay, CoreIf, CoreSwitch, DateTimeAction, Dedupe, Filter,
     JsonTransform, MapAction, SetFields, Sort,
 };
 
@@ -63,7 +63,7 @@ impl CorePlugin {
     /// validates and normalizes the key at construction time.
     pub fn try_new() -> Result<Self, PluginError> {
         let manifest = PluginManifest::builder("core", "Core")
-            .version(semver::Version::new(2, 1, 0))
+            .version(semver::Version::new(2, 2, 0))
             .description("Built-in utility actions available in every Nebula deployment")
             .build()?;
         let actions: Box<[Arc<dyn ActionFactory>]> = Box::new([
@@ -72,6 +72,7 @@ impl CorePlugin {
             Arc::new(GenericStatelessFactory::<SetFields>::new()?),
             Arc::new(GenericStatelessFactory::<JsonTransform>::new()?),
             Arc::new(GenericStatelessFactory::<DateTimeAction>::new()?),
+            Arc::new(GenericStatelessFactory::<CoreAsk>::new()?),
             Arc::new(GenericStatelessFactory::<CoreDelay>::new()?),
             Arc::new(GenericStatelessFactory::<Dedupe>::new()?),
             Arc::new(GenericStatelessFactory::<Filter>::new()?),

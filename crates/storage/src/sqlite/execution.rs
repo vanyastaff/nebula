@@ -813,6 +813,8 @@ pub(super) async fn commit_locked(
         .map_err(storage_error)?;
     }
 
+    super::question::apply_commit(tx, batch).await?;
+
     if let Some(transition) = batch.reference_transition() {
         apply_reference_transition(tx, &id, transition).await?;
     }
@@ -825,7 +827,7 @@ pub(super) async fn commit_locked(
         target: "nebula_storage::sqlite",
         execution_id = %id,
         new_version,
-        "commit applied (state + outbox + journal + resume_tokens + reference_transition in one tx)"
+        "commit applied (state + outbox + journal + resume_tokens + questions + reference_transition in one tx)"
     );
     Ok(TransitionOutcome::Applied { new_version })
 }

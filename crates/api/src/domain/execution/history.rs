@@ -1,26 +1,19 @@
-//! Execution history: query-string parsing, the opaque cursor token, and the
-//! port-to-wire projection.
-//!
-//! The cursor token is base64url (no padding) of a versioned JSON object, per
-//! the API-wide cursor rule (spec §05). It carries no tenant: the scope comes
-//! from the request, so a token replayed in another tenant can only page that
-//! tenant's own history.
+//! Execution history: query-string parsing and the port-to-wire projection.
 
-use std::str::FromStr;
-
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use nebula_core::{ExecutionId, WorkflowId};
 use nebula_storage_port::{
     ExecutionHistoryCursor, ExecutionHistoryPage, ExecutionHistoryPageSize, ExecutionHistoryQuery,
-    ExecutionListingStatus, ExecutionStatusSet, MicrosInstant,
+    ExecutionListingStatus, ExecutionStatusSet,
 };
-use serde::{Deserialize, Serialize};
 
 use super::dto::{
     ExecutionHistoryParams, ExecutionStatus, ExecutionSummary, ListExecutionsResponse,
 };
-use crate::error::{ApiError, ValidationFieldError};
+use crate::{
+    domain::paging::{self, Cursor, invalid, rfc3339},
+    error::ApiError,
+};
 
 /// Translate query parameters into a store query.
 ///
@@ -35,7 +28,10 @@ pub(crate) fn history_query(
     route_workflow: Option<&str>,
 ) -> Result<ExecutionHistoryQuery, ApiError> {
     let mut query = ExecutionHistoryQuery::new()
-        .with_page_size(page_size(params.limit)?)
+        .with_page_size(paging::page_size(
+            params.limit,
+            ExecutionHistoryPageSize::new,
+        )?)
         .with_statuses(
             params
                 .status
@@ -89,7 +85,8 @@ pub(crate) fn history_query(
     }
 
     if let Some(token) = params.cursor.as_deref() {
-        query = query.with_cursor(token.parse::<CursorToken>()?.0);
+        let after: Cursor<ExecutionId> = token.parse()?;
+        query = query.with_cursor(ExecutionHistoryCursor::new(after.at, after.id.to_string()));
     }
     Ok(query)
 }
@@ -104,7 +101,13 @@ pub(crate) fn history_response(
     let next_cursor = page
         .next_cursor
         .as_ref()
-        .map(CursorToken::encode)
+        .map(|cursor| {
+            Cursor {
+                at: cursor.created_at(),
+                id: cursor.id(),
+            }
+            .encode()
+        })
         .transpose()?;
     Ok(ListExecutionsResponse {
         has_more: next_cursor.is_some(),
@@ -125,96 +128,8 @@ pub(crate) fn history_response(
     })
 }
 
-/// The opaque wire form of an [`ExecutionHistoryCursor`].
-///
-/// Parsed with [`FromStr`]; produced by [`CursorToken::encode`]. Any token
-/// this endpoint did not issue — wrong version, unknown field, not an
-/// execution id, oversized — is rejected with one fixed problem that never
-/// echoes the token.
-struct CursorToken(ExecutionHistoryCursor);
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CursorPayload {
-    v: u8,
-    /// Creation instant, microseconds since the epoch.
-    t: i64,
-    id: String,
-}
-
-impl CursorToken {
-    /// Version tag of the payload; any other version is rejected, so the
-    /// encoding can change without misreading old tokens.
-    const VERSION: u8 = 1;
-
-    /// Upper bound on a token: an `exe_<ULID>` id and a timestamp fit
-    /// comfortably; anything longer was not issued here.
-    const MAX_LEN: usize = 256;
-
-    fn encode(cursor: &ExecutionHistoryCursor) -> Result<String, ApiError> {
-        let payload = CursorPayload {
-            v: Self::VERSION,
-            t: cursor.created_at().as_micros(),
-            id: cursor.id().to_owned(),
-        };
-        let json = serde_json::to_vec(&payload)
-            .map_err(|_| ApiError::Internal("execution history cursor did not encode".into()))?;
-        Ok(URL_SAFE_NO_PAD.encode(json))
-    }
-}
-
-impl FromStr for CursorToken {
-    type Err = ApiError;
-
-    fn from_str(token: &str) -> Result<Self, Self::Err> {
-        let reject = || {
-            invalid(
-                "invalid_cursor",
-                "cursor was not issued by this endpoint",
-                "next_cursor from a previous page",
-                "<opaque>",
-            )
-        };
-        if token.len() > Self::MAX_LEN {
-            return Err(reject());
-        }
-        let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| reject())?;
-        let payload: CursorPayload = serde_json::from_slice(&bytes).map_err(|_| reject())?;
-        if payload.v != Self::VERSION || ExecutionId::parse(&payload.id).is_err() {
-            return Err(reject());
-        }
-        let created_at = MicrosInstant::from_micros(payload.t).ok_or_else(reject)?;
-        Ok(Self(ExecutionHistoryCursor::new(created_at, payload.id)))
-    }
-}
-
 fn workflow_id(raw: &str) -> Result<WorkflowId, ApiError> {
-    WorkflowId::parse(raw).map_err(|_| {
-        invalid(
-            "invalid_workflow_id",
-            "workflow_id is not a workflow identifier",
-            "wf_<ULID>",
-            raw,
-        )
-    })
-}
-
-/// `limit` defaults to 20, is capped at 100, and rejects 0.
-fn page_size(limit: Option<u32>) -> Result<ExecutionHistoryPageSize, ApiError> {
-    let Some(limit) = limit else {
-        return Ok(ExecutionHistoryPageSize::default());
-    };
-    let capped = u8::try_from(limit).map_or(ExecutionHistoryPageSize::MAX.get(), |limit| {
-        limit.min(ExecutionHistoryPageSize::MAX.get())
-    });
-    ExecutionHistoryPageSize::new(capped).map_err(|_| {
-        invalid(
-            "invalid_limit",
-            "limit must be at least 1",
-            "integer 1..=100",
-            &limit.to_string(),
-        )
-    })
+    paging::id_filter("workflow_id", "wf", raw)
 }
 
 /// A comma-separated status list; an empty list means every status.
@@ -272,82 +187,15 @@ pub(super) const fn wire_status(status: ExecutionListingStatus) -> ExecutionStat
     }
 }
 
-fn rfc3339(instant: MicrosInstant) -> String {
-    instant
-        .to_datetime()
-        .to_rfc3339_opts(SecondsFormat::Micros, true)
-}
-
-fn invalid(code: &str, detail: &str, expected: &str, actual: &str) -> ApiError {
-    ApiError::Validation {
-        detail: detail.to_owned(),
-        errors: vec![ValidationFieldError {
-            code: code.to_owned(),
-            detail: detail.to_owned(),
-            rule: None,
-            pointer: None,
-            path: None,
-            expected: Some(expected.to_owned()),
-            actual: Some(actual.to_owned()),
-            remediation: None,
-        }],
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use nebula_storage_port::MicrosInstant;
+
     use super::*;
+    use crate::domain::paging::tests::error_code;
 
     fn params() -> ExecutionHistoryParams {
         ExecutionHistoryParams::default()
-    }
-
-    fn error_code(error: ApiError) -> String {
-        match error {
-            ApiError::Validation { errors, .. } => errors[0].code.clone(),
-            other => panic!("expected a validation error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn cursor_tokens_round_trip() {
-        let cursor = ExecutionHistoryCursor::new(
-            MicrosInstant::from_micros(1_759_665_600_123_456).unwrap(),
-            ExecutionId::new().to_string(),
-        );
-        let token = CursorToken::encode(&cursor).unwrap();
-        assert_eq!(token.parse::<CursorToken>().unwrap().0, cursor);
-    }
-
-    #[test]
-    fn foreign_or_tampered_tokens_are_rejected() {
-        let wrong_version =
-            URL_SAFE_NO_PAD.encode(format!(r#"{{"v":2,"t":1,"id":"{}"}}"#, ExecutionId::new()));
-        let not_an_execution = URL_SAFE_NO_PAD.encode(r#"{"v":1,"t":1,"id":"x"}"#);
-        let extra_field = URL_SAFE_NO_PAD.encode(format!(
-            r#"{{"v":1,"t":1,"id":"{}","s":"ws"}}"#,
-            ExecutionId::new()
-        ));
-        for token in [
-            "not base64!".to_owned(),
-            wrong_version,
-            not_an_execution,
-            extra_field,
-            "A".repeat(CursorToken::MAX_LEN + 1),
-        ] {
-            let Err(error) = token.parse::<CursorToken>() else {
-                panic!("{token} must be rejected");
-            };
-            assert_eq!(error_code(error), "invalid_cursor");
-        }
-    }
-
-    #[test]
-    fn limit_defaults_caps_and_rejects_zero() {
-        assert_eq!(page_size(None).unwrap().get(), 20);
-        assert_eq!(page_size(Some(5000)).unwrap().get(), 100);
-        assert_eq!(page_size(Some(u32::MAX)).unwrap().get(), 100);
-        assert_eq!(error_code(page_size(Some(0)).unwrap_err()), "invalid_limit");
     }
 
     #[test]

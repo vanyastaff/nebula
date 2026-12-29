@@ -27,11 +27,12 @@ mod resolver;
 pub use decorator::{
     ScopedCheckpointStore, ScopedControlQueue, ScopedExecutionJournalReader, ScopedExecutionStore,
     ScopedExecutionTurnHandoff, ScopedIdempotencyGuard, ScopedNodeResultStore,
-    ScopedOperationLedger, ScopedOperationLedgerAdjudicator, ScopedResourceEventFanoutStore,
-    ScopedResourceExecutionHandoffStore, ScopedResourceSourceLeaseStore, ScopedResourceStatusStore,
-    ScopedResourceStore, ScopedResourceSubscriptionStore, ScopedResumeTokenStore,
-    ScopedSharedResourceStore, ScopedStartAcceptanceStore, ScopedTriggerStore,
-    ScopedWebhookActivationStore, ScopedWorkflowStore, ScopedWorkflowVersionStore,
+    ScopedOperationLedger, ScopedOperationLedgerAdjudicator, ScopedQuestionStore,
+    ScopedResourceEventFanoutStore, ScopedResourceExecutionHandoffStore,
+    ScopedResourceSourceLeaseStore, ScopedResourceStatusStore, ScopedResourceStore,
+    ScopedResourceSubscriptionStore, ScopedResumeTokenStore, ScopedSharedResourceStore,
+    ScopedStartAcceptanceStore, ScopedTriggerStore, ScopedWebhookActivationStore,
+    ScopedWorkflowStore, ScopedWorkflowVersionStore,
 };
 pub use error::TenancyError;
 pub use resolver::{BindingScopeResolver, Principal, ScopeResolver, request_scope};

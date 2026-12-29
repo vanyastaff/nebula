@@ -89,6 +89,8 @@ pub(super) fn decode(name: &str, value: Value) -> Option<bool> {
         "ExecutionStatus" => decode::<v1::execution::ExecutionStatus>(value),
         "ExecutionSummary" => decode::<v1::execution::ExecutionSummary>(value),
         "ListExecutionsResponse" => decode::<v1::execution::ListExecutionsResponse>(value),
+        "ListQuestionsResponse" => decode::<v1::question::ListQuestionsResponse>(value),
+        "Question" => decode::<v1::question::Question>(value),
         "ExecutionDetailResponse" => decode::<v1::execution::ExecutionDetailResponse>(value),
         "ExecutionLogEntry" => decode::<v1::execution::ExecutionLogEntry>(value),
         "ExecutionLogsResponse" => decode::<v1::execution::ExecutionLogsResponse>(value),

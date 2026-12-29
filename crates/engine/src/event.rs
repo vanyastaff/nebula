@@ -80,7 +80,7 @@ pub enum ExecutionEvent {
     },
 
     /// A node returned `ActionResult::Wait` and has been durably parked
-    /// pending an external condition (timer, webhook, or human approval).
+    /// pending an external condition (timer, webhook, or the answer of a person).
     ///
     /// The node has transitioned to `Waiting`, the worker has been
     /// released, and downstream edges are gated until
@@ -88,7 +88,7 @@ pub enum ExecutionEvent {
     ///
     /// `wake_at` is `Some` for timer-driven conditions (`Until` /
     /// `Duration`) and `None` for signal-driven conditions (`Webhook` /
-    /// `Approval` / `Execution`) that have no timeout.
+    /// `Question` / `Execution`) that have no timeout.
     NodeParked {
         /// Execution this node belongs to.
         execution_id: ExecutionId,
@@ -112,11 +112,14 @@ pub enum ExecutionEvent {
         node_key: NodeKey,
     },
 
-    /// A signal-driven parked node (`Webhook` / `Approval` / `Execution`)
+    /// A signal-driven parked node (`Webhook` / `Question` / `Execution`)
     /// was parked with an explicit `timeout` and that deadline elapsed
     /// before a Resume arrived. The engine has transitioned the node
-    /// `Waiting → Failed` (with `RuntimeError::WaitTimedOut`) and routed its
-    /// outgoing edges through the failure path (OnError / Skip / FailFast).
+    /// `Waiting → Failed` and routed its outgoing edges through the failure
+    /// path (OnError / Skip / FailFast). The node fails with
+    /// `RuntimeError::WaitTimedOut`, and with `RuntimeError::QuestionNotAnswered`
+    /// if it asked a question. A question whose `no_answer` port leads somewhere
+    /// goes on along it and reports [`ExecutionEvent::NodeWaitCompleted`].
     ///
     /// The matched-pair partner of [`ExecutionEvent::NodeParked`] on the
     /// timeout branch (where [`ExecutionEvent::NodeWaitCompleted`] is the
@@ -127,11 +130,9 @@ pub enum ExecutionEvent {
         execution_id: ExecutionId,
         /// The node whose wait timed out.
         node_key: NodeKey,
-        /// The parked signal-wait kind. Currently always the literal
-        /// `"signal"`: the parked node does not persist the exact
-        /// `WaitCondition` variant (`Webhook` / `Approval` / `Execution`), so
-        /// once the timer fires only the generic discriminator is recoverable.
-        /// Per-variant detail will arrive with persisted resume targeting.
+        /// What the node waited for: `"question"` for the answer of a person,
+        /// `"signal"` for a webhook or another execution, which are not told
+        /// apart.
         condition_kind: String,
         /// Timeout duration reported for observability, in milliseconds.
         /// Reconstructed from the persisted wait deadline and node

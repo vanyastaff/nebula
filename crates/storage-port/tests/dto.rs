@@ -210,13 +210,12 @@ mod iteration_checkpoint {
 #[test]
 fn resume_token_wait_kind_names_match_serde() {
     use nebula_storage_port::dto::ResumeTokenWaitKind;
-    for kind in [ResumeTokenWaitKind::Webhook, ResumeTokenWaitKind::Approval] {
-        assert_eq!(
-            serde_json::to_value(&kind).unwrap(),
-            serde_json::json!(kind.as_str())
-        );
-        assert_eq!(kind.as_str().parse::<ResumeTokenWaitKind>(), Ok(kind));
-    }
+    let kind = ResumeTokenWaitKind::Webhook;
+    assert_eq!(
+        serde_json::to_value(&kind).unwrap(),
+        serde_json::json!(kind.as_str())
+    );
+    assert_eq!(kind.as_str().parse::<ResumeTokenWaitKind>(), Ok(kind));
     assert!("Webhook".parse::<ResumeTokenWaitKind>().is_err());
 }
 

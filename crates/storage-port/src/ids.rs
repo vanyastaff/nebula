@@ -5,8 +5,8 @@
 //! storage contract and the port does not re-define IDs.
 
 pub use nebula_core::id::{
-    CredentialId, ExecutionId, OrgId, ResourceId, TriggerId, UserId, WorkflowId, WorkflowVersionId,
-    WorkspaceId,
+    CredentialId, ExecutionId, OrgId, QuestionId, ResourceId, TriggerId, UserId, WorkflowId,
+    WorkflowVersionId, WorkspaceId,
 };
 pub use nebula_core::{
     ExecutablePlanRevisionId, ExecutionContractBundleId, OperationCallId, OperationId,

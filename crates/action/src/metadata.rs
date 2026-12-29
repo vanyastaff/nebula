@@ -138,6 +138,7 @@ pub struct ActionMetadata {
     effect_contract: Option<ActionEffectContract>,
     max_concurrent: Option<NonZeroU32>,
     upgrades: Vec<ActionUpgrade>,
+    gate: bool,
 }
 
 impl ActionMetadata {
@@ -166,6 +167,7 @@ impl ActionMetadata {
             effect_contract: None,
             max_concurrent: None,
             upgrades: Vec::new(),
+            gate: false,
         }
     }
 
@@ -342,6 +344,23 @@ impl ActionMetadata {
         self
     }
 
+    /// Make this action a gate: a node behind it runs only if the port that the
+    /// action takes leads there, whatever else the node is connected to.
+    ///
+    /// Meant for a question to a person. Without it a payment that reads its
+    /// data from a node before the question would be made although the person
+    /// declined it. Activation also refuses to give two ports of the gate the
+    /// same name.
+    ///
+    /// Whether an action is a gate belongs to its version line. An action that
+    /// becomes one or stops being one needs a new major version, or before 1.0 a
+    /// new minor one. Otherwise its workflows have to be activated again, and
+    /// their running executions stay with the build that they were started on.
+    pub fn as_gate(mut self) -> Self {
+        self.gate = true;
+        self
+    }
+
     /// Stamp [`A::KEY`](crate::Action::KEY), derive both schemas, stamp the
     /// factory's kind, and validate the package.
     ///
@@ -421,6 +440,7 @@ impl ActionMetadata {
             effect_contract,
             max_concurrent: self.max_concurrent,
             upgrades,
+            gate: self.gate,
             output_schema,
         };
         nebula_metadata::check_json_record(&metadata).map_err(MetadataBuildError::from)?;
@@ -457,6 +477,8 @@ pub struct ActionDefinition {
     max_concurrent: Option<NonZeroU32>,
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     upgrades: Box<[ParameterUpgrade]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gate: bool,
     output_schema: ValidSchema,
 }
 
@@ -517,6 +539,13 @@ impl ActionDefinition {
         &self.upgrades
     }
 
+    /// Whether the ports of this action are conditions on the nodes behind them,
+    /// see [`ActionMetadata::as_gate`].
+    #[must_use]
+    pub const fn is_gate(&self) -> bool {
+        self.gate
+    }
+
     /// Canonical output schema derived from the Rust output type.
     #[must_use]
     pub const fn output_schema(&self) -> &ValidSchema {
@@ -537,7 +566,11 @@ impl ActionDefinition {
         if same_major && self.effect_contract != previous.effect_contract {
             return Err(ActionCompatibilityError::EffectContractChangeWithoutMajorBump);
         }
-        if same_major && (self.inputs != previous.inputs || self.outputs != previous.outputs) {
+        if same_major
+            && (self.inputs != previous.inputs
+                || self.outputs != previous.outputs
+                || self.gate != previous.gate)
+        {
             return Err(ActionCompatibilityError::PortsChangeWithoutMajorBump);
         }
         if same_major
@@ -572,6 +605,8 @@ pub struct RecordedActionDefinition {
     max_concurrent: Option<NonZeroU32>,
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     upgrades: Box<[ParameterUpgrade]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gate: bool,
     output_schema: ValidSchema,
 }
 
@@ -592,6 +627,8 @@ impl<'de> Deserialize<'de> for RecordedActionDefinition {
             max_concurrent: Option<NonZeroU32>,
             #[serde(default)]
             upgrades: Box<[ParameterUpgrade]>,
+            #[serde(default)]
+            gate: bool,
             output_schema: ValidSchema,
         }
 
@@ -607,6 +644,7 @@ impl<'de> Deserialize<'de> for RecordedActionDefinition {
             effect_contract: fields.effect_contract,
             max_concurrent: fields.max_concurrent,
             upgrades: fields.upgrades,
+            gate: fields.gate,
             output_schema: fields.output_schema,
         };
         nebula_metadata::check_json_record(&recorded)
@@ -662,6 +700,7 @@ impl RecordedActionDefinition {
             && self.effect_contract == fresh_definition.effect_contract
             && self.max_concurrent == fresh_definition.max_concurrent
             && self.upgrades == fresh_definition.upgrades
+            && self.gate == fresh_definition.gate
             && self.output_schema == fresh_definition.output_schema
         {
             Ok(fresh_definition.clone())

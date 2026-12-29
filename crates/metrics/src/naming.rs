@@ -102,10 +102,31 @@ pub mod execution_command_outcome {
     pub const UNAVAILABLE: &str = "unavailable";
     /// A store read or enqueue write failed; nothing was recorded.
     pub const FAILED: &str = "failed";
-    /// The caller may not deliver this command (an approval from a non-user
-    /// principal, or a completion claim for an execution that has not
-    /// completed); nothing was recorded.
+    /// The caller may not deliver this command (a completion claim for an
+    /// execution that has not completed); nothing was recorded.
     pub const FORBIDDEN: &str = "forbidden";
+}
+
+/// Counter: questions to people that runs asked, and how their nodes went on.
+///
+/// Labeled by `outcome` (see [`question_outcome`]). Each is counted once its
+/// commit is durable. A steady climb of `expired` says that people do not see
+/// the questions in time. A question whose run was cancelled counts as `asked`
+/// alone.
+pub const NEBULA_ENGINE_QUESTIONS_TOTAL: &str = "nebula_engine_questions_total";
+
+/// Outcome labels for [`NEBULA_ENGINE_QUESTIONS_TOTAL`].
+pub mod question_outcome {
+    /// A node asked, and the question is stored.
+    pub const ASKED: &str = "asked";
+    /// A person answered, and the node went on.
+    pub const ANSWERED: &str = "answered";
+    /// The deadline passed without an answer.
+    pub const EXPIRED: &str = "expired";
+    /// The node failed because the record of its question is gone or cannot be
+    /// read, or because the run has no room for the answer. Any of these is an
+    /// incident.
+    pub const LOST: &str = "lost";
 }
 
 // ---------------------------------------------------------------------------

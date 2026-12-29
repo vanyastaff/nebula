@@ -27,7 +27,7 @@ workspace — extend `nebula-core` deliberately (canon §3.10).
 
 ## Public API
 
-- `ExecutionId`, `ExecutionContractBundleId`, `WorkflowId`, `WorkflowVersionId`, `OrgId`, `WorkspaceId`, `UserId`, `ServiceAccountId`, `ResourceId`, `CredentialId`, `TriggerId`, `TriggerEventId`, `AttemptId`, `InstanceId`, `SessionId` — prefixed ULID typed identifiers, all defined in this crate.
+- `ExecutionId`, `ExecutionContractBundleId`, `WorkflowId`, `WorkflowVersionId`, `OrgId`, `WorkspaceId`, `UserId`, `ServiceAccountId`, `ResourceId`, `CredentialId`, `TriggerId`, `TriggerEventId`, `AttemptId`, `InstanceId`, `SessionId`, `QuestionId` — prefixed ULID typed identifiers, all defined in this crate.
 - `PluginKey`, `ActionKey`, `CredentialKey`, `ParameterKey`, `ResourceKey`, `NodeKey` — normalized string keys with validation.
 - `ScopeLevel`, `Scope`, `Principal`, `ScopeResolver` — hierarchical scope system (Global → Organization → Workspace → Workflow → Execution).
 - `Context` trait, `BaseContext`, `BaseContextBuilder` — base context with capability traits (`HasCredentials`, `HasResources`, `HasMetrics`, `HasEventBus`, `HasLogger`).

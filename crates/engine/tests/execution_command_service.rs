@@ -347,12 +347,10 @@ both_backends!(
     every_outcome_is_counted_by_command_and_outcome
 );
 
-/// Every signal enqueues one identity-targeted `Resume`: the approver is the
-/// calling user, never a payload; nothing untargeted or webhook-shaped is ever
-/// produced (an untargeted Resume would arm every signal wait, approval and
-/// webhook gates included).
-async fn signals_target_by_caller_authority(f: Fixture) {
-    use nebula_core::{Principal, UserId};
+/// A signal enqueues one identity-targeted `Resume`; nothing untargeted or
+/// webhook-shaped is ever produced (an untargeted Resume would arm every
+/// webhook and execution wait).
+async fn signals_target_a_durable_fact(f: Fixture) {
     use nebula_storage_port::dto::ResumeTarget;
 
     let id = f.execution("paused").await;
@@ -362,27 +360,13 @@ async fn signals_target_by_caller_authority(f: Fixture) {
     )
     .unwrap()
     .unwrap();
-    let user = UserId::new();
-    let caller = Principal::User(user);
     // A completion signal names an execution that has durably completed.
     let awaited = f.execution("completed").await;
-    let approval = f
-        .service
-        .signal(
-            &f.scope,
-            id,
-            &caller,
-            Signal::Approval,
-            Some(context.clone()),
-        )
-        .await
-        .unwrap();
     let completed = f
         .service
         .signal(
             &f.scope,
             id,
-            &caller,
             Signal::ExecutionCompleted {
                 execution_id: awaited,
             },
@@ -390,44 +374,21 @@ async fn signals_target_by_caller_authority(f: Fixture) {
         )
         .await
         .unwrap();
-    assert!(approval.enqueued && completed.enqueued);
+    assert!(completed.enqueued);
     assert_eq!(f.status(id).await, "paused", "the service never writes");
     let messages = f.queue.claim_pending(&[8; 16], 100).await.unwrap();
-    assert_eq!(messages.len(), 2);
+    assert_eq!(messages.len(), 1);
     assert!(messages.iter().all(|claim| claim.msg.scope == f.scope
         && claim.msg.command == ControlCommand::Resume
         && claim.msg.w3c_traceparent.as_deref() == Some(context.traceparent())));
-    let targets: Vec<_> = messages
-        .iter()
-        .map(|claim| claim.msg.resume_target.clone())
-        .collect();
-    assert!(targets.contains(&Some(ResumeTarget::Approval {
-        approver: user.to_string()
-    })));
-    assert!(targets.contains(&Some(ResumeTarget::Execution {
-        execution_id: awaited.to_string()
-    })));
+    assert_eq!(
+        messages[0].msg.resume_target,
+        Some(ResumeTarget::Execution {
+            execution_id: awaited.to_string()
+        })
+    );
 
-    // Only a user can approve; the refusal enqueues nothing.
-    for principal in [
-        Principal::System,
-        Principal::ServiceAccount(nebula_core::ServiceAccountId::new()),
-    ] {
-        assert!(matches!(
-            f.service
-                .signal(&f.scope, id, &principal, Signal::Approval, None)
-                .await,
-            Err(ExecutionCommandError::ApproverNotUser)
-        ));
-    }
     let other = Scope::new("other", "other");
-    assert!(matches!(
-        f.service
-            .signal(&other, id, &caller, Signal::Approval, None)
-            .await,
-        Err(ExecutionCommandError::NotFound(_))
-    ));
-
     // A completion claim is a durable fact, never the caller's word: an
     // unknown execution and one still running are both refused.
     let unknown = ExecutionId::new();
@@ -436,7 +397,6 @@ async fn signals_target_by_caller_authority(f: Fixture) {
             .signal(
                 &f.scope,
                 id,
-                &caller,
                 Signal::ExecutionCompleted {
                     execution_id: unknown
                 },
@@ -451,7 +411,6 @@ async fn signals_target_by_caller_authority(f: Fixture) {
             .signal(
                 &f.scope,
                 id,
-                &caller,
                 Signal::ExecutionCompleted {
                     execution_id: running
                 },
@@ -466,7 +425,6 @@ async fn signals_target_by_caller_authority(f: Fixture) {
             .signal(
                 &other,
                 id,
-                &caller,
                 Signal::ExecutionCompleted {
                     execution_id: awaited
                 },
@@ -478,7 +436,14 @@ async fn signals_target_by_caller_authority(f: Fixture) {
     let done = f.execution("completed").await;
     assert!(matches!(
         f.service
-            .signal(&f.scope, done, &caller, Signal::Approval, None)
+            .signal(
+                &f.scope,
+                done,
+                Signal::ExecutionCompleted {
+                    execution_id: awaited
+                },
+                None
+            )
             .await,
         Err(ExecutionCommandError::Terminal { verb: "signal", .. })
     ));
@@ -488,20 +453,20 @@ async fn signals_target_by_caller_authority(f: Fixture) {
     );
 }
 both_backends!(
-    signals_target_by_caller_authority_case,
-    signals_target_by_caller_authority
+    signals_target_a_durable_fact_case,
+    signals_target_a_durable_fact
 );
 
 async fn webhook_resume_consumes_only_valid_tokens_and_enqueues_once(f: Fixture) {
     use nebula_storage_port::dto::{ResumeTokenRow, ResumeTokenWaitKind, TokenHash};
     let id = f.execution("paused").await;
     let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000);
-    let hashes = (1..=4)
+    let hashes = (1..=3)
         .map(|byte| TokenHash::try_from_bytes(vec![byte; 32]).unwrap())
         .collect::<Vec<_>>();
     // One token per parked node (the store keeps one per `(execution, node)`):
-    // 0 is the valid webhook token; 1 is an approval token; 2 has expired;
-    // 3 expires exactly at `now` (2033-05-18T03:33:20Z). A malformed expiry
+    // 0 is the valid webhook token; 1 has expired;
+    // 2 expires exactly at `now` (2033-05-18T03:33:20Z). A malformed expiry
     // cannot be stored by every backend; it is covered with a stub producer.
     let rows = hashes
         .iter()
@@ -512,16 +477,12 @@ async fn webhook_resume_consumes_only_valid_tokens_and_enqueues_once(f: Fixture)
                 f.scope.clone(),
                 id.to_string(),
                 format!("wait_{index}"),
-                if index == 1 {
-                    ResumeTokenWaitKind::Approval
-                } else {
-                    ResumeTokenWaitKind::Webhook
-                },
+                ResumeTokenWaitKind::Webhook,
                 "callback".to_owned(),
                 "2026-01-01T00:00:00Z".to_owned(),
                 match index {
-                    2 => Some("2020-01-01T00:00:00Z".to_owned()),
-                    3 => Some("2033-05-18T03:33:20Z".to_owned()),
+                    1 => Some("2020-01-01T00:00:00Z".to_owned()),
+                    2 => Some("2033-05-18T03:33:20Z".to_owned()),
                     _ => None,
                 },
             )
@@ -598,8 +559,8 @@ async fn webhook_resume_consumes_only_valid_tokens_and_enqueues_once(f: Fixture)
             );
         }
     }
-    // 3 refused rows + 1 forged bearer + 1 losing replay.
-    for (outcome, expected) in [(outcome::ENQUEUED, 1), (outcome::NOT_FOUND, 5)] {
+    // 2 refused rows + 1 forged bearer + 1 losing replay.
+    for (outcome, expected) in [(outcome::ENQUEUED, 1), (outcome::NOT_FOUND, 4)] {
         let labels = metrics
             .interner()
             .label_set(&[("command", "resume_webhook"), ("outcome", outcome)]);

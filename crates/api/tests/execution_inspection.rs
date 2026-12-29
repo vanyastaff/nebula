@@ -3,7 +3,7 @@ mod common;
 use axum::http::StatusCode;
 use common::{http_helpers::auth_get, *};
 use nebula_api::{ApiConfig, AppState, app};
-use nebula_core::{ExecutionId, WorkflowId, node_key};
+use nebula_core::{ExecutionId, QuestionId, WorkflowId, node_key};
 use nebula_execution::{
     ExecutionOutput, ExecutionState, ExecutionStatus, NodeCheckpoint,
     state::{AttemptOutcome, WaitSignal, WaitWake},
@@ -108,7 +108,15 @@ fn webhook() -> Option<WaitSignal> {
     })
 }
 
+fn question() -> Option<WaitSignal> {
+    Some(WaitSignal::Question {
+        id: QuestionId::nil(),
+    })
+}
+
 #[rstest::rstest]
+#[case::question((question(), None, false), Some("question"))]
+#[case::question_until((question(), Some(WaitWake::Timeout), true), Some("question"))]
 #[case::timer((None, Some(WaitWake::Completion), true), Some("timer"))]
 #[case::webhook((webhook(), None, false), Some("webhook"))]
 #[case::webhook_until((webhook(), Some(WaitWake::Timeout), true), Some("webhook"))]
@@ -135,6 +143,11 @@ async fn a_node_says_what_it_waits_for(#[case] wait: Wait, #[case] kind: Option<
         assert_eq!(node["wait"].get("kind").and_then(Value::as_str), shown);
         if shown.is_some() {
             assert_eq!(node["wait"].get("until"), node.get("next_attempt_at"));
+            let id = (kind == Some("question")).then(|| QuestionId::nil().to_string());
+            assert_eq!(
+                node["wait"].get("question_id").and_then(Value::as_str),
+                id.as_deref()
+            );
         }
         assert!(!body.to_string().contains("private-callback"));
     }

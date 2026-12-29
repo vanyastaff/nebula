@@ -84,6 +84,7 @@ impl DispatchStores {
             checkpoints: self.checkpoints.clone(),
             idempotency: self.idempotency.clone(),
             resume_tokens: Arc::new(self.execution.resume_token_store()),
+            questions: Arc::new(self.execution.question_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &self.execution,
             )),

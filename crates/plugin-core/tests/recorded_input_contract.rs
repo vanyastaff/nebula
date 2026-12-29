@@ -183,3 +183,68 @@ fn a_literal_condition_takes_a_computed_value() {
     assert_eq!(refusals(switch("$input.port"), "default"), []);
     assert_eq!(refusals(switch("'large'"), "large").len(), 1);
 }
+
+fn question(ports: &[&str]) -> Value {
+    let choices: Vec<_> = ports
+        .iter()
+        .map(|port| json!({"port": port, "label": "Label"}))
+        .collect();
+    json!({
+        "question": "Go on?",
+        "choices": choices,
+        "open_for": {"amount": 1, "unit": "days"},
+    })
+}
+
+#[test]
+fn a_question_has_a_port_for_each_choice_and_for_no_answer() {
+    let ask = |port| {
+        let parameters = question(&["approved", "declined"]);
+        refusals(node(node_key!("source"), "ask", &parameters), port)
+    };
+    for port in ["approved", "declined", "no_answer", "error"] {
+        assert_eq!(ask(port), [], "{port}");
+    }
+    for port in ["out", "choice", "default"] {
+        assert_eq!(ask(port).len(), 1, "{port}");
+    }
+}
+
+/// Nobody could tell the two answers apart, so the workflow is not activated.
+#[test]
+fn two_choices_with_one_port_are_refused() {
+    let parameters = question(&["yes", "no", "yes"]);
+    assert_eq!(
+        refusals(node(node_key!("source"), "ask", &parameters), "no"),
+        [(
+            "/nodes/source/parameters/choices/2/port".to_owned(),
+            "<unsupported-variant>".to_owned()
+        )]
+    );
+}
+
+/// The scheduler learns from the plan alone that the ports of a question are
+/// conditions.
+#[test]
+fn a_plan_says_which_node_is_a_gate() {
+    let registry = core_registry();
+    let workflow = |action: &str, parameters: &Value| {
+        WorkflowBuilder::new("Core input contract")
+            .add_node(node(node_key!("step"), action, parameters))
+            .build()
+            .unwrap()
+    };
+    for (workflow, is_gate) in [
+        (workflow("ask", &question(&["yes"])), true),
+        (workflow("switch", &json!({"cases": []})), false),
+    ] {
+        assert_plan_loads_again(&workflow);
+        let plan = registry
+            .compile_graph_v1(WorkflowVersionId::new(), &workflow)
+            .unwrap();
+        let graph = plan.execution_graph().unwrap().dependency_graph().unwrap();
+        assert_eq!(graph.is_gate(&node_key!("step")), is_gate);
+        let recorded = serde_json::to_string(&RecordedExecutablePlanRevisionV1::from(&plan));
+        assert_eq!(recorded.unwrap().contains(r#""gate":"#), is_gate);
+    }
+}

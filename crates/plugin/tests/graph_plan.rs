@@ -1023,7 +1023,8 @@ fn execution_graph_preserves_parameter_variants_and_canonical_reference_ports() 
         );
     }
     assert_eq!(
-        nebula_workflow::DependencyGraph::from_parts(graph.nodes(), graph.connections())
+        graph
+            .dependency_graph()
             .unwrap()
             .topological_sort()
             .unwrap()

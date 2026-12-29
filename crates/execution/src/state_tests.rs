@@ -1110,8 +1110,8 @@ fn wait_signal_serde_roundtrip_and_legacy_default() {
     roundtrip(WaitSignal::Webhook {
         callback_id: "cb-1".to_owned(),
     });
-    roundtrip(WaitSignal::Approval {
-        approver: "boss".to_owned(),
+    roundtrip(WaitSignal::Question {
+        id: QuestionId::new(),
     });
     roundtrip(WaitSignal::Execution {
         execution_id: ExecutionId::new(),
@@ -1131,36 +1131,30 @@ fn wait_signal_serde_roundtrip_and_legacy_default() {
 
 /// W-S3a — `park_node` persists the resume-identity for a signal wait so a
 /// later targeted Resume can match it. Covers the signal-only shape
-/// (`Approval`) here; the signal+timeout shape is covered by
+/// (`Question`) here; the signal+timeout shape is covered by
 /// `park_node_sets_wait_wake`.
 ///
 /// **Falsifiability**: drop the `wait_signal` field write from `park_node`
-/// → `back.wait_signal` is `None` not `Some(Approval{..})` → the assert
+/// → `back.wait_signal` is `None` not `Some(Question{..})` → the assert
 /// fails.
 #[test]
 fn park_node_sets_wait_signal_for_signal_conditions() {
     let (mut state, n1, _n2) = make_state();
     state.start_node_attempt(n1.clone()).unwrap();
 
+    let asked = WaitSignal::Question {
+        id: QuestionId::new(),
+    };
     state
-        .park_node(
-            n1.clone(),
-            None,
-            None,
-            Some(WaitSignal::Approval {
-                approver: "boss".to_owned(),
-            }),
-        )
+        .park_node(n1.clone(), None, None, Some(asked.clone()))
         .expect("Running → Waiting signal park must succeed");
 
     let ns = state.node_state(n1).unwrap();
     assert_eq!(ns.state, NodeState::Waiting);
     assert_eq!(
         ns.wait_signal,
-        Some(WaitSignal::Approval {
-            approver: "boss".to_owned(),
-        }),
-        "park_node must persist the Approval resume-identity"
+        Some(asked),
+        "park_node must persist which question the node waits for"
     );
 }
 

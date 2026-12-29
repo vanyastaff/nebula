@@ -18,10 +18,10 @@ const MIN_WAIT: Duration = Duration::from_secs(5);
 
 /// The clock of the engines and of the store of one scenario.
 #[derive(Debug, Clone, Default)]
-struct ShiftedClock(Arc<AtomicI64>);
+pub(super) struct ShiftedClock(Arc<AtomicI64>);
 
 impl ShiftedClock {
-    fn advance(&self, by: Duration) {
+    pub(super) fn advance(&self, by: Duration) {
         let millis = i64::try_from(by.as_millis()).expect("a test advances by hours");
         self.0.fetch_add(millis, Ordering::SeqCst);
     }

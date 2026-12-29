@@ -106,6 +106,7 @@ impl TenantContext {
                 | Permission::ExecutionCancel
                 | Permission::ExecutionTerminate
                 | Permission::ExecutionRestart
+                | Permission::ExecutionAnswer
                 | Permission::CredentialRead
                 | Permission::CredentialWrite
                 | Permission::CredentialDelete

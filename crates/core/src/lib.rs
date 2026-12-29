@@ -17,8 +17,8 @@
 //!   (`wfv_…`), `OrgId` (`org_…`), `WorkspaceId` (`ws_…`), `UserId` (`usr_…`),
 //!   `ServiceAccountId` (`svc_…`), `ResourceId` (`res_…`), `CredentialId` (`cred_…`),
 //!   `TriggerId` (`trg_…`), `TriggerEventId` (`evt_…`), `AttemptId` (`att_…`),
-//!   `InstanceId` (`nbl_…`), `SessionId` (`sess_…`), and `ExecutionContractBundleId`
-//!   (`ecb_…`) — all defined in this crate.
+//!   `InstanceId` (`nbl_…`), `SessionId` (`sess_…`), `QuestionId` (`qst_…`), and
+//!   `ExecutionContractBundleId` (`ecb_…`) — all defined in this crate.
 //! - **Transport digest IDs** — `ExecutablePlanRevisionId`,
 //!   `ExecutionContractBundleFingerprint`, `PluginSetId`, `WorkerFlavorRevisionId`, and
 //!   `ArtifactSetDigest`: strict fixed-width representation types for immutable execution and
@@ -183,8 +183,8 @@ pub mod prelude {
     // Identifiers (ULID-backed)
     pub use crate::id::{
         AttemptId, CredentialId, ExecutionContractBundleId, ExecutionId, InstanceId, OrgId,
-        ResourceId, ServiceAccountId, SessionId, TriggerEventId, TriggerId, UserId, WorkflowId,
-        WorkflowVersionId, WorkspaceId,
+        QuestionId, ResourceId, ServiceAccountId, SessionId, TriggerEventId, TriggerId, UserId,
+        WorkflowId, WorkflowVersionId, WorkspaceId,
     };
     // Domain keys (normalized string keys)
     pub use crate::keys::{

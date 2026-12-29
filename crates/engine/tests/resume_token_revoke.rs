@@ -468,6 +468,7 @@ impl RevokeHarness {
             checkpoints: Arc::new(nebula_storage::InMemoryCheckpointStore::new(&execution)),
             idempotency: Arc::new(nebula_storage::InMemoryIdempotencyGuard::new()),
             resume_tokens,
+            questions: Arc::new(execution.question_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &execution,
             )),
@@ -541,6 +542,7 @@ impl RevokeHarness {
             checkpoints: Arc::new(nebula_storage::InMemoryCheckpointStore::new(&execution)),
             idempotency: Arc::new(nebula_storage::InMemoryIdempotencyGuard::new()),
             resume_tokens,
+            questions: Arc::new(execution.question_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &execution,
             )),

@@ -495,6 +495,7 @@ impl Backend {
                         checkpoints: Arc::new(InMemoryCheckpointStore::new(core)),
                         idempotency: Arc::new(InMemoryIdempotencyGuard::new()),
                         resume_tokens: Arc::new(core.resume_token_store()),
+                        questions: Arc::new(core.question_store()),
                         operation_ledger: Arc::new(InMemoryOperationLedger::new(core)),
                         request_vault: Arc::new(
                             nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
@@ -523,6 +524,7 @@ impl Backend {
                         checkpoints: Arc::new(SqliteCheckpointStore::new(pool.clone())),
                         idempotency: Arc::new(SqliteIdempotencyGuard::new(pool.clone())),
                         resume_tokens: Arc::new(SqliteResumeTokenStore::new(pool.clone())),
+                        questions: Arc::new(SqliteQuestionStore::new(pool.clone())),
                         operation_ledger: Arc::new(SqliteOperationLedger::new(pool.clone())),
                         request_vault: Arc::new(
                             nebula_storage::request_vault::KeyringRequestVault::ephemeral(),
@@ -551,6 +553,7 @@ impl Backend {
                         checkpoints: Arc::new(PgCheckpointStore::new(pool.clone())),
                         idempotency: Arc::new(PgIdempotencyGuard::new(pool.clone())),
                         resume_tokens: Arc::new(PgResumeTokenStore::new(pool.clone())),
+                        questions: Arc::new(PgQuestionStore::new(pool.clone())),
                         operation_ledger: Arc::new(PgOperationLedger::new(pool.clone())),
                         request_vault: Arc::new(
                             nebula_storage::request_vault::KeyringRequestVault::ephemeral(),

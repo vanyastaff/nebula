@@ -510,6 +510,7 @@ fn empty_dependencies() -> RecordedDependenciesV1 {
 fn minimal_action(dependencies: RecordedDependenciesV1) -> RecordedActionV1 {
     RecordedActionV1 {
         effect_contract: Some(crate::plan_effect::RecordedActionEffectV1::ReadOnly),
+        gate: false,
         key: "demo.echo".into(),
         plugin_key: "demo".into(),
         version: recorded_semver(1, 0, 0),

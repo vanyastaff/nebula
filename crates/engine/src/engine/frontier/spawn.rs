@@ -188,6 +188,8 @@ impl WorkflowEngine {
 
         // Admit authored parameters before the cancellable node task evaluates programs.
         let action_input = match self.resolver.prepare(NodeInputRequest {
+            execution_id,
+            workflow_id,
             node_key: &node_key,
             parameters: &node_def.parameters,
             predecessor_input: node_input,

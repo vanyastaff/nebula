@@ -11,6 +11,27 @@ changes are expected between minor releases — call them out here.
 
 ### Breaking
 
+- **A wait for an approval is a question to people.** `WaitCondition::Approval` had
+  no way to say no, and nothing in the product could answer it. A node now asks a
+  `Question` with choices, and only the answer of a person or the deadline ends the
+  wait. Migration 20 removes the wake-ups and tokens of the old kind. No action of
+  this repository waited so. If an action of your own did, cancel its waiting
+  executions before the update: this version can neither go on with them nor cancel
+  them, and it cannot show their details, cancelled or not. How a question looks to
+  an author and to a client is under Added.
+
+  | Before | After |
+  |---|---|
+  | `WaitCondition::Approval { approver, message }` | `WaitCondition::Question(Box<Question>)` |
+  | `WaitSignal::Approval`, `ResumeTarget::Approval` | `WaitSignal::Question { id }`, `ResumeTarget::Question { question_id }` |
+  | `ResumeTokenWaitKind::Approval`, a bearer token for an approval | none: a question is answered by its id, by somebody who is signed in |
+  | `resume_target: None` wakes every wait for a signal | every one but a question |
+  | `ExecutionCommandService::signal(scope, id, principal, signal, w3c)` of the engine | without `principal`; `Signal::Approval` and `ExecutionCommandError::ApproverNotUser` are gone, and `QuestionService::answer` takes an answer |
+  | `ExecutionNodeWaitKind::Approval` of `nebula-api-contract` | `Question`, and `ExecutionNodeWait` has one more field, `question_id` |
+  | `ExecutionStores { .. }` of the engine | has one more field, `questions`; each backend of `nebula-storage` has the store |
+  | `TransitionBatch` | `with_questions`; an own `ExecutionStore` writes them with the commit and closes the open ones of a finished execution |
+  | `Permission` | one more, `ExecutionAnswer`, the token scope `executions:answer` |
+
 - **A run that waits is `paused`.** That was so for a run that waits for a signal
   without a deadline. It is now the same for a timer, for the next attempt of a
   failed node and for a signal with a deadline, if the run has nothing to do for 5
@@ -583,8 +604,34 @@ changes are expected between minor releases — call them out here.
 ### Added
 
 - **A run says what it waits for.** In `GET .../executions/{exec}` a node that is
-  `waiting` has `wait`: its `kind` (`timer`, `webhook`, `approval` or `execution`),
-  and `until` if the wait ends by itself.
+  `waiting` has `wait`: its `kind` (`timer`, `webhook`, `question` or `execution`),
+  `until` if the wait ends by itself, and `question_id` for a question.
+- **A workflow can ask a person.** `core.ask` puts a question to people and waits,
+  for days if need be, without holding a place on a server. The person takes one of
+  the choices, may add a comment, and the execution goes on along the port of that
+  choice. Without an answer in time it goes on along `no_answer`, and fails if
+  nothing is connected there. The question can name the people, by user id or by
+  e-mail address; without names everybody who may run workflows can answer.
+  - A client lists the open questions with `GET .../questions` (`for=me` for one's
+    own), reads one with `GET .../questions/{id}` or
+    `GET .../executions/{exec}/questions/{node}`, and answers with
+    `POST .../questions/{id}/answer`. The first answer counts: whoever is late gets
+    `409` with `question-not-open` and the answer that was given.
+  - Only people answer, no program does. A personal token needs the scope
+    `executions:answer`.
+  - `nebula_engine_questions_total` counts what was asked, answered, expired and
+    lost.
+- **A gate holds what stands behind it.** A node behind `core.ask` runs only if the
+  answer leads there, whatever else it is connected to. A payment may take the
+  invoice from a node before the question, and is not made when the person
+  declines. An action of your own becomes a gate with `ActionMetadata::as_gate()`,
+  in a new version line: otherwise its workflows have to be activated again after
+  the update.
+- **An action of your own can ask.** `nebula_sdk::action` has what it takes:
+  `ActionResult::Wait` with `WaitCondition::Question`, `Question`, `QuestionChoice`,
+  `Assignee`, `PortKey` and `port_key!`.
+- **An expression knows its run.** `$execution.id` and `$workflow.id` hold the ids,
+  for a link to the run in a message.
 
 - **The operation ledger says what an effect without an answer was.** Until now a
   write whose answer was lost left only a digest: enough to refuse another request in
@@ -1059,6 +1106,12 @@ changes are expected between minor releases — call them out here.
 - **A command that reaches a run at the end of its turn is not late.** It was taken
   for perhaps carried out and delivered again two and a half minutes later. Now the
   run says that it has not taken it, and the next delivery follows at once.
+- **A command outlives a short failure of the database.** If the store failed just
+  as a run was to go on, the command counted as refused for good, and the run waited
+  for its next one. It is delivered again now.
+- **An expression reads the error that a node has now.** With "continue on error",
+  a node that failed after it had waited showed its output from before to the
+  expressions behind it.
 
 - **A workflow does not store a secret as plain text.** Activation refused a text in
   a secret field of a node or a trigger, but a draft with one was saved, and stayed

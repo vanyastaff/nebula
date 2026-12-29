@@ -52,6 +52,7 @@ struct Build {
     resource: &'static str,
     credential: &'static str,
     effects: ActionEffectContract,
+    gate: bool,
     password: bool,
     /// Where the action sends its results.
     outputs: Vec<OutputPort>,
@@ -74,6 +75,7 @@ impl Default for Build {
             resource: "1.4.0",
             credential: "1.4.0",
             effects: ActionEffectContract::ReadOnly,
+            gate: false,
             password: false,
             outputs: default_output_ports(),
             result: || vec![message().required().into()],
@@ -141,10 +143,15 @@ impl Action for Send {
     type Output = Sent;
 
     fn metadata() -> ActionMetadata {
-        ActionMetadata::new(nebula_action::metadata_name!("Send"), "Sends mail")
+        let metadata = ActionMetadata::new(nebula_action::metadata_name!("Send"), "Sends mail")
             .with_version(version(|build| build.action))
             .with_effect_contract(declared(|build| build.effects.clone()))
-            .with_outputs(declared(|build| build.outputs.clone()))
+            .with_outputs(declared(|build| build.outputs.clone()));
+        if declared(|build| build.gate) {
+            metadata.as_gate()
+        } else {
+            metadata
+        }
     }
 
     fn dependencies() -> &'static Dependencies {
@@ -649,6 +656,27 @@ fn other_effects_and_another_way_to_sign_in_count_without_a_new_version() {
         places(&changes(Build::default(), password)),
         ["/components/credentials/mail.login"]
     );
+}
+
+/// Whether a node runs after a refusal must not change without a word, for a
+/// workflow that starts and for an execution that goes on.
+#[test]
+fn a_gate_that_comes_or_goes_counts_without_a_new_version() {
+    let build = |action, gate| Build {
+        action,
+        gate,
+        ..Build::default()
+    };
+    for (before, after) in [
+        (build("1.4.0", true), build("1.4.0", false)),
+        (build("1.4.0", false), build("1.4.0", true)),
+        (build("1.4.0", true), build("1.3.0", false)),
+    ] {
+        let changed = changes(before.clone(), after.clone());
+        assert_eq!(places(&changed), BOTH_NODES);
+        assert_eq!(obstacles(before.clone(), after, &[], &[]), changed);
+        assert_eq!(changes(before.clone(), before), []);
+    }
 }
 
 #[test]

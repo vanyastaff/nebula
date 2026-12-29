@@ -15,6 +15,7 @@ define_ulid!(
     prefix = "ecb"
 );
 
+define_ulid!(pub QuestionIdDomain => QuestionId, prefix = "qst");
 define_ulid!(pub AttemptIdDomain => AttemptId, prefix = "att");
 define_ulid!(pub InstanceIdDomain => InstanceId, prefix = "nbl");
 define_ulid!(pub TriggerIdDomain => TriggerId, prefix = "trg");

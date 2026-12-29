@@ -626,6 +626,53 @@ async fn production_github_oauth_start_is_hermetic_and_matches_the_wire_contract
 }
 
 #[tokio::test]
+async fn a_question_and_its_answer_match_the_contract() {
+    let (state, _queue) = create_state_with_queue().await;
+    let ask = || {
+        common::ask_question(
+            state.execution_store.as_ref(),
+            nebula_storage_port::dto::QuestionAudience::Anyone,
+            std::time::Duration::ZERO,
+        )
+    };
+    let (first, second) = (ask().await, ask().await);
+    let app = build_app(state.clone(), &config());
+    let spec = fetch_spec(&app).await;
+    let jwt = create_test_jwt();
+    let get = |path: &str| request("GET", &ws_path(path), Some(&jwt), None);
+
+    let list = get("/questions?for=me&limit=1");
+    let (_, body) = exchange(&app, &spec, "list_questions", list, 200).await;
+    let page: v1::question::ListQuestionsResponse = serde_json::from_value(body).unwrap();
+    assert!(page.has_more && page.next_cursor.is_some());
+    assert_eq!(page.items[0].id, second.id.to_string());
+
+    let of_node = get(&format!("/executions/{}/questions/ask", first.execution_id));
+    let (_, body) = exchange(&app, &spec, "get_node_question", of_node, 200).await;
+    let open: v1::question::Question = serde_json::from_value(body).unwrap();
+    assert_eq!(open.status, v1::question::QuestionStatus::Open);
+    assert!(open.can_answer);
+
+    let answer = |comment: &str| {
+        let body = wire(v1::question::AnswerQuestionRequest {
+            choice: "no".to_owned(),
+            comment: Some(comment.to_owned()),
+        });
+        let uri = ws_path(&format!("/questions/{}/answer", first.id));
+        request("POST", &uri, Some(&jwt), Some(body))
+    };
+    exchange(&app, &spec, "answer_question", answer(" "), 422).await;
+    let (_, body) = exchange(&app, &spec, "answer_question", answer("too much"), 200).await;
+    let answered: v1::question::Question = serde_json::from_value(body).unwrap();
+    assert_eq!(answered.status, v1::question::QuestionStatus::Answered);
+    exchange(&app, &spec, "answer_question", answer("too little"), 409).await;
+
+    let read = get(&format!("/questions/{}", first.id));
+    let (_, body) = exchange(&app, &spec, "get_question", read, 200).await;
+    assert_eq!(body, wire(answered));
+}
+
+#[tokio::test]
 async fn shared_contract_workflow_crud_activation_and_start_round_trip() {
     let (state, _queue) = create_state_with_queue().await;
     let app = build_app(state, &config());

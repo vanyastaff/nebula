@@ -11,6 +11,7 @@
 //! | Key | Description |
 //! |-----|-------------|
 //! | `core.aggregate`       | Reduce an array of objects to grouped/scalar summaries (sum/count/avg/min/max/collect/join) |
+//! | `core.ask`             | Ask a person and go on along the port of the answer             |
 //! | `core.array`           | Shape a JSON array with chunk/flatten/take/skip operations applied left-to-right |
 //! | `core.set_fields`      | Merge a list of named field assignments onto a JSON object      |
 //! | `core.json_transform`  | Apply pick/omit/rename operations to a JSON object             |

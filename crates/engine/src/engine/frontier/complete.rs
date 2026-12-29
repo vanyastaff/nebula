@@ -17,16 +17,18 @@ use nebula_action::ActionResult;
 use nebula_action::result::WaitCondition;
 use nebula_core::NodeKey;
 use nebula_core::id::ExecutionId;
-use nebula_execution::ExecutionStatus;
 use nebula_execution::context::ExecutionBudget;
 use nebula_execution::state::{AttemptOutcome, ExecutionState, WaitSignal, WaitWake};
+use nebula_execution::{ExecutionStatus, NodeCheckpoint};
+use nebula_metrics::naming::question_outcome;
 use nebula_storage_port::Scope;
-use nebula_storage_port::dto::{ResumeTokenRow, ResumeTokenWaitKind};
+use nebula_storage_port::dto::{MicrosInstant, ResumeTokenRow, ResumeTokenWaitKind};
 use nebula_workflow::DependencyGraph;
 use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::checkpoint::action_checkpoint;
+use crate::engine::persistence::ParkRows;
 use crate::engine::{
     WorkflowEngine, map_termination_reason, mark_node_completed, mark_node_failed, mint_park_token,
     process_outgoing_edges,
@@ -34,7 +36,7 @@ use crate::engine::{
 use crate::error::EngineError;
 use crate::event::ExecutionEvent;
 
-use super::FrontierCtx;
+use super::{FrontierCtx, question::new_question};
 
 impl WorkflowEngine {
     /// Process one successfully joined node task (Phase 3 of the
@@ -116,17 +118,19 @@ impl WorkflowEngine {
         //   Timer: `Until` / `Duration` (timeout:None) — `wake_at` is
         //     the condition's instant, `wait_wake = Completion`; pushed
         //     onto `wait_heap`; Phase-0b drains to `Completed`.
-        //   Signal (timeout:None): `Webhook` / `Approval` / `Execution` —
+        //   Signal (timeout:None): `Webhook` / `Question` / `Execution` —
         //     `wake_at = None`, `wait_wake = None`, no heap entry;
         //     execution parks at `Paused` until a `Resume` command's
         //     durable satisfy-CAS arms it for Phase-0b completion (case-a).
-        //   Signal (timeout:Some(dur)): `Webhook` / `Approval` /
+        //   Signal (timeout:Some(dur)): `Webhook` / `Question` /
         //     `Execution` with a deadline — `wake_at = now + dur`,
         //     `wait_wake = Timeout`; pushed onto `wait_heap`; the row
         //     stays `Running` (a live loop on the timeout timer). A
         //     `Resume` reaches it through the live-frontier resume channel
         //     (W-S2b), NOT the Paused satisfy-CAS. If the timer fires
         //     first, Phase-0b FAILS the node (`WaitTimedOut`).
+        //   `Question` also stores the record of the question. Phase-0b goes
+        //     by that record, for the answer and for the deadline alike.
         //
         // Still rejected:
         //   Timer (`Until` / `Duration`) WITH `timeout:Some(..)`: two
@@ -222,7 +226,7 @@ impl WorkflowEngine {
                 },
                 // Signal-driven conditions.
                 WaitCondition::Webhook { .. }
-                | WaitCondition::Approval { .. }
+                | WaitCondition::Question(_)
                 | WaitCondition::Execution { .. } => {
                     match timeout {
                         // Signal + timeout (W-S2b): park with a timeout
@@ -290,11 +294,44 @@ impl WorkflowEngine {
             };
             let (wake_at, wait_wake) = wake_plan;
 
+            let question = match condition {
+                WaitCondition::Question(question) => {
+                    let asked = match ctx.withheld.reason(&node_key) {
+                        Some(reason) => Err(crate::runtime::error::RuntimeError::InvalidQuestion {
+                            reason: format!("what its node hands on cannot be read: {reason}"),
+                        }),
+                        None => new_question(
+                            &node_key,
+                            question,
+                            MicrosInstant::floor(now),
+                            wake_at.map(MicrosInstant::floor),
+                        ),
+                    };
+                    match asked {
+                        Ok(question) => Some(question),
+                        Err(error) => {
+                            let engine_err = EngineError::Runtime(error);
+                            tracing::error!(
+                                target = "engine::wait",
+                                %execution_id,
+                                %node_key,
+                                error = %engine_err,
+                                "the question cannot be asked; marking node Failed"
+                            );
+                            mark_node_failed(ctx.exec_state, node_key.clone(), &engine_err);
+                            cancel_token.cancel();
+                            return Ok(Some((node_key.clone(), engine_err.to_string())));
+                        },
+                    }
+                },
+                _ => None,
+            };
+
             // Capture the resume-IDENTITY of a signal wait so a later
             // targeted Resume can match it (W-S3a). A signal condition
-            // (Webhook / Approval / Execution) persists the minimum
-            // identity needed for targeting — the callback_id /
-            // approver / execution_id — never the Approval `message` or
+            // (Webhook / Question / Execution) persists the minimum
+            // identity needed for targeting — the callback_id / question
+            // id / execution_id — never the text of a question or
             // any inbound payload (that is W-S4). A timer condition
             // (Until / Duration) carries no identity. This classifies
             // independently of the timer: `park_node` enforces that
@@ -303,9 +340,9 @@ impl WorkflowEngine {
                 WaitCondition::Webhook { callback_id } => Some(WaitSignal::Webhook {
                     callback_id: callback_id.clone(),
                 }),
-                WaitCondition::Approval { approver, .. } => Some(WaitSignal::Approval {
-                    approver: approver.clone(),
-                }),
+                WaitCondition::Question(_) => question
+                    .as_ref()
+                    .map(|question| WaitSignal::Question { id: question.id() }),
                 WaitCondition::Execution { execution_id } => Some(WaitSignal::Execution {
                     execution_id: *execution_id,
                 }),
@@ -371,8 +408,9 @@ impl WorkflowEngine {
             }
 
             // Mint a resume token for signal-park conditions
-            // that expect an external caller (Webhook, Approval).
-            // `Execution` waits are internal and must NOT mint.
+            // that expect an external caller (Webhook).
+            // `Execution` waits are internal and must NOT mint; a
+            // question is answered by a person who is signed in.
             // `#[non_exhaustive]` — unknown future variants get no
             // token (safe default: caller must use a different path).
             //
@@ -393,17 +431,10 @@ impl WorkflowEngine {
                         wake_at,
                         token_now,
                     )),
-                    Some(WaitSignal::Approval { approver }) => Some(mint_park_token(
-                        scope,
-                        execution_id,
-                        &node_key,
-                        ResumeTokenWaitKind::Approval,
-                        approver.clone(),
-                        wake_at,
-                        token_now,
-                    )),
-                    // Execution waits are internal — no external bearer.
-                    Some(WaitSignal::Execution { .. } | _) | None => None,
+                    // No external bearer.
+                    Some(WaitSignal::Question { .. } | WaitSignal::Execution { .. } | _) | None => {
+                        None
+                    },
                 };
 
             match ctx
@@ -454,7 +485,21 @@ impl WorkflowEngine {
                     // will route it to the API caller when that
                     // slice ships.
 
-                    let resume_tokens: Vec<ResumeTokenRow> = park_token_row.into_iter().collect();
+                    let evidence = if question.is_some() {
+                        NodeCheckpoint::Asked {
+                            partial_output: ctx
+                                .outputs
+                                .get(&node_key)
+                                .map(|output| output.value().clone()),
+                        }
+                    } else {
+                        action_checkpoint(&action_result)?
+                    };
+                    let has_question = question.is_some();
+                    let rows = ParkRows {
+                        resume_tokens: park_token_row.into_iter().collect(),
+                        questions: question.into_iter().collect(),
+                    };
 
                     // Durably commit the `Waiting` state and the
                     // already-staged `partial_output` before any
@@ -467,17 +512,20 @@ impl WorkflowEngine {
                             scope,
                             execution_id,
                             node_key.clone(),
-                            Some(action_checkpoint(&action_result)?),
+                            Some(evidence),
                             ctx.outputs,
                             ctx.exec_state,
                             ctx.repo_version,
                             fencing,
-                            resume_tokens,
+                            rows,
                         )
                         .await
                     {
                         cancel_token.cancel();
                         return Err(e);
+                    }
+                    if has_question {
+                        self.count_question(question_outcome::ASKED);
                     }
                     // Push onto the wait_heap whenever there is a timer
                     // (`wake_at == Some`): a timer-driven completion wait
@@ -584,7 +632,7 @@ impl WorkflowEngine {
                 ctx.exec_state,
                 ctx.repo_version,
                 fencing,
-                vec![],
+                ParkRows::default(),
             )
             .await
         {

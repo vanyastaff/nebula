@@ -139,6 +139,7 @@ impl MintHarness {
             checkpoints: Arc::new(nebula_storage::InMemoryCheckpointStore::new(&execution)),
             idempotency: Arc::new(nebula_storage::InMemoryIdempotencyGuard::new()),
             resume_tokens: Arc::new(execution.resume_token_store()),
+            questions: Arc::new(execution.question_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &execution,
             )),

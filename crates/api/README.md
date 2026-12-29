@@ -1164,6 +1164,10 @@ above for the enforcement guarantee.
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/executions/{exec}/cancel`             | Cancel execution — durable signal (§13 step 5)                             |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/executions/{exec}/terminate`          | Terminate execution — durable signal (§12.2)                               |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/executions/{exec}/restart`            | Restart execution `(honest 501)`                                           |
+| `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/executions/{exec}/questions/{node}`   | Question that a node of an execution asked last                            |
+| `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/questions`                            | Questions that wait for an answer (`for=me`, workflow/execution filters)   |
+| `GET`    | `/api/v1/orgs/{org}/workspaces/{ws}/questions/{question}`                 | One question, with its answer if there is one                              |
+| `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/questions/{question}/answer`          | Answer a question; its execution goes on                                   |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/actions/{key}/options`                | Load the options of a field of the action form                             |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/resource-types/{key}/options`         | Load the options of a field of the resource `config` form                  |
 | `POST`   | `/api/v1/orgs/{org}/workspaces/{ws}/actions/{key}/fields`                 | Load the fields of a dynamic record of the action form                     |

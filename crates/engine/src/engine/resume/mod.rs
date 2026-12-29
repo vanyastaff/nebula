@@ -19,7 +19,8 @@ pub use recovery::{
     ClaimedStartOutcome, ClaimedStartRequest, RecoveryTurnOutcome, RecoveryTurnRequest,
 };
 pub(crate) use start_points::{NextTurn, next_turn};
-use start_points::{StartPoints, only_waits, restart_interrupted, start_points};
+pub(super) use start_points::{StartPoints, start_points};
+use start_points::{only_waits, restart_interrupted};
 
 struct LoadedExactExecution {
     repository_version: u64,
@@ -304,7 +305,8 @@ impl WorkflowEngine {
             factories,
             binding_manifest,
         } = recorded;
-        let graph = DependencyGraph::from_parts(workflow.nodes(), workflow.connections())
+        let graph = workflow
+            .dependency_graph()
             .map_err(|error| EngineError::PlanningFailed(error.to_string()))?;
 
         let mut state = state;
@@ -907,7 +909,7 @@ impl WorkflowEngine {
     /// Durably satisfy all signal-driven waits on a `Paused` execution.
     ///
     /// A signal-driven wait is a node in `Waiting` state with `next_attempt_at == None`
-    /// (no timer). The node was parked by a `Webhook` / `Approval` / `Execution`
+    /// (no timer). The node was parked by a `Webhook` / `Question` / `Execution`
     /// `WaitCondition` and released its worker; the execution sits at `Paused` waiting
     /// for an external Resume signal.
     ///
@@ -950,9 +952,9 @@ impl WorkflowEngine {
     ///
     /// `resume_target` selects which parked signal wait this Resume arms:
     /// `Some(target)` arms only the node whose persisted [`WaitSignal`] matches
-    /// the target by kind + identity (a webhook target never satisfies an
-    /// approval gate — the kind-confusion safety rule); `None` arms every
-    /// signal-driven wait (the untargeted behavior).
+    /// the target by kind + identity (a webhook target never answers a
+    /// question — the kind-confusion safety rule); `None` arms every
+    /// signal-driven wait but that for an answer (the untargeted behavior).
     ///
     /// # Returns
     ///

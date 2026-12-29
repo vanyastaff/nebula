@@ -2,7 +2,8 @@
 
 The first-party **`core`** plugin: a set of pure, in-process actions that cover
 the everyday building blocks of a workflow — filtering, sorting, aggregation,
-reshaping, branching, batching, time arithmetic, and a durable timer wait.
+reshaping, branching, batching, time arithmetic, a durable timer wait, and a
+question to a person.
 
 It also contributes the built-in credential types, see
 [Credential types](#credential-types).
@@ -25,8 +26,18 @@ outputs are plain JSON (`serde_json::Value`), and errors are typed
 | `core.set_fields` | Set Fields | Merge a list of named field assignments onto a JSON object. |
 | `core.datetime` | DateTime | Offset-aware RFC3339 timestamp formatting, parsing, arithmetic, and diff (millisecond-precise). |
 | `core.delay` | Delay | Park the execution for a fixed duration (down to milliseconds) or until a timestamp, then resume. |
+| `core.ask` | Ask a Person | Put a question to people, wait, and go on along the port of the answer, or along `no_answer` when nobody answered in time. |
 | `core.if` | If | Route execution to the `true` or `false` port based on a field condition. |
 | `core.switch` | Switch | Route execution to the first matching case port, or `default` if none match. |
+
+### A question to a person
+
+The execution holds no place on a server while a question waits. A node behind
+`core.ask` runs only if the answer leads there, whatever else it is connected to.
+So `load → pay` beside `ask.approved → pay` is safe: `pay` may take the invoice
+from `load`, and is not made when the person declines or when nobody answers.
+What `core.ask` hands on and who may answer is in
+[`actions/ask.rs`](src/actions/ask.rs).
 
 Numeric comparisons (`sort`, `if`/`switch` ordered ops, `aggregate` min/max)
 compare integers **exactly** — large 64-bit IDs are not collapsed through `f64`.
@@ -59,8 +70,8 @@ to an empty record or `Any`. The actions' genuinely arbitrary JSON outputs
 advertise `Any`.
 
 These input contracts use catalog interface version `2.0.0`; `core.delay`
-retains `1.0.0` because its schema is unchanged. The core plugin bundle is
-`2.1.0`. These entity versions are independent of the Rust package version.
+retains `1.0.0` because its schema is unchanged, and `core.ask` starts at
+`1.0.0`. The core plugin bundle is `2.2.0`. These entity versions are independent of the Rust package version.
 Recorded plans keep their exact catalog revision and are not rebound to the
 new schemas implicitly.
 
@@ -74,6 +85,7 @@ new schemas implicitly.
 | Set Fields | Assignment records with string names and arbitrary JSON values. |
 | DateTime | Flattened operation tag, conditional fields, numeric bounds and duration choices. |
 | Delay | Flattened wait mode and conditional duration or timestamp fields. |
+| Ask | Question texts, choice records with unique ports (no expressions), names of people, time the question is open. |
 
 These are **partial structural contracts**, not a claim of serde equivalence:
 

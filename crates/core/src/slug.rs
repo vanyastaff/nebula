@@ -246,6 +246,7 @@ const RESERVED_SLUGS: &[&str] = &[
     "usr",
     "svc",
     "sess",
+    "qst",
     "trg",
     "evt",
     "att",
@@ -260,10 +261,10 @@ const RESERVED_SLUGS: &[&str] = &[
 pub fn is_prefixed_ulid(segment: &str) -> bool {
     // Prefixed ULIDs have format: prefix_ULID where ULID is 26 chars of Crockford base32
     // Known prefixes: org_, ws_, wf_, wfv_, exe_, ecb_, att_, nbl_, trg_, evt_, usr_, svc_,
-    // res_, cred_, sess_, pat_
+    // res_, cred_, sess_, qst_, pat_
     const PREFIXES: &[&str] = &[
         "org_", "ws_", "wf_", "wfv_", "exe_", "ecb_", "att_", "nbl_", "trg_", "evt_", "usr_",
-        "svc_", "res_", "cred_", "sess_", "pat_",
+        "svc_", "res_", "cred_", "sess_", "qst_", "pat_",
     ];
     PREFIXES.iter().any(|prefix| segment.starts_with(prefix))
 }
@@ -466,6 +467,7 @@ mod tests {
             "res_01ABC",
             "cred_01ABC",
             "sess_01ABC",
+            "qst_01ABC",
             "pat_01ABC",
         ];
         for sample in samples {
@@ -489,8 +491,8 @@ mod tests {
     fn prefixed_ulid_recognizes_live_id_type_strings() {
         use crate::id::{
             AttemptId, CredentialId, ExecutionContractBundleId, ExecutionId, InstanceId, OrgId,
-            ResourceId, ServiceAccountId, SessionId, TriggerEventId, TriggerId, UserId, WorkflowId,
-            WorkflowVersionId, WorkspaceId,
+            QuestionId, ResourceId, ServiceAccountId, SessionId, TriggerEventId, TriggerId, UserId,
+            WorkflowId, WorkflowVersionId, WorkspaceId,
         };
 
         macro_rules! assert_recognized {
@@ -520,5 +522,6 @@ mod tests {
         assert_recognized!(ResourceId);
         assert_recognized!(CredentialId);
         assert_recognized!(SessionId);
+        assert_recognized!(QuestionId);
     }
 }

@@ -31,6 +31,9 @@ pub mod org;
 /// RFC9457 failure bodies and structured diagnostics.
 pub mod problem;
 
+/// Questions that waiting runs ask people, and their answers.
+pub mod question;
+
 /// Resource request and response bodies.
 pub mod resource;
 

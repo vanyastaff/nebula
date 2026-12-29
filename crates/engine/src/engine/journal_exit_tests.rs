@@ -227,6 +227,8 @@ impl JournaledNode {
         .with_expression("amount", amount);
         let prepared = ParamResolver::new(Arc::new(expressions))
             .prepare(NodeInputRequest {
+                execution_id: ExecutionId::new(),
+                workflow_id: WorkflowId::new(),
                 node_key: &node.id,
                 parameters: &node.parameters,
                 predecessor_input: json!(null),

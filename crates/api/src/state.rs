@@ -579,6 +579,15 @@ pub struct AppState {
     /// Set via [`AppState::with_resume_producer`].
     pub resume_producer: Option<Arc<dyn nebula_storage_port::store::ResumeProducer>>,
 
+    /// Questions that runs ask people.
+    ///
+    /// The **undecorated** store; the service of the question routes binds it to
+    /// the tenant of a request. It must share the backend of the execution store,
+    /// whose commits write and close the questions. When `None`, the question
+    /// routes return `503 Service Unavailable`. Set via
+    /// [`AppState::with_question_store`].
+    pub question_store: Option<Arc<dyn nebula_storage_port::store::QuestionStore>>,
+
     /// Rate limiters + clock for the W-S3d `POST /resume` handler.
     ///
     /// Bundled as [`crate::transport::webhook::resume::ResumeHandlerComponents`]
@@ -714,6 +723,7 @@ impl AppState {
             resource_status: None,
             resume_token_store: None,
             resume_producer: None,
+            question_store: None,
             resume_handler_components: None,
         }
     }
@@ -959,6 +969,19 @@ impl AppState {
             .await
             .map(|opt| opt.map(|r| (r.version, r.state)))
             .map_err(|e| ApiError::Internal(format!("Failed to {context} execution: {e}")))
+    }
+
+    /// The questions that runs ask people. Every call of the service names the
+    /// tenant of the request.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::ServiceUnavailable`] without a [`Self::question_store`].
+    pub(crate) fn questions(&self) -> Result<nebula_engine::QuestionService, ApiError> {
+        self.question_store
+            .clone()
+            .map(nebula_engine::QuestionService::new)
+            .ok_or_else(|| ApiError::ServiceUnavailable("This server keeps no questions".into()))
     }
 
     /// The shared execution control-command service over this state's stores
@@ -1385,6 +1408,18 @@ impl AppState {
         producer: Arc<dyn nebula_storage_port::store::ResumeProducer>,
     ) -> Self {
         self.resume_producer = Some(producer);
+        self
+    }
+
+    /// Attach the store of the questions that runs ask people.
+    ///
+    /// Must be the **undecorated** store on the backend of the execution store.
+    #[must_use = "builder methods must be chained or built"]
+    pub fn with_question_store(
+        mut self,
+        store: Arc<dyn nebula_storage_port::store::QuestionStore>,
+    ) -> Self {
+        self.question_store = Some(store);
         self
     }
 

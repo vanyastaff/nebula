@@ -96,6 +96,7 @@ pub(super) enum CheckpointRouting {
     Main,
     Error,
     Bypass,
+    Waiting,
     None,
 }
 
@@ -127,6 +128,7 @@ pub(super) fn checkpoint_routing(
         NodeCheckpoint::TimerCompleted { .. } | NodeCheckpoint::Recovered {} => {
             CheckpointRouting::Main
         },
+        NodeCheckpoint::Asked { .. } => CheckpointRouting::Waiting,
         NodeCheckpoint::Failed { .. } => CheckpointRouting::Error,
         NodeCheckpoint::Bypassed {} => CheckpointRouting::Bypass,
         NodeCheckpoint::Skipped {} => CheckpointRouting::None,
@@ -142,6 +144,10 @@ pub(super) fn checkpoint_output(
         CheckpointRouting::Main => match checkpoint {
             NodeCheckpoint::TimerCompleted { partial_output, .. } => partial_output.clone(),
             NodeCheckpoint::Recovered {} => Some(serde_json::Value::Null),
+            _ => return Err(EngineError::InvalidRecordedCheckpoint),
+        },
+        CheckpointRouting::Waiting => match checkpoint {
+            NodeCheckpoint::Asked { partial_output } => partial_output.clone(),
             _ => return Err(EngineError::InvalidRecordedCheckpoint),
         },
         CheckpointRouting::Error => match checkpoint {
@@ -304,6 +310,7 @@ pub(super) fn validated_checkpoint_outputs(
             {
                 !node_state.state.is_terminal()
             },
+            CheckpointRouting::Waiting => !node_state.state.is_terminal(),
             CheckpointRouting::Action(_) | CheckpointRouting::Main => {
                 node_state.state == NodeState::Completed
             },

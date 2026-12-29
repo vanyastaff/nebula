@@ -27,13 +27,13 @@ fn top_level_type_sizes_are_stable() {
     // growth here needs deliberate justification.
     assert_eq!(
         size_of::<ActionResult<serde_json::Value>>(),
-        224,
+        208,
         "ActionResult<Value> grew — did you add a large inline variant? \
          Prefer boxing the cold variant or update this baseline."
     );
     assert_eq!(
         size_of::<ActionResult<()>>(),
-        224,
+        208,
         "ActionResult<T> should not depend on T — the biggest variants \
          do not carry T."
     );

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::branch_key::BranchKey;
 use crate::output::{ActionOutput, BinaryData, DataReference, DeferredOutput};
 use crate::port_key::PortKey;
+use crate::question::Question;
 
 /// Result of an action execution, carrying both data and flow-control intent.
 ///
@@ -18,7 +19,7 @@ use crate::port_key::PortKey;
 /// - `Break` → finalize iteration (stateful actions)
 /// - `Branch` → activate a specific branch path
 /// - `Route` / `MultiOutput` → fan-out to output ports
-/// - `Wait` → pause until external event, timer, or approval
+/// - `Wait` → pause until external event, timer, or the answer of a person
 /// - `Terminate` → end the whole execution explicitly (Stop / Fail nodes)
 ///
 /// `ActionResult` does not trigger action retry: re-execution from a result
@@ -313,13 +314,9 @@ pub enum WaitCondition {
         #[serde(with = "duration_ms")]
         duration: Duration,
     },
-    /// Wait for human approval.
-    Approval {
-        /// Identifier of the person who must approve.
-        approver: String,
-        /// Message shown to the approver.
-        message: String,
-    },
+    /// Wait for a person to answer a question. `timeout` of the wait is how
+    /// long the question stays open.
+    Question(Box<Question>),
     /// Wait for another execution to complete.
     Execution {
         /// The execution to wait on.

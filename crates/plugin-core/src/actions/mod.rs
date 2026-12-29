@@ -2,6 +2,7 @@
 
 pub mod aggregate;
 pub mod array;
+pub mod ask;
 pub mod datetime;
 pub mod dedupe;
 pub mod delay;
@@ -16,6 +17,7 @@ pub mod switch_action;
 
 pub use aggregate::Aggregate;
 pub use array::ArrayAction;
+pub use ask::CoreAsk;
 pub use datetime::DateTimeAction;
 pub use dedupe::Dedupe;
 pub use delay::CoreDelay;

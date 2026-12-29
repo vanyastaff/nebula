@@ -124,6 +124,8 @@ struct StoppableStore {
     /// Fails the commit of the execution as `Paused` that has this number,
     /// counted like the stops of `paused`.
     refuse_pause: AtomicUsize,
+    /// Fails the next attempt to take a lease.
+    refuse_lease: AtomicBool,
     /// Signalled once a turn has read whether a cancel was recorded.
     cancel_read: Notify,
     /// After that read, before the turn learns the answer.
@@ -141,6 +143,7 @@ impl StoppableStore {
             cancel_recorded: Stop::default(),
             paused: Stop::default(),
             refuse_pause: AtomicUsize::new(0),
+            refuse_lease: AtomicBool::new(false),
             cancel_read: Notify::new(),
             cancel_answered: Stop::default(),
             refuse_record: AtomicBool::new(false),
@@ -203,6 +206,9 @@ impl ExecutionStore for StoppableStore {
         holder: &str,
         ttl: Duration,
     ) -> Result<Option<FencingToken>, StorageError> {
+        if self.refuse_lease.swap(false, Ordering::SeqCst) {
+            return Err(StorageError::Connection("the database restarts".to_owned()));
+        }
         let token = self.inner.acquire_lease(scope, id, holder, ttl).await?;
         if token.is_some() {
             self.lease_granted.pass().await;
@@ -415,6 +421,7 @@ impl Worker {
                 checkpoints: Arc::new(nebula_storage::InMemoryCheckpointStore::new(&backing)),
                 idempotency: Arc::new(nebula_storage::InMemoryIdempotencyGuard::new()),
                 resume_tokens: Arc::new(backing.resume_token_store()),
+                questions: Arc::new(backing.question_store()),
                 operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                     &backing,
                 )),
@@ -823,6 +830,47 @@ async fn a_resume_that_lands_while_the_turn_parks_is_given_back(#[case] commit: 
                 | ClaimedControlDispatchOutcome::Accepted(Ok(()))
         ),
         "the sender must know what became of its command, got {outcome:?}"
+    );
+}
+
+/// A command that nobody could carry out just now is delivered again. The
+/// answer of a person is sent only once, and nothing else wakes its node.
+///
+/// **Falsifiability**: count a store that is away as a fault of the execution →
+/// the command is refused for good, and the execution waits for ever → RED.
+#[tokio::test]
+async fn a_resume_that_cannot_take_the_lease_is_given_back() {
+    let worker = Worker::new();
+    let execution_id = worker.admit(&["core.await_webhook"]).await;
+    ends_promptly(worker.spawn_start(execution_id), "the start must pause").await;
+
+    worker.store.refuse_lease.store(true, Ordering::SeqCst);
+    let claim = worker.claim_resume(execution_id).await;
+    let refused = ends_promptly(
+        worker.spawn_resume(execution_id, claim.clone()),
+        "the resume must be answered",
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            ClaimedControlDispatchOutcome::NotAccepted(Err(ControlDispatchError::Deferred(_)))
+        ),
+        "a store that is away says nothing about the execution, got {refused:?}"
+    );
+
+    let again = ends_promptly(
+        worker.spawn_resume(execution_id, claim),
+        "the resume must be answered",
+    )
+    .await;
+    assert!(matches!(
+        again,
+        ClaimedControlDispatchOutcome::Accepted(Ok(()))
+    ));
+    assert_eq!(
+        worker.status(execution_id).await,
+        ExecutionListingStatus::Completed
     );
 }
 

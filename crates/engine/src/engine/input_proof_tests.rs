@@ -80,6 +80,8 @@ async fn cancellation_during_program_resolution_never_refreshes_or_executes() {
         .with_expression("second", "7");
     let prepared = resolver
         .prepare(NodeInputRequest {
+            execution_id: ExecutionId::new(),
+            workflow_id: WorkflowId::new(),
             node_key: &node.id,
             parameters: &node.parameters,
             predecessor_input: json!(null),

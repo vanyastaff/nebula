@@ -340,6 +340,7 @@ impl TestStores {
             checkpoints: self.checkpoints.clone(),
             idempotency: self.idempotency.clone(),
             resume_tokens: Arc::new(self.execution.resume_token_store()),
+            questions: Arc::new(self.execution.question_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &self.execution,
             )),
@@ -1535,6 +1536,12 @@ mod journal_exit_tests;
 #[path = "wait_release_tests.rs"]
 mod wait_release_tests;
 
+#[path = "gate_tests.rs"]
+mod gate_tests;
+
+#[path = "question_tests.rs"]
+mod question_tests;
+
 struct QualifiedFixturePlugin {
     manifest: nebula_plugin::PluginManifest,
     factories: Vec<Arc<dyn nebula_action::ActionFactory>>,
@@ -2659,6 +2666,7 @@ async fn runtime_failure_checkpoint_error_aborts_before_edge_routing() {
         checkpoints: stores.checkpoints.clone(),
         idempotency: stores.idempotency.clone(),
         resume_tokens: Arc::new(nebula_storage::InMemoryResumeTokenStore::standalone()),
+        questions: Arc::new(base.question_store()),
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(&base)),
         request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
@@ -2844,6 +2852,7 @@ async fn setup_failure_checkpoint_error_aborts_before_edge_routing() {
         checkpoints: stores.checkpoints.clone(),
         idempotency: stores.idempotency.clone(),
         resume_tokens: Arc::new(nebula_storage::InMemoryResumeTokenStore::standalone()),
+        questions: Arc::new(base.question_store()),
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(&base)),
         request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
@@ -4525,6 +4534,7 @@ async fn final_cas_conflict_with_external_cancel_honors_external_status() {
         checkpoints: stores.checkpoints.clone(),
         idempotency: stores.idempotency.clone(),
         resume_tokens: Arc::new(inner.resume_token_store()),
+        questions: Arc::new(inner.question_store()),
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(&inner)),
         request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };
@@ -4613,6 +4623,7 @@ async fn node_checkpoint_cas_conflict_surfaces_observed_status() {
         checkpoints: stores.checkpoints.clone(),
         idempotency: stores.idempotency.clone(),
         resume_tokens: Arc::new(inner.resume_token_store()),
+        questions: Arc::new(inner.question_store()),
         operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(&inner)),
         request_vault: Arc::new(nebula_storage::request_vault::KeyringRequestVault::ephemeral()),
     };

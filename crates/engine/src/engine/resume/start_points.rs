@@ -4,10 +4,10 @@ use super::*;
 /// The nodes of a stored execution that can run at once, and what is decided
 /// about the edges to the others.
 #[derive(Default)]
-pub(super) struct StartPoints {
-    pub(super) nodes: Vec<NodeKey>,
-    pub(super) activated_edges: ActivatedEdges,
-    pub(super) resolved_edges: HashMap<NodeKey, usize>,
+pub(in crate::engine) struct StartPoints {
+    pub(in crate::engine) nodes: Vec<NodeKey>,
+    pub(in crate::engine) activated_edges: ActivatedEdges,
+    pub(in crate::engine) resolved_edges: HashMap<NodeKey, usize>,
 }
 
 /// Nodes whose worker is gone have not started, as far as this turn goes.
@@ -28,7 +28,7 @@ pub(super) fn restart_interrupted(state: &mut ExecutionState) {
 
 /// Follow the edges of the finished nodes. A node that none of them leads to
 /// any more is skipped in `state`.
-pub(super) fn start_points(
+pub(in crate::engine) fn start_points(
     graph: &DependencyGraph,
     state: &mut ExecutionState,
 ) -> Result<StartPoints, EngineError> {
@@ -73,7 +73,9 @@ pub(super) fn start_points(
                 checkpoint::CheckpointRouting::Error => {
                     evaluate_edge(connection.effective_from_port(), None, true)
                 },
-                checkpoint::CheckpointRouting::None => false,
+                checkpoint::CheckpointRouting::Waiting | checkpoint::CheckpointRouting::None => {
+                    false
+                },
             };
             if activates_target {
                 activated_edges
@@ -97,7 +99,7 @@ pub(super) fn start_points(
                 && required_edges.get(*id).is_some_and(|required| {
                     *required > 0 && resolved_edges.get(*id).copied().unwrap_or(0) == *required
                 })
-                && activated_edges.get(*id).is_none_or(HashSet::is_empty)
+                && !is_let_through(id, graph, state, activated_edges)
         })
         .map(|(id, _)| id.clone())
         .collect();

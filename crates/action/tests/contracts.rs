@@ -9,7 +9,8 @@ use std::{collections::HashMap, time::Duration};
 use chrono::Utc;
 use nebula_action::{
     ActionKind, ActionOutput, ActionResult, BranchKey, BreakReason, DynamicPort, FlowKind,
-    InputPort, OutputPort, PortKey, SupportPort, TerminationReason, WaitCondition,
+    InputPort, OutputPort, PortKey, Question, QuestionChoice, SupportPort, TerminationReason,
+    WaitCondition, port_key,
 };
 use nebula_core::id::ExecutionId;
 
@@ -183,10 +184,14 @@ fn wait_condition_serialization_contract() {
         WaitCondition::Duration {
             duration: Duration::from_secs(2),
         },
-        WaitCondition::Approval {
-            approver: "ops".to_string(),
-            message: "approve".to_string(),
-        },
+        WaitCondition::Question(Box::new(
+            Question::new(
+                "Pay?",
+                vec![QuestionChoice::new(port_key!("yes"), "Pay").with_comment()],
+            )
+            .with_details("Invoice 17")
+            .for_people(["ops@example.com".parse().unwrap()]),
+        )),
         WaitCondition::Execution {
             execution_id: ExecutionId::new(),
         },

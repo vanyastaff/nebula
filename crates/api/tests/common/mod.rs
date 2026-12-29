@@ -437,6 +437,11 @@ impl PortHandles {
         ))
     }
 
+    /// Questions that the runs of this harness ask.
+    pub(crate) fn question_store(&self) -> Arc<dyn nebula_storage_port::store::QuestionStore> {
+        Arc::new(self.exec_store.question_store())
+    }
+
     /// Workflow starts of a build that has `core.echo` in `echo_version` and
     /// shares the stores with the build of this harness.
     pub(crate) fn start_on_another_build(
@@ -751,6 +756,7 @@ async fn build_port_state_with(with_credential_port: bool) -> (AppState, PortHan
     )
     .with_workflow_activation(activation)
     .with_workflow_start(start)
+    .with_question_store(Arc::new(exec_store.question_store()))
     .with_org_resolver(Arc::new(TestOrgResolver))
     .with_workspace_resolver(Arc::new(TestWorkspaceResolver))
     .with_insecure_tenant_rbac_bypass_for_tests();
@@ -910,6 +916,82 @@ pub(crate) async fn persist_execution_snapshot(
         .unwrap();
     assert!(matches!(outcome, TransitionOutcome::Applied { .. }));
     assert!(store.release_lease(&scope, &id, token).await.unwrap());
+}
+
+/// A question that a run asks and waits for.
+pub(crate) struct AskedQuestion {
+    pub(crate) id: nebula_core::QuestionId,
+    pub(crate) execution_id: nebula_core::ExecutionId,
+    pub(crate) workflow_id: nebula_core::WorkflowId,
+}
+
+/// Leave a run waiting for the answer to `Pay?`. Its node `ask` asked `age`
+/// ago, and the question is open for an hour.
+pub(crate) async fn ask_question(
+    store: &dyn nebula_storage_port::store::ExecutionStore,
+    audience: nebula_storage_port::dto::QuestionAudience,
+    age: std::time::Duration,
+) -> AskedQuestion {
+    use nebula_storage_port::{
+        ExecutionListing, ExecutionListingStatus, MicrosInstant, TransitionBatch,
+        TransitionOutcome, dto::NewQuestion,
+    };
+    const HOUR: std::time::Duration = std::time::Duration::from_hours(1);
+    let scope = port_scope();
+    let asked = AskedQuestion {
+        id: nebula_core::QuestionId::new(),
+        execution_id: nebula_core::ExecutionId::new(),
+        workflow_id: nebula_core::WorkflowId::new(),
+    };
+    let run = asked.execution_id.to_string();
+    store
+        .create(
+            &scope,
+            &run,
+            &asked.workflow_id.to_string(),
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    let lease = store
+        .acquire_lease(&scope, &run, "question-test", HOUR)
+        .await
+        .unwrap()
+        .unwrap();
+    let asked_at = chrono::Utc::now() - age;
+    let question = NewQuestion::new(
+        asked.id,
+        "ask",
+        serde_json::json!({
+            "text": "Pay?",
+            "details": "Invoice 17\nACME",
+            "choices": [
+                {"port": "yes", "label": "Pay"},
+                {"port": "no", "label": "Do not pay", "needs_comment": true},
+            ],
+        }),
+        audience,
+        MicrosInstant::floor(asked_at),
+        Some(MicrosInstant::floor(asked_at + HOUR)),
+    )
+    .unwrap();
+    let batch = TransitionBatch::new(
+        scope.clone(),
+        &run,
+        0,
+        lease,
+        serde_json::json!({"status": "paused"}),
+        ExecutionListing::new(
+            ExecutionListingStatus::Paused,
+            Some(chrono::Utc::now()),
+            None,
+        ),
+    )
+    .with_questions(vec![question]);
+    let outcome = store.commit(batch).await.unwrap();
+    assert!(matches!(outcome, TransitionOutcome::Applied { .. }));
+    assert!(store.release_lease(&scope, &run, lease).await.unwrap());
+    asked
 }
 
 /// Create an `AppState` wired through the scoped storage port, returning
@@ -1543,6 +1625,7 @@ pub(crate) mod engine_seam {
                     checkpoints: handles.checkpoint_store(),
                     idempotency: Arc::new(nebula_storage::inmem::InMemoryIdempotencyGuard::new()),
                     resume_tokens: Arc::new(nebula_storage::InMemoryResumeTokenStore::standalone()),
+                    questions: handles.question_store(),
                     operation_ledger: handles.operation_ledger(),
                     request_vault: Arc::new(
                         nebula_storage::request_vault::KeyringRequestVault::ephemeral(),

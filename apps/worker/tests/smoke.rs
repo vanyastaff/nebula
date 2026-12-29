@@ -28,6 +28,7 @@ use chrono::Utc;
 #[cfg(feature = "runtime-repair-red")]
 use nebula_core::accessor::Clock;
 use nebula_core::{WorkflowId, id::ExecutionId, node_key, port_key};
+use nebula_engine::{Answer, AnswerVia, Person, QuestionCaller, QuestionService};
 use nebula_execution::{
     BindingContractVersion, ExecutionBindingEntryV2, ExecutionBindingManifestV2,
     ExecutionBindingSiteV2, ExecutionBindingTargetV2, ExecutionStatus, ResourceBindingContractV2,
@@ -38,6 +39,7 @@ use nebula_storage::{
 };
 use nebula_storage_port::{
     Scope,
+    dto::OpenQuestionQuery,
     store::{ExecutionStore, NodeResultStore, ResourceStore, StartAcceptanceStore, WorkflowStore},
 };
 use nebula_workflow::{
@@ -207,6 +209,7 @@ impl TestStores {
             checkpoints: self.checkpoints.clone(),
             idempotency: self.idempotency.clone(),
             resume_tokens: Arc::new(self.execution.resume_token_store()),
+            questions: Arc::new(self.execution.question_store()),
             operation_ledger: Arc::new(nebula_storage::inmem::InMemoryOperationLedger::new(
                 &self.execution,
             )),
@@ -438,6 +441,14 @@ async fn run_until(
     workflow_id: WorkflowId,
     expected: ExecutionStatus,
 ) -> ExecutionId {
+    let execution_id = materialize_start(stores, workflow_id).await;
+    work_until(stores, execution_id, expected).await;
+    execution_id
+}
+
+/// Let a core-flavor worker work on what is in the stores until the execution
+/// is `expected`.
+async fn work_until(stores: &TestStores, execution_id: ExecutionId, expected: ExecutionStatus) {
     // Build the core-flavor runtime builder. `build_core_flavor_runtime` wires
     // every plugin of the release via `engine.with_plugin` and returns a
     // pre-configured `WorkerRuntimeBuilder` and the shared `MetricsRegistry`.
@@ -456,8 +467,6 @@ async fn run_until(
         .with_control_queue(Arc::new(InMemoryControlQueue::new(&stores.execution)))
         .build()
         .expect("WorkerRuntimeBuilder::build must succeed with core plugin");
-
-    let execution_id = materialize_start(stores, workflow_id).await;
 
     // Spawn the runtime and advance virtual time while the control consumer runs.
     let cancel = CancellationToken::new();
@@ -488,7 +497,6 @@ async fn run_until(
         "core-flavor worker did not drive the execution there within the poll budget; \
          ensure build_core_flavor_runtime calls engine.with_plugin(core_plugin)"
     );
-    execution_id
 }
 
 /// The stored result of `node`. Only a node that succeeded has one.
@@ -598,6 +606,93 @@ async fn an_execution_that_waits_holds_no_worker_slot() {
         .expect("read the execution")
         .expect("the execution exists");
     assert_eq!(row.lease_holder, None);
+}
+
+/// A person decides in the middle of a run. The payment takes the invoice from
+/// a node before the question, so it is connected past the question too, and is
+/// not made when the person declines.
+#[tokio::test(start_paused = true)]
+async fn the_answer_of_a_person_leads_the_execution_on() {
+    for (choice, ran, skipped) in [("approved", "pay", "tell"), ("declined", "tell", "pay")] {
+        let stores = TestStores::new();
+        let load = set_fields_node(node_key!("load")).with_parameter(
+            "assignments",
+            json!([{"name": "supplier", "value": "ACME"}]),
+        );
+        let ask = core_node(node_key!("ask"), "core.ask")
+            .with_template("question", "Pay {{ $input.supplier }}?")
+            .with_parameter(
+                "choices",
+                json!([
+                    {"port": "approved", "label": "Pay"},
+                    {"port": "declined", "label": "Do not pay"},
+                ]),
+            )
+            .with_parameter("open_for", json!({"amount": 2, "unit": "days"}))
+            .with_expression("data", "$input");
+        let from_load = json!({
+            "data": {"data": null, "assignments": [{"name": "paid", "value": true}]},
+            "sources": [{"kind": "reference", "path": "/data", "node": "load", "output": ""}],
+        });
+        let pay = set_fields_node(node_key!("pay"))
+            .with_parameters(serde_json::from_value(from_load).unwrap());
+        let tell = mark_node(node_key!("tell"), "told");
+        let on = |port, target| Connection::new(node_key!("ask"), target).with_from_port(port);
+        let workflow_id = activate_workflow(
+            &stores,
+            vec![load, ask, pay, tell],
+            vec![
+                Connection::new(node_key!("load"), node_key!("ask")),
+                Connection::new(node_key!("load"), node_key!("pay")),
+                on(port_key!("approved"), node_key!("pay")),
+                on(port_key!("declined"), node_key!("tell")),
+            ],
+        )
+        .await;
+
+        let execution_id = run_until(&stores, workflow_id, ExecutionStatus::Paused).await;
+
+        let questions = QuestionService::new(Arc::new(stores.execution.question_store()));
+        let person = QuestionCaller {
+            can_decide: true,
+            person: Some(Person::new(
+                nebula_core::UserId::new(),
+                None,
+                AnswerVia::Session,
+            )),
+            role: nebula_core::WorkspaceRole::WorkspaceRunner,
+        };
+        let list = questions
+            .list(&scope(), &person, OpenQuestionQuery::new(), true)
+            .await
+            .expect("list the open questions");
+        assert_eq!(list.items.len(), 1);
+        let asked = &list.items[0];
+        assert_eq!(asked.execution_id, execution_id.to_string());
+        assert_eq!(asked.question.text, "Pay ACME?");
+        let answer = Answer {
+            choice: choice.to_owned(),
+            comment: None,
+        };
+        questions
+            .answer(&scope(), &person, asked.id, answer, None)
+            .await
+            .expect("the person may answer");
+
+        work_until(&stores, execution_id, ExecutionStatus::Completed).await;
+
+        assert!(node_result(&stores, execution_id, ran).await.is_some());
+        assert!(
+            node_result(&stores, execution_id, skipped).await.is_none(),
+            "{choice} does not lead to `{skipped}`"
+        );
+        if choice == "approved" {
+            assert_eq!(
+                node_output(&stores, execution_id, "pay").await,
+                json!({"supplier": "ACME", "paid": true})
+            );
+        }
+    }
 }
 
 /// Two connected nodes with parameters go through activation and run: the
